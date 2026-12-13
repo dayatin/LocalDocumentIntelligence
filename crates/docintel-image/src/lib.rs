@@ -6,6 +6,7 @@ pub mod crop;
 pub mod decode;
 pub mod denoise;
 pub mod geometry;
+pub mod illumination;
 pub mod types;
 
 pub use crop::{
@@ -23,6 +24,10 @@ pub use denoise::{
 pub use geometry::{
     compute_homography, deskew_image, estimate_skew_angle, rectify_perspective,
     rotate_image_subpixel, DeskewConfig, DeskewResult, HomographyMatrix, SkewEstimate,
+};
+pub use illumination::{
+    correct_uneven_illumination, BackgroundUniformityReport, IlluminationResult,
+    ShadowRemovalConfig,
 };
 pub use types::{ExifOrientationTag, ImageBuffer, ImageFormatKind, ImageHeaderInfo, PixelFormat};
 
