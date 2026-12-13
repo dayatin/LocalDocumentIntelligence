@@ -152,6 +152,92 @@ fn write_sample_page(
     pdf.stream(content_id, &stream_bytes);
 }
 
+/// Generates a synthetic 2-page PDF with known ground-truth positioned text lines and an
+/// embedded `16x8` raw RGB raster image placed at `(72, 500, 160x80 pt)` on page 0.
+pub fn build_text_and_image_pdf() -> Vec<u8> {
+    let mut pdf = Pdf::new();
+    let catalog_id = Ref::new(1);
+    let page_tree_id = Ref::new(2);
+    let font_id = Ref::new(3);
+    let image_id = Ref::new(4);
+    let page0_id = Ref::new(5);
+    let content0_id = Ref::new(6);
+    let page1_id = Ref::new(7);
+    let content1_id = Ref::new(8);
+
+    pdf.catalog(catalog_id).pages(page_tree_id);
+    pdf.pages(page_tree_id).kids([page0_id, page1_id]).count(2);
+    pdf.type1_font(font_id).base_font(Name(b"Helvetica"));
+
+    // Build deterministic 16x8 RGB24 bitmap: crimson left half, emerald right half.
+    let mut rgb_pixels = Vec::with_capacity(16 * 8 * 3);
+    for _y in 0..8 {
+        for x in 0..16 {
+            if x < 8 {
+                rgb_pixels.extend_from_slice(&[220, 40, 40]);
+            } else {
+                rgb_pixels.extend_from_slice(&[40, 180, 70]);
+            }
+        }
+    }
+    pdf.image_xobject(image_id, &rgb_pixels)
+        .width(16)
+        .height(8)
+        .color_space_name(Name(b"DeviceRGB"))
+        .bits_per_component(8);
+
+    // Page 0: two distinct text lines + embedded ImageXObject Im1 at [72, 500, 232, 580]
+    let mut page0 = pdf.page(page0_id);
+    page0.media_box(Rect::new(0.0, 0.0, 595.0, 842.0));
+    page0.parent(page_tree_id);
+    page0.contents(content0_id);
+    {
+        let mut res = page0.resources();
+        res.fonts().pair(Name(b"F1"), font_id);
+        res.x_objects().pair(Name(b"Im1"), image_id);
+    }
+    page0.finish();
+
+    let mut content0 = Content::new();
+    content0.begin_text();
+    content0.set_font(Name(b"F1"), 18.0);
+    content0.next_line(72.0, 740.0);
+    content0.show(Str(b"DocIntel Invoice #2026-001"));
+    content0.end_text();
+
+    content0.begin_text();
+    content0.set_font(Name(b"F1"), 12.0);
+    content0.next_line(72.0, 690.0);
+    content0.show(Str(b"Total: $1,250.00"));
+    content0.end_text();
+
+    content0.save_state();
+    content0.transform([160.0, 0.0, 0.0, 80.0, 72.0, 500.0]);
+    content0.x_object(Name(b"Im1"));
+    content0.restore_state();
+    let stream0 = content0.finish();
+    pdf.stream(content0_id, &stream0);
+
+    // Page 1: text-only page
+    let mut page1 = pdf.page(page1_id);
+    page1.media_box(Rect::new(0.0, 0.0, 595.0, 842.0));
+    page1.parent(page_tree_id);
+    page1.contents(content1_id);
+    page1.resources().fonts().pair(Name(b"F1"), font_id);
+    page1.finish();
+
+    let mut content1 = Content::new();
+    content1.begin_text();
+    content1.set_font(Name(b"F1"), 14.0);
+    content1.next_line(72.0, 720.0);
+    content1.show(Str(b"Appendix Page Two"));
+    content1.end_text();
+    let stream1 = content1.finish();
+    pdf.stream(content1_id, &stream1);
+
+    pdf.finish()
+}
+
 /// Generates a synthetic valid-header PDF containing a deeply nested object reference chain
 /// (`depth` indirect levels) to test `ResourceLimits::max_pdf_object_nesting_depth` anti-DoS defenses
 /// without relying on parser-specific stack limits.

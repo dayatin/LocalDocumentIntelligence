@@ -485,6 +485,35 @@ impl PdfiumEngine {
         Ok(handle.bookmarks.clone())
     }
 
+    /// Executes `f` against an opened PDFium [`PdfDocument`] inside a panic-isolated boundary.
+    pub(crate) fn with_pdfium_document<T, F>(
+        &self,
+        handle: &PdfHandle,
+        panic_code: &'static str,
+        f: F,
+    ) -> DocIntelResult<T>
+    where
+        F: FnOnce(&PdfDocument<'_>) -> DocIntelResult<T>,
+    {
+        let pdfium = Arc::clone(&self.pdfium);
+        let bytes = Arc::clone(&handle.bytes);
+        panic::catch_unwind(AssertUnwindSafe(move || {
+            let doc = pdfium
+                .load_pdf_from_byte_slice(bytes.as_slice(), None)
+                .map_err(|err| DocIntelError::EngineFailure {
+                    subsystem: "pdf".to_string(),
+                    code: "PDFIUM_REOPEN_FAILED".to_string(),
+                    detail: format!("failed to access PDF document: {err}"),
+                })?;
+            f(&doc)
+        }))
+        .map_err(|_| DocIntelError::EngineFailure {
+            subsystem: "pdf".to_string(),
+            code: panic_code.to_string(),
+            detail: "unexpected panic inside PDFium subsystem".to_string(),
+        })?
+    }
+
     fn render_page_isolated<F>(
         &self,
         handle: &PdfHandle,
@@ -495,8 +524,6 @@ impl PdfiumEngine {
     where
         F: FnOnce() -> PdfRenderConfig,
     {
-        let pdfium = Arc::clone(&self.pdfium);
-        let bytes = Arc::clone(&handle.bytes);
         let page_idx = i32::try_from(page_index.0).map_err(|_| {
             DocIntelError::invalid_input(
                 "PAGE_INDEX_OVERFLOW",
@@ -521,15 +548,7 @@ impl PdfiumEngine {
         );
         let config = build_config();
 
-        panic::catch_unwind(AssertUnwindSafe(move || {
-            let doc = pdfium
-                .load_pdf_from_byte_slice(bytes.as_slice(), None)
-                .map_err(|err| DocIntelError::EngineFailure {
-                    subsystem: "pdf".to_string(),
-                    code: "PDFIUM_REOPEN_FAILED".to_string(),
-                    detail: format!("failed to access PDF document: {err}"),
-                })?;
-
+        self.with_pdfium_document(handle, "PDFIUM_RENDER_PANIC", move |doc| {
             let page = doc.pages().get(page_idx).map_err(|err| {
                 DocIntelError::invalid_input(
                     "PAGE_FETCH_FAILED",
@@ -560,12 +579,7 @@ impl PdfiumEngine {
                 height,
                 pixels_rgba,
             })
-        }))
-        .map_err(|_| DocIntelError::EngineFailure {
-            subsystem: "pdf".to_string(),
-            code: "PDFIUM_RENDER_PANIC".to_string(),
-            detail: "unexpected panic while rendering page in PDFium".to_string(),
-        })?
+        })
     }
 }
 
