@@ -17,3 +17,4 @@ docintel-image.workspace = true
 docintel-ai.workspace = true
 docintel-ocr.workspace = true
 docintel-reconstruct.workspace = true
+tracing.workspace = true

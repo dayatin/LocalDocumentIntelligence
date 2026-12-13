@@ -1,6 +1,15 @@
 //! Offline pipeline orchestrator, bounded concurrency scheduler, SQLite checkpointing, and redacted logging.
 //!
-//! Zero network dependencies permitted. Full implementation scheduled in Stage `1.6`.
+//! Zero network dependencies permitted.
+
+pub mod logging;
+pub mod scheduler;
+
+pub use logging::{
+    sanitize_log_message, RedactedLogBuffer, RedactedLogEntry, RedactedPath, RedactedText,
+    RedactedTracingSubscriber,
+};
+pub use scheduler::{BoundedJobScheduler, JobExecutionReport, SchedulerConfig};
 
 use docintel_types::SubsystemInfo;
 
