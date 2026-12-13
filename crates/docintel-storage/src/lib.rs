@@ -1,6 +1,15 @@
 //! Local SQLite, FTS5, optional SQLCipher, content-addressed blob store, and RAII temp management.
 //!
-//! Zero network dependencies permitted. Full implementation scheduled in Stage `1.5`.
+//! Zero network dependencies permitted.
+
+pub mod blob_store;
+pub mod db;
+pub mod migrations;
+pub mod temp;
+
+pub use blob_store::{sha256_hex, BlobRef, BlobStore};
+pub use db::{DocumentRecord, FtsSearchHit, JobRecord, LocalDatabase, ModelRecord, PageRecord};
+pub use temp::{ScopedTempDir, TempWorkspaceManager};
 
 use docintel_types::SubsystemInfo;
 

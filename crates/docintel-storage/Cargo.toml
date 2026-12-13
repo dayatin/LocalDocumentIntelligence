@@ -9,5 +9,13 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = []
+sqlcipher = ["rusqlite/bundled-sqlcipher-vendored-openssl"]
+
 [dependencies]
 docintel-types.workspace = true
+hex.workspace = true
+rusqlite.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
