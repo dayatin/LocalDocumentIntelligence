@@ -6,11 +6,11 @@
 
 ## Current State
 
-- **Active Stage:** Stage 0 — Project Audit and Engineering Foundation
-- **Active Phase:** Phase 0.3 — AI Engineering Environment
-- **Latest Completed Subphase:** `0.3.4` (`APPROVED`)
-- **Current Subphase:** `0.3.5` (`VERIFIED` — awaiting user approval; **Stage 0 Exit Gate**)
-- **Repository Baseline:** Local Git initialized on `main` (full Stage 0 audit, architecture, Antigravity environment, GitHub governance, and 20-document suite complete).
+- **Active Stage:** Stage 1 — Cross-Platform Application Foundation
+- **Active Phase:** Phase 1.1 — Repository and Workspace Structure
+- **Latest Completed Subphase:** `0.3.5` (`APPROVED` — **Stage 0 Complete**)
+- **Current Subphase:** `1.1.1` (`VERIFIED` — awaiting user approval)
+- **Repository Baseline:** Local Git on `main`; Stage 0 complete (20-doc suite, 18 skills, 5 rules); 11-crate Rust workspace + `deny.toml` passing `fmt`/`clippy`/`test`/`cargo-deny`.
 
 ---
 
@@ -31,20 +31,32 @@
 | 0 | 0.3 AI engineering environment | 0.3.2 Specialized agents and agent skills | APPROVED | ~3.5m AI / 5s cmd | ~17,500 (est.) | Verified Antigravity skills schema (`agy-customizations/docs/skills.md`); created `AGENT_GUIDE.md` (14 specialized roles) and all 12 reusable project skills under `.agents/skills/*/SKILL.md` validated by automated script (frontmatter + all 7 required sections). |
 | 0 | 0.3 AI engineering environment | 0.3.3 Antigravity rules and workflows | APPROVED | ~2.5m AI / 5s cmd | ~12,500 (est.) | Created 3 contextual rules under `.agents/rules/` (total 3,287 B, well under 24 KB/file) and all 6 reusable workflow skills under `.agents/skills/workflow-*/SKILL.md` (code review, testing, security review, documentation, release, deviation recovery), all passing automated schema validation. |
 | 0 | 0.3 AI engineering environment | 0.3.4 GitHub repository and project governance | APPROVED | ~2m AI / 5s cmd | ~9,000 (est.) | Initialized local Git on `main`; created `.gitignore`, `.gitattributes` (LF enforcement), PR template, YAML issue templates, `CODEOWNERS`, and `BRANCH_PROTECTION.md`; verified clean initial commit `634f7b9`. |
-| 0 | 0.3 AI engineering environment | 0.3.5 Documentation and tracking system | VERIFIED | ~4m AI / 6s cmd | ~19,000 (est.) | Created remaining 17 core docs (all 20 required root docs verified non-empty via automated check), promoted `ADR-001`..`ADR-009` (`Apache-2.0`), initialized append-only `TODO.md` & `CHANGELOG.md`, and completed Stage 0 Independent Review exit check. |
+| 0 | 0.3 AI engineering environment | 0.3.5 Documentation and tracking system | APPROVED | ~4m AI / 6s cmd | ~19,000 (est.) | Created remaining 17 core docs (all 20 required root docs verified non-empty via automated check), promoted `ADR-001`..`ADR-009` (`Apache-2.0`), initialized append-only `TODO.md` & `CHANGELOG.md`, and completed Stage 0 Independent Review exit check (commit `2284d86`). |
 
 ---
 
-## Stage 1–10 Master Roadmap Index (Phases Refined in Subphase 0.2.5)
+## Stage 1 — Cross-Platform Application Foundation
 
 | Stage | Phase | Subphase | Status | Time | Tokens | Evidence |
 |---|---|---|---|---|---|---|
-| 1 | 1.1 Repository and workspace structure | TBD (0.2.5) | NOT_STARTED | — | — | — |
-| 1 | 1.2 Flutter application and design system | TBD (0.2.5) | NOT_STARTED | — | — | — |
-| 1 | 1.3 Rust processing core and FFI | TBD (0.2.5) | NOT_STARTED | — | — | — |
-| 1 | 1.4 Platform-specific integrations | TBD (0.2.5) | NOT_STARTED | — | — | — |
-| 1 | 1.5 Local database and filesystem architecture | TBD (0.2.5) | NOT_STARTED | — | — | — |
-| 1 | 1.6 Error handling, logging and task management | TBD (0.2.5) | NOT_STARTED | — | — | — |
+| 1 | 1.1 Repository and workspace structure | 1.1.1 Cargo workspace & 11 crate skeletons + `deny.toml` | VERIFIED | ~3m AI / 18s cmd | ~14,500 (est.) | Created root `Cargo.toml`, `Cargo.lock`, `deny.toml`, and all 11 `crates/docintel-*` crates matching `0.2.3` DAG; verified `cargo fmt` (0), `cargo clippy -D warnings` (0 warnings), `cargo test --workspace` (11/11 passed), `cargo deny check` (`advisories ok, bans ok, licenses ok, sources ok`), and `0` offline DAG violations. |
+| 1 | 1.1 Repository and workspace structure | 1.1.2 Flutter app scaffold (5 targets) & `native_deps.lock.json` | NOT_STARTED | — | — | — |
+| 1 | 1.2 Flutter application and design system | 1.2.1 Design system, Material 3 light/dark theme & breakpoints | NOT_STARTED | — | — | — |
+| 1 | 1.2 Flutter application and design system | 1.2.2 Navigation (`go_router`), Riverpod state & zero-inert-control shell | NOT_STARTED | — | — | — |
+| 1 | 1.3 Rust processing core and FFI | 1.3.1 `docintel-types` domain models, `ResourceLimits` & `DocIntelError` | NOT_STARTED | — | — | — |
+| 1 | 1.3 Rust processing core and FFI | 1.3.2 `flutter_rust_bridge` v2 integration, panic guard & stream probe | NOT_STARTED | — | — | — |
+| 1 | 1.4 Platform-specific integrations | 1.4.1 Desktop integrations (Windows/Linux/macOS file pickers & paths) | NOT_STARTED | — | — | — |
+| 1 | 1.4 Platform-specific integrations | 1.4.2 Mobile integrations (Android SAF/Foreground svc & iOS sandbox) | NOT_STARTED | — | — | — |
+| 1 | 1.5 Local database and filesystem architecture | 1.5.1 `docintel-storage` SQLite + FTS5 migrations & blob store | NOT_STARTED | — | — | — |
+| 1 | 1.5 Local database and filesystem architecture | 1.5.2 Optional SQLCipher encryption & OS secure key storage hook | NOT_STARTED | — | — | — |
+| 1 | 1.6 Error handling, logging and task management | 1.6.1 Redacted structured logging & bounded job scheduler (`docintel-core`) | NOT_STARTED | — | — | — |
+
+---
+
+## Stage 2–10 Master Roadmap Index (See `ROADMAP.md` for Full Subphase Breakdown)
+
+| Stage | Phase | Subphase | Status | Time | Tokens | Evidence |
+|---|---|---|---|---|---|---|
 | 2 | 2.1–2.7 PDF and Document Engine | TBD (0.2.5) | NOT_STARTED | — | — | — |
 | 3 | 3.1–3.8 Image Processing and Restoration | TBD (0.2.5) | NOT_STARTED | — | — | — |
 | 4 | 4.1–4.8 OCR and Document Intelligence | TBD (0.2.5) | NOT_STARTED | — | — | — |

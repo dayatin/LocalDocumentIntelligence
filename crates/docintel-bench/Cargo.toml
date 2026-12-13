@@ -1,0 +1,15 @@
+[package]
+name = "docintel-bench"
+description = "Development-only performance benchmark harness for docintel-* crates (zero network)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+docintel-types.workspace = true
+docintel-core.workspace = true

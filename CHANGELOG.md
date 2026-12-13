@@ -21,3 +21,9 @@
 - **Subphase `0.3.3` (`APPROVED`):** Created 3 contextual rules under `.agents/rules/` and 6 reusable workflow skills under `.agents/skills/workflow-*/SKILL.md`.
 - **Subphase `0.3.4` (`APPROVED`):** Initialized local Git repository on `main`, created `.gitignore`, `.gitattributes`, and GitHub PR/issue/CODEOWNERS/branch-protection governance files (root commit `634f7b9`).
 - **Subphase `0.3.5` (`VERIFIED`):** Completed the full 20-document governance and tracking suite (`README.md`, `REQUIREMENTS.md`, `ARCHITECTURE.md`, `PROJECT_TREE.md`, `DEVELOPMENT.md`, `CONTRIBUTING.md`, `SECURITY.md`, `PRIVACY.md`, `TESTING.md`, `PERFORMANCE.md`, `LICENSE.md`, `THIRD_PARTY_NOTICES.md`, `SBOM.md`, `TODO.md`, `CHANGELOG.md`, `DECISIONS.md`, `RELEASE.md`) and recorded `ADR-009` (`Apache-2.0`).
+
+## [Unreleased] — Stage 1: Cross-Platform Application Foundation
+
+### 2026-12-13
+- **Stage 0 (`0.3.5`) `APPROVED`:** Formal Stage 0 exit approved by user; Stage 1 initiated.
+- **Subphase `1.1.1` (`VERIFIED`):** Created root Rust Cargo workspace (`Cargo.toml`, `Cargo.lock`), `deny.toml` (Tier 1–3 license policy + compile-time network-crate isolation restricting HTTP clients strictly to `docintel-models`), and all 11 workspace crates (`crates/docintel-*`) strictly obeying the `0.2.3` dependency DAG. Verified `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings` (0 warnings), `cargo test --workspace` (11/11 passed), and `cargo deny check` (all checks ok).

@@ -1,0 +1,13 @@
+[package]
+name = "docintel-storage"
+description = "Local SQLite + FTS5 + optional SQLCipher database, blob store, and RAII temp manager (zero network)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+docintel-types.workspace = true

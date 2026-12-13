@@ -1,0 +1,19 @@
+[package]
+name = "docintel-core"
+description = "Offline pipeline orchestrator, bounded concurrency scheduler, checkpointing, and redacted logging (zero network)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+docintel-types.workspace = true
+docintel-storage.workspace = true
+docintel-pdf.workspace = true
+docintel-image.workspace = true
+docintel-ai.workspace = true
+docintel-ocr.workspace = true
+docintel-reconstruct.workspace = true

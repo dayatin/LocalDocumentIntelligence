@@ -1,0 +1,14 @@
+[package]
+name = "docintel-reconstruct"
+description = "Provenance-aware Document IR reconstruction to DOCX (OOXML) and PDF with diff validation (zero network)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+docintel-types.workspace = true
+docintel-pdf.workspace = true

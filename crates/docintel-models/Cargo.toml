@@ -1,0 +1,13 @@
+[package]
+name = "docintel-models"
+description = "Isolated local model registry, offline import, and opt-in Ed25519+SHA-256 verified downloads."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+docintel-types.workspace = true

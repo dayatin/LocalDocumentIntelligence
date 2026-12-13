@@ -1,0 +1,48 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/docintel-types",
+    "crates/docintel-storage",
+    "crates/docintel-pdf",
+    "crates/docintel-image",
+    "crates/docintel-ai",
+    "crates/docintel-ocr",
+    "crates/docintel-reconstruct",
+    "crates/docintel-models",
+    "crates/docintel-core",
+    "crates/docintel-ffi",
+    "crates/docintel-bench",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "Apache-2.0"
+
+[workspace.lints.rust]
+unsafe_code = "warn"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+
+[workspace.dependencies]
+docintel-types = { version = "0.1.0", path = "crates/docintel-types" }
+docintel-storage = { version = "0.1.0", path = "crates/docintel-storage" }
+docintel-pdf = { version = "0.1.0", path = "crates/docintel-pdf" }
+docintel-image = { version = "0.1.0", path = "crates/docintel-image" }
+docintel-ai = { version = "0.1.0", path = "crates/docintel-ai" }
+docintel-ocr = { version = "0.1.0", path = "crates/docintel-ocr" }
+docintel-reconstruct = { version = "0.1.0", path = "crates/docintel-reconstruct" }
+docintel-models = { version = "0.1.0", path = "crates/docintel-models" }
+docintel-core = { version = "0.1.0", path = "crates/docintel-core" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "unwind"

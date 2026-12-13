@@ -1,0 +1,46 @@
+//! Offline pipeline orchestrator, bounded concurrency scheduler, SQLite checkpointing, and redacted logging.
+//!
+//! Zero network dependencies permitted. Full implementation scheduled in Stage `1.6`.
+
+use docintel_types::SubsystemInfo;
+
+/// Returns metadata for `docintel-core`.
+pub const fn subsystem_info() -> SubsystemInfo {
+    SubsystemInfo {
+        name: env!("CARGO_PKG_NAME"),
+        version: env!("CARGO_PKG_VERSION"),
+        network_permitted: false,
+    }
+}
+
+/// Returns metadata for all offline subsystems orchestrated by `docintel-core`.
+pub const fn orchestrated_subsystems() -> [SubsystemInfo; 7] {
+    [
+        docintel_types::subsystem_info(),
+        docintel_storage::subsystem_info(),
+        docintel_pdf::subsystem_info(),
+        docintel_image::subsystem_info(),
+        docintel_ai::subsystem_info(),
+        docintel_ocr::subsystem_info(),
+        docintel_reconstruct::subsystem_info(),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn core_and_all_orchestrated_subsystems_are_offline() {
+        assert!(!subsystem_info().network_permitted);
+        let subs = orchestrated_subsystems();
+        assert_eq!(subs.len(), 7);
+        for sub in subs {
+            assert!(
+                !sub.network_permitted,
+                "offline orchestrated crate `{}` must not permit network access",
+                sub.name
+            );
+        }
+    }
+}

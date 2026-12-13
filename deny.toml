@@ -1,0 +1,57 @@
+# cargo-deny configuration enforcing Tier 1-3 License Policy (0.1.3)
+# and Compile-Time Zero-Egress Network Isolation (0.2.3).
+
+[graph]
+all-features = false
+no-default-features = false
+
+[advisories]
+version = 2
+ignore = []
+
+[licenses]
+version = 2
+confidence-threshold = 0.85
+# Tier 1 Auto-Allow permissive licenses only
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "CC0-1.0",
+    "Unlicense",
+    "0BSD",
+    "OFL-1.1",
+]
+exceptions = []
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+highlight = "all"
+
+# Hard network-crate isolation: ONLY `docintel-models` may wrap opt-in HTTPS clients.
+# All processing, storage, orchestration, and FFI crates MUST have zero network deps.
+deny = [
+    { name = "reqwest", wrappers = ["docintel-models"] },
+    { name = "ureq", wrappers = ["docintel-models"] },
+    { name = "hyper", wrappers = ["docintel-models"] },
+    { name = "curl", wrappers = ["docintel-models"] },
+    { name = "surf", wrappers = ["docintel-models"] },
+    { name = "attohttpc", wrappers = ["docintel-models"] },
+    { name = "isahc", wrappers = ["docintel-models"] },
+    # Reject AGPL/GPL PDF wrappers
+    { name = "mupdf" },
+    { name = "poppler" },
+    { name = "poppler-rs" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

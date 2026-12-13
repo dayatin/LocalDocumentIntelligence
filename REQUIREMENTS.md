@@ -31,10 +31,12 @@
 
 | Req ID | Requirement Summary | Design | Implementation | Tests / Validation | Evidence | Status |
 |---|---|---|---|---|---|---|
-| `REQ-GOV-001` | 20 core governance/engineering documents (incl. append-only `TODO.md`/`CHANGELOG.md`) | `ROADMAP.md` (`0.3.5`) | All 20 root docs created | Automated 20-doc presence & non-empty check | `0.3.5` verification output | `VERIFIED` |
+| `REQ-GOV-001` | 20 core governance/engineering documents (incl. append-only `TODO.md`/`CHANGELOG.md`) | `ROADMAP.md` (`0.3.5`) | All 20 root docs created | Automated 20-doc presence & non-empty check | `0.3.5` report (`2284d86`) | `APPROVED` |
 | `REQ-GOV-002` | 14 specialized agent roles & 12 reusable project skills | `AGENT_GUIDE.md` | `AGENT_GUIDE.md` + 12 `.agents/skills/*/SKILL.md` | Automated schema + 7-section validator (`12/12` pass, `14` roles) | `0.3.2` report | `APPROVED` |
 | `REQ-GOV-003` | Antigravity rules (`AGENTS.md`, `GEMINI.md`, `.agents/rules/`) & 6 workflows | `agy-customizations` docs | `AGENTS.md`, `GEMINI.md`, 3 `.agents/rules/*.md`, 6 `workflow-*` skills | Automated byte-limit & frontmatter validator (`3/3` rules, `6/6` workflows) | `0.3.1` & `0.3.3` reports | `APPROVED` |
 | `REQ-GOV-004` | GitHub repo init, PR/issue templates, branch protection & subphase gate | `0.3.4` plan | `.git` (`main`), `.gitignore`, `.gitattributes`, `.github/*` | `git init`/`commit` `634f7b9`, clean `git status` | `0.3.4` report | `APPROVED` |
+| `REQ-ARCH-002` | Shared modular Rust processing core (workspace crates) | `ARCHITECTURE.md` (`0.2.3`) | `Cargo.toml`, `crates/docintel-*` (11 crates) | `cargo fmt/clippy/test` (11/11 pass, 0 warnings) | `1.1.1` report (foundation; types/core in `1.3.1`/`1.6.1`) | `IN_PROGRESS` |
+| `REQ-SEC-001` | Zero document-data egress; processing crates have zero network deps | `SECURITY.md` (`0.1.3`, `0.2.3`) | `deny.toml` + 10 offline crates (`docintel-models` isolated) | `cargo deny check` (`advisories/bans/licenses/sources ok`) | `1.1.1` report (compile-time ban active; offline E2E in `8.6.1`) | `IN_PROGRESS` |
 
 ---
 

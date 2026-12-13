@@ -1,0 +1,18 @@
+[package]
+name = "docintel-ffi"
+description = "Panic-safe flutter_rust_bridge v2 FFI surface exposing docintel-core and docintel-models to Flutter."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[lints]
+workspace = true
+
+[dependencies]
+docintel-types.workspace = true
+docintel-core.workspace = true
+docintel-models.workspace = true
