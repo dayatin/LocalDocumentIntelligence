@@ -1,0 +1,43 @@
+# Requirements & End-to-End Traceability Matrix (`REQUIREMENTS.md`)
+
+**Canonical Source:** Promoted from [docs/audit/0.1.4-requirements-gap-analysis.md](docs/audit/0.1.4-requirements-gap-analysis.md) (87 traceable `REQ-*` IDs across 13 domains).  
+**Traceability Chain:** `Requirement → Design → Implementation → Tests → Validation Evidence → Completion Status`  
+**Status Values:** `NOT_STARTED` | `DESIGNED` | `IN_PROGRESS` | `VERIFIED` | `APPROVED`
+
+---
+
+## 1. Domain Summary & Rollup
+
+| Domain | ID Range | Count | Current Stage 0 Status | Target Completion Stage |
+|---|---|---:|---|---|
+| Cross-Platform Targets | `REQ-PLAT-001`..`006` | 6 | `DESIGNED` (`0.2.1`) | Stage 1.4, 9.2 |
+| Core Architecture | `REQ-ARCH-001`..`006` | 6 | `DESIGNED` (`0.2.2`, `0.2.3`) | Stage 1.1–1.6 |
+| PDF & Document Engine | `REQ-PDF-001`..`007` | 7 | `DESIGNED` (`0.2.2`, `0.2.3`) | Stage 2.1–2.7 |
+| Image Processing & Restoration | `REQ-IMG-001`..`008` | 8 | `DESIGNED` (`0.2.2`, `0.2.3`) | Stage 3.1–3.8 |
+| OCR & Document Intelligence | `REQ-OCR-001`..`008` | 8 | `DESIGNED` (`0.2.2`, `0.2.3`) | Stage 4.1–4.8 |
+| Document Reconstruction | `REQ-REC-001`..`007` | 7 | `DESIGNED` (`0.2.2`, `0.2.3`) | Stage 5.1–5.7 |
+| Local AI & Model Management | `REQ-AI-001`..`008` | 8 | `DESIGNED` (`0.2.2`, `0.2.4`) | Stage 6.1–6.8 |
+| Advanced User Experience | `REQ-UX-001`..`008` | 8 | `DESIGNED` (`0.2.3`) | Stage 7.1–7.8 |
+| Privacy & Security | `REQ-SEC-001`..`008` | 8 | `DESIGNED` (`0.1.3`, `0.2.3`) | Stage 1, 6, 8 |
+| Performance & Reliability | `REQ-PERF-001`..`006` | 6 | `DESIGNED` (`0.2.4`) | Stage 1, 6, 8 |
+| Testing & Quality Gates | `REQ-QA-001`..`005` | 5 | `DESIGNED` (`TESTING.md`) | Stage 1–10 |
+| GitHub Actions & Releases | `REQ-REL-001`..`006` | 6 | `DESIGNED` (`0.2.1`, `RELEASE.md`) | Stage 9.1–9.7 |
+| Governance & Antigravity Env | `REQ-GOV-001`..`004` | 4 | **`VERIFIED` (`0.3.1`–`0.3.5`)** | Stage 0.3 |
+| **TOTAL** | **13 Domains** | **87** | **4 `VERIFIED`, 83 `DESIGNED`** | **Stages 0–10** |
+
+---
+
+## 2. Stage 0 Completed Requirements Traceability (`REQ-GOV-001`..`004`)
+
+| Req ID | Requirement Summary | Design | Implementation | Tests / Validation | Evidence | Status |
+|---|---|---|---|---|---|---|
+| `REQ-GOV-001` | 20 core governance/engineering documents (incl. append-only `TODO.md`/`CHANGELOG.md`) | `ROADMAP.md` (`0.3.5`) | All 20 root docs created | Automated 20-doc presence & non-empty check | `0.3.5` verification output | `VERIFIED` |
+| `REQ-GOV-002` | 14 specialized agent roles & 12 reusable project skills | `AGENT_GUIDE.md` | `AGENT_GUIDE.md` + 12 `.agents/skills/*/SKILL.md` | Automated schema + 7-section validator (`12/12` pass, `14` roles) | `0.3.2` report | `APPROVED` |
+| `REQ-GOV-003` | Antigravity rules (`AGENTS.md`, `GEMINI.md`, `.agents/rules/`) & 6 workflows | `agy-customizations` docs | `AGENTS.md`, `GEMINI.md`, 3 `.agents/rules/*.md`, 6 `workflow-*` skills | Automated byte-limit & frontmatter validator (`3/3` rules, `6/6` workflows) | `0.3.1` & `0.3.3` reports | `APPROVED` |
+| `REQ-GOV-004` | GitHub repo init, PR/issue templates, branch protection & subphase gate | `0.3.4` plan | `.git` (`main`), `.gitignore`, `.gitattributes`, `.github/*` | `git init`/`commit` `634f7b9`, clean `git status` | `0.3.4` report | `APPROVED` |
+
+---
+
+## 3. Stage 1–10 Requirements Registry (`REQ-PLAT`..`REQ-REL`)
+
+Full per-requirement specifications for all 83 Stage 1–10 `REQ-*` IDs are maintained in [docs/audit/0.1.4-requirements-gap-analysis.md](docs/audit/0.1.4-requirements-gap-analysis.md) and mapped to exact subphases in [ROADMAP.md](ROADMAP.md). As each Stage 1–10 subphase is implemented and verified, its `REQ-*` rows will be promoted into Section 2 above with concrete crate/file paths, test commands, coverage metrics, and commit SHAs.

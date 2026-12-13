@@ -1,0 +1,13 @@
+# Project TODO & Known Issues (`TODO.md`)
+
+> **APPEND-ONLY POLICY:** Never delete or overwrite historical entries in this file. Record completions, status changes, or corrections as new dated additions below.
+
+---
+
+## 2026-12-13 — Stage 0 Baseline (Subphase `0.3.5`)
+
+- [ ] `[ENV-001]` Add `C:\flutter\bin` to Windows user `PATH` (currently off-PATH; Flutter `3.44.6` / Dart `3.12.2` verified at `C:\flutter\bin`). Needed before Stage `1.2`.
+- [ ] `[ENV-002]` Install Visual Studio 2022 C++ Build Tools ("Desktop development with C++") and Rust target `x86_64-pc-windows-msvc` for local Windows desktop Flutter + Rust FFI builds. Needed before Stage `1.2`.
+- [ ] `[ENV-003]` Install Android SDK/NDK locally if local Android device builds are desired (otherwise verified on GitHub Actions `ubuntu-24.04` runner).
+- [ ] `[GOV-001]` Configure remote GitHub repository (`git remote add origin <url>`) and enable branch protection rules per `.github/BRANCH_PROTECTION.md`.
+- [ ] `[STAGE-1]` Begin Stage 1 (`1.1.1`: Cargo workspace & 11 crate skeletons + `deny.toml`) upon explicit user approval of Stage 0 completion.

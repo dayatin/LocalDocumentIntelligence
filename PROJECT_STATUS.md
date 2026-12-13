@@ -8,9 +8,9 @@
 
 - **Active Stage:** Stage 0 — Project Audit and Engineering Foundation
 - **Active Phase:** Phase 0.3 — AI Engineering Environment
-- **Latest Completed Subphase:** `0.3.3` (`APPROVED`)
-- **Current Subphase:** `0.3.4` (`VERIFIED` — awaiting user approval)
-- **Repository Baseline:** Local Git initialized on `main` (Stage 0.1–0.3.4 governance active).
+- **Latest Completed Subphase:** `0.3.4` (`APPROVED`)
+- **Current Subphase:** `0.3.5` (`VERIFIED` — awaiting user approval; **Stage 0 Exit Gate**)
+- **Repository Baseline:** Local Git initialized on `main` (full Stage 0 audit, architecture, Antigravity environment, GitHub governance, and 20-document suite complete).
 
 ---
 
@@ -30,8 +30,8 @@
 | 0 | 0.3 AI engineering environment | 0.3.1 Global engineering contract | APPROVED | ~2m AI / 3s cmd | ~8,000 (est.) | Verified Antigravity rules schema (`agy-customizations/docs/rules.md`); created `AGENTS.md` (5,446 B, <24 KB cap) and `GEMINI.md` (1,562 B) encoding the Global Engineering Contract and multi-agent rules. |
 | 0 | 0.3 AI engineering environment | 0.3.2 Specialized agents and agent skills | APPROVED | ~3.5m AI / 5s cmd | ~17,500 (est.) | Verified Antigravity skills schema (`agy-customizations/docs/skills.md`); created `AGENT_GUIDE.md` (14 specialized roles) and all 12 reusable project skills under `.agents/skills/*/SKILL.md` validated by automated script (frontmatter + all 7 required sections). |
 | 0 | 0.3 AI engineering environment | 0.3.3 Antigravity rules and workflows | APPROVED | ~2.5m AI / 5s cmd | ~12,500 (est.) | Created 3 contextual rules under `.agents/rules/` (total 3,287 B, well under 24 KB/file) and all 6 reusable workflow skills under `.agents/skills/workflow-*/SKILL.md` (code review, testing, security review, documentation, release, deviation recovery), all passing automated schema validation. |
-| 0 | 0.3 AI engineering environment | 0.3.4 GitHub repository and project governance | VERIFIED | ~2m AI / 5s cmd | ~9,000 (est.) | Initialized local Git on `main`; created `.gitignore`, `.gitattributes` (LF enforcement), PR template, YAML issue templates, `CODEOWNERS`, and `BRANCH_PROTECTION.md`; verified clean initial commit. |
-| 0 | 0.3 AI engineering environment | 0.3.5 Documentation and tracking system | NOT_STARTED | — | — | — |
+| 0 | 0.3 AI engineering environment | 0.3.4 GitHub repository and project governance | APPROVED | ~2m AI / 5s cmd | ~9,000 (est.) | Initialized local Git on `main`; created `.gitignore`, `.gitattributes` (LF enforcement), PR template, YAML issue templates, `CODEOWNERS`, and `BRANCH_PROTECTION.md`; verified clean initial commit `634f7b9`. |
+| 0 | 0.3 AI engineering environment | 0.3.5 Documentation and tracking system | VERIFIED | ~4m AI / 6s cmd | ~19,000 (est.) | Created remaining 17 core docs (all 20 required root docs verified non-empty via automated check), promoted `ADR-001`..`ADR-009` (`Apache-2.0`), initialized append-only `TODO.md` & `CHANGELOG.md`, and completed Stage 0 Independent Review exit check. |
 
 ---
 
