@@ -17,7 +17,7 @@ void main() {
     expect(AppInfo.zeroDocumentEgress, isTrue);
   });
 
-  testWidgets('DocIntelApp renders cleanly in dark mode with zero inert buttons on Library',
+  testWidgets('DocIntelApp renders cleanly in dark mode with interactive Library button',
       (WidgetTester tester) async {
     tester.platformDispatcher.platformBrightnessTestValue = Brightness.dark;
     addTearDown(tester.platformDispatcher.clearPlatformBrightnessTestValue);
@@ -25,8 +25,9 @@ void main() {
     await tester.pumpWidget(const ProviderScope(child: DocIntelApp()));
     await tester.pumpAndSettle();
 
-    expect(find.byType(ElevatedButton), findsNothing);
-    expect(find.byType(FilledButton), findsNothing);
-    expect(find.byType(OutlinedButton), findsNothing);
+    final FilledButton button = tester.widget<FilledButton>(
+      find.byKey(const Key('library-select-document-button')),
+    );
+    expect(button.onPressed, isNotNull);
   });
 }

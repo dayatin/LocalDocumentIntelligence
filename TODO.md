@@ -11,3 +11,7 @@
 - [ ] `[ENV-003]` Install Android SDK/NDK locally if local Android device builds are desired (otherwise verified on GitHub Actions `ubuntu-24.04` runner).
 - [ ] `[GOV-001]` Configure remote GitHub repository (`git remote add origin <url>`) and enable branch protection rules per `.github/BRANCH_PROTECTION.md`.
 - [ ] `[STAGE-1]` Begin Stage 1 (`1.1.1`: Cargo workspace & 11 crate skeletons + `deny.toml`) upon explicit user approval of Stage 0 completion.
+
+## 2026-12-13 — Subphase `1.4.1`
+
+- [ ] `[ENV-004]` Enable Windows Developer Mode (`start ms-settings:developers`) so Flutter Windows builds with plugins (`path_provider`, `file_selector`) can create symlinks (noticed during `flutter pub add` in `1.4.1`).

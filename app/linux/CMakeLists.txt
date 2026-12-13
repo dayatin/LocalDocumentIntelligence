@@ -106,6 +106,17 @@ foreach(bundled_library ${PLUGIN_BUNDLED_LIBRARIES})
     COMPONENT Runtime)
 endforeach(bundled_library)
 
+# Bundle compiled Rust FFI shared library into lib/ (resolved via $ORIGIN/lib RPATH).
+if(DEFINED DOCINTEL_FFI_LIB AND EXISTS "${DOCINTEL_FFI_LIB}")
+  install(FILES "${DOCINTEL_FFI_LIB}"
+    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+    COMPONENT Runtime)
+elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../target/release/libdocintel_ffi.so")
+  install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../../target/release/libdocintel_ffi.so"
+    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+    COMPONENT Runtime)
+endif()
+
 # Copy the native assets provided by the build.dart from all packages.
 set(NATIVE_ASSETS_DIR "${PROJECT_BUILD_DIR}native_assets/linux/")
 install(DIRECTORY "${NATIVE_ASSETS_DIR}"

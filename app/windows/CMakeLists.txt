@@ -87,6 +87,17 @@ if(PLUGIN_BUNDLED_LIBRARIES)
     COMPONENT Runtime)
 endif()
 
+# Bundle compiled Rust FFI shared library beside the Windows executable when present.
+if(DEFINED DOCINTEL_FFI_LIB AND EXISTS "${DOCINTEL_FFI_LIB}")
+  install(FILES "${DOCINTEL_FFI_LIB}"
+    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+    COMPONENT Runtime)
+elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../target/release/docintel_ffi.dll")
+  install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../../target/release/docintel_ffi.dll"
+    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+    COMPONENT Runtime)
+endif()
+
 # Copy the native assets provided by the build.dart from all packages.
 set(NATIVE_ASSETS_DIR "${PROJECT_BUILD_DIR}native_assets/windows/")
 install(DIRECTORY "${NATIVE_ASSETS_DIR}"
