@@ -37,7 +37,7 @@
 | `REQ-GOV-004` | GitHub repo init, PR/issue templates, branch protection & subphase gate | `0.3.4` plan | `.git` (`main`), `.gitignore`, `.gitattributes`, `.github/*` | `git init`/`commit` `634f7b9`, clean `git status` | `0.3.4` report | `APPROVED` |
 | `REQ-ARCH-002` | Shared modular Rust processing core (workspace crates) | `ARCHITECTURE.md` (`0.2.3`) | `Cargo.toml`, `crates/docintel-*` (11 crates) | `cargo fmt/clippy/test` (11/11 pass, 0 warnings) | `1.1.1` report (foundation; types/core in `1.3.1`/`1.6.1`) | `IN_PROGRESS` |
 | `REQ-SEC-001` | Zero document-data egress; processing crates have zero network deps | `SECURITY.md` (`0.1.3`, `0.2.3`) | `deny.toml` + 10 offline crates (`docintel-models` isolated) | `cargo deny check` (`advisories/bans/licenses/sources ok`) | `1.1.1` report (compile-time ban active; offline E2E in `8.6.1`) | `IN_PROGRESS` |
-| `REQ-ARCH-001` | Flutter / Dart adaptive UI shell and design system | `ARCHITECTURE.md` (`0.2.2`, `0.2.3`) | `app/` (`flutter_riverpod 3.5.0`, `go_router 18.2.0`, 5 targets) | `flutter analyze` (0 issues), `flutter test` (2/2 pass) | `1.1.2` report (scaffold; full design system in `1.2.1`–`1.2.2`) | `IN_PROGRESS` |
+| `REQ-ARCH-001` | Flutter / Dart adaptive UI shell and design system | `ARCHITECTURE.md` (`0.2.2`, `0.2.3`) | `app/lib/core/{theme,layout}`, `app/lib/app.dart` | `flutter analyze` (0 issues), `flutter test` (10/10 pass) | `1.2.1` report (design system + breakpoints done; full nav shell in `1.2.2`) | `IN_PROGRESS` |
 
 ---
 
