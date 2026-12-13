@@ -56,13 +56,31 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FfiMetadataFieldPatch dco_decode_ffi_metadata_field_patch(dynamic raw);
 
   @protected
+  FfiNewPdfAnnotation dco_decode_ffi_new_pdf_annotation(dynamic raw);
+
+  @protected
+  FfiNormalizedPoint dco_decode_ffi_normalized_point(dynamic raw);
+
+  @protected
   FfiOpenedPdfDocument dco_decode_ffi_opened_pdf_document(dynamic raw);
+
+  @protected
+  FfiPdfAnnotation dco_decode_ffi_pdf_annotation(dynamic raw);
+
+  @protected
+  FfiPdfAnnotationColor dco_decode_ffi_pdf_annotation_color(dynamic raw);
+
+  @protected
+  FfiPdfAnnotationKind dco_decode_ffi_pdf_annotation_kind(dynamic raw);
 
   @protected
   FfiPdfBookmark dco_decode_ffi_pdf_bookmark(dynamic raw);
 
   @protected
   FfiPdfGridInfo dco_decode_ffi_pdf_grid_info(dynamic raw);
+
+  @protected
+  FfiPdfInkStroke dco_decode_ffi_pdf_ink_stroke(dynamic raw);
 
   @protected
   FfiPdfMetadata dco_decode_ffi_pdf_metadata(dynamic raw);
@@ -95,7 +113,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int dco_decode_i_32(dynamic raw);
 
   @protected
+  List<FfiNewPdfAnnotation> dco_decode_list_ffi_new_pdf_annotation(dynamic raw);
+
+  @protected
+  List<FfiNormalizedPoint> dco_decode_list_ffi_normalized_point(dynamic raw);
+
+  @protected
+  List<FfiPdfAnnotation> dco_decode_list_ffi_pdf_annotation(dynamic raw);
+
+  @protected
   List<FfiPdfBookmark> dco_decode_list_ffi_pdf_bookmark(dynamic raw);
+
+  @protected
+  List<FfiPdfInkStroke> dco_decode_list_ffi_pdf_ink_stroke(dynamic raw);
 
   @protected
   List<FfiPdfPageSizePt> dco_decode_list_ffi_pdf_page_size_pt(dynamic raw);
@@ -173,7 +203,30 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  FfiNewPdfAnnotation sse_decode_ffi_new_pdf_annotation(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiNormalizedPoint sse_decode_ffi_normalized_point(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   FfiOpenedPdfDocument sse_decode_ffi_opened_pdf_document(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiPdfAnnotation sse_decode_ffi_pdf_annotation(SseDeserializer deserializer);
+
+  @protected
+  FfiPdfAnnotationColor sse_decode_ffi_pdf_annotation_color(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiPdfAnnotationKind sse_decode_ffi_pdf_annotation_kind(
     SseDeserializer deserializer,
   );
 
@@ -182,6 +235,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FfiPdfGridInfo sse_decode_ffi_pdf_grid_info(SseDeserializer deserializer);
+
+  @protected
+  FfiPdfInkStroke sse_decode_ffi_pdf_ink_stroke(SseDeserializer deserializer);
 
   @protected
   FfiPdfMetadata sse_decode_ffi_pdf_metadata(SseDeserializer deserializer);
@@ -228,7 +284,27 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int sse_decode_i_32(SseDeserializer deserializer);
 
   @protected
+  List<FfiNewPdfAnnotation> sse_decode_list_ffi_new_pdf_annotation(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<FfiNormalizedPoint> sse_decode_list_ffi_normalized_point(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<FfiPdfAnnotation> sse_decode_list_ffi_pdf_annotation(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<FfiPdfBookmark> sse_decode_list_ffi_pdf_bookmark(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<FfiPdfInkStroke> sse_decode_list_ffi_pdf_ink_stroke(
     SseDeserializer deserializer,
   );
 
@@ -320,8 +396,38 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_ffi_new_pdf_annotation(
+    FfiNewPdfAnnotation self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_normalized_point(
+    FfiNormalizedPoint self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_ffi_opened_pdf_document(
     FfiOpenedPdfDocument self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_pdf_annotation(
+    FfiPdfAnnotation self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_pdf_annotation_color(
+    FfiPdfAnnotationColor self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_pdf_annotation_kind(
+    FfiPdfAnnotationKind self,
     SseSerializer serializer,
   );
 
@@ -334,6 +440,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_ffi_pdf_grid_info(
     FfiPdfGridInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_pdf_ink_stroke(
+    FfiPdfInkStroke self,
     SseSerializer serializer,
   );
 
@@ -395,8 +507,32 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_i_32(int self, SseSerializer serializer);
 
   @protected
+  void sse_encode_list_ffi_new_pdf_annotation(
+    List<FfiNewPdfAnnotation> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_ffi_normalized_point(
+    List<FfiNormalizedPoint> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_ffi_pdf_annotation(
+    List<FfiPdfAnnotation> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_ffi_pdf_bookmark(
     List<FfiPdfBookmark> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_ffi_pdf_ink_stroke(
+    List<FfiPdfInkStroke> self,
     SseSerializer serializer,
   );
 

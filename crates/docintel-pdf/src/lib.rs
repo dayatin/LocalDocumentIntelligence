@@ -2,6 +2,7 @@
 //!
 //! Zero network dependencies permitted.
 
+pub mod annotations;
 pub mod corpus;
 pub mod engine;
 pub mod extract;
@@ -10,6 +11,13 @@ pub mod metadata;
 pub mod page_ops;
 pub mod tile_cache;
 pub mod tiled_renderer;
+
+pub use annotations::{
+    add_pdf_annotations_to_bytes, delete_pdf_annotation_atomic, delete_pdf_annotation_from_bytes,
+    inspect_annotations_via_pdfium, normalized_bbox_to_pdf_rect, read_pdf_annotations,
+    read_pdf_annotations_from_file, write_pdf_annotations_atomic, NewPdfAnnotation,
+    PdfAnnotationColor, PdfAnnotationKind, PdfAnnotationRecord, PdfInkStroke, PdfNormalizedPoint,
+};
 
 pub use engine::{
     page_target_size_px, PdfBookmarkEntry, PdfEngine, PdfHandle, PdfMetadata, PdfPageSizePt,

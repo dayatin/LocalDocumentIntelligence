@@ -219,7 +219,7 @@ fn extract_metadata_from_lopdf(doc: &Document, page_count: u32) -> PdfMetadata {
     }
 }
 
-fn encode_pdf_text_string(value: &str) -> Object {
+pub(crate) fn encode_pdf_text_string(value: &str) -> Object {
     if value.is_ascii() {
         Object::String(value.as_bytes().to_vec(), StringFormat::Literal)
     } else {
@@ -232,7 +232,7 @@ fn encode_pdf_text_string(value: &str) -> Object {
     }
 }
 
-fn decode_pdf_text_string(bytes: &[u8]) -> String {
+pub(crate) fn decode_pdf_text_string(bytes: &[u8]) -> String {
     if bytes.starts_with(&[0xFE, 0xFF]) && bytes.len() >= 2 {
         let units: Vec<u16> = bytes[2..]
             .chunks_exact(2)

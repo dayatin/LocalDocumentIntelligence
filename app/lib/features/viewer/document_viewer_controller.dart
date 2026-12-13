@@ -28,6 +28,15 @@ class DecodedPdfTile {
   final ui.Image image;
 }
 
+/// Active authoring tool in [DocumentViewerScreen].
+enum ViewerAnnotationTool {
+  pan,
+  highlight,
+  note,
+  ink,
+  box,
+}
+
 /// Abstract backend interface decouples [DocumentViewerController] for FFI and unit testing.
 abstract class PdfViewerBackend {
   Future<FfiOpenedPdfDocument> openDocument(String path);
@@ -44,6 +53,21 @@ abstract class PdfViewerBackend {
     required int pageIndex,
     required int dpi,
     int tileSizePx = 512,
+  });
+  Future<List<FfiPdfAnnotation>> listAnnotations({
+    required String path,
+    int? pageIndex,
+  });
+  Future<List<FfiPdfAnnotation>> addAnnotations({
+    required String srcPath,
+    required String dstPath,
+    required List<FfiNewPdfAnnotation> annotations,
+  });
+  Future<List<FfiPdfAnnotation>> deleteAnnotation({
+    required String srcPath,
+    required String dstPath,
+    required int pageIndex,
+    required String annotId,
   });
 }
 
@@ -89,12 +113,49 @@ class FfiPdfViewerBackend implements PdfViewerBackend {
         dpi: dpi,
         tileSizePx: tileSizePx,
       );
+
+  @override
+  Future<List<FfiPdfAnnotation>> listAnnotations({
+    required String path,
+    int? pageIndex,
+  }) =>
+      _ffi.listPdfAnnotations(path: path, pageIndex: pageIndex);
+
+  @override
+  Future<List<FfiPdfAnnotation>> addAnnotations({
+    required String srcPath,
+    required String dstPath,
+    required List<FfiNewPdfAnnotation> annotations,
+  }) =>
+      _ffi.addPdfAnnotations(
+        srcPath: srcPath,
+        dstPath: dstPath,
+        annotations: annotations,
+      );
+
+  @override
+  Future<List<FfiPdfAnnotation>> deleteAnnotation({
+    required String srcPath,
+    required String dstPath,
+    required int pageIndex,
+    required String annotId,
+  }) =>
+      _ffi.deletePdfAnnotation(
+        srcPath: srcPath,
+        dstPath: dstPath,
+        pageIndex: pageIndex,
+        annotId: annotId,
+      );
 }
 
 final Provider<PdfViewerBackend> pdfViewerBackendProvider =
     Provider<PdfViewerBackend>(
   (Ref ref) => FfiPdfViewerBackend(ref.watch(docIntelFfiProvider)),
 );
+
+/// Default annotation color swatches shown in [DocumentViewerScreen].
+const FfiPdfAnnotationColor kDefaultHighlightColor =
+    FfiPdfAnnotationColor(r: 255, g: 229, b: 72, a: 110);
 
 /// Immutable UI state for [DocumentViewerScreen].
 class DocumentViewerState {
@@ -103,12 +164,17 @@ class DocumentViewerState {
     this.displayName = 'Document Viewer',
     this.isLoading = false,
     this.isRenderingPage = false,
+    this.isSavingAnnotation = false,
     this.errorMessage,
     this.document,
     this.currentPageIndex = 0,
     this.zoom = 1.0,
     this.showThumbnails = true,
     this.showOutline = false,
+    this.showAnnotationsPanel = false,
+    this.activeTool = ViewerAnnotationTool.pan,
+    this.annotationColor = kDefaultHighlightColor,
+    this.annotations = const <FfiPdfAnnotation>[],
     this.previewImage,
     this.renderedTiles = const <DecodedPdfTile>[],
     this.activeGrid,
@@ -119,18 +185,27 @@ class DocumentViewerState {
   final String displayName;
   final bool isLoading;
   final bool isRenderingPage;
+  final bool isSavingAnnotation;
   final String? errorMessage;
   final FfiOpenedPdfDocument? document;
   final int currentPageIndex;
   final double zoom;
   final bool showThumbnails;
   final bool showOutline;
+  final bool showAnnotationsPanel;
+  final ViewerAnnotationTool activeTool;
+  final FfiPdfAnnotationColor annotationColor;
+  final List<FfiPdfAnnotation> annotations;
   final ui.Image? previewImage;
   final List<DecodedPdfTile> renderedTiles;
   final FfiPdfGridInfo? activeGrid;
   final Map<int, ui.Image> thumbnails;
 
   int get pageCount => document?.pageCount ?? 0;
+
+  List<FfiPdfAnnotation> get currentPageAnnotations => annotations
+      .where((FfiPdfAnnotation a) => a.pageIndex == currentPageIndex)
+      .toList(growable: false);
 
   FfiPdfPageSizePt get currentPageSizePt {
     final List<FfiPdfPageSizePt>? sizes = document?.pageSizesPt;
@@ -148,6 +223,7 @@ class DocumentViewerState {
     String? displayName,
     bool? isLoading,
     bool? isRenderingPage,
+    bool? isSavingAnnotation,
     String? errorMessage,
     bool clearError = false,
     FfiOpenedPdfDocument? document,
@@ -156,6 +232,10 @@ class DocumentViewerState {
     double? zoom,
     bool? showThumbnails,
     bool? showOutline,
+    bool? showAnnotationsPanel,
+    ViewerAnnotationTool? activeTool,
+    FfiPdfAnnotationColor? annotationColor,
+    List<FfiPdfAnnotation>? annotations,
     ui.Image? previewImage,
     bool clearPreview = false,
     List<DecodedPdfTile>? renderedTiles,
@@ -168,12 +248,17 @@ class DocumentViewerState {
       displayName: displayName ?? this.displayName,
       isLoading: isLoading ?? this.isLoading,
       isRenderingPage: isRenderingPage ?? this.isRenderingPage,
+      isSavingAnnotation: isSavingAnnotation ?? this.isSavingAnnotation,
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
       document: clearDocument ? null : (document ?? this.document),
       currentPageIndex: currentPageIndex ?? this.currentPageIndex,
       zoom: zoom ?? this.zoom,
       showThumbnails: showThumbnails ?? this.showThumbnails,
       showOutline: showOutline ?? this.showOutline,
+      showAnnotationsPanel: showAnnotationsPanel ?? this.showAnnotationsPanel,
+      activeTool: activeTool ?? this.activeTool,
+      annotationColor: annotationColor ?? this.annotationColor,
+      annotations: annotations ?? this.annotations,
       previewImage: clearPreview ? null : (previewImage ?? this.previewImage),
       renderedTiles: renderedTiles ?? this.renderedTiles,
       activeGrid: clearGrid ? null : (activeGrid ?? this.activeGrid),
@@ -272,13 +357,23 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
         return;
       }
       _openDocId = opened.docId;
+      List<FfiPdfAnnotation> loadedAnnots = const <FfiPdfAnnotation>[];
+      try {
+        loadedAnnots = await _backend.listAnnotations(path: path);
+      } catch (_) {
+        // Non-fatal fallback leaves annotation list empty if unreadable.
+      }
+      if (epoch != _renderEpoch) {
+        return;
+      }
       state = state.copyWith(
         isLoading: false,
         document: opened,
         currentPageIndex: 0,
         zoom: 1.0,
         clearError: true,
-        showOutline: opened.bookmarks.isNotEmpty,
+        showOutline: opened.bookmarks.isNotEmpty && !state.showAnnotationsPanel,
+        annotations: loadedAnnots,
       );
       await _renderActivePage(epoch);
     } catch (err) {
@@ -336,7 +431,228 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
   }
 
   void toggleOutline() {
-    state = state.copyWith(showOutline: !state.showOutline);
+    final bool next = !state.showOutline;
+    state = state.copyWith(
+      showOutline: next,
+      showAnnotationsPanel: next ? false : state.showAnnotationsPanel,
+    );
+  }
+
+  void toggleAnnotationsPanel() {
+    final bool next = !state.showAnnotationsPanel;
+    state = state.copyWith(
+      showAnnotationsPanel: next,
+      showOutline: next ? false : state.showOutline,
+    );
+  }
+
+  void setAnnotationTool(ViewerAnnotationTool tool) {
+    final FfiPdfAnnotationColor suggested = switch (tool) {
+      ViewerAnnotationTool.pan => state.annotationColor,
+      ViewerAnnotationTool.highlight =>
+        const FfiPdfAnnotationColor(r: 255, g: 229, b: 72, a: 110),
+      ViewerAnnotationTool.note =>
+        const FfiPdfAnnotationColor(r: 245, g: 158, b: 11, a: 240),
+      ViewerAnnotationTool.ink =>
+        const FfiPdfAnnotationColor(r: 37, g: 99, b: 235, a: 255),
+      ViewerAnnotationTool.box =>
+        const FfiPdfAnnotationColor(r: 220, g: 38, b: 38, a: 255),
+    };
+    state = state.copyWith(
+      activeTool: tool,
+      annotationColor: suggested,
+      showAnnotationsPanel:
+          tool == ViewerAnnotationTool.pan ? state.showAnnotationsPanel : true,
+      showOutline:
+          tool == ViewerAnnotationTool.pan ? state.showOutline : false,
+    );
+  }
+
+  void setAnnotationColor(FfiPdfAnnotationColor color) {
+    state = state.copyWith(annotationColor: color);
+  }
+
+  Future<void> addRectAnnotation({
+    required FfiPdfAnnotationKind kind,
+    required double x0,
+    required double y0,
+    required double x1,
+    required double y1,
+    String? contents,
+  }) async {
+    final String? path = state.filePath;
+    if (path == null || state.document == null) {
+      return;
+    }
+    final double lx0 = x0 < x1 ? x0 : x1;
+    final double lx1 = x0 < x1 ? x1 : x0;
+    final double ly0 = y0 < y1 ? y0 : y1;
+    final double ly1 = y0 < y1 ? y1 : y0;
+    await _persistAnnotations(
+      path,
+      <FfiNewPdfAnnotation>[
+        FfiNewPdfAnnotation(
+          pageIndex: state.currentPageIndex,
+          kind: kind,
+          x0: lx0.clamp(0.0, 1.0),
+          y0: ly0.clamp(0.0, 1.0),
+          x1: lx1.clamp(0.0, 1.0),
+          y1: ly1.clamp(0.0, 1.0),
+          color: state.annotationColor,
+          contents: contents,
+          inkStrokes: const <FfiPdfInkStroke>[],
+          strokeWidthPt: 2.0,
+        ),
+      ],
+    );
+  }
+
+  Future<void> addNoteAnnotation({
+    required double x,
+    required double y,
+    required String contents,
+  }) async {
+    final String? path = state.filePath;
+    if (path == null || state.document == null || contents.trim().isEmpty) {
+      return;
+    }
+    final double nx0 = x.clamp(0.02, 0.94);
+    final double ny0 = y.clamp(0.02, 0.94);
+    await _persistAnnotations(
+      path,
+      <FfiNewPdfAnnotation>[
+        FfiNewPdfAnnotation(
+          pageIndex: state.currentPageIndex,
+          kind: FfiPdfAnnotationKind.note,
+          x0: nx0,
+          y0: ny0,
+          x1: (nx0 + 0.04).clamp(0.0, 1.0),
+          y1: (ny0 + 0.04).clamp(0.0, 1.0),
+          color: state.annotationColor,
+          contents: contents.trim(),
+          inkStrokes: const <FfiPdfInkStroke>[],
+          strokeWidthPt: 2.0,
+        ),
+      ],
+    );
+  }
+
+  Future<void> addInkAnnotation({
+    required List<FfiNormalizedPoint> points,
+    String? contents,
+  }) async {
+    final String? path = state.filePath;
+    if (path == null || state.document == null || points.isEmpty) {
+      return;
+    }
+    double minX = 1.0;
+    double minY = 1.0;
+    double maxX = 0.0;
+    double maxY = 0.0;
+    for (final FfiNormalizedPoint pt in points) {
+      if (pt.x < minX) minX = pt.x;
+      if (pt.y < minY) minY = pt.y;
+      if (pt.x > maxX) maxX = pt.x;
+      if (pt.y > maxY) maxY = pt.y;
+    }
+    await _persistAnnotations(
+      path,
+      <FfiNewPdfAnnotation>[
+        FfiNewPdfAnnotation(
+          pageIndex: state.currentPageIndex,
+          kind: FfiPdfAnnotationKind.ink,
+          x0: minX.clamp(0.0, 1.0),
+          y0: minY.clamp(0.0, 1.0),
+          x1: maxX.clamp(0.0, 1.0),
+          y1: maxY.clamp(0.0, 1.0),
+          color: state.annotationColor,
+          contents: contents,
+          inkStrokes: <FfiPdfInkStroke>[FfiPdfInkStroke(points: points)],
+          strokeWidthPt: 2.5,
+        ),
+      ],
+    );
+  }
+
+  Future<void> deleteAnnotation(FfiPdfAnnotation annotation) async {
+    final String? path = state.filePath;
+    if (path == null || state.document == null) {
+      return;
+    }
+    state = state.copyWith(isSavingAnnotation: true, clearError: true);
+    try {
+      final List<FfiPdfAnnotation> remaining = await _backend.deleteAnnotation(
+        srcPath: path,
+        dstPath: path,
+        pageIndex: annotation.pageIndex,
+        annotId: annotation.id,
+      );
+      await _reloadPdfSessionAfterMutation(path, remaining);
+    } catch (err) {
+      state = state.copyWith(
+        isSavingAnnotation: false,
+        errorMessage: 'Unable to delete annotation: $err',
+      );
+    }
+  }
+
+  Future<void> _persistAnnotations(
+    String path,
+    List<FfiNewPdfAnnotation> batch,
+  ) async {
+    state = state.copyWith(isSavingAnnotation: true, clearError: true);
+    try {
+      final List<FfiPdfAnnotation> updated = await _backend.addAnnotations(
+        srcPath: path,
+        dstPath: path,
+        annotations: batch,
+      );
+      await _reloadPdfSessionAfterMutation(path, updated);
+    } catch (err) {
+      state = state.copyWith(
+        isSavingAnnotation: false,
+        errorMessage: 'Unable to save annotation: $err',
+      );
+    }
+  }
+
+  Future<void> _reloadPdfSessionAfterMutation(
+    String path,
+    List<FfiPdfAnnotation> updatedAnnotations,
+  ) async {
+    final int epoch = ++_renderEpoch;
+    final int preservedPage = state.currentPageIndex;
+    final String? prevDocId = _openDocId;
+    _openDocId = null;
+    for (final ui.Image img in _liveImages) {
+      img.dispose();
+    }
+    _liveImages.clear();
+
+    if (prevDocId != null) {
+      await _backend.closeDocument(prevDocId);
+    }
+    final FfiOpenedPdfDocument reopened = await _backend.openDocument(path);
+    if (epoch != _renderEpoch) {
+      await _backend.closeDocument(reopened.docId);
+      return;
+    }
+    _openDocId = reopened.docId;
+    final int clampedPage = preservedPage.clamp(
+      0,
+      reopened.pageCount > 0 ? reopened.pageCount - 1 : 0,
+    );
+    state = state.copyWith(
+      isSavingAnnotation: false,
+      document: reopened,
+      currentPageIndex: clampedPage,
+      annotations: updatedAnnotations,
+      thumbnails: const <int, ui.Image>{},
+      clearPreview: true,
+      renderedTiles: const <DecodedPdfTile>[],
+      clearGrid: true,
+    );
+    await _renderActivePage(epoch);
   }
 
   Future<void> ensureThumbnail(int pageIndex) async {

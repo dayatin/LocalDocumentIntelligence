@@ -10,7 +10,7 @@ part 'api.freezed.dart';
 
 // These functions are ignored because they are not marked as `pub`: `clone_pdf_session`, `emit_event`, `fnv1a_hash`, `register`, `with_pdf_runtime`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `JobRegistrationGuard`, `PdfSessionRuntime`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`
 
 /// Returns workspace runtime topology confirming offline isolation outside `docintel-models`.
 Future<List<FfiSubsystemInfo>> getRuntimeTopology() =>
@@ -116,6 +116,45 @@ Future<FfiPdfMetadata> stripPdfMetadata({
 }) => RustLib.instance.api.crateApiStripPdfMetadata(
   srcPath: srcPath,
   dstPath: dstPath,
+  tier: tier,
+);
+
+/// Lists persisted annotations from `path` (optionally filtered to `page_index`).
+Future<List<FfiPdfAnnotation>> listPdfAnnotations({
+  required String path,
+  int? pageIndex,
+  required FfiDeviceTier tier,
+}) => RustLib.instance.api.crateApiListPdfAnnotations(
+  path: path,
+  pageIndex: pageIndex,
+  tier: tier,
+);
+
+/// Atomically persists new annotations into `dst_path` and returns all resulting annotations.
+Future<List<FfiPdfAnnotation>> addPdfAnnotations({
+  required String srcPath,
+  required String dstPath,
+  required List<FfiNewPdfAnnotation> annotations,
+  required FfiDeviceTier tier,
+}) => RustLib.instance.api.crateApiAddPdfAnnotations(
+  srcPath: srcPath,
+  dstPath: dstPath,
+  annotations: annotations,
+  tier: tier,
+);
+
+/// Atomically deletes an annotation by `annot_id` on `page_index` and returns remaining annotations.
+Future<List<FfiPdfAnnotation>> deletePdfAnnotation({
+  required String srcPath,
+  required String dstPath,
+  required int pageIndex,
+  required String annotId,
+  required FfiDeviceTier tier,
+}) => RustLib.instance.api.crateApiDeletePdfAnnotation(
+  srcPath: srcPath,
+  dstPath: dstPath,
+  pageIndex: pageIndex,
+  annotId: annotId,
   tier: tier,
 );
 
@@ -232,6 +271,103 @@ sealed class FfiMetadataFieldPatch with _$FfiMetadataFieldPatch {
   const factory FfiMetadataFieldPatch.clear() = FfiMetadataFieldPatch_Clear;
 }
 
+/// Request payload for persisting a new PDF annotation.
+class FfiNewPdfAnnotation {
+  /// Zero-based target page index.
+  final int pageIndex;
+
+  /// Annotation subtype.
+  final FfiPdfAnnotationKind kind;
+
+  /// Normalized left coordinate (`0.0..=1.0`).
+  final double x0;
+
+  /// Normalized top coordinate (`0.0..=1.0`).
+  final double y0;
+
+  /// Normalized right coordinate (`0.0..=1.0`).
+  final double x1;
+
+  /// Normalized bottom coordinate (`0.0..=1.0`).
+  final double y1;
+
+  /// Color and opacity.
+  final FfiPdfAnnotationColor color;
+
+  /// Optional comment text.
+  final String? contents;
+
+  /// Freehand ink strokes (non-empty for `Ink`).
+  final List<FfiPdfInkStroke> inkStrokes;
+
+  /// Stroke width in PDF points (`0.5..=24.0`).
+  final double strokeWidthPt;
+
+  const FfiNewPdfAnnotation({
+    required this.pageIndex,
+    required this.kind,
+    required this.x0,
+    required this.y0,
+    required this.x1,
+    required this.y1,
+    required this.color,
+    this.contents,
+    required this.inkStrokes,
+    required this.strokeWidthPt,
+  });
+
+  @override
+  int get hashCode =>
+      pageIndex.hashCode ^
+      kind.hashCode ^
+      x0.hashCode ^
+      y0.hashCode ^
+      x1.hashCode ^
+      y1.hashCode ^
+      color.hashCode ^
+      contents.hashCode ^
+      inkStrokes.hashCode ^
+      strokeWidthPt.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiNewPdfAnnotation &&
+          runtimeType == other.runtimeType &&
+          pageIndex == other.pageIndex &&
+          kind == other.kind &&
+          x0 == other.x0 &&
+          y0 == other.y0 &&
+          x1 == other.x1 &&
+          y1 == other.y1 &&
+          color == other.color &&
+          contents == other.contents &&
+          inkStrokes == other.inkStrokes &&
+          strokeWidthPt == other.strokeWidthPt;
+}
+
+/// FFI-safe normalized top-left point (`0.0..=1.0`).
+class FfiNormalizedPoint {
+  /// Horizontal normalized coordinate (`0.0..=1.0`).
+  final double x;
+
+  /// Vertical normalized coordinate (`0.0..=1.0`).
+  final double y;
+
+  const FfiNormalizedPoint({required this.x, required this.y});
+
+  @override
+  int get hashCode => x.hashCode ^ y.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiNormalizedPoint &&
+          runtimeType == other.runtimeType &&
+          x == other.x &&
+          y == other.y;
+}
+
 /// FFI-safe handle and structural summary returned by `open_pdf_document`.
 class FfiOpenedPdfDocument {
   /// Opaque session identifier for subsequent render/close calls.
@@ -275,6 +411,137 @@ class FfiOpenedPdfDocument {
           pageSizesPt == other.pageSizesPt &&
           metadata == other.metadata &&
           bookmarks == other.bookmarks;
+}
+
+/// Persisted PDF annotation record returned to Dart UI layers.
+class FfiPdfAnnotation {
+  /// Stable `/NM` identifier or deterministic fallback index key.
+  final String id;
+
+  /// Zero-based page index.
+  final int pageIndex;
+
+  /// Zero-based annotation index within the page `/Annots` array.
+  final int annotIndex;
+
+  /// Annotation subtype.
+  final FfiPdfAnnotationKind kind;
+
+  /// Normalized left coordinate (`0.0..=1.0`).
+  final double x0;
+
+  /// Normalized top coordinate (`0.0..=1.0`).
+  final double y0;
+
+  /// Normalized right coordinate (`0.0..=1.0`).
+  final double x1;
+
+  /// Normalized bottom coordinate (`0.0..=1.0`).
+  final double y1;
+
+  /// Color and opacity.
+  final FfiPdfAnnotationColor color;
+
+  /// Optional comment text.
+  final String? contents;
+
+  /// Normalized ink strokes if `kind == Ink`.
+  final List<FfiPdfInkStroke> inkStrokes;
+
+  const FfiPdfAnnotation({
+    required this.id,
+    required this.pageIndex,
+    required this.annotIndex,
+    required this.kind,
+    required this.x0,
+    required this.y0,
+    required this.x1,
+    required this.y1,
+    required this.color,
+    this.contents,
+    required this.inkStrokes,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      pageIndex.hashCode ^
+      annotIndex.hashCode ^
+      kind.hashCode ^
+      x0.hashCode ^
+      y0.hashCode ^
+      x1.hashCode ^
+      y1.hashCode ^
+      color.hashCode ^
+      contents.hashCode ^
+      inkStrokes.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiPdfAnnotation &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          pageIndex == other.pageIndex &&
+          annotIndex == other.annotIndex &&
+          kind == other.kind &&
+          x0 == other.x0 &&
+          y0 == other.y0 &&
+          x1 == other.x1 &&
+          y1 == other.y1 &&
+          color == other.color &&
+          contents == other.contents &&
+          inkStrokes == other.inkStrokes;
+}
+
+/// FFI-safe RGBA annotation color (`0..=255` per channel).
+class FfiPdfAnnotationColor {
+  /// Red channel.
+  final int r;
+
+  /// Green channel.
+  final int g;
+
+  /// Blue channel.
+  final int b;
+
+  /// Opacity channel.
+  final int a;
+
+  const FfiPdfAnnotationColor({
+    required this.r,
+    required this.g,
+    required this.b,
+    required this.a,
+  });
+
+  @override
+  int get hashCode => r.hashCode ^ g.hashCode ^ b.hashCode ^ a.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiPdfAnnotationColor &&
+          runtimeType == other.runtimeType &&
+          r == other.r &&
+          g == other.g &&
+          b == other.b &&
+          a == other.a;
+}
+
+/// FFI-safe PDF annotation subtype.
+enum FfiPdfAnnotationKind {
+  /// Highlight markup over text or region.
+  highlight,
+
+  /// Sticky text note annotation.
+  note,
+
+  /// Freehand ink stroke collection.
+  ink,
+
+  /// Rectangular box outline/markup.
+  squareBox,
 }
 
 /// FFI-safe PDF bookmark / outline entry.
@@ -350,6 +617,24 @@ class FfiPdfGridInfo {
           fullWidthPx == other.fullWidthPx &&
           fullHeightPx == other.fullHeightPx &&
           tileSizePx == other.tileSizePx;
+}
+
+/// FFI-safe continuous freehand ink stroke.
+class FfiPdfInkStroke {
+  /// Ordered stroke vertices in normalized top-left page space.
+  final List<FfiNormalizedPoint> points;
+
+  const FfiPdfInkStroke({required this.points});
+
+  @override
+  int get hashCode => points.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiPdfInkStroke &&
+          runtimeType == other.runtimeType &&
+          points == other.points;
 }
 
 /// FFI-safe document metadata properties.

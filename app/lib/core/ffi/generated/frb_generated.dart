@@ -66,7 +66,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.12.0';
 
   @override
-  int get rustContentHash => 1471378237;
+  int get rustContentHash => -1194697007;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -78,9 +78,24 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
 }
 
 abstract class RustLibApi extends BaseApi {
+  Future<List<FfiPdfAnnotation>> crateApiAddPdfAnnotations({
+    required String srcPath,
+    required String dstPath,
+    required List<FfiNewPdfAnnotation> annotations,
+    required FfiDeviceTier tier,
+  });
+
   Future<bool> crateApiCancelJob({required String jobId});
 
   Future<bool> crateApiClosePdfDocument({required String docId});
+
+  Future<List<FfiPdfAnnotation>> crateApiDeletePdfAnnotation({
+    required String srcPath,
+    required String dstPath,
+    required int pageIndex,
+    required String annotId,
+    required FfiDeviceTier tier,
+  });
 
   Future<FfiBufferEcho> crateApiEchoZeroCopyBuffer({required List<int> bytes});
 
@@ -95,6 +110,12 @@ abstract class RustLibApi extends BaseApi {
   Future<List<FfiSubsystemInfo>> crateApiGetRuntimeTopology();
 
   Future<void> crateApiInitApp();
+
+  Future<List<FfiPdfAnnotation>> crateApiListPdfAnnotations({
+    required String path,
+    int? pageIndex,
+    required FfiDeviceTier tier,
+  });
 
   Future<FfiOpenedPdfDocument> crateApiOpenPdfDocument({
     required String path,
@@ -157,6 +178,44 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   });
 
   @override
+  Future<List<FfiPdfAnnotation>> crateApiAddPdfAnnotations({
+    required String srcPath,
+    required String dstPath,
+    required List<FfiNewPdfAnnotation> annotations,
+    required FfiDeviceTier tier,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(srcPath, serializer);
+          sse_encode_String(dstPath, serializer);
+          sse_encode_list_ffi_new_pdf_annotation(annotations, serializer);
+          sse_encode_ffi_device_tier(tier, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 1,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_ffi_pdf_annotation,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiAddPdfAnnotationsConstMeta,
+        argValues: [srcPath, dstPath, annotations, tier],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiAddPdfAnnotationsConstMeta => const TaskConstMeta(
+    debugName: "add_pdf_annotations",
+    argNames: ["srcPath", "dstPath", "annotations", "tier"],
+  );
+
+  @override
   Future<bool> crateApiCancelJob({required String jobId}) {
     return handler.executeNormal(
       NormalTask(
@@ -166,7 +225,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 1,
+            funcId: 2,
             port: port_,
           );
         },
@@ -194,7 +253,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 2,
+            funcId: 3,
             port: port_,
           );
         },
@@ -213,6 +272,47 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "close_pdf_document", argNames: ["docId"]);
 
   @override
+  Future<List<FfiPdfAnnotation>> crateApiDeletePdfAnnotation({
+    required String srcPath,
+    required String dstPath,
+    required int pageIndex,
+    required String annotId,
+    required FfiDeviceTier tier,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(srcPath, serializer);
+          sse_encode_String(dstPath, serializer);
+          sse_encode_u_32(pageIndex, serializer);
+          sse_encode_String(annotId, serializer);
+          sse_encode_ffi_device_tier(tier, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 4,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_ffi_pdf_annotation,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiDeletePdfAnnotationConstMeta,
+        argValues: [srcPath, dstPath, pageIndex, annotId, tier],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiDeletePdfAnnotationConstMeta =>
+      const TaskConstMeta(
+        debugName: "delete_pdf_annotation",
+        argNames: ["srcPath", "dstPath", "pageIndex", "annotId", "tier"],
+      );
+
+  @override
   Future<FfiBufferEcho> crateApiEchoZeroCopyBuffer({required List<int> bytes}) {
     return handler.executeNormal(
       NormalTask(
@@ -222,7 +322,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 3,
+            funcId: 5,
             port: port_,
           );
         },
@@ -251,7 +351,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 4,
+            funcId: 6,
             port: port_,
           );
         },
@@ -281,7 +381,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 5,
+            funcId: 7,
             port: port_,
           );
         },
@@ -311,7 +411,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 6,
+            funcId: 8,
             port: port_,
           );
         },
@@ -338,7 +438,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 7,
+            funcId: 9,
             port: port_,
           );
         },
@@ -365,7 +465,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 8,
+            funcId: 10,
             port: port_,
           );
         },
@@ -384,6 +484,42 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "init_app", argNames: []);
 
   @override
+  Future<List<FfiPdfAnnotation>> crateApiListPdfAnnotations({
+    required String path,
+    int? pageIndex,
+    required FfiDeviceTier tier,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(path, serializer);
+          sse_encode_opt_box_autoadd_u_32(pageIndex, serializer);
+          sse_encode_ffi_device_tier(tier, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 11,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_ffi_pdf_annotation,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiListPdfAnnotationsConstMeta,
+        argValues: [path, pageIndex, tier],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiListPdfAnnotationsConstMeta => const TaskConstMeta(
+    debugName: "list_pdf_annotations",
+    argNames: ["path", "pageIndex", "tier"],
+  );
+
+  @override
   Future<FfiOpenedPdfDocument> crateApiOpenPdfDocument({
     required String path,
     required FfiDeviceTier tier,
@@ -397,7 +533,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 9,
+            funcId: 12,
             port: port_,
           );
         },
@@ -437,7 +573,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 10,
+            funcId: 13,
             port: port_,
           );
         },
@@ -484,7 +620,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 11,
+            funcId: 14,
             port: port_,
           );
         },
@@ -542,7 +678,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             pdeCallFfi(
               generalizedFrbRustBinding,
               serializer,
-              funcId: 12,
+              funcId: 15,
               port: port_,
             );
           },
@@ -581,7 +717,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 13,
+            funcId: 16,
             port: port_,
           );
         },
@@ -619,7 +755,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 14,
+            funcId: 17,
             port: port_,
           );
         },
@@ -655,7 +791,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 15,
+            funcId: 18,
             port: port_,
           );
         },
@@ -686,7 +822,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 16,
+            funcId: 19,
             port: port_,
           );
         },
@@ -816,6 +952,38 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  FfiNewPdfAnnotation dco_decode_ffi_new_pdf_annotation(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 10)
+      throw Exception('unexpected arr length: expect 10 but see ${arr.length}');
+    return FfiNewPdfAnnotation(
+      pageIndex: dco_decode_u_32(arr[0]),
+      kind: dco_decode_ffi_pdf_annotation_kind(arr[1]),
+      x0: dco_decode_f_32(arr[2]),
+      y0: dco_decode_f_32(arr[3]),
+      x1: dco_decode_f_32(arr[4]),
+      y1: dco_decode_f_32(arr[5]),
+      color: dco_decode_ffi_pdf_annotation_color(arr[6]),
+      contents: dco_decode_opt_String(arr[7]),
+      inkStrokes: dco_decode_list_ffi_pdf_ink_stroke(arr[8]),
+      strokeWidthPt: dco_decode_f_32(arr[9]),
+    );
+  }
+
+  @protected
+  FfiNormalizedPoint dco_decode_ffi_normalized_point(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 2)
+      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    return FfiNormalizedPoint(
+      x: dco_decode_f_32(arr[0]),
+      y: dco_decode_f_32(arr[1]),
+    );
+  }
+
+  @protected
   FfiOpenedPdfDocument dco_decode_ffi_opened_pdf_document(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
@@ -828,6 +996,47 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       metadata: dco_decode_ffi_pdf_metadata(arr[3]),
       bookmarks: dco_decode_list_ffi_pdf_bookmark(arr[4]),
     );
+  }
+
+  @protected
+  FfiPdfAnnotation dco_decode_ffi_pdf_annotation(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 11)
+      throw Exception('unexpected arr length: expect 11 but see ${arr.length}');
+    return FfiPdfAnnotation(
+      id: dco_decode_String(arr[0]),
+      pageIndex: dco_decode_u_32(arr[1]),
+      annotIndex: dco_decode_u_32(arr[2]),
+      kind: dco_decode_ffi_pdf_annotation_kind(arr[3]),
+      x0: dco_decode_f_32(arr[4]),
+      y0: dco_decode_f_32(arr[5]),
+      x1: dco_decode_f_32(arr[6]),
+      y1: dco_decode_f_32(arr[7]),
+      color: dco_decode_ffi_pdf_annotation_color(arr[8]),
+      contents: dco_decode_opt_String(arr[9]),
+      inkStrokes: dco_decode_list_ffi_pdf_ink_stroke(arr[10]),
+    );
+  }
+
+  @protected
+  FfiPdfAnnotationColor dco_decode_ffi_pdf_annotation_color(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    return FfiPdfAnnotationColor(
+      r: dco_decode_u_8(arr[0]),
+      g: dco_decode_u_8(arr[1]),
+      b: dco_decode_u_8(arr[2]),
+      a: dco_decode_u_8(arr[3]),
+    );
+  }
+
+  @protected
+  FfiPdfAnnotationKind dco_decode_ffi_pdf_annotation_kind(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return FfiPdfAnnotationKind.values[raw as int];
   }
 
   @protected
@@ -855,6 +1064,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       fullWidthPx: dco_decode_u_32(arr[2]),
       fullHeightPx: dco_decode_u_32(arr[3]),
       tileSizePx: dco_decode_u_32(arr[4]),
+    );
+  }
+
+  @protected
+  FfiPdfInkStroke dco_decode_ffi_pdf_ink_stroke(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 1)
+      throw Exception('unexpected arr length: expect 1 but see ${arr.length}');
+    return FfiPdfInkStroke(
+      points: dco_decode_list_ffi_normalized_point(arr[0]),
     );
   }
 
@@ -1004,9 +1224,37 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<FfiNewPdfAnnotation> dco_decode_list_ffi_new_pdf_annotation(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>)
+        .map(dco_decode_ffi_new_pdf_annotation)
+        .toList();
+  }
+
+  @protected
+  List<FfiNormalizedPoint> dco_decode_list_ffi_normalized_point(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_ffi_normalized_point).toList();
+  }
+
+  @protected
+  List<FfiPdfAnnotation> dco_decode_list_ffi_pdf_annotation(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_ffi_pdf_annotation).toList();
+  }
+
+  @protected
   List<FfiPdfBookmark> dco_decode_list_ffi_pdf_bookmark(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_ffi_pdf_bookmark).toList();
+  }
+
+  @protected
+  List<FfiPdfInkStroke> dco_decode_list_ffi_pdf_ink_stroke(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_ffi_pdf_ink_stroke).toList();
   }
 
   @protected
@@ -1211,6 +1459,45 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  FfiNewPdfAnnotation sse_decode_ffi_new_pdf_annotation(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_pageIndex = sse_decode_u_32(deserializer);
+    var var_kind = sse_decode_ffi_pdf_annotation_kind(deserializer);
+    var var_x0 = sse_decode_f_32(deserializer);
+    var var_y0 = sse_decode_f_32(deserializer);
+    var var_x1 = sse_decode_f_32(deserializer);
+    var var_y1 = sse_decode_f_32(deserializer);
+    var var_color = sse_decode_ffi_pdf_annotation_color(deserializer);
+    var var_contents = sse_decode_opt_String(deserializer);
+    var var_inkStrokes = sse_decode_list_ffi_pdf_ink_stroke(deserializer);
+    var var_strokeWidthPt = sse_decode_f_32(deserializer);
+    return FfiNewPdfAnnotation(
+      pageIndex: var_pageIndex,
+      kind: var_kind,
+      x0: var_x0,
+      y0: var_y0,
+      x1: var_x1,
+      y1: var_y1,
+      color: var_color,
+      contents: var_contents,
+      inkStrokes: var_inkStrokes,
+      strokeWidthPt: var_strokeWidthPt,
+    );
+  }
+
+  @protected
+  FfiNormalizedPoint sse_decode_ffi_normalized_point(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_x = sse_decode_f_32(deserializer);
+    var var_y = sse_decode_f_32(deserializer);
+    return FfiNormalizedPoint(x: var_x, y: var_y);
+  }
+
+  @protected
   FfiOpenedPdfDocument sse_decode_ffi_opened_pdf_document(
     SseDeserializer deserializer,
   ) {
@@ -1227,6 +1514,56 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       metadata: var_metadata,
       bookmarks: var_bookmarks,
     );
+  }
+
+  @protected
+  FfiPdfAnnotation sse_decode_ffi_pdf_annotation(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_id = sse_decode_String(deserializer);
+    var var_pageIndex = sse_decode_u_32(deserializer);
+    var var_annotIndex = sse_decode_u_32(deserializer);
+    var var_kind = sse_decode_ffi_pdf_annotation_kind(deserializer);
+    var var_x0 = sse_decode_f_32(deserializer);
+    var var_y0 = sse_decode_f_32(deserializer);
+    var var_x1 = sse_decode_f_32(deserializer);
+    var var_y1 = sse_decode_f_32(deserializer);
+    var var_color = sse_decode_ffi_pdf_annotation_color(deserializer);
+    var var_contents = sse_decode_opt_String(deserializer);
+    var var_inkStrokes = sse_decode_list_ffi_pdf_ink_stroke(deserializer);
+    return FfiPdfAnnotation(
+      id: var_id,
+      pageIndex: var_pageIndex,
+      annotIndex: var_annotIndex,
+      kind: var_kind,
+      x0: var_x0,
+      y0: var_y0,
+      x1: var_x1,
+      y1: var_y1,
+      color: var_color,
+      contents: var_contents,
+      inkStrokes: var_inkStrokes,
+    );
+  }
+
+  @protected
+  FfiPdfAnnotationColor sse_decode_ffi_pdf_annotation_color(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_r = sse_decode_u_8(deserializer);
+    var var_g = sse_decode_u_8(deserializer);
+    var var_b = sse_decode_u_8(deserializer);
+    var var_a = sse_decode_u_8(deserializer);
+    return FfiPdfAnnotationColor(r: var_r, g: var_g, b: var_b, a: var_a);
+  }
+
+  @protected
+  FfiPdfAnnotationKind sse_decode_ffi_pdf_annotation_kind(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var inner = sse_decode_i_32(deserializer);
+    return FfiPdfAnnotationKind.values[inner];
   }
 
   @protected
@@ -1257,6 +1594,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       fullHeightPx: var_fullHeightPx,
       tileSizePx: var_tileSizePx,
     );
+  }
+
+  @protected
+  FfiPdfInkStroke sse_decode_ffi_pdf_ink_stroke(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_points = sse_decode_list_ffi_normalized_point(deserializer);
+    return FfiPdfInkStroke(points: var_points);
   }
 
   @protected
@@ -1437,6 +1781,48 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<FfiNewPdfAnnotation> sse_decode_list_ffi_new_pdf_annotation(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <FfiNewPdfAnnotation>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_ffi_new_pdf_annotation(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<FfiNormalizedPoint> sse_decode_list_ffi_normalized_point(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <FfiNormalizedPoint>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_ffi_normalized_point(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<FfiPdfAnnotation> sse_decode_list_ffi_pdf_annotation(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <FfiPdfAnnotation>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_ffi_pdf_annotation(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
   List<FfiPdfBookmark> sse_decode_list_ffi_pdf_bookmark(
     SseDeserializer deserializer,
   ) {
@@ -1446,6 +1832,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var ans_ = <FfiPdfBookmark>[];
     for (var idx_ = 0; idx_ < len_; ++idx_) {
       ans_.add(sse_decode_ffi_pdf_bookmark(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<FfiPdfInkStroke> sse_decode_list_ffi_pdf_ink_stroke(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <FfiPdfInkStroke>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_ffi_pdf_ink_stroke(deserializer));
     }
     return ans_;
   }
@@ -1689,6 +2089,34 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_ffi_new_pdf_annotation(
+    FfiNewPdfAnnotation self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_u_32(self.pageIndex, serializer);
+    sse_encode_ffi_pdf_annotation_kind(self.kind, serializer);
+    sse_encode_f_32(self.x0, serializer);
+    sse_encode_f_32(self.y0, serializer);
+    sse_encode_f_32(self.x1, serializer);
+    sse_encode_f_32(self.y1, serializer);
+    sse_encode_ffi_pdf_annotation_color(self.color, serializer);
+    sse_encode_opt_String(self.contents, serializer);
+    sse_encode_list_ffi_pdf_ink_stroke(self.inkStrokes, serializer);
+    sse_encode_f_32(self.strokeWidthPt, serializer);
+  }
+
+  @protected
+  void sse_encode_ffi_normalized_point(
+    FfiNormalizedPoint self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_f_32(self.x, serializer);
+    sse_encode_f_32(self.y, serializer);
+  }
+
+  @protected
   void sse_encode_ffi_opened_pdf_document(
     FfiOpenedPdfDocument self,
     SseSerializer serializer,
@@ -1699,6 +2127,46 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_list_ffi_pdf_page_size_pt(self.pageSizesPt, serializer);
     sse_encode_ffi_pdf_metadata(self.metadata, serializer);
     sse_encode_list_ffi_pdf_bookmark(self.bookmarks, serializer);
+  }
+
+  @protected
+  void sse_encode_ffi_pdf_annotation(
+    FfiPdfAnnotation self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.id, serializer);
+    sse_encode_u_32(self.pageIndex, serializer);
+    sse_encode_u_32(self.annotIndex, serializer);
+    sse_encode_ffi_pdf_annotation_kind(self.kind, serializer);
+    sse_encode_f_32(self.x0, serializer);
+    sse_encode_f_32(self.y0, serializer);
+    sse_encode_f_32(self.x1, serializer);
+    sse_encode_f_32(self.y1, serializer);
+    sse_encode_ffi_pdf_annotation_color(self.color, serializer);
+    sse_encode_opt_String(self.contents, serializer);
+    sse_encode_list_ffi_pdf_ink_stroke(self.inkStrokes, serializer);
+  }
+
+  @protected
+  void sse_encode_ffi_pdf_annotation_color(
+    FfiPdfAnnotationColor self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_u_8(self.r, serializer);
+    sse_encode_u_8(self.g, serializer);
+    sse_encode_u_8(self.b, serializer);
+    sse_encode_u_8(self.a, serializer);
+  }
+
+  @protected
+  void sse_encode_ffi_pdf_annotation_kind(
+    FfiPdfAnnotationKind self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.index, serializer);
   }
 
   @protected
@@ -1723,6 +2191,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_u_32(self.fullWidthPx, serializer);
     sse_encode_u_32(self.fullHeightPx, serializer);
     sse_encode_u_32(self.tileSizePx, serializer);
+  }
+
+  @protected
+  void sse_encode_ffi_pdf_ink_stroke(
+    FfiPdfInkStroke self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_list_ffi_normalized_point(self.points, serializer);
   }
 
   @protected
@@ -1853,6 +2330,42 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_list_ffi_new_pdf_annotation(
+    List<FfiNewPdfAnnotation> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_ffi_new_pdf_annotation(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_ffi_normalized_point(
+    List<FfiNormalizedPoint> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_ffi_normalized_point(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_ffi_pdf_annotation(
+    List<FfiPdfAnnotation> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_ffi_pdf_annotation(item, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_list_ffi_pdf_bookmark(
     List<FfiPdfBookmark> self,
     SseSerializer serializer,
@@ -1861,6 +2374,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_i_32(self.length, serializer);
     for (final item in self) {
       sse_encode_ffi_pdf_bookmark(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_ffi_pdf_ink_stroke(
+    List<FfiPdfInkStroke> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_ffi_pdf_ink_stroke(item, serializer);
     }
   }
 

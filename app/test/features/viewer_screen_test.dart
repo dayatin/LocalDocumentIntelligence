@@ -31,6 +31,8 @@ Future<ui.Image> _testSyncImageDecoder(
 class _TestPdfViewerBackend implements PdfViewerBackend {
   final List<int> renderedDpis = <int>[];
   String? lastClosedDocId;
+  int _nextAnnotNum = 1;
+  final List<FfiPdfAnnotation> _storedAnnots = <FfiPdfAnnotation>[];
 
   @override
   Future<FfiOpenedPdfDocument> openDocument(String path) async {
@@ -103,6 +105,59 @@ class _TestPdfViewerBackend implements PdfViewerBackend {
         ),
       ],
     );
+  }
+
+  @override
+  Future<List<FfiPdfAnnotation>> listAnnotations({
+    required String path,
+    int? pageIndex,
+  }) async {
+    if (pageIndex == null) {
+      return List<FfiPdfAnnotation>.from(_storedAnnots);
+    }
+    return _storedAnnots
+        .where((FfiPdfAnnotation a) => a.pageIndex == pageIndex)
+        .toList(growable: false);
+  }
+
+  @override
+  Future<List<FfiPdfAnnotation>> addAnnotations({
+    required String srcPath,
+    required String dstPath,
+    required List<FfiNewPdfAnnotation> annotations,
+  }) async {
+    for (final FfiNewPdfAnnotation req in annotations) {
+      final int idx = _storedAnnots.length;
+      _storedAnnots.add(
+        FfiPdfAnnotation(
+          id: 'test-annot-${_nextAnnotNum++}',
+          pageIndex: req.pageIndex,
+          annotIndex: idx,
+          kind: req.kind,
+          x0: req.x0,
+          y0: req.y0,
+          x1: req.x1,
+          y1: req.y1,
+          color: req.color,
+          contents: req.contents,
+          inkStrokes: req.inkStrokes,
+        ),
+      );
+    }
+    return List<FfiPdfAnnotation>.from(_storedAnnots);
+  }
+
+  @override
+  Future<List<FfiPdfAnnotation>> deleteAnnotation({
+    required String srcPath,
+    required String dstPath,
+    required int pageIndex,
+    required String annotId,
+  }) async {
+    _storedAnnots.removeWhere(
+      (FfiPdfAnnotation a) => a.pageIndex == pageIndex && a.id == annotId,
+    );
+    return List<FfiPdfAnnotation>.from(_storedAnnots);
   }
 }
 
@@ -253,6 +308,112 @@ void main() {
     await tester.tap(find.byKey(const Key('viewer-back-button')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('library-select-document-button')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Annotations panel supports creating Highlight, Note, Ink and deleting cleanly',
+      (WidgetTester tester) async {
+    final _TestPdfViewerBackend backend = _TestPdfViewerBackend();
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          pdfViewerBackendProvider.overrideWithValue(backend),
+          rgbaImageDecoderProvider.overrideWithValue(_testSyncImageDecoder),
+        ],
+        child: const MaterialApp(
+          home: Scaffold(
+            body: DocumentViewerScreen(
+              filePath: 'C:/docs/annotated.pdf',
+              displayName: 'annotated.pdf',
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Open annotations panel
+    await tester.tap(find.byKey(const Key('viewer-toggle-annotations-button')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('viewer-annotations-panel')), findsOneWidget);
+    expect(find.text('Annotations (0)'), findsOneWidget);
+
+    // Select Highlight tool and drag across paper to persist Highlight
+    await tester.tap(find.byKey(const Key('viewer-tool-highlight')));
+    await tester.pumpAndSettle();
+    await tester.drag(
+      find.byKey(const Key('viewer-annotation-gesture-layer')),
+      const Offset(120, 60),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Annotations (1)'), findsOneWidget);
+    expect(find.text('Highlight · p.1'), findsOneWidget);
+
+    // Switch to Note tool, tap paper, enter comment & save
+    await tester.tap(find.byKey(const Key('viewer-tool-note')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('viewer-annotation-gesture-layer')));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const Key('viewer-note-text-field')),
+      'Verify invoice total',
+    );
+    await tester.tap(find.byKey(const Key('viewer-note-save-button')));
+    await tester.pumpAndSettle();
+    expect(find.text('Annotations (2)'), findsOneWidget);
+    expect(find.text('Verify invoice total'), findsOneWidget);
+
+    // Switch to Ink tool and drag freehand path
+    await tester.tap(find.byKey(const Key('viewer-tool-ink')));
+    await tester.pumpAndSettle();
+    await tester.drag(
+      find.byKey(const Key('viewer-annotation-gesture-layer')),
+      const Offset(80, 40),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Annotations (3)'), findsOneWidget);
+    expect(find.text('Ink · p.1'), findsOneWidget);
+
+    // Delete first annotation and verify count drops & session reloaded cleanly
+    await tester.tap(find.byKey(const Key('viewer-delete-annot-test-annot-1')));
+    await tester.pumpAndSettle();
+    expect(find.text('Annotations (2)'), findsOneWidget);
+    expect(find.text('Highlight · p.1'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Annotations panel fits compact mobile layout without overflow',
+      (WidgetTester tester) async {
+    final _TestPdfViewerBackend backend = _TestPdfViewerBackend();
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          pdfViewerBackendProvider.overrideWithValue(backend),
+          rgbaImageDecoderProvider.overrideWithValue(_testSyncImageDecoder),
+        ],
+        child: const MaterialApp(
+          home: Scaffold(
+            body: DocumentViewerScreen(
+              filePath: 'C:/docs/mobile_annot.pdf',
+              displayName: 'mobile_annot.pdf',
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('viewer-toggle-annotations-button')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('viewer-annotations-panel')), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

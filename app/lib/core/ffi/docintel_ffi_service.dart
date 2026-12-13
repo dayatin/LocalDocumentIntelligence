@@ -15,9 +15,15 @@ export 'generated/api.dart'
         FfiJobEvent_Completed,
         FfiJobEvent_Progress,
         FfiJobEvent_Started,
+        FfiNewPdfAnnotation,
+        FfiNormalizedPoint,
         FfiOpenedPdfDocument,
+        FfiPdfAnnotation,
+        FfiPdfAnnotationColor,
+        FfiPdfAnnotationKind,
         FfiPdfBookmark,
         FfiPdfGridInfo,
+        FfiPdfInkStroke,
         FfiPdfMetadata,
         FfiPdfPageSizePt,
         FfiRenderedPdfBitmap,
@@ -202,6 +208,51 @@ class DocIntelFfiService {
   Future<ffi_api.FfiTileCacheStats> getPdfTileCacheStats() async {
     await ensureInitialized();
     return ffi_api.getPdfTileCacheStats();
+  }
+
+  Future<List<ffi_api.FfiPdfAnnotation>> listPdfAnnotations({
+    required String path,
+    int? pageIndex,
+    ffi_api.FfiDeviceTier tier = ffi_api.FfiDeviceTier.standardMobileOrLaptop,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.listPdfAnnotations(
+      path: path,
+      pageIndex: pageIndex,
+      tier: tier,
+    );
+  }
+
+  Future<List<ffi_api.FfiPdfAnnotation>> addPdfAnnotations({
+    required String srcPath,
+    required String dstPath,
+    required List<ffi_api.FfiNewPdfAnnotation> annotations,
+    ffi_api.FfiDeviceTier tier = ffi_api.FfiDeviceTier.standardMobileOrLaptop,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.addPdfAnnotations(
+      srcPath: srcPath,
+      dstPath: dstPath,
+      annotations: annotations,
+      tier: tier,
+    );
+  }
+
+  Future<List<ffi_api.FfiPdfAnnotation>> deletePdfAnnotation({
+    required String srcPath,
+    required String dstPath,
+    required int pageIndex,
+    required String annotId,
+    ffi_api.FfiDeviceTier tier = ffi_api.FfiDeviceTier.standardMobileOrLaptop,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.deletePdfAnnotation(
+      srcPath: srcPath,
+      dstPath: dstPath,
+      pageIndex: pageIndex,
+      annotId: annotId,
+      tier: tier,
+    );
   }
 }
 

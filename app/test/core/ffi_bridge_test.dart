@@ -235,4 +235,105 @@ void main() {
     final bool closed = await service.closePdfDocument(doc.docId);
     expect(closed, isTrue);
   });
+
+  test('PDF annotations persist, reload with visual pixel diff, and delete via FFI',
+      () async {
+    final List<String> candidates = <String>[
+      '../tests/corpus/clean/sample_3page.pdf',
+      'tests/corpus/clean/sample_3page.pdf',
+    ];
+    final String? samplePath = candidates
+        .where((String p) => File(p).existsSync())
+        .map((String p) => File(p).absolute.path)
+        .firstOrNull;
+    expect(samplePath, isNotNull);
+
+    final Directory tmpDir =
+        await Directory.systemTemp.createTemp('docintel_dart_annot_');
+    addTearDown(() async {
+      if (tmpDir.existsSync()) {
+        await tmpDir.delete(recursive: true);
+      }
+    });
+    final String workingPdf =
+        '${tmpDir.path}${Platform.pathSeparator}annotated.pdf';
+    await File(samplePath!).copy(workingPdf);
+
+    final FfiOpenedPdfDocument initialDoc =
+        await service.openPdfDocument(path: workingPdf);
+    final FfiRenderedPdfBitmap beforeBmp = await service.renderPdfPagePreview(
+      docId: initialDoc.docId,
+      pageIndex: 0,
+      dpi: 120,
+    );
+    await service.closePdfDocument(initialDoc.docId);
+
+    final List<FfiPdfAnnotation> saved = await service.addPdfAnnotations(
+      srcPath: workingPdf,
+      dstPath: workingPdf,
+      annotations: const <FfiNewPdfAnnotation>[
+        FfiNewPdfAnnotation(
+          pageIndex: 0,
+          kind: FfiPdfAnnotationKind.highlight,
+          x0: 0.12,
+          y0: 0.18,
+          x1: 0.60,
+          y1: 0.28,
+          color: FfiPdfAnnotationColor(r: 255, g: 229, b: 72, a: 120),
+          contents: 'Important summary clause',
+          inkStrokes: <FfiPdfInkStroke>[],
+          strokeWidthPt: 2.0,
+        ),
+        FfiNewPdfAnnotation(
+          pageIndex: 0,
+          kind: FfiPdfAnnotationKind.note,
+          x0: 0.72,
+          y0: 0.22,
+          x1: 0.76,
+          y1: 0.26,
+          color: FfiPdfAnnotationColor(r: 245, g: 158, b: 11, a: 240),
+          contents: 'Review note from Dart',
+          inkStrokes: <FfiPdfInkStroke>[],
+          strokeWidthPt: 2.0,
+        ),
+      ],
+    );
+    expect(saved, hasLength(2));
+    expect(saved[0].kind, FfiPdfAnnotationKind.highlight);
+    expect(saved[1].kind, FfiPdfAnnotationKind.note);
+
+    final List<FfiPdfAnnotation> reloadedList =
+        await service.listPdfAnnotations(path: workingPdf, pageIndex: 0);
+    expect(reloadedList, hasLength(2));
+    expect(reloadedList[0].contents, 'Important summary clause');
+    expect(reloadedList[1].contents, 'Review note from Dart');
+
+    final FfiOpenedPdfDocument afterDoc =
+        await service.openPdfDocument(path: workingPdf);
+    final FfiRenderedPdfBitmap afterBmp = await service.renderPdfPagePreview(
+      docId: afterDoc.docId,
+      pageIndex: 0,
+      dpi: 120,
+    );
+    await service.closePdfDocument(afterDoc.docId);
+
+    int diffPx = 0;
+    for (int i = 0; i + 3 < beforeBmp.rgbaBytes.length; i += 4) {
+      if ((beforeBmp.rgbaBytes[i] - afterBmp.rgbaBytes[i]).abs() > 8 ||
+          (beforeBmp.rgbaBytes[i + 1] - afterBmp.rgbaBytes[i + 1]).abs() > 8 ||
+          (beforeBmp.rgbaBytes[i + 2] - afterBmp.rgbaBytes[i + 2]).abs() > 8) {
+        diffPx += 1;
+      }
+    }
+    expect(diffPx, greaterThan(400));
+
+    final List<FfiPdfAnnotation> remaining = await service.deletePdfAnnotation(
+      srcPath: workingPdf,
+      dstPath: workingPdf,
+      pageIndex: 0,
+      annotId: reloadedList.first.id,
+    );
+    expect(remaining, hasLength(1));
+    expect(remaining.first.kind, FfiPdfAnnotationKind.note);
+  });
 }

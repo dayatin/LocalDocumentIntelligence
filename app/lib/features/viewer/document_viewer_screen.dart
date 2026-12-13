@@ -82,6 +82,21 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
     _applyZoom(ref.read(documentViewerProvider).zoom + delta);
   }
 
+  Future<void> _promptAndAddNote(double normX, double normY) async {
+    final String? noteText = await showDialog<String>(
+      context: context,
+      builder: (BuildContext dialogContext) => const _NoteEntryDialog(),
+    );
+    if (!mounted || noteText == null || noteText.isEmpty) {
+      return;
+    }
+    await ref.read(documentViewerProvider.notifier).addNoteAnnotation(
+          x: normX,
+          y: normY,
+          contents: noteText,
+        );
+  }
+
   @override
   Widget build(BuildContext context) {
     final DocumentViewerState viewState = ref.watch(documentViewerProvider);
@@ -162,90 +177,99 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                       ],
                     );
 
-                    final Widget controlsScroller = SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: <Widget>[
-                          IconButton(
-                            key: const Key('viewer-prev-page-button'),
-                            tooltip: 'Previous page',
-                            onPressed: viewState.currentPageIndex > 0
-                                ? controller.previousPage
-                                : null,
-                            icon: const Icon(Icons.chevron_left),
-                          ),
-                          Text(
-                            viewState.pageCount > 0
-                                ? 'Page ${viewState.currentPageIndex + 1} / ${viewState.pageCount}'
-                                : 'Page —',
-                            key: const Key('viewer-page-indicator'),
-                            style: text.labelLarge,
-                          ),
-                          IconButton(
-                            key: const Key('viewer-next-page-button'),
-                            tooltip: 'Next page',
-                            onPressed: viewState.currentPageIndex + 1 <
-                                    viewState.pageCount
-                                ? controller.nextPage
-                                : null,
-                            icon: const Icon(Icons.chevron_right),
-                          ),
-                          const SizedBox(width: AppTokens.spaceSm),
-                          IconButton(
-                            key: const Key('viewer-zoom-out-button'),
-                            tooltip: 'Zoom out',
-                            onPressed:
-                                viewState.zoom > DocumentViewerController.minZoom
-                                    ? () => _stepZoom(-0.25)
-                                    : null,
-                            icon: const Icon(Icons.zoom_out),
-                          ),
-                          ActionChip(
-                            key: const Key('viewer-zoom-reset-button'),
-                            label: Text('${(viewState.zoom * 100).round()}%'),
-                            onPressed: () => _applyZoom(1.0),
-                          ),
-                          IconButton(
-                            key: const Key('viewer-zoom-in-button'),
-                            tooltip: 'Zoom in',
-                            onPressed:
-                                viewState.zoom < DocumentViewerController.maxZoom
-                                    ? () => _stepZoom(0.25)
-                                    : null,
-                            icon: const Icon(Icons.zoom_in),
-                          ),
-                          const SizedBox(width: AppTokens.spaceXs),
-                          IconButton(
-                            key: const Key('viewer-toggle-thumbnails-button'),
-                            tooltip: 'Toggle thumbnails',
-                            isSelected: viewState.showThumbnails,
-                            onPressed: controller.toggleThumbnails,
-                            icon: const Icon(Icons.view_sidebar_outlined),
-                          ),
-                          IconButton(
-                            key: const Key('viewer-toggle-outline-button'),
-                            tooltip: 'Toggle outline & metadata',
-                            isSelected: viewState.showOutline,
-                            onPressed: controller.toggleOutline,
-                            icon: const Icon(Icons.account_tree_outlined),
-                          ),
-                        ],
+                    final List<Widget> controlItems = <Widget>[
+                      IconButton(
+                        key: const Key('viewer-prev-page-button'),
+                        tooltip: 'Previous page',
+                        onPressed: viewState.currentPageIndex > 0
+                            ? controller.previousPage
+                            : null,
+                        icon: const Icon(Icons.chevron_left),
                       ),
-                    );
+                      Text(
+                        viewState.pageCount > 0
+                            ? 'Page ${viewState.currentPageIndex + 1} / ${viewState.pageCount}'
+                            : 'Page —',
+                        key: const Key('viewer-page-indicator'),
+                        style: text.labelLarge,
+                      ),
+                      IconButton(
+                        key: const Key('viewer-next-page-button'),
+                        tooltip: 'Next page',
+                        onPressed: viewState.currentPageIndex + 1 <
+                                viewState.pageCount
+                            ? controller.nextPage
+                            : null,
+                        icon: const Icon(Icons.chevron_right),
+                      ),
+                      const SizedBox(width: AppTokens.spaceSm),
+                      IconButton(
+                        key: const Key('viewer-zoom-out-button'),
+                        tooltip: 'Zoom out',
+                        onPressed:
+                            viewState.zoom > DocumentViewerController.minZoom
+                                ? () => _stepZoom(-0.25)
+                                : null,
+                        icon: const Icon(Icons.zoom_out),
+                      ),
+                      ActionChip(
+                        key: const Key('viewer-zoom-reset-button'),
+                        label: Text('${(viewState.zoom * 100).round()}%'),
+                        onPressed: () => _applyZoom(1.0),
+                      ),
+                      IconButton(
+                        key: const Key('viewer-zoom-in-button'),
+                        tooltip: 'Zoom in',
+                        onPressed:
+                            viewState.zoom < DocumentViewerController.maxZoom
+                                ? () => _stepZoom(0.25)
+                                : null,
+                        icon: const Icon(Icons.zoom_in),
+                      ),
+                      const SizedBox(width: AppTokens.spaceXs),
+                      IconButton(
+                        key: const Key('viewer-toggle-thumbnails-button'),
+                        tooltip: 'Toggle thumbnails',
+                        isSelected: viewState.showThumbnails,
+                        onPressed: controller.toggleThumbnails,
+                        icon: const Icon(Icons.view_sidebar_outlined),
+                      ),
+                      IconButton(
+                        key: const Key('viewer-toggle-annotations-button'),
+                        tooltip: 'Annotations',
+                        isSelected: viewState.showAnnotationsPanel,
+                        onPressed: controller.toggleAnnotationsPanel,
+                        icon: const Icon(Icons.edit_note_outlined),
+                      ),
+                      IconButton(
+                        key: const Key('viewer-toggle-outline-button'),
+                        tooltip: 'Toggle outline & metadata',
+                        isSelected: viewState.showOutline,
+                        onPressed: controller.toggleOutline,
+                        icon: const Icon(Icons.account_tree_outlined),
+                      ),
+                    ];
 
                     if (isCompact) {
                       return Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: <Widget>[
                           backAndTitle,
-                          Align(
-                            alignment: Alignment.centerLeft,
-                            child: controlsScroller,
+                          Wrap(
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: controlItems,
                           ),
                         ],
                       );
                     }
+
+                    final Widget controlsScroller = SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: controlItems,
+                      ),
+                    );
 
                     return Row(
                       children: <Widget>[
@@ -265,7 +289,9 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
               ),
             ),
             const Divider(height: 1),
-            if (viewState.isLoading || viewState.isRenderingPage)
+            if (viewState.isLoading ||
+                viewState.isRenderingPage ||
+                viewState.isSavingAnnotation)
               const LinearProgressIndicator(minHeight: 2),
             Expanded(
               child: viewState.errorMessage != null
@@ -302,10 +328,39 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                               transformController: _transformController,
                               onInteractionZoom: (double z) =>
                                   controller.setZoom(z),
+                              onCommitRect: (
+                                FfiPdfAnnotationKind kind,
+                                double x0,
+                                double y0,
+                                double x1,
+                                double y1,
+                              ) =>
+                                  controller.addRectAnnotation(
+                                kind: kind,
+                                x0: x0,
+                                y0: y0,
+                                x1: x1,
+                                y1: y1,
+                              ),
+                              onCommitInk: (List<FfiNormalizedPoint> pts) =>
+                                  controller.addInkAnnotation(points: pts),
+                              onTapNote: _promptAndAddNote,
                             ),
                           ),
                         ),
-                        if (viewState.showOutline) ...<Widget>[
+                        if (viewState.showAnnotationsPanel) ...<Widget>[
+                          const VerticalDivider(width: 1),
+                          SizedBox(
+                            width: isCompact ? 172 : 268,
+                            child: _AnnotationsPanel(
+                              viewState: viewState,
+                              onSelectTool: controller.setAnnotationTool,
+                              onSelectColor: controller.setAnnotationColor,
+                              onSelectPage: controller.goToPage,
+                              onDeleteAnnotation: controller.deleteAnnotation,
+                            ),
+                          ),
+                        ] else if (viewState.showOutline) ...<Widget>[
                           const VerticalDivider(width: 1),
                           SizedBox(
                             width: isCompact ? 180 : 260,
@@ -340,29 +395,60 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
   }
 }
 
-class _PageViewportCanvas extends StatelessWidget {
+class _PageViewportCanvas extends StatefulWidget {
   const _PageViewportCanvas({
     required this.viewState,
     required this.transformController,
     required this.onInteractionZoom,
+    required this.onCommitRect,
+    required this.onCommitInk,
+    required this.onTapNote,
   });
 
   final DocumentViewerState viewState;
   final TransformationController transformController;
   final ValueChanged<double> onInteractionZoom;
+  final Future<void> Function(
+    FfiPdfAnnotationKind kind,
+    double x0,
+    double y0,
+    double x1,
+    double y1,
+  ) onCommitRect;
+  final Future<void> Function(List<FfiNormalizedPoint> points) onCommitInk;
+  final Future<void> Function(double normX, double normY) onTapNote;
+
+  @override
+  State<_PageViewportCanvas> createState() => _PageViewportCanvasState();
+}
+
+class _PageViewportCanvasState extends State<_PageViewportCanvas> {
+  Offset? _dragStartNorm;
+  Offset? _dragCurrentNorm;
+  List<Offset> _draftInkNorm = <Offset>[];
+
+  Offset _toNormalized(Offset local, double pageW, double pageH) {
+    final double nx = (local.dx / pageW).clamp(0.0, 1.0);
+    final double ny = (local.dy / pageH).clamp(0.0, 1.0);
+    return Offset(nx, ny);
+  }
 
   @override
   Widget build(BuildContext context) {
+    final DocumentViewerState viewState = widget.viewState;
     final FfiPdfPageSizePt sizePt = viewState.currentPageSizePt;
     final double aspect =
         sizePt.heightPt > 0 ? sizePt.widthPt / sizePt.heightPt : 595.0 / 842.0;
+    final bool drawingActive =
+        viewState.activeTool != ViewerAnnotationTool.pan &&
+            viewState.document != null;
 
     return LayoutBuilder(
       builder: (BuildContext context, BoxConstraints constraints) {
         final double maxW =
-            (constraints.maxWidth - 32).clamp(180.0, double.infinity);
+            (constraints.maxWidth - 32).clamp(80.0, double.infinity);
         final double maxH =
-            (constraints.maxHeight - 32).clamp(240.0, double.infinity);
+            (constraints.maxHeight - 32).clamp(120.0, double.infinity);
         double pageW = maxW;
         double pageH = pageW / aspect;
         if (pageH > maxH) {
@@ -373,62 +459,246 @@ class _PageViewportCanvas extends StatelessWidget {
         final FfiPdfGridInfo? grid = viewState.activeGrid;
         final List<DecodedPdfTile> tiles = viewState.renderedTiles;
 
+        final Widget pagePaper = Container(
+          key: const Key('viewer-page-paper'),
+          width: pageW,
+          height: pageH,
+          decoration: BoxDecoration(
+            color: Colors.white,
+            boxShadow: <BoxShadow>[
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.14),
+                blurRadius: 12,
+                offset: const Offset(0, 4),
+              ),
+            ],
+          ),
+          child: Stack(
+            fit: StackFit.expand,
+            children: <Widget>[
+              if (viewState.previewImage != null)
+                RawImage(
+                  image: viewState.previewImage,
+                  fit: BoxFit.fill,
+                  filterQuality: FilterQuality.medium,
+                ),
+              if (grid != null &&
+                  grid.fullWidthPx > 0 &&
+                  grid.fullHeightPx > 0)
+                for (final DecodedPdfTile tile in tiles)
+                  Positioned(
+                    left: tile.x / grid.fullWidthPx * pageW,
+                    top: tile.y / grid.fullHeightPx * pageH,
+                    width: tile.width / grid.fullWidthPx * pageW,
+                    height: tile.height / grid.fullHeightPx * pageH,
+                    child: RawImage(
+                      image: tile.image,
+                      fit: BoxFit.fill,
+                      filterQuality: FilterQuality.high,
+                    ),
+                  ),
+              CustomPaint(
+                painter: _DraftAnnotationPainter(
+                  tool: viewState.activeTool,
+                  color: viewState.annotationColor,
+                  dragStartNorm: _dragStartNorm,
+                  dragCurrentNorm: _dragCurrentNorm,
+                  draftInkNorm: _draftInkNorm,
+                ),
+              ),
+            ],
+          ),
+        );
+
+        final Widget interactivePage = drawingActive
+            ? GestureDetector(
+                key: const Key('viewer-annotation-gesture-layer'),
+                behavior: HitTestBehavior.opaque,
+                onTapUp: viewState.activeTool == ViewerAnnotationTool.note
+                    ? (TapUpDetails details) {
+                        final Offset norm =
+                            _toNormalized(details.localPosition, pageW, pageH);
+                        widget.onTapNote(norm.dx, norm.dy);
+                      }
+                    : null,
+                onPanStart: viewState.activeTool != ViewerAnnotationTool.note
+                    ? (DragStartDetails details) {
+                        final Offset norm =
+                            _toNormalized(details.localPosition, pageW, pageH);
+                        setState(() {
+                          if (viewState.activeTool == ViewerAnnotationTool.ink) {
+                            _draftInkNorm = <Offset>[norm];
+                          } else {
+                            _dragStartNorm = norm;
+                            _dragCurrentNorm = norm;
+                          }
+                        });
+                      }
+                    : null,
+                onPanUpdate: viewState.activeTool != ViewerAnnotationTool.note
+                    ? (DragUpdateDetails details) {
+                        final Offset norm =
+                            _toNormalized(details.localPosition, pageW, pageH);
+                        setState(() {
+                          if (viewState.activeTool == ViewerAnnotationTool.ink) {
+                            _draftInkNorm = <Offset>[..._draftInkNorm, norm];
+                          } else {
+                            _dragCurrentNorm = norm;
+                          }
+                        });
+                      }
+                    : null,
+                onPanEnd: viewState.activeTool != ViewerAnnotationTool.note
+                    ? (_) async {
+                        if (viewState.activeTool == ViewerAnnotationTool.ink) {
+                          final List<Offset> captured =
+                              List<Offset>.from(_draftInkNorm);
+                          setState(() => _draftInkNorm = <Offset>[]);
+                          if (captured.isNotEmpty) {
+                            await widget.onCommitInk(
+                              captured
+                                  .map(
+                                    (Offset o) =>
+                                        FfiNormalizedPoint(x: o.dx, y: o.dy),
+                                  )
+                                  .toList(growable: false),
+                            );
+                          }
+                        } else if (_dragStartNorm != null &&
+                            _dragCurrentNorm != null) {
+                          final Offset a = _dragStartNorm!;
+                          final Offset b = _dragCurrentNorm!;
+                          setState(() {
+                            _dragStartNorm = null;
+                            _dragCurrentNorm = null;
+                          });
+                          final double dx = (a.dx - b.dx).abs();
+                          final double dy = (a.dy - b.dy).abs();
+                          if (dx >= 0.015 && dy >= 0.015) {
+                            final FfiPdfAnnotationKind kind =
+                                viewState.activeTool ==
+                                        ViewerAnnotationTool.highlight
+                                    ? FfiPdfAnnotationKind.highlight
+                                    : FfiPdfAnnotationKind.squareBox;
+                            await widget.onCommitRect(
+                              kind,
+                              a.dx,
+                              a.dy,
+                              b.dx,
+                              b.dy,
+                            );
+                          }
+                        }
+                      }
+                    : null,
+                child: pagePaper,
+              )
+            : pagePaper;
+
         return InteractiveViewer(
           key: const Key('viewer-interactive-canvas'),
-          transformationController: transformController,
+          transformationController: widget.transformController,
           minScale: DocumentViewerController.minZoom,
           maxScale: DocumentViewerController.maxZoom,
+          panEnabled: !drawingActive,
+          scaleEnabled: !drawingActive,
           onInteractionEnd: (_) {
-            onInteractionZoom(transformController.value.getMaxScaleOnAxis());
+            widget.onInteractionZoom(
+              widget.transformController.value.getMaxScaleOnAxis(),
+            );
           },
           child: Center(
             child: Padding(
               padding: const EdgeInsets.all(AppTokens.spaceMd),
-              child: Container(
-                width: pageW,
-                height: pageH,
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  boxShadow: <BoxShadow>[
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.14),
-                      blurRadius: 12,
-                      offset: const Offset(0, 4),
-                    ),
-                  ],
-                ),
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: <Widget>[
-                    if (viewState.previewImage != null)
-                      RawImage(
-                        image: viewState.previewImage,
-                        fit: BoxFit.fill,
-                        filterQuality: FilterQuality.medium,
-                      ),
-                    if (grid != null &&
-                        grid.fullWidthPx > 0 &&
-                        grid.fullHeightPx > 0)
-                      for (final DecodedPdfTile tile in tiles)
-                        Positioned(
-                          left: tile.x / grid.fullWidthPx * pageW,
-                          top: tile.y / grid.fullHeightPx * pageH,
-                          width: tile.width / grid.fullWidthPx * pageW,
-                          height: tile.height / grid.fullHeightPx * pageH,
-                          child: RawImage(
-                            image: tile.image,
-                            fit: BoxFit.fill,
-                            filterQuality: FilterQuality.high,
-                          ),
-                        ),
-                  ],
-                ),
-              ),
+              child: interactivePage,
             ),
           ),
         );
       },
     );
+  }
+}
+
+class _DraftAnnotationPainter extends CustomPainter {
+  const _DraftAnnotationPainter({
+    required this.tool,
+    required this.color,
+    required this.dragStartNorm,
+    required this.dragCurrentNorm,
+    required this.draftInkNorm,
+  });
+
+  final ViewerAnnotationTool tool;
+  final FfiPdfAnnotationColor color;
+  final Offset? dragStartNorm;
+  final Offset? dragCurrentNorm;
+  final List<Offset> draftInkNorm;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final Color base = Color.fromARGB(color.a, color.r, color.g, color.b);
+    if (tool == ViewerAnnotationTool.ink && draftInkNorm.isNotEmpty) {
+      final Paint paint = Paint()
+        ..color = base.withAlpha(255)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.5
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round;
+      final Path path = Path()
+        ..moveTo(
+          draftInkNorm.first.dx * size.width,
+          draftInkNorm.first.dy * size.height,
+        );
+      for (final Offset pt in draftInkNorm.skip(1)) {
+        path.lineTo(pt.dx * size.width, pt.dy * size.height);
+      }
+      canvas.drawPath(path, paint);
+      return;
+    }
+
+    if (dragStartNorm != null && dragCurrentNorm != null) {
+      final Rect rect = Rect.fromPoints(
+        Offset(
+          dragStartNorm!.dx * size.width,
+          dragStartNorm!.dy * size.height,
+        ),
+        Offset(
+          dragCurrentNorm!.dx * size.width,
+          dragCurrentNorm!.dy * size.height,
+        ),
+      );
+      if (tool == ViewerAnnotationTool.highlight) {
+        canvas.drawRect(
+          rect,
+          Paint()
+            ..color = base.withAlpha(110)
+            ..style = PaintingStyle.fill,
+        );
+      } else if (tool == ViewerAnnotationTool.box) {
+        canvas.drawRect(
+          rect,
+          Paint()
+            ..color = base.withAlpha(36)
+            ..style = PaintingStyle.fill,
+        );
+        canvas.drawRect(
+          rect,
+          Paint()
+            ..color = base.withAlpha(255)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 2.0,
+        );
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _DraftAnnotationPainter oldDelegate) {
+    return tool != oldDelegate.tool ||
+        color != oldDelegate.color ||
+        dragStartNorm != oldDelegate.dragStartNorm ||
+        dragCurrentNorm != oldDelegate.dragCurrentNorm ||
+        draftInkNorm != oldDelegate.draftInkNorm;
   }
 }
 
@@ -617,6 +887,270 @@ class _OutlineAndMetadataPanel extends StatelessWidget {
           ],
         ],
       ),
+    );
+  }
+}
+
+class _AnnotationsPanel extends StatelessWidget {
+  const _AnnotationsPanel({
+    required this.viewState,
+    required this.onSelectTool,
+    required this.onSelectColor,
+    required this.onSelectPage,
+    required this.onDeleteAnnotation,
+  });
+
+  final DocumentViewerState viewState;
+  final ValueChanged<ViewerAnnotationTool> onSelectTool;
+  final ValueChanged<FfiPdfAnnotationColor> onSelectColor;
+  final ValueChanged<int> onSelectPage;
+  final Future<void> Function(FfiPdfAnnotation annotation) onDeleteAnnotation;
+
+  static const List<({String label, FfiPdfAnnotationColor color})> _swatches =
+      <({String label, FfiPdfAnnotationColor color})>[
+    (
+      label: 'Yellow',
+      color: FfiPdfAnnotationColor(r: 255, g: 229, b: 72, a: 110),
+    ),
+    (
+      label: 'Amber',
+      color: FfiPdfAnnotationColor(r: 245, g: 158, b: 11, a: 240),
+    ),
+    (
+      label: 'Blue',
+      color: FfiPdfAnnotationColor(r: 37, g: 99, b: 235, a: 255),
+    ),
+    (
+      label: 'Red',
+      color: FfiPdfAnnotationColor(r: 220, g: 38, b: 38, a: 255),
+    ),
+  ];
+
+  static String _kindLabel(FfiPdfAnnotationKind kind) => switch (kind) {
+        FfiPdfAnnotationKind.highlight => 'Highlight',
+        FfiPdfAnnotationKind.note => 'Note',
+        FfiPdfAnnotationKind.ink => 'Ink',
+        FfiPdfAnnotationKind.squareBox => 'Box',
+      };
+
+  static IconData _kindIcon(FfiPdfAnnotationKind kind) => switch (kind) {
+        FfiPdfAnnotationKind.highlight => Icons.highlight_outlined,
+        FfiPdfAnnotationKind.note => Icons.sticky_note_2_outlined,
+        FfiPdfAnnotationKind.ink => Icons.gesture_outlined,
+        FfiPdfAnnotationKind.squareBox => Icons.crop_square_outlined,
+      };
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    final TextTheme text = Theme.of(context).textTheme;
+    final List<FfiPdfAnnotation> items = viewState.annotations;
+
+    return Material(
+      key: const Key('viewer-annotations-panel'),
+      color: colors.surfaceContainerLow,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Padding(
+            padding: const EdgeInsets.all(AppTokens.spaceMd),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text('Annotations (${items.length})', style: text.titleSmall),
+                const SizedBox(height: AppTokens.spaceSm),
+                Wrap(
+                  spacing: AppTokens.spaceXs,
+                  runSpacing: AppTokens.spaceXs,
+                  children: <Widget>[
+                    ChoiceChip(
+                      key: const Key('viewer-tool-pan'),
+                      label: const Text('Pan'),
+                      selected: viewState.activeTool == ViewerAnnotationTool.pan,
+                      onSelected: (_) =>
+                          onSelectTool(ViewerAnnotationTool.pan),
+                    ),
+                    ChoiceChip(
+                      key: const Key('viewer-tool-highlight'),
+                      label: const Text('Highlight'),
+                      selected: viewState.activeTool ==
+                          ViewerAnnotationTool.highlight,
+                      onSelected: (_) =>
+                          onSelectTool(ViewerAnnotationTool.highlight),
+                    ),
+                    ChoiceChip(
+                      key: const Key('viewer-tool-note'),
+                      label: const Text('Note'),
+                      selected:
+                          viewState.activeTool == ViewerAnnotationTool.note,
+                      onSelected: (_) =>
+                          onSelectTool(ViewerAnnotationTool.note),
+                    ),
+                    ChoiceChip(
+                      key: const Key('viewer-tool-ink'),
+                      label: const Text('Ink'),
+                      selected:
+                          viewState.activeTool == ViewerAnnotationTool.ink,
+                      onSelected: (_) =>
+                          onSelectTool(ViewerAnnotationTool.ink),
+                    ),
+                    ChoiceChip(
+                      key: const Key('viewer-tool-box'),
+                      label: const Text('Box'),
+                      selected:
+                          viewState.activeTool == ViewerAnnotationTool.box,
+                      onSelected: (_) =>
+                          onSelectTool(ViewerAnnotationTool.box),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: AppTokens.spaceSm),
+                Row(
+                  children: <Widget>[
+                    for (final ({String label, FfiPdfAnnotationColor color}) s
+                        in _swatches)
+                      Padding(
+                        padding: const EdgeInsets.only(right: AppTokens.spaceSm),
+                        child: Tooltip(
+                          message: s.label,
+                          child: InkWell(
+                            key: Key('viewer-color-${s.label.toLowerCase()}'),
+                            customBorder: const CircleBorder(),
+                            onTap: () => onSelectColor(s.color),
+                            child: Container(
+                              width: 24,
+                              height: 24,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: Color.fromARGB(
+                                  255,
+                                  s.color.r,
+                                  s.color.g,
+                                  s.color.b,
+                                ),
+                                border: Border.all(
+                                  width: viewState.annotationColor == s.color
+                                      ? 3
+                                      : 1,
+                                  color: viewState.annotationColor == s.color
+                                      ? colors.onSurface
+                                      : colors.outlineVariant,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const Divider(height: 1),
+          Expanded(
+            child: items.isEmpty
+                ? Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(AppTokens.spaceMd),
+                      child: Text(
+                        'Select a tool above and draw or tap on the page to save PDF annotations.',
+                        style: text.bodySmall?.copyWith(
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  )
+                : ListView.builder(
+                    itemCount: items.length,
+                    itemBuilder: (BuildContext context, int index) {
+                      final FfiPdfAnnotation item = items[index];
+                      final Color tint = Color.fromARGB(
+                        255,
+                        item.color.r,
+                        item.color.g,
+                        item.color.b,
+                      );
+                      final String subtitleText = (item.contents != null &&
+                              item.contents!.isNotEmpty)
+                          ? item.contents!
+                          : item.kind == FfiPdfAnnotationKind.ink
+                              ? '${item.inkStrokes.length} stroke(s)'
+                              : 'Page ${item.pageIndex + 1}';
+                      return ListTile(
+                        key: Key('viewer-annot-item-${item.id}'),
+                        dense: true,
+                        leading: Icon(_kindIcon(item.kind), color: tint),
+                        title: Text(
+                          '${_kindLabel(item.kind)} · p.${item.pageIndex + 1}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        subtitle: Text(
+                          subtitleText,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        trailing: IconButton(
+                          key: Key('viewer-delete-annot-${item.id}'),
+                          tooltip: 'Delete annotation',
+                          icon: const Icon(Icons.delete_outline, size: 18),
+                          onPressed: viewState.isSavingAnnotation
+                              ? null
+                              : () => onDeleteAnnotation(item),
+                        ),
+                        onTap: () => onSelectPage(item.pageIndex),
+                      );
+                    },
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _NoteEntryDialog extends StatefulWidget {
+  const _NoteEntryDialog();
+
+  @override
+  State<_NoteEntryDialog> createState() => _NoteEntryDialogState();
+}
+
+class _NoteEntryDialogState extends State<_NoteEntryDialog> {
+  final TextEditingController _textCtrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _textCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Add Sticky Note'),
+      content: TextField(
+        key: const Key('viewer-note-text-field'),
+        controller: _textCtrl,
+        autofocus: true,
+        minLines: 2,
+        maxLines: 4,
+        decoration: const InputDecoration(
+          hintText: 'Enter note comment...',
+          border: OutlineInputBorder(),
+        ),
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          key: const Key('viewer-note-save-button'),
+          onPressed: () => Navigator.of(context).pop(_textCtrl.text.trim()),
+          child: const Text('Save'),
+        ),
+      ],
     );
   }
 }

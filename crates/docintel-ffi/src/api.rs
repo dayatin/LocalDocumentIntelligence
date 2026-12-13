@@ -6,8 +6,11 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use docintel_core::pdf::{
-    write_pdf_with_metadata_atomic, MetadataFieldPatch, PdfEngine, PdfHandle, PdfMetadata,
-    PdfMetadataPatch, PdfiumEngine, RenderRequest, TileCache, TileCacheStats, TiledPdfRenderer,
+    delete_pdf_annotation_atomic, read_pdf_annotations_from_file, write_pdf_annotations_atomic,
+    write_pdf_with_metadata_atomic, MetadataFieldPatch, NewPdfAnnotation, PdfAnnotationColor,
+    PdfAnnotationKind, PdfAnnotationRecord, PdfEngine, PdfHandle, PdfInkStroke, PdfMetadata,
+    PdfMetadataPatch, PdfNormalizedPoint, PdfiumEngine, RenderRequest, TileCache, TileCacheStats,
+    TiledPdfRenderer,
 };
 use docintel_types::{
     CancelToken, DeviceTier, DocIntelError, NormalizedBBox, PageIndex, ResourceLimits,
@@ -337,6 +340,192 @@ impl From<FfiPdfMetadataPatch> for PdfMetadataPatch {
             creation_date: p.creation_date.into(),
             modification_date: p.modification_date.into(),
             strip_xmp_metadata: p.strip_xmp_metadata,
+        }
+    }
+}
+
+/// FFI-safe PDF annotation subtype.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FfiPdfAnnotationKind {
+    /// Highlight markup over text or region.
+    Highlight,
+    /// Sticky text note annotation.
+    Note,
+    /// Freehand ink stroke collection.
+    Ink,
+    /// Rectangular box outline/markup.
+    SquareBox,
+}
+
+impl From<PdfAnnotationKind> for FfiPdfAnnotationKind {
+    fn from(kind: PdfAnnotationKind) -> Self {
+        match kind {
+            PdfAnnotationKind::Highlight => Self::Highlight,
+            PdfAnnotationKind::Note => Self::Note,
+            PdfAnnotationKind::Ink => Self::Ink,
+            PdfAnnotationKind::SquareBox => Self::SquareBox,
+        }
+    }
+}
+
+impl From<FfiPdfAnnotationKind> for PdfAnnotationKind {
+    fn from(kind: FfiPdfAnnotationKind) -> Self {
+        match kind {
+            FfiPdfAnnotationKind::Highlight => Self::Highlight,
+            FfiPdfAnnotationKind::Note => Self::Note,
+            FfiPdfAnnotationKind::Ink => Self::Ink,
+            FfiPdfAnnotationKind::SquareBox => Self::SquareBox,
+        }
+    }
+}
+
+/// FFI-safe RGBA annotation color (`0..=255` per channel).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FfiPdfAnnotationColor {
+    /// Red channel.
+    pub r: u8,
+    /// Green channel.
+    pub g: u8,
+    /// Blue channel.
+    pub b: u8,
+    /// Opacity channel.
+    pub a: u8,
+}
+
+impl From<PdfAnnotationColor> for FfiPdfAnnotationColor {
+    fn from(c: PdfAnnotationColor) -> Self {
+        Self {
+            r: c.r,
+            g: c.g,
+            b: c.b,
+            a: c.a,
+        }
+    }
+}
+
+impl From<FfiPdfAnnotationColor> for PdfAnnotationColor {
+    fn from(c: FfiPdfAnnotationColor) -> Self {
+        Self::new(c.r, c.g, c.b, c.a)
+    }
+}
+
+/// FFI-safe normalized top-left point (`0.0..=1.0`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FfiNormalizedPoint {
+    /// Horizontal normalized coordinate (`0.0..=1.0`).
+    pub x: f32,
+    /// Vertical normalized coordinate (`0.0..=1.0`).
+    pub y: f32,
+}
+
+/// FFI-safe continuous freehand ink stroke.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FfiPdfInkStroke {
+    /// Ordered stroke vertices in normalized top-left page space.
+    pub points: Vec<FfiNormalizedPoint>,
+}
+
+/// Request payload for persisting a new PDF annotation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FfiNewPdfAnnotation {
+    /// Zero-based target page index.
+    pub page_index: u32,
+    /// Annotation subtype.
+    pub kind: FfiPdfAnnotationKind,
+    /// Normalized left coordinate (`0.0..=1.0`).
+    pub x0: f32,
+    /// Normalized top coordinate (`0.0..=1.0`).
+    pub y0: f32,
+    /// Normalized right coordinate (`0.0..=1.0`).
+    pub x1: f32,
+    /// Normalized bottom coordinate (`0.0..=1.0`).
+    pub y1: f32,
+    /// Color and opacity.
+    pub color: FfiPdfAnnotationColor,
+    /// Optional comment text.
+    pub contents: Option<String>,
+    /// Freehand ink strokes (non-empty for `Ink`).
+    pub ink_strokes: Vec<FfiPdfInkStroke>,
+    /// Stroke width in PDF points (`0.5..=24.0`).
+    pub stroke_width_pt: f32,
+}
+
+impl TryFrom<FfiNewPdfAnnotation> for NewPdfAnnotation {
+    type Error = DocIntelError;
+
+    fn try_from(req: FfiNewPdfAnnotation) -> Result<Self, Self::Error> {
+        let bbox = NormalizedBBox::new(req.x0, req.y0, req.x1, req.y1)?;
+        let mut strokes = Vec::with_capacity(req.ink_strokes.len());
+        for stroke in req.ink_strokes {
+            let mut pts = Vec::with_capacity(stroke.points.len());
+            for pt in stroke.points {
+                pts.push(PdfNormalizedPoint::new(pt.x, pt.y)?);
+            }
+            strokes.push(PdfInkStroke { points: pts });
+        }
+        Ok(Self {
+            page_index: PageIndex(req.page_index),
+            kind: req.kind.into(),
+            bbox,
+            color: req.color.into(),
+            contents: req.contents,
+            ink_strokes: strokes,
+            stroke_width_pt: req.stroke_width_pt,
+        })
+    }
+}
+
+/// Persisted PDF annotation record returned to Dart UI layers.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FfiPdfAnnotation {
+    /// Stable `/NM` identifier or deterministic fallback index key.
+    pub id: String,
+    /// Zero-based page index.
+    pub page_index: u32,
+    /// Zero-based annotation index within the page `/Annots` array.
+    pub annot_index: u32,
+    /// Annotation subtype.
+    pub kind: FfiPdfAnnotationKind,
+    /// Normalized left coordinate (`0.0..=1.0`).
+    pub x0: f32,
+    /// Normalized top coordinate (`0.0..=1.0`).
+    pub y0: f32,
+    /// Normalized right coordinate (`0.0..=1.0`).
+    pub x1: f32,
+    /// Normalized bottom coordinate (`0.0..=1.0`).
+    pub y1: f32,
+    /// Color and opacity.
+    pub color: FfiPdfAnnotationColor,
+    /// Optional comment text.
+    pub contents: Option<String>,
+    /// Normalized ink strokes if `kind == Ink`.
+    pub ink_strokes: Vec<FfiPdfInkStroke>,
+}
+
+impl From<PdfAnnotationRecord> for FfiPdfAnnotation {
+    fn from(rec: PdfAnnotationRecord) -> Self {
+        Self {
+            id: rec.id,
+            page_index: rec.page_index.0,
+            annot_index: u32::try_from(rec.annot_index).unwrap_or(u32::MAX),
+            kind: rec.kind.into(),
+            x0: rec.bbox.x0,
+            y0: rec.bbox.y0,
+            x1: rec.bbox.x1,
+            y1: rec.bbox.y1,
+            color: rec.color.into(),
+            contents: rec.contents,
+            ink_strokes: rec
+                .ink_strokes
+                .into_iter()
+                .map(|stroke| FfiPdfInkStroke {
+                    points: stroke
+                        .points
+                        .into_iter()
+                        .map(|pt| FfiNormalizedPoint { x: pt.x, y: pt.y })
+                        .collect(),
+                })
+                .collect(),
         }
     }
 }
@@ -723,6 +912,82 @@ pub fn strip_pdf_metadata(
     })
 }
 
+/// Lists persisted annotations from `path` (optionally filtered to `page_index`).
+pub fn list_pdf_annotations(
+    path: String,
+    page_index: Option<u32>,
+    tier: FfiDeviceTier,
+) -> Result<Vec<FfiPdfAnnotation>, String> {
+    ffi_boundary("pdf", || {
+        if path.trim().is_empty() {
+            return Err(DocIntelError::invalid_input(
+                "EMPTY_PDF_PATH",
+                "PDF path must not be empty",
+            ));
+        }
+        let limits = ResourceLimits::for_tier(tier.into());
+        let records =
+            read_pdf_annotations_from_file(Path::new(&path), page_index.map(PageIndex), &limits)?;
+        Ok(records.into_iter().map(FfiPdfAnnotation::from).collect())
+    })
+}
+
+/// Atomically persists new annotations into `dst_path` and returns all resulting annotations.
+pub fn add_pdf_annotations(
+    src_path: String,
+    dst_path: String,
+    annotations: Vec<FfiNewPdfAnnotation>,
+    tier: FfiDeviceTier,
+) -> Result<Vec<FfiPdfAnnotation>, String> {
+    ffi_boundary("pdf", || {
+        if src_path.trim().is_empty() || dst_path.trim().is_empty() {
+            return Err(DocIntelError::invalid_input(
+                "EMPTY_PDF_PATH",
+                "source and destination PDF paths must not be empty",
+            ));
+        }
+        let limits = ResourceLimits::for_tier(tier.into());
+        let mut core_reqs = Vec::with_capacity(annotations.len());
+        for req in annotations {
+            core_reqs.push(NewPdfAnnotation::try_from(req)?);
+        }
+        let records = write_pdf_annotations_atomic(
+            Path::new(&src_path),
+            Path::new(&dst_path),
+            &core_reqs,
+            &limits,
+        )?;
+        Ok(records.into_iter().map(FfiPdfAnnotation::from).collect())
+    })
+}
+
+/// Atomically deletes an annotation by `annot_id` on `page_index` and returns remaining annotations.
+pub fn delete_pdf_annotation(
+    src_path: String,
+    dst_path: String,
+    page_index: u32,
+    annot_id: String,
+    tier: FfiDeviceTier,
+) -> Result<Vec<FfiPdfAnnotation>, String> {
+    ffi_boundary("pdf", || {
+        if src_path.trim().is_empty() || dst_path.trim().is_empty() {
+            return Err(DocIntelError::invalid_input(
+                "EMPTY_PDF_PATH",
+                "source and destination PDF paths must not be empty",
+            ));
+        }
+        let limits = ResourceLimits::for_tier(tier.into());
+        let records = delete_pdf_annotation_atomic(
+            Path::new(&src_path),
+            Path::new(&dst_path),
+            PageIndex(page_index),
+            &annot_id,
+            &limits,
+        )?;
+        Ok(records.into_iter().map(FfiPdfAnnotation::from).collect())
+    })
+}
+
 /// Executes a deterministic cancellable progress stream over `StreamSink<FfiJobEvent>`.
 pub fn run_cancellable_probe_stream(
     job_id: String,
@@ -987,5 +1252,111 @@ mod tests {
 
         let _ = std::fs::remove_file(&src_path);
         let _ = std::fs::remove_file(&dst_path);
+    }
+
+    #[test]
+    fn pdf_annotations_ffi_round_trip_works() {
+        let seed =
+            docintel_core::pdf::corpus::build_clean_multipage_pdf(2, "FFI Annotated", "DocIntel");
+        let pdf_path = std::env::temp_dir().join("docintel_ffi_annot_test.pdf");
+        assert!(std::fs::write(&pdf_path, &seed).is_ok());
+        let path_str = pdf_path.to_string_lossy().to_string();
+
+        let created = add_pdf_annotations(
+            path_str.clone(),
+            path_str.clone(),
+            vec![
+                FfiNewPdfAnnotation {
+                    page_index: 0,
+                    kind: FfiPdfAnnotationKind::Highlight,
+                    x0: 0.1,
+                    y0: 0.2,
+                    x1: 0.5,
+                    y1: 0.26,
+                    color: FfiPdfAnnotationColor {
+                        r: 255,
+                        g: 230,
+                        b: 80,
+                        a: 110,
+                    },
+                    contents: Some("Important FFI clause".to_string()),
+                    ink_strokes: Vec::new(),
+                    stroke_width_pt: 2.0,
+                },
+                FfiNewPdfAnnotation {
+                    page_index: 0,
+                    kind: FfiPdfAnnotationKind::Note,
+                    x0: 0.72,
+                    y0: 0.18,
+                    x1: 0.76,
+                    y1: 0.22,
+                    color: FfiPdfAnnotationColor {
+                        r: 245,
+                        g: 158,
+                        b: 11,
+                        a: 240,
+                    },
+                    contents: Some("Check figure 2".to_string()),
+                    ink_strokes: Vec::new(),
+                    stroke_width_pt: 2.0,
+                },
+                FfiNewPdfAnnotation {
+                    page_index: 1,
+                    kind: FfiPdfAnnotationKind::Ink,
+                    x0: 0.2,
+                    y0: 0.4,
+                    x1: 0.6,
+                    y1: 0.5,
+                    color: FfiPdfAnnotationColor {
+                        r: 37,
+                        g: 99,
+                        b: 235,
+                        a: 255,
+                    },
+                    contents: None,
+                    ink_strokes: vec![FfiPdfInkStroke {
+                        points: vec![
+                            FfiNormalizedPoint { x: 0.2, y: 0.42 },
+                            FfiNormalizedPoint { x: 0.55, y: 0.48 },
+                        ],
+                    }],
+                    stroke_width_pt: 2.5,
+                },
+            ],
+            FfiDeviceTier::StandardMobileOrLaptop,
+        );
+        assert!(created.is_ok(), "add_pdf_annotations failed: {created:?}");
+        let Ok(all_annots) = created else {
+            let _ = std::fs::remove_file(&pdf_path);
+            return;
+        };
+        assert_eq!(all_annots.len(), 3);
+
+        let page0 = list_pdf_annotations(
+            path_str.clone(),
+            Some(0),
+            FfiDeviceTier::StandardMobileOrLaptop,
+        );
+        assert!(page0.is_ok());
+        if let Ok(items) = page0 {
+            assert_eq!(items.len(), 2);
+            assert_eq!(items[0].kind, FfiPdfAnnotationKind::Highlight);
+            assert_eq!(items[1].kind, FfiPdfAnnotationKind::Note);
+        }
+
+        let after_del = delete_pdf_annotation(
+            path_str.clone(),
+            path_str,
+            0,
+            all_annots[0].id.clone(),
+            FfiDeviceTier::StandardMobileOrLaptop,
+        );
+        assert!(after_del.is_ok());
+        if let Ok(remaining) = after_del {
+            assert_eq!(remaining.len(), 2);
+            assert_eq!(remaining[0].kind, FfiPdfAnnotationKind::Note);
+        }
+
+        let _ = std::fs::remove_file(&pdf_path);
     }
 }
