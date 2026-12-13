@@ -335,5 +335,59 @@ void main() {
     );
     expect(remaining, hasLength(1));
     expect(remaining.first.kind, FfiPdfAnnotationKind.note);
+
+    // Verify local offline export across archival PDF, PNG, JPEG, TIFF, TXT, Markdown & JSON via FFI
+    final List<FfiExportedFile> pdfOut = await service.exportPdfDocument(
+      srcPath: workingPdf,
+      dstPathOrDir: '${tmpDir.path}${Platform.pathSeparator}archival.pdf',
+      fileStem: 'sample',
+      options: const FfiPdfExportOptions(
+        format: FfiPdfExportFormat.pdfArchival,
+        pageIndices: null,
+        dpi: 150,
+        jpegQuality: 90,
+        includeArchivalXmp: true,
+        includeAnnotations: true,
+      ),
+    );
+    expect(pdfOut, hasLength(1));
+    expect(pdfOut.first.byteLen, greaterThan(BigInt.from(200)));
+
+    final List<FfiExportedFile> pngOut = await service.exportPdfDocument(
+      srcPath: workingPdf,
+      dstPathOrDir: '${tmpDir.path}${Platform.pathSeparator}png_pages',
+      fileStem: 'sample',
+      options: FfiPdfExportOptions(
+        format: FfiPdfExportFormat.png,
+        pageIndices: Uint32List.fromList(<int>[0]),
+        dpi: 100,
+        jpegQuality: 90,
+        includeArchivalXmp: false,
+        includeAnnotations: true,
+      ),
+    );
+    expect(pngOut, hasLength(1));
+    expect(pngOut.first.widthPx, greaterThan(700));
+    final Uint8List pngBytes = await File(pngOut.first.path).readAsBytes();
+    // PNG magic header: 89 50 4E 47
+    expect(pngBytes.sublist(0, 4), orderedEquals(<int>[0x89, 0x50, 0x4E, 0x47]));
+
+    final List<FfiExportedFile> jsonOut = await service.exportPdfDocument(
+      srcPath: workingPdf,
+      dstPathOrDir: '${tmpDir.path}${Platform.pathSeparator}export.json',
+      fileStem: 'sample',
+      options: const FfiPdfExportOptions(
+        format: FfiPdfExportFormat.json,
+        pageIndices: null,
+        dpi: 150,
+        jpegQuality: 90,
+        includeArchivalXmp: false,
+        includeAnnotations: true,
+      ),
+    );
+    expect(jsonOut, hasLength(1));
+    final String jsonBody = await File(jsonOut.first.path).readAsString();
+    expect(jsonBody, contains('docintel.pdf_export.v1'));
+    expect(jsonBody, contains('Review note from Dart'));
   });
 }

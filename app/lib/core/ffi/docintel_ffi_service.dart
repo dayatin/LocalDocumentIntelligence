@@ -10,6 +10,7 @@ export 'generated/api.dart'
     show
         FfiBufferEcho,
         FfiDeviceTier,
+        FfiExportedFile,
         FfiJobEvent,
         FfiJobEvent_Cancelled,
         FfiJobEvent_Completed,
@@ -22,6 +23,8 @@ export 'generated/api.dart'
         FfiPdfAnnotationColor,
         FfiPdfAnnotationKind,
         FfiPdfBookmark,
+        FfiPdfExportFormat,
+        FfiPdfExportOptions,
         FfiPdfGridInfo,
         FfiPdfInkStroke,
         FfiPdfMetadata,
@@ -251,6 +254,23 @@ class DocIntelFfiService {
       dstPath: dstPath,
       pageIndex: pageIndex,
       annotId: annotId,
+      tier: tier,
+    );
+  }
+
+  Future<List<ffi_api.FfiExportedFile>> exportPdfDocument({
+    required String srcPath,
+    required String dstPathOrDir,
+    required String fileStem,
+    required ffi_api.FfiPdfExportOptions options,
+    ffi_api.FfiDeviceTier tier = ffi_api.FfiDeviceTier.standardMobileOrLaptop,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.exportPdfDocument(
+      srcPath: srcPath,
+      dstPathOrDir: dstPathOrDir,
+      fileStem: fileStem,
+      options: options,
       tier: tier,
     );
   }

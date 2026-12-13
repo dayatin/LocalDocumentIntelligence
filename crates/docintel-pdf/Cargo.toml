@@ -11,7 +11,10 @@ workspace = true
 
 [dependencies]
 docintel-types.workspace = true
+image.workspace = true
 lopdf.workspace = true
 pdf-writer.workspace = true
 pdfium-render.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 tempfile.workspace = true

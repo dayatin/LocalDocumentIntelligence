@@ -6,11 +6,12 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use docintel_core::pdf::{
-    delete_pdf_annotation_atomic, read_pdf_annotations_from_file, write_pdf_annotations_atomic,
-    write_pdf_with_metadata_atomic, MetadataFieldPatch, NewPdfAnnotation, PdfAnnotationColor,
-    PdfAnnotationKind, PdfAnnotationRecord, PdfEngine, PdfHandle, PdfInkStroke, PdfMetadata,
-    PdfMetadataPatch, PdfNormalizedPoint, PdfiumEngine, RenderRequest, TileCache, TileCacheStats,
-    TiledPdfRenderer,
+    delete_pdf_annotation_atomic, export_pdf_to_path, read_pdf_annotations_from_file,
+    write_pdf_annotations_atomic, write_pdf_with_metadata_atomic, ExportedArtifact,
+    MetadataFieldPatch, NewPdfAnnotation, PdfAnnotationColor, PdfAnnotationKind,
+    PdfAnnotationRecord, PdfEngine, PdfExportFormat, PdfExportOptions, PdfHandle, PdfInkStroke,
+    PdfMetadata, PdfMetadataPatch, PdfNormalizedPoint, PdfiumEngine, RenderRequest, TileCache,
+    TileCacheStats, TiledPdfRenderer,
 };
 use docintel_types::{
     CancelToken, DeviceTier, DocIntelError, NormalizedBBox, PageIndex, ResourceLimits,
@@ -530,6 +531,113 @@ impl From<PdfAnnotationRecord> for FfiPdfAnnotation {
     }
 }
 
+/// FFI-safe supported export and conversion formats.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FfiPdfExportFormat {
+    /// Portable PDF/A-friendly archival PDF.
+    PdfArchival,
+    /// Lossless RGBA PNG per page.
+    Png,
+    /// RGB JPEG per page.
+    Jpeg,
+    /// RGB TIFF per page.
+    Tiff,
+    /// Plain UTF-8 text.
+    Text,
+    /// Structured Markdown with metadata and annotations.
+    Markdown,
+    /// Versioned structured JSON (`docintel.pdf_export.v1`).
+    Json,
+}
+
+impl From<FfiPdfExportFormat> for PdfExportFormat {
+    fn from(fmt: FfiPdfExportFormat) -> Self {
+        match fmt {
+            FfiPdfExportFormat::PdfArchival => Self::PdfArchival,
+            FfiPdfExportFormat::Png => Self::Png,
+            FfiPdfExportFormat::Jpeg => Self::Jpeg,
+            FfiPdfExportFormat::Tiff => Self::Tiff,
+            FfiPdfExportFormat::Text => Self::Text,
+            FfiPdfExportFormat::Markdown => Self::Markdown,
+            FfiPdfExportFormat::Json => Self::Json,
+        }
+    }
+}
+
+impl From<PdfExportFormat> for FfiPdfExportFormat {
+    fn from(fmt: PdfExportFormat) -> Self {
+        match fmt {
+            PdfExportFormat::PdfArchival => Self::PdfArchival,
+            PdfExportFormat::Png => Self::Png,
+            PdfExportFormat::Jpeg => Self::Jpeg,
+            PdfExportFormat::Tiff => Self::Tiff,
+            PdfExportFormat::Text => Self::Text,
+            PdfExportFormat::Markdown => Self::Markdown,
+            PdfExportFormat::Json => Self::Json,
+        }
+    }
+}
+
+/// FFI-safe configuration for local PDF export.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FfiPdfExportOptions {
+    /// Target output format.
+    pub format: FfiPdfExportFormat,
+    /// Optional explicit zero-based pages to export (`None` exports all pages).
+    pub page_indices: Option<Vec<u32>>,
+    /// Render DPI for raster formats (`72..=600`).
+    pub dpi: u16,
+    /// JPEG encoder quality (`1..=100`).
+    pub jpeg_quality: u8,
+    /// Whether archival PDF export embeds PDF/A-2b XMP and strips active JS actions.
+    pub include_archival_xmp: bool,
+    /// Whether Markdown and JSON exports include persisted annotations.
+    pub include_annotations: bool,
+}
+
+impl From<FfiPdfExportOptions> for PdfExportOptions {
+    fn from(opts: FfiPdfExportOptions) -> Self {
+        Self {
+            format: opts.format.into(),
+            page_indices: opts.page_indices,
+            dpi: opts.dpi,
+            jpeg_quality: opts.jpeg_quality,
+            include_archival_xmp: opts.include_archival_xmp,
+            include_annotations: opts.include_annotations,
+        }
+    }
+}
+
+/// Metadata summary for a locally written export file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FfiExportedFile {
+    /// Written local file path.
+    pub path: String,
+    /// Export format.
+    pub format: FfiPdfExportFormat,
+    /// Zero-based page index for per-page image outputs.
+    pub page_index: Option<u32>,
+    /// File byte size.
+    pub byte_len: u64,
+    /// Image pixel width for raster outputs.
+    pub width_px: Option<u32>,
+    /// Image pixel height for raster outputs.
+    pub height_px: Option<u32>,
+}
+
+impl From<ExportedArtifact> for FfiExportedFile {
+    fn from(art: ExportedArtifact) -> Self {
+        Self {
+            path: art.path.to_string_lossy().to_string(),
+            format: art.format.into(),
+            page_index: art.page_index,
+            byte_len: art.byte_len,
+            width_px: art.width_px,
+            height_px: art.height_px,
+        }
+    }
+}
+
 /// FFI-safe handle and structural summary returned by `open_pdf_document`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FfiOpenedPdfDocument {
@@ -988,6 +1096,37 @@ pub fn delete_pdf_annotation(
     })
 }
 
+/// Exports a local PDF to archival PDF, PNG/JPEG/TIFF images, TXT, Markdown, or structured JSON.
+pub fn export_pdf_document(
+    src_path: String,
+    dst_path_or_dir: String,
+    file_stem: String,
+    options: FfiPdfExportOptions,
+    tier: FfiDeviceTier,
+) -> Result<Vec<FfiExportedFile>, String> {
+    ffi_boundary("pdf", || {
+        if src_path.trim().is_empty() || dst_path_or_dir.trim().is_empty() {
+            return Err(DocIntelError::invalid_input(
+                "EMPTY_EXPORT_PATH",
+                "source and destination paths must not be empty",
+            ));
+        }
+        let limits = ResourceLimits::for_tier(tier.into());
+        let engine = with_pdf_runtime(|rt| Ok(Arc::clone(&rt.engine)))?;
+        let cancel = CancelToken::new();
+        let artifacts = export_pdf_to_path(
+            &engine,
+            Path::new(&src_path),
+            Path::new(&dst_path_or_dir),
+            &file_stem,
+            &options.into(),
+            &limits,
+            &cancel,
+        )?;
+        Ok(artifacts.into_iter().map(FfiExportedFile::from).collect())
+    })
+}
+
 /// Executes a deterministic cancellable progress stream over `StreamSink<FfiJobEvent>`.
 pub fn run_cancellable_probe_stream(
     job_id: String,
@@ -1358,5 +1497,81 @@ mod tests {
         }
 
         let _ = std::fs::remove_file(&pdf_path);
+    }
+
+    #[test]
+    fn pdf_export_ffi_writes_archival_png_md_and_json_cleanly() {
+        let seed = docintel_core::pdf::corpus::build_text_and_image_pdf();
+        let dir = std::env::temp_dir().join("docintel_ffi_export_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(std::fs::create_dir_all(&dir).is_ok());
+
+        let src_pdf = dir.join("input.pdf");
+        assert!(std::fs::write(&src_pdf, &seed).is_ok());
+        let src_str = src_pdf.to_string_lossy().to_string();
+
+        let archival = export_pdf_document(
+            src_str.clone(),
+            dir.join("out_archival.pdf").to_string_lossy().to_string(),
+            "input".to_string(),
+            FfiPdfExportOptions {
+                format: FfiPdfExportFormat::PdfArchival,
+                page_indices: None,
+                dpi: 150,
+                jpeg_quality: 90,
+                include_archival_xmp: true,
+                include_annotations: true,
+            },
+            FfiDeviceTier::StandardMobileOrLaptop,
+        );
+        assert!(archival.is_ok(), "archival export failed: {archival:?}");
+        if let Ok(files) = archival {
+            assert_eq!(files.len(), 1);
+            assert!(files[0].byte_len > 200);
+        }
+
+        let png_res = export_pdf_document(
+            src_str.clone(),
+            dir.join("png_pages").to_string_lossy().to_string(),
+            "doc".to_string(),
+            FfiPdfExportOptions {
+                format: FfiPdfExportFormat::Png,
+                page_indices: Some(vec![0]),
+                dpi: 100,
+                jpeg_quality: 90,
+                include_archival_xmp: false,
+                include_annotations: true,
+            },
+            FfiDeviceTier::StandardMobileOrLaptop,
+        );
+        assert!(png_res.is_ok(), "png export failed: {png_res:?}");
+        if let Ok(files) = png_res {
+            assert_eq!(files.len(), 1);
+            assert!(files[0].width_px.unwrap_or(0) > 700);
+        }
+
+        let json_res = export_pdf_document(
+            src_str,
+            dir.join("doc.json").to_string_lossy().to_string(),
+            "doc".to_string(),
+            FfiPdfExportOptions {
+                format: FfiPdfExportFormat::Json,
+                page_indices: None,
+                dpi: 150,
+                jpeg_quality: 90,
+                include_archival_xmp: false,
+                include_annotations: true,
+            },
+            FfiDeviceTier::StandardMobileOrLaptop,
+        );
+        assert!(json_res.is_ok(), "json export failed: {json_res:?}");
+        let json_text = std::fs::read_to_string(dir.join("doc.json"));
+        assert!(json_text.is_ok());
+        if let Ok(body) = json_text {
+            assert!(body.contains("docintel.pdf_export.v1"));
+            assert!(body.contains("DocIntel Invoice #2026-001"));
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

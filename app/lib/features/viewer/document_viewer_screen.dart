@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -95,6 +96,75 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
           y: normY,
           contents: noteText,
         );
+  }
+
+  Future<void> _promptAndExport(DocumentViewerState viewState) async {
+    final String? srcPath = viewState.filePath;
+    if (srcPath == null || viewState.document == null) {
+      return;
+    }
+    final String rawBase = viewState.displayName.replaceAll(
+      RegExp(r'\.pdf$', caseSensitive: false),
+      '',
+    );
+    final String initialStem = rawBase.trim().isEmpty ? 'exported' : rawBase.trim();
+
+    final ({FfiPdfExportFormat format, String stem, bool includeAnnots})? spec =
+        await showDialog<({FfiPdfExportFormat format, String stem, bool includeAnnots})>(
+      context: context,
+      builder: (BuildContext dialogContext) => _ExportDocumentDialog(
+        initialStem: initialStem,
+      ),
+    );
+    if (!mounted || spec == null) {
+      return;
+    }
+
+    final String parentDir = File(srcPath).parent.path;
+    final String sep = Platform.pathSeparator;
+    final String ext = switch (spec.format) {
+      FfiPdfExportFormat.pdfArchival => 'pdf',
+      FfiPdfExportFormat.png => 'png',
+      FfiPdfExportFormat.jpeg => 'jpg',
+      FfiPdfExportFormat.tiff => 'tiff',
+      FfiPdfExportFormat.text => 'txt',
+      FfiPdfExportFormat.markdown => 'md',
+      FfiPdfExportFormat.json => 'json',
+    };
+    final bool perPage = spec.format == FfiPdfExportFormat.png ||
+        spec.format == FfiPdfExportFormat.jpeg ||
+        spec.format == FfiPdfExportFormat.tiff;
+    final String dstTarget = perPage
+        ? '$parentDir${sep}export_${spec.stem}_$ext'
+        : '$parentDir$sep${spec.stem}_export.$ext';
+
+    final List<FfiExportedFile> artifacts =
+        await ref.read(documentViewerProvider.notifier).exportDocument(
+              dstPathOrDir: dstTarget,
+              fileStem: spec.stem,
+              options: FfiPdfExportOptions(
+                format: spec.format,
+                pageIndices: null,
+                dpi: 150,
+                jpegQuality: 90,
+                includeArchivalXmp: true,
+                includeAnnotations: spec.includeAnnots,
+              ),
+            );
+    if (!mounted || artifacts.isEmpty) {
+      return;
+    }
+    final int totalBytes = artifacts.fold<int>(
+      0,
+      (int sum, FfiExportedFile f) => sum + f.byteLen.toInt(),
+    );
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          'Exported ${artifacts.length} file(s) (${(totalBytes / 1024).ceil()} KB)',
+        ),
+      ),
+    );
   }
 
   @override
@@ -247,6 +317,15 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                         isSelected: viewState.showOutline,
                         onPressed: controller.toggleOutline,
                         icon: const Icon(Icons.account_tree_outlined),
+                      ),
+                      IconButton(
+                        key: const Key('viewer-export-button'),
+                        tooltip: 'Export document',
+                        onPressed: viewState.document != null &&
+                                !viewState.isSavingAnnotation
+                            ? () => _promptAndExport(viewState)
+                            : null,
+                        icon: const Icon(Icons.file_download_outlined),
                       ),
                     ];
 
@@ -1149,6 +1228,108 @@ class _NoteEntryDialogState extends State<_NoteEntryDialog> {
           key: const Key('viewer-note-save-button'),
           onPressed: () => Navigator.of(context).pop(_textCtrl.text.trim()),
           child: const Text('Save'),
+        ),
+      ],
+    );
+  }
+}
+
+class _ExportDocumentDialog extends StatefulWidget {
+  const _ExportDocumentDialog({required this.initialStem});
+
+  final String initialStem;
+
+  @override
+  State<_ExportDocumentDialog> createState() => _ExportDocumentDialogState();
+}
+
+class _ExportDocumentDialogState extends State<_ExportDocumentDialog> {
+  late final TextEditingController _stemCtrl;
+  FfiPdfExportFormat _selectedFormat = FfiPdfExportFormat.pdfArchival;
+  bool _includeAnnots = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _stemCtrl = TextEditingController(text: widget.initialStem);
+  }
+
+  @override
+  void dispose() {
+    _stemCtrl.dispose();
+    super.dispose();
+  }
+
+  static const List<({FfiPdfExportFormat fmt, String label})> _formats =
+      <({FfiPdfExportFormat fmt, String label})>[
+    (fmt: FfiPdfExportFormat.pdfArchival, label: 'PDF/A'),
+    (fmt: FfiPdfExportFormat.png, label: 'PNG'),
+    (fmt: FfiPdfExportFormat.jpeg, label: 'JPEG'),
+    (fmt: FfiPdfExportFormat.tiff, label: 'TIFF'),
+    (fmt: FfiPdfExportFormat.text, label: 'TXT'),
+    (fmt: FfiPdfExportFormat.markdown, label: 'Markdown'),
+    (fmt: FfiPdfExportFormat.json, label: 'JSON'),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Export Document'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Wrap(
+            spacing: AppTokens.spaceXs,
+            runSpacing: AppTokens.spaceXs,
+            children: <Widget>[
+              for (final ({FfiPdfExportFormat fmt, String label}) item
+                  in _formats)
+                ChoiceChip(
+                  key: Key('viewer-export-format-${item.fmt.name}'),
+                  label: Text(item.label),
+                  selected: _selectedFormat == item.fmt,
+                  onSelected: (_) => setState(() => _selectedFormat = item.fmt),
+                ),
+            ],
+          ),
+          const SizedBox(height: AppTokens.spaceMd),
+          TextField(
+            key: const Key('viewer-export-stem-field'),
+            controller: _stemCtrl,
+            decoration: const InputDecoration(
+              labelText: 'Output File Stem',
+              border: OutlineInputBorder(),
+            ),
+          ),
+          const SizedBox(height: AppTokens.spaceSm),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Include annotations'),
+            value: _includeAnnots,
+            onChanged: (bool val) => setState(() => _includeAnnots = val),
+          ),
+        ],
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          key: const Key('viewer-export-confirm-button'),
+          onPressed: () {
+            final String stem = _stemCtrl.text.trim();
+            if (stem.isEmpty) {
+              return;
+            }
+            Navigator.of(context).pop((
+              format: _selectedFormat,
+              stem: stem,
+              includeAnnots: _includeAnnots,
+            ));
+          },
+          child: const Text('Export'),
         ),
       ],
     );

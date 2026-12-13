@@ -5,6 +5,7 @@
 pub mod annotations;
 pub mod corpus;
 pub mod engine;
+pub mod export;
 pub mod extract;
 pub mod limits_guard;
 pub mod metadata;
@@ -22,6 +23,11 @@ pub use annotations::{
 pub use engine::{
     page_target_size_px, PdfBookmarkEntry, PdfEngine, PdfHandle, PdfMetadata, PdfPageSizePt,
     PdfiumEngine, RenderRequest, RenderTileRequest, RgbaImageBuffer,
+};
+pub use export::{
+    build_archival_pdf_bytes, export_pdf_to_path, sanitize_export_stem, ExportedArtifact,
+    PdfExportFormat, PdfExportOptions, PdfJsonAnnotation, PdfJsonExportDocument, PdfJsonMetadata,
+    PdfJsonPage, PdfJsonTextSpan, PDF_JSON_EXPORT_SCHEMA_VERSION,
 };
 pub use extract::{
     extract_document_text, extract_page_images, extract_page_text, pdf_rect_to_normalized_bbox,

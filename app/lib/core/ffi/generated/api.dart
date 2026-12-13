@@ -10,7 +10,7 @@ part 'api.freezed.dart';
 
 // These functions are ignored because they are not marked as `pub`: `clone_pdf_session`, `emit_event`, `fnv1a_hash`, `register`, `with_pdf_runtime`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `JobRegistrationGuard`, `PdfSessionRuntime`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`
 
 /// Returns workspace runtime topology confirming offline isolation outside `docintel-models`.
 Future<List<FfiSubsystemInfo>> getRuntimeTopology() =>
@@ -158,6 +158,21 @@ Future<List<FfiPdfAnnotation>> deletePdfAnnotation({
   tier: tier,
 );
 
+/// Exports a local PDF to archival PDF, PNG/JPEG/TIFF images, TXT, Markdown, or structured JSON.
+Future<List<FfiExportedFile>> exportPdfDocument({
+  required String srcPath,
+  required String dstPathOrDir,
+  required String fileStem,
+  required FfiPdfExportOptions options,
+  required FfiDeviceTier tier,
+}) => RustLib.instance.api.crateApiExportPdfDocument(
+  srcPath: srcPath,
+  dstPathOrDir: dstPathOrDir,
+  fileStem: fileStem,
+  options: options,
+  tier: tier,
+);
+
 /// Executes a deterministic cancellable progress stream over `StreamSink<FfiJobEvent>`.
 Stream<FfiJobEvent> runCancellableProbeStream({
   required String jobId,
@@ -209,6 +224,57 @@ enum FfiDeviceTier {
 
   /// Tier C: High-spec desktop (<= 3.0 GB RSS).
   highSpecDesktop,
+}
+
+/// Metadata summary for a locally written export file.
+class FfiExportedFile {
+  /// Written local file path.
+  final String path;
+
+  /// Export format.
+  final FfiPdfExportFormat format;
+
+  /// Zero-based page index for per-page image outputs.
+  final int? pageIndex;
+
+  /// File byte size.
+  final BigInt byteLen;
+
+  /// Image pixel width for raster outputs.
+  final int? widthPx;
+
+  /// Image pixel height for raster outputs.
+  final int? heightPx;
+
+  const FfiExportedFile({
+    required this.path,
+    required this.format,
+    this.pageIndex,
+    required this.byteLen,
+    this.widthPx,
+    this.heightPx,
+  });
+
+  @override
+  int get hashCode =>
+      path.hashCode ^
+      format.hashCode ^
+      pageIndex.hashCode ^
+      byteLen.hashCode ^
+      widthPx.hashCode ^
+      heightPx.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiExportedFile &&
+          runtimeType == other.runtimeType &&
+          path == other.path &&
+          format == other.format &&
+          pageIndex == other.pageIndex &&
+          byteLen == other.byteLen &&
+          widthPx == other.widthPx &&
+          heightPx == other.heightPx;
 }
 
 @freezed
@@ -572,6 +638,81 @@ class FfiPdfBookmark {
           title == other.title &&
           pageIndex == other.pageIndex &&
           depth == other.depth;
+}
+
+/// FFI-safe supported export and conversion formats.
+enum FfiPdfExportFormat {
+  /// Portable PDF/A-friendly archival PDF.
+  pdfArchival,
+
+  /// Lossless RGBA PNG per page.
+  png,
+
+  /// RGB JPEG per page.
+  jpeg,
+
+  /// RGB TIFF per page.
+  tiff,
+
+  /// Plain UTF-8 text.
+  text,
+
+  /// Structured Markdown with metadata and annotations.
+  markdown,
+
+  /// Versioned structured JSON (`docintel.pdf_export.v1`).
+  json,
+}
+
+/// FFI-safe configuration for local PDF export.
+class FfiPdfExportOptions {
+  /// Target output format.
+  final FfiPdfExportFormat format;
+
+  /// Optional explicit zero-based pages to export (`None` exports all pages).
+  final Uint32List? pageIndices;
+
+  /// Render DPI for raster formats (`72..=600`).
+  final int dpi;
+
+  /// JPEG encoder quality (`1..=100`).
+  final int jpegQuality;
+
+  /// Whether archival PDF export embeds PDF/A-2b XMP and strips active JS actions.
+  final bool includeArchivalXmp;
+
+  /// Whether Markdown and JSON exports include persisted annotations.
+  final bool includeAnnotations;
+
+  const FfiPdfExportOptions({
+    required this.format,
+    this.pageIndices,
+    required this.dpi,
+    required this.jpegQuality,
+    required this.includeArchivalXmp,
+    required this.includeAnnotations,
+  });
+
+  @override
+  int get hashCode =>
+      format.hashCode ^
+      pageIndices.hashCode ^
+      dpi.hashCode ^
+      jpegQuality.hashCode ^
+      includeArchivalXmp.hashCode ^
+      includeAnnotations.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiPdfExportOptions &&
+          runtimeType == other.runtimeType &&
+          format == other.format &&
+          pageIndices == other.pageIndices &&
+          dpi == other.dpi &&
+          jpegQuality == other.jpegQuality &&
+          includeArchivalXmp == other.includeArchivalXmp &&
+          includeAnnotations == other.includeAnnotations;
 }
 
 /// FFI-safe grid dimensions for tiled viewport rendering.

@@ -33,6 +33,8 @@ class _TestPdfViewerBackend implements PdfViewerBackend {
   String? lastClosedDocId;
   int _nextAnnotNum = 1;
   final List<FfiPdfAnnotation> _storedAnnots = <FfiPdfAnnotation>[];
+  FfiPdfExportOptions? lastExportOptions;
+  String? lastExportStem;
 
   @override
   Future<FfiOpenedPdfDocument> openDocument(String path) async {
@@ -158,6 +160,27 @@ class _TestPdfViewerBackend implements PdfViewerBackend {
       (FfiPdfAnnotation a) => a.pageIndex == pageIndex && a.id == annotId,
     );
     return List<FfiPdfAnnotation>.from(_storedAnnots);
+  }
+
+  @override
+  Future<List<FfiExportedFile>> exportDocument({
+    required String srcPath,
+    required String dstPathOrDir,
+    required String fileStem,
+    required FfiPdfExportOptions options,
+  }) async {
+    lastExportOptions = options;
+    lastExportStem = fileStem;
+    return <FfiExportedFile>[
+      FfiExportedFile(
+        path: dstPathOrDir,
+        format: options.format,
+        pageIndex: null,
+        byteLen: BigInt.from(4096),
+        widthPx: null,
+        heightPx: null,
+      ),
+    ];
   }
 }
 
@@ -414,6 +437,44 @@ void main() {
     await tester.tap(find.byKey(const Key('viewer-toggle-annotations-button')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('viewer-annotations-panel')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('DocumentViewerScreen Export dialog triggers FFI backend export cleanly',
+      (WidgetTester tester) async {
+    final _TestPdfViewerBackend backend = _TestPdfViewerBackend();
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          pdfViewerBackendProvider.overrideWithValue(backend),
+          rgbaImageDecoderProvider.overrideWithValue(_testSyncImageDecoder),
+        ],
+        child: const MaterialApp(
+          home: Scaffold(
+            body: DocumentViewerScreen(
+              filePath: 'C:/docs/export_sample.pdf',
+              displayName: 'export_sample.pdf',
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('viewer-export-button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('viewer-export-format-json')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('viewer-export-confirm-button')));
+    await tester.pumpAndSettle();
+
+    expect(backend.lastExportOptions?.format, FfiPdfExportFormat.json);
+    expect(backend.lastExportStem, 'export_sample');
+    expect(find.textContaining('Exported 1 file(s)'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

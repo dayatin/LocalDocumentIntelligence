@@ -33,6 +33,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool dco_decode_bool(dynamic raw);
 
   @protected
+  FfiPdfExportOptions dco_decode_box_autoadd_ffi_pdf_export_options(
+    dynamic raw,
+  );
+
+  @protected
   FfiPdfMetadataPatch dco_decode_box_autoadd_ffi_pdf_metadata_patch(
     dynamic raw,
   );
@@ -48,6 +53,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FfiDeviceTier dco_decode_ffi_device_tier(dynamic raw);
+
+  @protected
+  FfiExportedFile dco_decode_ffi_exported_file(dynamic raw);
 
   @protected
   FfiJobEvent dco_decode_ffi_job_event(dynamic raw);
@@ -75,6 +83,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FfiPdfBookmark dco_decode_ffi_pdf_bookmark(dynamic raw);
+
+  @protected
+  FfiPdfExportFormat dco_decode_ffi_pdf_export_format(dynamic raw);
+
+  @protected
+  FfiPdfExportOptions dco_decode_ffi_pdf_export_options(dynamic raw);
 
   @protected
   FfiPdfGridInfo dco_decode_ffi_pdf_grid_info(dynamic raw);
@@ -113,6 +127,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int dco_decode_i_32(dynamic raw);
 
   @protected
+  List<FfiExportedFile> dco_decode_list_ffi_exported_file(dynamic raw);
+
+  @protected
   List<FfiNewPdfAnnotation> dco_decode_list_ffi_new_pdf_annotation(dynamic raw);
 
   @protected
@@ -137,6 +154,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<FfiSubsystemInfo> dco_decode_list_ffi_subsystem_info(dynamic raw);
 
   @protected
+  Uint32List dco_decode_list_prim_u_32_strict(dynamic raw);
+
+  @protected
   List<int> dco_decode_list_prim_u_8_loose(dynamic raw);
 
   @protected
@@ -147,6 +167,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int? dco_decode_opt_box_autoadd_u_32(dynamic raw);
+
+  @protected
+  Uint32List? dco_decode_opt_list_prim_u_32_strict(dynamic raw);
 
   @protected
   int dco_decode_u_16(dynamic raw);
@@ -178,6 +201,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool sse_decode_bool(SseDeserializer deserializer);
 
   @protected
+  FfiPdfExportOptions sse_decode_box_autoadd_ffi_pdf_export_options(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   FfiPdfMetadataPatch sse_decode_box_autoadd_ffi_pdf_metadata_patch(
     SseDeserializer deserializer,
   );
@@ -193,6 +221,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FfiDeviceTier sse_decode_ffi_device_tier(SseDeserializer deserializer);
+
+  @protected
+  FfiExportedFile sse_decode_ffi_exported_file(SseDeserializer deserializer);
 
   @protected
   FfiJobEvent sse_decode_ffi_job_event(SseDeserializer deserializer);
@@ -232,6 +263,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FfiPdfBookmark sse_decode_ffi_pdf_bookmark(SseDeserializer deserializer);
+
+  @protected
+  FfiPdfExportFormat sse_decode_ffi_pdf_export_format(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiPdfExportOptions sse_decode_ffi_pdf_export_options(
+    SseDeserializer deserializer,
+  );
 
   @protected
   FfiPdfGridInfo sse_decode_ffi_pdf_grid_info(SseDeserializer deserializer);
@@ -284,6 +325,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int sse_decode_i_32(SseDeserializer deserializer);
 
   @protected
+  List<FfiExportedFile> sse_decode_list_ffi_exported_file(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<FfiNewPdfAnnotation> sse_decode_list_ffi_new_pdf_annotation(
     SseDeserializer deserializer,
   );
@@ -324,6 +370,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  Uint32List sse_decode_list_prim_u_32_strict(SseDeserializer deserializer);
+
+  @protected
   List<int> sse_decode_list_prim_u_8_loose(SseDeserializer deserializer);
 
   @protected
@@ -334,6 +383,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer);
+
+  @protected
+  Uint32List? sse_decode_opt_list_prim_u_32_strict(
+    SseDeserializer deserializer,
+  );
 
   @protected
   int sse_decode_u_16(SseDeserializer deserializer);
@@ -369,6 +423,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_bool(bool self, SseSerializer serializer);
 
   @protected
+  void sse_encode_box_autoadd_ffi_pdf_export_options(
+    FfiPdfExportOptions self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_ffi_pdf_metadata_patch(
     FfiPdfMetadataPatch self,
     SseSerializer serializer,
@@ -385,6 +445,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_ffi_device_tier(FfiDeviceTier self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ffi_exported_file(
+    FfiExportedFile self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_ffi_job_event(FfiJobEvent self, SseSerializer serializer);
@@ -434,6 +500,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_ffi_pdf_bookmark(
     FfiPdfBookmark self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_pdf_export_format(
+    FfiPdfExportFormat self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_pdf_export_options(
+    FfiPdfExportOptions self,
     SseSerializer serializer,
   );
 
@@ -507,6 +585,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_i_32(int self, SseSerializer serializer);
 
   @protected
+  void sse_encode_list_ffi_exported_file(
+    List<FfiExportedFile> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_ffi_new_pdf_annotation(
     List<FfiNewPdfAnnotation> self,
     SseSerializer serializer,
@@ -555,6 +639,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_prim_u_32_strict(
+    Uint32List self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_prim_u_8_loose(List<int> self, SseSerializer serializer);
 
   @protected
@@ -568,6 +658,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_list_prim_u_32_strict(
+    Uint32List? self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_u_16(int self, SseSerializer serializer);

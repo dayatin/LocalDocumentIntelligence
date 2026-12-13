@@ -27,13 +27,8 @@ pub fn read_pdf_file_bounded(path: &Path, limits: &ResourceLimits) -> DocIntelRe
     })
 }
 
-/// Validates `bytes` under `limits` and writes them atomically to `dst_path` (temp file + fsync + persist).
-pub fn persist_validated_pdf_atomic(
-    bytes: &[u8],
-    dst_path: &Path,
-    limits: &ResourceLimits,
-) -> DocIntelResult<u32> {
-    let page_count = validate_pdf_bytes(bytes, limits)?;
+/// Writes arbitrary validated bytes atomically to `dst_path` (temp file + fsync + persist).
+pub(crate) fn persist_bytes_atomic(bytes: &[u8], dst_path: &Path) -> DocIntelResult<()> {
     let parent = dst_path.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent).map_err(|err| DocIntelError::IoFailure {
         code: format!("PDF_MKDIR_{:?}", err.kind()),
@@ -55,7 +50,17 @@ pub fn persist_validated_pdf_atomic(
         .map_err(|err| DocIntelError::IoFailure {
             code: format!("PDF_PERSIST_{:?}", err.error.kind()),
         })?;
+    Ok(())
+}
 
+/// Validates `bytes` under `limits` and writes them atomically to `dst_path` (temp file + fsync + persist).
+pub fn persist_validated_pdf_atomic(
+    bytes: &[u8],
+    dst_path: &Path,
+    limits: &ResourceLimits,
+) -> DocIntelResult<u32> {
+    let page_count = validate_pdf_bytes(bytes, limits)?;
+    persist_bytes_atomic(bytes, dst_path)?;
     Ok(page_count)
 }
 

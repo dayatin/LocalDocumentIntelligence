@@ -69,6 +69,12 @@ abstract class PdfViewerBackend {
     required int pageIndex,
     required String annotId,
   });
+  Future<List<FfiExportedFile>> exportDocument({
+    required String srcPath,
+    required String dstPathOrDir,
+    required String fileStem,
+    required FfiPdfExportOptions options,
+  });
 }
 
 /// Production FFI backend wired to [DocIntelFfiService] + PDFium.
@@ -145,6 +151,20 @@ class FfiPdfViewerBackend implements PdfViewerBackend {
         dstPath: dstPath,
         pageIndex: pageIndex,
         annotId: annotId,
+      );
+
+  @override
+  Future<List<FfiExportedFile>> exportDocument({
+    required String srcPath,
+    required String dstPathOrDir,
+    required String fileStem,
+    required FfiPdfExportOptions options,
+  }) =>
+      _ffi.exportPdfDocument(
+        srcPath: srcPath,
+        dstPathOrDir: dstPathOrDir,
+        fileStem: fileStem,
+        options: options,
       );
 }
 
@@ -593,6 +613,34 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
         isSavingAnnotation: false,
         errorMessage: 'Unable to delete annotation: $err',
       );
+    }
+  }
+
+  Future<List<FfiExportedFile>> exportDocument({
+    required String dstPathOrDir,
+    required String fileStem,
+    required FfiPdfExportOptions options,
+  }) async {
+    final String? path = state.filePath;
+    if (path == null || state.document == null) {
+      return const <FfiExportedFile>[];
+    }
+    state = state.copyWith(isSavingAnnotation: true, clearError: true);
+    try {
+      final List<FfiExportedFile> files = await _backend.exportDocument(
+        srcPath: path,
+        dstPathOrDir: dstPathOrDir,
+        fileStem: fileStem,
+        options: options,
+      );
+      state = state.copyWith(isSavingAnnotation: false);
+      return files;
+    } catch (err) {
+      state = state.copyWith(
+        isSavingAnnotation: false,
+        errorMessage: 'Unable to export document: $err',
+      );
+      return const <FfiExportedFile>[];
     }
   }
 
