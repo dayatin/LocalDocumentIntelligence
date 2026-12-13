@@ -6,11 +6,11 @@
 
 ## Current State
 
-- **Active Stage:** Stage 1 — Cross-Platform Application Foundation
-- **Active Phase:** Phase 1.6 — Error Handling, Logging and Task Management (**Stage 1 Exit Gate**)
-- **Latest Completed Subphase:** `1.5.2` (`APPROVED` — **Phase 1.5 Complete**)
-- **Current Subphase:** `1.6.1` (`VERIFIED` — awaiting user approval; **Stage 1 Complete**)
-- **Repository Baseline:** Local Git on `main`; full Stage 1 Cross-Platform Application Foundation complete (`37/37` Rust tests, `26/26` Flutter tests incl. live `docintel_ffi.dll` FFI tests, `cargo deny check` ok).
+- **Active Stage:** Stage 2 — PDF and Document Engine
+- **Active Phase:** Phase 2.1 — PDF Parsing and Rendering
+- **Latest Completed Subphase:** `1.6.1` (`APPROVED` — **Stage 1 Complete**)
+- **Current Subphase:** `2.1.1` (`VERIFIED` — awaiting user approval)
+- **Repository Baseline:** Local Git on `main`; Stage 1 Complete (`APPROVED`) + Subphase `2.1.1` PDFium loader (`chromium/8206`), pre-flight `lopdf 0.48` limits guards, and synthetic corpus verified (`40/40` Rust tests incl. `corpus_smoke`, `26/26` Flutter tests, `cargo deny check` ok).
 
 ---
 
@@ -49,15 +49,23 @@
 | 1 | 1.4 Platform-specific integrations | 1.4.2 Mobile integrations (Android SAF/Foreground svc & iOS sandbox) | APPROVED | ~4m AI / 12s cmd | ~18,500 (est.) | Configured Android (`build.gradle.kts` minSdk 28+, `arm64-v8a`/`x86_64`, `jniLibs`, optional keystore; `AndroidManifest.xml` `FOREGROUND_SERVICE_DATA_SYNC`, `allowBackup=false`, zero broad storage/INTERNET) and iOS (`Info.plist` `LSSupportsOpeningDocumentsInPlace`, `BGTaskSchedulerPermittedIdentifiers`, `ITSAppUsesNonExemptEncryption`, `UIFileSharingEnabled=false`; `xcconfig` iOS 15.0+); added `PlatformIntegrationProfile` & manifest tests; verified `flutter analyze` (0), `flutter test` (26/26 passed), and Rust regression (`26/26` passed, `cargo deny` ok) (commit `a14bc46`). Completes Phase 1.4. |
 | 1 | 1.5 Local database and filesystem architecture | 1.5.1 `docintel-storage` SQLite + FTS5 migrations & blob store | APPROVED | ~5m AI / 24s cmd | ~22,000 (est.) | Implemented `crates/docintel-storage` (`migrations`, `db`, `blob_store`, `temp`) using bundled `rusqlite 0.44` + FTS5, SHA-256 content-addressed atomic blob store, and RAII `ScopedTempDir`/`TempWorkspaceManager`; verified `cargo fmt` (0), `cargo clippy -D warnings` (0 warnings), `cargo test --workspace` (30/30 passed, 5 in `docintel-storage`), `cargo deny check` (all ok), and Flutter regression (`26/26` passed) (commit `d991b40`). |
 | 1 | 1.5 Local database and filesystem architecture | 1.5.2 Optional SQLCipher encryption & OS secure key storage hook | APPROVED | ~5m AI / 20s cmd | ~22,500 (est.) | Implemented `DatabaseCipherKey` (`ZeroizeOnDrop` + redacted `Debug`), `SecureKeyProvider` (`InMemoryKeyStore`), pure-Rust AES-256-GCM `SealedDatabaseSession` (`seal_bytes`/`unseal_bytes`, wrong-key rejection, `"SQLite format 3"` header absence, atomic `rekey_file`), and `#[cfg(feature = "sqlcipher")]` `open_sqlcipher`/`rekey_sqlcipher` hooks (`ADR-010`); verified `cargo fmt`/`clippy`/`test` (33/33 Rust passed, 8 in `docintel-storage`), `cargo deny check` (all ok), and Flutter regression (`26/26` passed) (commit `bf8569b`). Completes Phase 1.5. |
-| 1 | 1.6 Error handling, logging and task management | 1.6.1 Redacted structured logging & bounded job scheduler (`docintel-core`) | VERIFIED | ~5m AI / 17s cmd | ~21,500 (est.) | Implemented `crates/docintel-core/src/{logging,scheduler}.rs` (`RedactedText`, `RedactedPath`, `sanitize_log_message`, bounded `RedactedLogBuffer` + `RedactedTracingSubscriber` via `tracing 0.1.44`, and `BoundedJobScheduler` using mpsc coordinator SQLite checkpointing, tier/thermal worker caps, cooperative `CancelToken`, and `JobEvent` emission); verified `cargo fmt`/`clippy`/`test` (37/37 Rust passed, 5 in `docintel-core`), `docintel_ffi.dll` build, `cargo deny check` (all ok), `flutter analyze` (0), and `flutter test` (26/26 passed). Completes Stage 1. |
+| 1 | 1.6 Error handling, logging and task management | 1.6.1 Redacted structured logging & bounded job scheduler (`docintel-core`) | APPROVED | ~5m AI / 17s cmd | ~21,500 (est.) | Implemented `crates/docintel-core/src/{logging,scheduler}.rs` (`RedactedText`, `RedactedPath`, `sanitize_log_message`, bounded `RedactedLogBuffer` + `RedactedTracingSubscriber` via `tracing 0.1.44`, and `BoundedJobScheduler` using mpsc coordinator SQLite checkpointing, tier/thermal worker caps, cooperative `CancelToken`, and `JobEvent` emission); verified `cargo fmt`/`clippy`/`test` (37/37 Rust passed, 5 in `docintel-core`), `docintel_ffi.dll` build, `cargo deny check` (all ok), `flutter analyze` (0), and `flutter test` (26/26 passed) (commit `738f6ce`). Completes Stage 1. |
 
 ---
 
-## Stage 2–10 Master Roadmap Index (See `ROADMAP.md` for Full Subphase Breakdown)
+## Stage 2 — PDF and Document Engine
 
 | Stage | Phase | Subphase | Status | Time | Tokens | Evidence |
 |---|---|---|---|---|---|---|
-| 2 | 2.1–2.7 PDF and Document Engine | TBD (0.2.5) | NOT_STARTED | — | — | — |
+| 2 | 2.1 PDF parsing and rendering | 2.1.1 PDFium loader (`pdfium-render`), malicious guards & test corpus setup | VERIFIED | ~8m AI / 65s cmd | ~24,000 (est.) | Pinned `pdfium` `chromium/8206` across all 5 targets in `native_deps.lock.json` and verified Windows `pdfium.dll` (`8,073,216` B, SHA-256 `6b24b1d1...`); implemented `PdfEngine` + `PdfiumEngine` (`pdfium-render 0.9.7`), `OnceLock<Arc<Pdfium>>`, `catch_unwind`, `CancelToken`, and `lopdf 0.48` O(V+E) non-recursive `validate_pdf_bytes` guards in `crates/docintel-pdf/src/{limits_guard,corpus,engine,lib}.rs`; generated & validated `tests/corpus/{clean/sample_3page.pdf,malicious/{empty,bad_header,truncated,nested_bomb}.pdf}`; verified `cargo fmt`/`clippy -D warnings`, `cargo test --workspace` (40/40 passed, 4 in `docintel-pdf` incl. `corpus_smoke`), `docintel-ffi` build, `cargo deny check` (all ok), `flutter analyze` (0), and `flutter test` (26/26 passed). |
+| 2 | 2.1 PDF parsing and rendering | 2.1.2 Progressive tiled renderer & LRU tile cache | NOT_STARTED | — | — | Pending `2.1.1` user approval. |
+
+---
+
+## Stage 3–10 Master Roadmap Index (See `ROADMAP.md` for Full Subphase Breakdown)
+
+| Stage | Phase | Subphase | Status | Time | Tokens | Evidence |
+|---|---|---|---|---|---|---|
 | 3 | 3.1–3.8 Image Processing and Restoration | TBD (0.2.5) | NOT_STARTED | — | — | — |
 | 4 | 4.1–4.8 OCR and Document Intelligence | TBD (0.2.5) | NOT_STARTED | — | — | — |
 | 5 | 5.1–5.7 Document Reconstruction | TBD (0.2.5) | NOT_STARTED | — | — | — |

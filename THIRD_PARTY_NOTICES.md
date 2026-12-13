@@ -4,7 +4,7 @@ This file tracks all third-party libraries, native binaries, embedded fonts, and
 
 ## Current Bundled Dependencies (End of Stage 0)
 
-- **Count:** `0` production code dependencies bundled yet (Stage 0 governance/architecture baseline only).
+- **Count:** `1` pinned native C/C++ library (`PDFium chromium/8206` via `native_deps.lock.json`) + Cargo/Pub workspace lockfiles (`Cargo.lock`, `app/pubspec.lock`).
 
 ## Planned Core Stack Attribution Registry (Populated Automatically on Stage 1+ Lockfiles)
 
@@ -12,8 +12,8 @@ This file tracks all third-party libraries, native binaries, embedded fonts, and
 |---|---|---|---|
 | Flutter & Dart SDK | `BSD-3-Clause` | Stage 1.1 | Planned |
 | `flutter_rust_bridge` | `MIT` | Stage 1.3 | Planned |
-| PDFium & `pdfium-render` | `Apache-2.0` / `BSD-3-Clause` / `MIT` | Stage 2.1 | Planned |
-| `lopdf` / `pdf-writer` | `MIT` / `Apache-2.0` | Stage 2.4 | Planned |
+| PDFium & `pdfium-render` | `Apache-2.0 AND BSD-3-Clause` / `MIT OR Apache-2.0` | Stage 2.1 | Pinned (`chromium/8206` in `native_deps.lock.json`, `pdfium-render 0.9.7`) |
+| `lopdf` / `pdf-writer` | `MIT` / `MIT OR Apache-2.0` | Stage 2.1 | Pinned (`lopdf 0.48`, `pdf-writer 0.15` in `Cargo.lock`) |
 | Rust image crates (`image`, `imageproc`, `fast_image_resize`, `ndarray`, `rayon`) | `MIT OR Apache-2.0` | Stage 3.1 | Planned |
 | ONNX Runtime & `ort` | `MIT` / `Apache-2.0` | Stage 6.1 | Planned |
 | PaddleOCR ONNX Models & optional Tesseract | `Apache-2.0` / `BSD-2-Clause` | Stage 4.1 | Planned |

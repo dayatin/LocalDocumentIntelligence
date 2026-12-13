@@ -1,0 +1,222 @@
+//! Pre-flight malicious PDF and `ResourceLimits` validation using pure-Rust `lopdf`
+//! before passing untrusted input to C++ PDFium (`ADR-003`).
+
+use std::collections::HashMap;
+
+use docintel_types::{DocIntelError, DocIntelResult, ResourceLimits};
+use lopdf::{Document, Object, ObjectId};
+
+/// Validates raw untrusted PDF bytes against `limits` without recursion or C++ FFI exposure.
+pub fn validate_pdf_bytes(bytes: &[u8], limits: &ResourceLimits) -> DocIntelResult<u32> {
+    if bytes.is_empty() {
+        return Err(DocIntelError::invalid_input(
+            "EMPTY_PDF",
+            "PDF input is empty",
+        ));
+    }
+
+    let file_len = u64::try_from(bytes.len()).map_err(|_| {
+        DocIntelError::limit_exceeded("max_pdf_file_bytes", u64::MAX, limits.max_pdf_file_bytes)
+    })?;
+    if file_len > limits.max_pdf_file_bytes {
+        return Err(DocIntelError::limit_exceeded(
+            "max_pdf_file_bytes",
+            file_len,
+            limits.max_pdf_file_bytes,
+        ));
+    }
+
+    let header_window = &bytes[..bytes.len().min(1024)];
+    if !header_window.windows(5).any(|w| w == b"%PDF-") {
+        return Err(DocIntelError::invalid_input(
+            "MISSING_PDF_HEADER",
+            "input does not contain a valid %PDF- header within first 1024 bytes",
+        ));
+    }
+
+    let doc = Document::load_mem(bytes).map_err(|_| {
+        DocIntelError::invalid_input(
+            "MALFORMED_PDF_STRUCTURE",
+            "failed to parse PDF object structure safely",
+        )
+    })?;
+
+    let page_count = u32::try_from(doc.get_pages().len()).unwrap_or(u32::MAX);
+    if page_count == 0 {
+        return Err(DocIntelError::invalid_input(
+            "PDF_ZERO_PAGES",
+            "PDF document contains zero pages",
+        ));
+    }
+
+    let max_depth = measure_max_object_nesting_depth(&doc, limits.max_pdf_object_nesting_depth)?;
+    limits.validate_pdf_limits(file_len, page_count, max_depth)?;
+
+    Ok(page_count)
+}
+
+#[derive(Clone, Copy)]
+enum NodeState {
+    Visiting,
+    Done(u32),
+}
+
+enum WorkItem<'a> {
+    Visit { obj: &'a Object, abs_depth: u32 },
+    ExitRef(ObjectId),
+}
+
+/// Computes maximum combined container and indirect-reference nesting depth across all
+/// PDF objects in O(V + E) time without recursion (cycle-safe and DAG-bomb-safe).
+fn measure_max_object_nesting_depth(doc: &Document, max_allowed: u32) -> DocIntelResult<u32> {
+    let mut max_seen = 0_u32;
+    let mut state_map: HashMap<ObjectId, NodeState> = HashMap::with_capacity(doc.objects.len());
+    let mut active_refs: Vec<(ObjectId, u32, u32)> = Vec::with_capacity(64);
+    let mut work: Vec<WorkItem<'_>> = Vec::with_capacity(64);
+
+    for (&root_id, root_obj) in &doc.objects {
+        if matches!(state_map.get(&root_id), Some(NodeState::Done(_))) {
+            continue;
+        }
+        active_refs.clear();
+        work.clear();
+
+        state_map.insert(root_id, NodeState::Visiting);
+        active_refs.push((root_id, 1, 1));
+        work.push(WorkItem::ExitRef(root_id));
+        work.push(WorkItem::Visit {
+            obj: root_obj,
+            abs_depth: 1,
+        });
+
+        while let Some(item) = work.pop() {
+            match item {
+                WorkItem::ExitRef(id) => {
+                    if let Some((popped_id, enter_abs, max_abs)) = active_refs.pop() {
+                        debug_assert_eq!(popped_id, id);
+                        let sub_h = max_abs.saturating_sub(enter_abs).saturating_add(1);
+                        state_map.insert(id, NodeState::Done(sub_h));
+                        if let Some(parent) = active_refs.last_mut() {
+                            parent.2 = parent.2.max(max_abs);
+                        }
+                    }
+                }
+                WorkItem::Visit { obj, abs_depth } => {
+                    max_seen = max_seen.max(abs_depth);
+                    if let Some(top) = active_refs.last_mut() {
+                        top.2 = top.2.max(abs_depth);
+                    }
+                    if abs_depth > max_allowed {
+                        return Err(DocIntelError::limit_exceeded(
+                            "max_pdf_object_nesting_depth",
+                            u64::from(abs_depth),
+                            u64::from(max_allowed),
+                        ));
+                    }
+
+                    match obj {
+                        Object::Array(items) => {
+                            for child in items {
+                                work.push(WorkItem::Visit {
+                                    obj: child,
+                                    abs_depth: abs_depth.saturating_add(1),
+                                });
+                            }
+                        }
+                        Object::Dictionary(dict) => {
+                            for (_, value) in dict.iter() {
+                                work.push(WorkItem::Visit {
+                                    obj: value,
+                                    abs_depth: abs_depth.saturating_add(1),
+                                });
+                            }
+                        }
+                        Object::Stream(stream) => {
+                            for (_, value) in stream.dict.iter() {
+                                work.push(WorkItem::Visit {
+                                    obj: value,
+                                    abs_depth: abs_depth.saturating_add(1),
+                                });
+                            }
+                        }
+                        Object::Reference(target_id) => match state_map.get(target_id).copied() {
+                            Some(NodeState::Visiting) => {
+                                // Normal PDF cross-reference cycle (e.g. Page <-> Pages); ignore back-edge.
+                            }
+                            Some(NodeState::Done(sub_h)) => {
+                                let reached = abs_depth.saturating_add(sub_h.saturating_sub(1));
+                                max_seen = max_seen.max(reached);
+                                if let Some(top) = active_refs.last_mut() {
+                                    top.2 = top.2.max(reached);
+                                }
+                                if reached > max_allowed {
+                                    return Err(DocIntelError::limit_exceeded(
+                                        "max_pdf_object_nesting_depth",
+                                        u64::from(reached),
+                                        u64::from(max_allowed),
+                                    ));
+                                }
+                            }
+                            None => {
+                                if let Some(target_obj) = doc.objects.get(target_id) {
+                                    state_map.insert(*target_id, NodeState::Visiting);
+                                    active_refs.push((*target_id, abs_depth, abs_depth));
+                                    work.push(WorkItem::ExitRef(*target_id));
+                                    work.push(WorkItem::Visit {
+                                        obj: target_obj,
+                                        abs_depth,
+                                    });
+                                }
+                            }
+                        },
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(max_seen)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::corpus::{build_clean_multipage_pdf, build_deeply_nested_pdf};
+
+    #[test]
+    fn rejects_empty_garbage_oversized_and_deeply_nested_pdfs() {
+        let limits = ResourceLimits::mobile_default();
+
+        assert!(matches!(
+            validate_pdf_bytes(b"", &limits),
+            Err(DocIntelError::InvalidInput { code, .. }) if code == "EMPTY_PDF"
+        ));
+        assert!(matches!(
+            validate_pdf_bytes(b"not a pdf at all", &limits),
+            Err(DocIntelError::InvalidInput { code, .. }) if code == "MISSING_PDF_HEADER"
+        ));
+        assert!(matches!(
+            validate_pdf_bytes(b"%PDF-1.7\n%%truncated-garbage", &limits),
+            Err(DocIntelError::InvalidInput { code, .. }) if code == "MALFORMED_PDF_STRUCTURE"
+        ));
+
+        let clean = build_clean_multipage_pdf(3, "Unit Test PDF", "DocIntel");
+        assert_eq!(validate_pdf_bytes(&clean, &limits), Ok(3));
+
+        // Exceed page limit
+        let mut tight_pages = limits;
+        tight_pages.max_pdf_pages_per_batch = 2;
+        assert!(matches!(
+            validate_pdf_bytes(&clean, &tight_pages),
+            Err(DocIntelError::ResourceLimitExceeded { limit_name, .. }) if limit_name == "max_pdf_pages_per_batch"
+        ));
+
+        // Exceed nesting depth limit (> 128)
+        let nested_bomb = build_deeply_nested_pdf(140);
+        assert!(matches!(
+            validate_pdf_bytes(&nested_bomb, &limits),
+            Err(DocIntelError::ResourceLimitExceeded { limit_name, .. }) if limit_name == "max_pdf_object_nesting_depth"
+        ));
+    }
+}

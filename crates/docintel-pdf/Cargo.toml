@@ -11,3 +11,9 @@ workspace = true
 
 [dependencies]
 docintel-types.workspace = true
+lopdf.workspace = true
+pdf-writer.workspace = true
+pdfium-render.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

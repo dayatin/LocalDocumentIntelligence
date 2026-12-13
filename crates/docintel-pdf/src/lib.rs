@@ -1,6 +1,15 @@
-//! Hybrid PDFium (`pdfium-render`) and pure-Rust (`lopdf`/`pdf-writer`) PDF engine.
+//! Hybrid PDFium (`pdfium-render`) and pure-Rust (`lopdf`/`pdf-writer`) PDF engine (`ADR-003`).
 //!
-//! Zero network dependencies permitted. Full implementation scheduled in Stage `2`.
+//! Zero network dependencies permitted.
+
+pub mod corpus;
+pub mod engine;
+pub mod limits_guard;
+
+pub use engine::{
+    PdfEngine, PdfHandle, PdfMetadata, PdfPageSizePt, PdfiumEngine, RenderRequest, RgbaImageBuffer,
+};
+pub use limits_guard::validate_pdf_bytes;
 
 use docintel_types::SubsystemInfo;
 

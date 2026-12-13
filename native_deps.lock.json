@@ -5,13 +5,43 @@
     "pdfium": {
       "license": "Apache-2.0 AND BSD-3-Clause",
       "integration_subphase": "2.1.1",
-      "version": "PIN_IN_2_1_1",
+      "version": "chromium/8206",
       "targets": {
-        "android-arm64-v8a": { "filename": "libpdfium.so", "url": null, "sha256": null, "status": "PENDING_STAGE_2_1_1" },
-        "ios-arm64": { "filename": "PDFium.xcframework.zip", "url": null, "sha256": null, "status": "PENDING_STAGE_2_1_1" },
-        "windows-x86_64": { "filename": "pdfium.dll", "url": null, "sha256": null, "status": "PENDING_STAGE_2_1_1" },
-        "linux-x86_64": { "filename": "libpdfium.so", "url": null, "sha256": null, "status": "PENDING_STAGE_2_1_1" },
-        "macos-universal": { "filename": "libpdfium.dylib", "url": null, "sha256": null, "status": "PENDING_STAGE_2_1_1" }
+        "android-arm64-v8a": {
+          "filename": "libpdfium.so",
+          "archive_path": "lib/libpdfium.so",
+          "url": "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8206/pdfium-android-arm64.tgz",
+          "sha256": "d8112248d71d55a8a6d95377ae3fb9a683fdc795f29577d41c11fc6d9646ff9f",
+          "status": "PINNED_VERIFIED"
+        },
+        "ios-arm64": {
+          "filename": "libpdfium.a",
+          "archive_path": "lib/libpdfium.a",
+          "url": "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8206/pdfium-ios-device-arm64.tgz",
+          "sha256": "ad59aa2301ce0d893b12007cbdb879b44f188d15ffeed147f6175cd2439b1819",
+          "status": "PINNED_VERIFIED"
+        },
+        "windows-x86_64": {
+          "filename": "pdfium.dll",
+          "archive_path": "bin/pdfium.dll",
+          "url": "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8206/pdfium-win-x64.tgz",
+          "sha256": "6b24b1d1247e2471ef90042546ec8500bffc3d6948b03c367bc148e87dd45489",
+          "status": "PINNED_VERIFIED"
+        },
+        "linux-x86_64": {
+          "filename": "libpdfium.so",
+          "archive_path": "lib/libpdfium.so",
+          "url": "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8206/pdfium-linux-x64.tgz",
+          "sha256": "d9a0530e58ba813240eb699ad47c1c699e4dd6f967941b4a76ca1e9e61f38d89",
+          "status": "PINNED_VERIFIED"
+        },
+        "macos-universal": {
+          "filename": "libpdfium.dylib",
+          "archive_path": "lib/libpdfium.dylib",
+          "url": "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8206/pdfium-mac-univ.tgz",
+          "sha256": "e10ba3e47c70dbd9d16f087d132568d543d3bc8bf243136e66aa853323318bbf",
+          "status": "PINNED_VERIFIED"
+        }
       }
     },
     "onnxruntime": {
