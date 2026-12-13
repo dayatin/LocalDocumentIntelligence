@@ -66,7 +66,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.12.0';
 
   @override
-  int get rustContentHash => -986332707;
+  int get rustContentHash => 467286855;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -80,15 +80,45 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
 abstract class RustLibApi extends BaseApi {
   Future<bool> crateApiCancelJob({required String jobId});
 
+  Future<bool> crateApiClosePdfDocument({required String docId});
+
   Future<FfiBufferEcho> crateApiEchoZeroCopyBuffer({required List<int> bytes});
+
+  Future<FfiPdfMetadata> crateApiFfiPdfMetadataDefault();
 
   Future<FfiResourceLimits> crateApiGetDefaultResourceLimits({
     required FfiDeviceTier tier,
   });
 
+  Future<FfiTileCacheStats> crateApiGetPdfTileCacheStats();
+
   Future<List<FfiSubsystemInfo>> crateApiGetRuntimeTopology();
 
   Future<void> crateApiInitApp();
+
+  Future<FfiOpenedPdfDocument> crateApiOpenPdfDocument({
+    required String path,
+    required FfiDeviceTier tier,
+  });
+
+  Future<FfiRenderedPdfBitmap> crateApiRenderPdfPagePreview({
+    required String docId,
+    required int pageIndex,
+    required int dpi,
+    int? maxWidthPx,
+    int? maxHeightPx,
+  });
+
+  Future<FfiViewportTileBatch> crateApiRenderPdfViewportTiles({
+    required String docId,
+    required int pageIndex,
+    required int dpi,
+    required int tileSizePx,
+    required double viewportX0,
+    required double viewportY0,
+    required double viewportX1,
+    required double viewportY1,
+  });
 
   Stream<FfiJobEvent> crateApiRunCancellableProbeStream({
     required String jobId,
@@ -142,6 +172,34 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "cancel_job", argNames: ["jobId"]);
 
   @override
+  Future<bool> crateApiClosePdfDocument({required String docId}) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(docId, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 2,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiClosePdfDocumentConstMeta,
+        argValues: [docId],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClosePdfDocumentConstMeta =>
+      const TaskConstMeta(debugName: "close_pdf_document", argNames: ["docId"]);
+
+  @override
   Future<FfiBufferEcho> crateApiEchoZeroCopyBuffer({required List<int> bytes}) {
     return handler.executeNormal(
       NormalTask(
@@ -151,7 +209,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 2,
+            funcId: 3,
             port: port_,
           );
         },
@@ -172,6 +230,33 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
+  Future<FfiPdfMetadata> crateApiFfiPdfMetadataDefault() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 4,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_ffi_pdf_metadata,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiFfiPdfMetadataDefaultConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiFfiPdfMetadataDefaultConstMeta =>
+      const TaskConstMeta(debugName: "ffi_pdf_metadata_default", argNames: []);
+
+  @override
   Future<FfiResourceLimits> crateApiGetDefaultResourceLimits({
     required FfiDeviceTier tier,
   }) {
@@ -183,7 +268,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 3,
+            funcId: 5,
             port: port_,
           );
         },
@@ -205,6 +290,33 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<FfiTileCacheStats> crateApiGetPdfTileCacheStats() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 6,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_ffi_tile_cache_stats,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiGetPdfTileCacheStatsConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiGetPdfTileCacheStatsConstMeta =>
+      const TaskConstMeta(debugName: "get_pdf_tile_cache_stats", argNames: []);
+
+  @override
   Future<List<FfiSubsystemInfo>> crateApiGetRuntimeTopology() {
     return handler.executeNormal(
       NormalTask(
@@ -213,7 +325,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 4,
+            funcId: 7,
             port: port_,
           );
         },
@@ -240,7 +352,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 5,
+            funcId: 8,
             port: port_,
           );
         },
@@ -257,6 +369,146 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   TaskConstMeta get kCrateApiInitAppConstMeta =>
       const TaskConstMeta(debugName: "init_app", argNames: []);
+
+  @override
+  Future<FfiOpenedPdfDocument> crateApiOpenPdfDocument({
+    required String path,
+    required FfiDeviceTier tier,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(path, serializer);
+          sse_encode_ffi_device_tier(tier, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 9,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_ffi_opened_pdf_document,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiOpenPdfDocumentConstMeta,
+        argValues: [path, tier],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiOpenPdfDocumentConstMeta => const TaskConstMeta(
+    debugName: "open_pdf_document",
+    argNames: ["path", "tier"],
+  );
+
+  @override
+  Future<FfiRenderedPdfBitmap> crateApiRenderPdfPagePreview({
+    required String docId,
+    required int pageIndex,
+    required int dpi,
+    int? maxWidthPx,
+    int? maxHeightPx,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(docId, serializer);
+          sse_encode_u_32(pageIndex, serializer);
+          sse_encode_u_16(dpi, serializer);
+          sse_encode_opt_box_autoadd_u_32(maxWidthPx, serializer);
+          sse_encode_opt_box_autoadd_u_32(maxHeightPx, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 10,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_ffi_rendered_pdf_bitmap,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiRenderPdfPagePreviewConstMeta,
+        argValues: [docId, pageIndex, dpi, maxWidthPx, maxHeightPx],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiRenderPdfPagePreviewConstMeta =>
+      const TaskConstMeta(
+        debugName: "render_pdf_page_preview",
+        argNames: ["docId", "pageIndex", "dpi", "maxWidthPx", "maxHeightPx"],
+      );
+
+  @override
+  Future<FfiViewportTileBatch> crateApiRenderPdfViewportTiles({
+    required String docId,
+    required int pageIndex,
+    required int dpi,
+    required int tileSizePx,
+    required double viewportX0,
+    required double viewportY0,
+    required double viewportX1,
+    required double viewportY1,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(docId, serializer);
+          sse_encode_u_32(pageIndex, serializer);
+          sse_encode_u_16(dpi, serializer);
+          sse_encode_u_32(tileSizePx, serializer);
+          sse_encode_f_32(viewportX0, serializer);
+          sse_encode_f_32(viewportY0, serializer);
+          sse_encode_f_32(viewportX1, serializer);
+          sse_encode_f_32(viewportY1, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 11,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_ffi_viewport_tile_batch,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiRenderPdfViewportTilesConstMeta,
+        argValues: [
+          docId,
+          pageIndex,
+          dpi,
+          tileSizePx,
+          viewportX0,
+          viewportY0,
+          viewportX1,
+          viewportY1,
+        ],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiRenderPdfViewportTilesConstMeta =>
+      const TaskConstMeta(
+        debugName: "render_pdf_viewport_tiles",
+        argNames: [
+          "docId",
+          "pageIndex",
+          "dpi",
+          "tileSizePx",
+          "viewportX0",
+          "viewportY0",
+          "viewportX1",
+          "viewportY1",
+        ],
+      );
 
   @override
   Stream<FfiJobEvent> crateApiRunCancellableProbeStream({
@@ -277,7 +529,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             pdeCallFfi(
               generalizedFrbRustBinding,
               serializer,
-              funcId: 6,
+              funcId: 12,
               port: port_,
             );
           },
@@ -316,7 +568,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 7,
+            funcId: 13,
             port: port_,
           );
         },
@@ -347,7 +599,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 8,
+            funcId: 14,
             port: port_,
           );
         },
@@ -392,6 +644,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   bool dco_decode_bool(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw as bool;
+  }
+
+  @protected
+  int dco_decode_box_autoadd_u_32(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw as int;
+  }
+
+  @protected
+  double dco_decode_f_32(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw as double;
   }
 
   @protected
@@ -442,6 +706,107 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  FfiOpenedPdfDocument dco_decode_ffi_opened_pdf_document(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 5)
+      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
+    return FfiOpenedPdfDocument(
+      docId: dco_decode_String(arr[0]),
+      pageCount: dco_decode_u_32(arr[1]),
+      pageSizesPt: dco_decode_list_ffi_pdf_page_size_pt(arr[2]),
+      metadata: dco_decode_ffi_pdf_metadata(arr[3]),
+      bookmarks: dco_decode_list_ffi_pdf_bookmark(arr[4]),
+    );
+  }
+
+  @protected
+  FfiPdfBookmark dco_decode_ffi_pdf_bookmark(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 3)
+      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    return FfiPdfBookmark(
+      title: dco_decode_String(arr[0]),
+      pageIndex: dco_decode_opt_box_autoadd_u_32(arr[1]),
+      depth: dco_decode_u_32(arr[2]),
+    );
+  }
+
+  @protected
+  FfiPdfGridInfo dco_decode_ffi_pdf_grid_info(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 5)
+      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
+    return FfiPdfGridInfo(
+      cols: dco_decode_u_32(arr[0]),
+      rows: dco_decode_u_32(arr[1]),
+      fullWidthPx: dco_decode_u_32(arr[2]),
+      fullHeightPx: dco_decode_u_32(arr[3]),
+      tileSizePx: dco_decode_u_32(arr[4]),
+    );
+  }
+
+  @protected
+  FfiPdfMetadata dco_decode_ffi_pdf_metadata(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 5)
+      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
+    return FfiPdfMetadata(
+      title: dco_decode_opt_String(arr[0]),
+      author: dco_decode_opt_String(arr[1]),
+      subject: dco_decode_opt_String(arr[2]),
+      creator: dco_decode_opt_String(arr[3]),
+      producer: dco_decode_opt_String(arr[4]),
+    );
+  }
+
+  @protected
+  FfiPdfPageSizePt dco_decode_ffi_pdf_page_size_pt(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 2)
+      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    return FfiPdfPageSizePt(
+      widthPt: dco_decode_f_32(arr[0]),
+      heightPt: dco_decode_f_32(arr[1]),
+    );
+  }
+
+  @protected
+  FfiRenderedPdfBitmap dco_decode_ffi_rendered_pdf_bitmap(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 3)
+      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    return FfiRenderedPdfBitmap(
+      width: dco_decode_u_32(arr[0]),
+      height: dco_decode_u_32(arr[1]),
+      rgbaBytes: dco_decode_list_prim_u_8_strict(arr[2]),
+    );
+  }
+
+  @protected
+  FfiRenderedPdfTile dco_decode_ffi_rendered_pdf_tile(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 8)
+      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
+    return FfiRenderedPdfTile(
+      col: dco_decode_u_32(arr[0]),
+      row: dco_decode_u_32(arr[1]),
+      x: dco_decode_u_32(arr[2]),
+      y: dco_decode_u_32(arr[3]),
+      width: dco_decode_u_32(arr[4]),
+      height: dco_decode_u_32(arr[5]),
+      cacheHit: dco_decode_bool(arr[6]),
+      rgbaBytes: dco_decode_list_prim_u_8_strict(arr[7]),
+    );
+  }
+
+  @protected
   FfiResourceLimits dco_decode_ffi_resource_limits(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
@@ -473,9 +838,57 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  FfiTileCacheStats dco_decode_ffi_tile_cache_stats(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 6)
+      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
+    return FfiTileCacheStats(
+      entryCount: dco_decode_u_64(arr[0]),
+      residentBytes: dco_decode_u_64(arr[1]),
+      maxBytes: dco_decode_u_64(arr[2]),
+      hits: dco_decode_u_64(arr[3]),
+      misses: dco_decode_u_64(arr[4]),
+      evictions: dco_decode_u_64(arr[5]),
+    );
+  }
+
+  @protected
+  FfiViewportTileBatch dco_decode_ffi_viewport_tile_batch(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 2)
+      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    return FfiViewportTileBatch(
+      grid: dco_decode_ffi_pdf_grid_info(arr[0]),
+      tiles: dco_decode_list_ffi_rendered_pdf_tile(arr[1]),
+    );
+  }
+
+  @protected
   int dco_decode_i_32(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw as int;
+  }
+
+  @protected
+  List<FfiPdfBookmark> dco_decode_list_ffi_pdf_bookmark(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_ffi_pdf_bookmark).toList();
+  }
+
+  @protected
+  List<FfiPdfPageSizePt> dco_decode_list_ffi_pdf_page_size_pt(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_ffi_pdf_page_size_pt).toList();
+  }
+
+  @protected
+  List<FfiRenderedPdfTile> dco_decode_list_ffi_rendered_pdf_tile(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>)
+        .map(dco_decode_ffi_rendered_pdf_tile)
+        .toList();
   }
 
   @protected
@@ -494,6 +907,24 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   Uint8List dco_decode_list_prim_u_8_strict(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw as Uint8List;
+  }
+
+  @protected
+  String? dco_decode_opt_String(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_String(raw);
+  }
+
+  @protected
+  int? dco_decode_opt_box_autoadd_u_32(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_u_32(raw);
+  }
+
+  @protected
+  int dco_decode_u_16(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw as int;
   }
 
   @protected
@@ -546,6 +977,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   bool sse_decode_bool(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return deserializer.buffer.getUint8() != 0;
+  }
+
+  @protected
+  int sse_decode_box_autoadd_u_32(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_u_32(deserializer));
+  }
+
+  @protected
+  double sse_decode_f_32(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return deserializer.buffer.getFloat32();
   }
 
   @protected
@@ -608,6 +1051,122 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  FfiOpenedPdfDocument sse_decode_ffi_opened_pdf_document(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_docId = sse_decode_String(deserializer);
+    var var_pageCount = sse_decode_u_32(deserializer);
+    var var_pageSizesPt = sse_decode_list_ffi_pdf_page_size_pt(deserializer);
+    var var_metadata = sse_decode_ffi_pdf_metadata(deserializer);
+    var var_bookmarks = sse_decode_list_ffi_pdf_bookmark(deserializer);
+    return FfiOpenedPdfDocument(
+      docId: var_docId,
+      pageCount: var_pageCount,
+      pageSizesPt: var_pageSizesPt,
+      metadata: var_metadata,
+      bookmarks: var_bookmarks,
+    );
+  }
+
+  @protected
+  FfiPdfBookmark sse_decode_ffi_pdf_bookmark(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_title = sse_decode_String(deserializer);
+    var var_pageIndex = sse_decode_opt_box_autoadd_u_32(deserializer);
+    var var_depth = sse_decode_u_32(deserializer);
+    return FfiPdfBookmark(
+      title: var_title,
+      pageIndex: var_pageIndex,
+      depth: var_depth,
+    );
+  }
+
+  @protected
+  FfiPdfGridInfo sse_decode_ffi_pdf_grid_info(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_cols = sse_decode_u_32(deserializer);
+    var var_rows = sse_decode_u_32(deserializer);
+    var var_fullWidthPx = sse_decode_u_32(deserializer);
+    var var_fullHeightPx = sse_decode_u_32(deserializer);
+    var var_tileSizePx = sse_decode_u_32(deserializer);
+    return FfiPdfGridInfo(
+      cols: var_cols,
+      rows: var_rows,
+      fullWidthPx: var_fullWidthPx,
+      fullHeightPx: var_fullHeightPx,
+      tileSizePx: var_tileSizePx,
+    );
+  }
+
+  @protected
+  FfiPdfMetadata sse_decode_ffi_pdf_metadata(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_title = sse_decode_opt_String(deserializer);
+    var var_author = sse_decode_opt_String(deserializer);
+    var var_subject = sse_decode_opt_String(deserializer);
+    var var_creator = sse_decode_opt_String(deserializer);
+    var var_producer = sse_decode_opt_String(deserializer);
+    return FfiPdfMetadata(
+      title: var_title,
+      author: var_author,
+      subject: var_subject,
+      creator: var_creator,
+      producer: var_producer,
+    );
+  }
+
+  @protected
+  FfiPdfPageSizePt sse_decode_ffi_pdf_page_size_pt(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_widthPt = sse_decode_f_32(deserializer);
+    var var_heightPt = sse_decode_f_32(deserializer);
+    return FfiPdfPageSizePt(widthPt: var_widthPt, heightPt: var_heightPt);
+  }
+
+  @protected
+  FfiRenderedPdfBitmap sse_decode_ffi_rendered_pdf_bitmap(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_width = sse_decode_u_32(deserializer);
+    var var_height = sse_decode_u_32(deserializer);
+    var var_rgbaBytes = sse_decode_list_prim_u_8_strict(deserializer);
+    return FfiRenderedPdfBitmap(
+      width: var_width,
+      height: var_height,
+      rgbaBytes: var_rgbaBytes,
+    );
+  }
+
+  @protected
+  FfiRenderedPdfTile sse_decode_ffi_rendered_pdf_tile(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_col = sse_decode_u_32(deserializer);
+    var var_row = sse_decode_u_32(deserializer);
+    var var_x = sse_decode_u_32(deserializer);
+    var var_y = sse_decode_u_32(deserializer);
+    var var_width = sse_decode_u_32(deserializer);
+    var var_height = sse_decode_u_32(deserializer);
+    var var_cacheHit = sse_decode_bool(deserializer);
+    var var_rgbaBytes = sse_decode_list_prim_u_8_strict(deserializer);
+    return FfiRenderedPdfTile(
+      col: var_col,
+      row: var_row,
+      x: var_x,
+      y: var_y,
+      width: var_width,
+      height: var_height,
+      cacheHit: var_cacheHit,
+      rgbaBytes: var_rgbaBytes,
+    );
+  }
+
+  @protected
   FfiResourceLimits sse_decode_ffi_resource_limits(
     SseDeserializer deserializer,
   ) {
@@ -646,9 +1205,82 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  FfiTileCacheStats sse_decode_ffi_tile_cache_stats(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_entryCount = sse_decode_u_64(deserializer);
+    var var_residentBytes = sse_decode_u_64(deserializer);
+    var var_maxBytes = sse_decode_u_64(deserializer);
+    var var_hits = sse_decode_u_64(deserializer);
+    var var_misses = sse_decode_u_64(deserializer);
+    var var_evictions = sse_decode_u_64(deserializer);
+    return FfiTileCacheStats(
+      entryCount: var_entryCount,
+      residentBytes: var_residentBytes,
+      maxBytes: var_maxBytes,
+      hits: var_hits,
+      misses: var_misses,
+      evictions: var_evictions,
+    );
+  }
+
+  @protected
+  FfiViewportTileBatch sse_decode_ffi_viewport_tile_batch(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_grid = sse_decode_ffi_pdf_grid_info(deserializer);
+    var var_tiles = sse_decode_list_ffi_rendered_pdf_tile(deserializer);
+    return FfiViewportTileBatch(grid: var_grid, tiles: var_tiles);
+  }
+
+  @protected
   int sse_decode_i_32(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return deserializer.buffer.getInt32();
+  }
+
+  @protected
+  List<FfiPdfBookmark> sse_decode_list_ffi_pdf_bookmark(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <FfiPdfBookmark>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_ffi_pdf_bookmark(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<FfiPdfPageSizePt> sse_decode_list_ffi_pdf_page_size_pt(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <FfiPdfPageSizePt>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_ffi_pdf_page_size_pt(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<FfiRenderedPdfTile> sse_decode_list_ffi_rendered_pdf_tile(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <FfiRenderedPdfTile>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_ffi_rendered_pdf_tile(deserializer));
+    }
+    return ans_;
   }
 
   @protected
@@ -677,6 +1309,34 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var len_ = sse_decode_i_32(deserializer);
     return deserializer.buffer.getUint8List(len_);
+  }
+
+  @protected
+  String? sse_decode_opt_String(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_String(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_u_32(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  int sse_decode_u_16(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return deserializer.buffer.getUint16();
   }
 
   @protected
@@ -741,6 +1401,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_u_32(self, serializer);
+  }
+
+  @protected
+  void sse_encode_f_32(double self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    serializer.buffer.putFloat32(self);
+  }
+
+  @protected
   void sse_encode_ffi_buffer_echo(
     FfiBufferEcho self,
     SseSerializer serializer,
@@ -796,6 +1468,93 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_ffi_opened_pdf_document(
+    FfiOpenedPdfDocument self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.docId, serializer);
+    sse_encode_u_32(self.pageCount, serializer);
+    sse_encode_list_ffi_pdf_page_size_pt(self.pageSizesPt, serializer);
+    sse_encode_ffi_pdf_metadata(self.metadata, serializer);
+    sse_encode_list_ffi_pdf_bookmark(self.bookmarks, serializer);
+  }
+
+  @protected
+  void sse_encode_ffi_pdf_bookmark(
+    FfiPdfBookmark self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.title, serializer);
+    sse_encode_opt_box_autoadd_u_32(self.pageIndex, serializer);
+    sse_encode_u_32(self.depth, serializer);
+  }
+
+  @protected
+  void sse_encode_ffi_pdf_grid_info(
+    FfiPdfGridInfo self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_u_32(self.cols, serializer);
+    sse_encode_u_32(self.rows, serializer);
+    sse_encode_u_32(self.fullWidthPx, serializer);
+    sse_encode_u_32(self.fullHeightPx, serializer);
+    sse_encode_u_32(self.tileSizePx, serializer);
+  }
+
+  @protected
+  void sse_encode_ffi_pdf_metadata(
+    FfiPdfMetadata self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_opt_String(self.title, serializer);
+    sse_encode_opt_String(self.author, serializer);
+    sse_encode_opt_String(self.subject, serializer);
+    sse_encode_opt_String(self.creator, serializer);
+    sse_encode_opt_String(self.producer, serializer);
+  }
+
+  @protected
+  void sse_encode_ffi_pdf_page_size_pt(
+    FfiPdfPageSizePt self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_f_32(self.widthPt, serializer);
+    sse_encode_f_32(self.heightPt, serializer);
+  }
+
+  @protected
+  void sse_encode_ffi_rendered_pdf_bitmap(
+    FfiRenderedPdfBitmap self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_u_32(self.width, serializer);
+    sse_encode_u_32(self.height, serializer);
+    sse_encode_list_prim_u_8_strict(self.rgbaBytes, serializer);
+  }
+
+  @protected
+  void sse_encode_ffi_rendered_pdf_tile(
+    FfiRenderedPdfTile self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_u_32(self.col, serializer);
+    sse_encode_u_32(self.row, serializer);
+    sse_encode_u_32(self.x, serializer);
+    sse_encode_u_32(self.y, serializer);
+    sse_encode_u_32(self.width, serializer);
+    sse_encode_u_32(self.height, serializer);
+    sse_encode_bool(self.cacheHit, serializer);
+    sse_encode_list_prim_u_8_strict(self.rgbaBytes, serializer);
+  }
+
+  @protected
   void sse_encode_ffi_resource_limits(
     FfiResourceLimits self,
     SseSerializer serializer,
@@ -823,9 +1582,69 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_ffi_tile_cache_stats(
+    FfiTileCacheStats self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_u_64(self.entryCount, serializer);
+    sse_encode_u_64(self.residentBytes, serializer);
+    sse_encode_u_64(self.maxBytes, serializer);
+    sse_encode_u_64(self.hits, serializer);
+    sse_encode_u_64(self.misses, serializer);
+    sse_encode_u_64(self.evictions, serializer);
+  }
+
+  @protected
+  void sse_encode_ffi_viewport_tile_batch(
+    FfiViewportTileBatch self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_ffi_pdf_grid_info(self.grid, serializer);
+    sse_encode_list_ffi_rendered_pdf_tile(self.tiles, serializer);
+  }
+
+  @protected
   void sse_encode_i_32(int self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     serializer.buffer.putInt32(self);
+  }
+
+  @protected
+  void sse_encode_list_ffi_pdf_bookmark(
+    List<FfiPdfBookmark> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_ffi_pdf_bookmark(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_ffi_pdf_page_size_pt(
+    List<FfiPdfPageSizePt> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_ffi_pdf_page_size_pt(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_ffi_rendered_pdf_tile(
+    List<FfiRenderedPdfTile> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_ffi_rendered_pdf_tile(item, serializer);
+    }
   }
 
   @protected
@@ -860,6 +1679,32 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_i_32(self.length, serializer);
     serializer.buffer.putUint8List(self);
+  }
+
+  @protected
+  void sse_encode_opt_String(String? self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_String(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_u_32(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_u_16(int self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    serializer.buffer.putUint16(self);
   }
 
   @protected

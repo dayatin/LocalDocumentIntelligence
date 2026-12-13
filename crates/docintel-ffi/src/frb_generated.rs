@@ -38,7 +38,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.12.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -986332707;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 467286855;
 
 // Section: executor
 
@@ -79,6 +79,39 @@ fn wire__crate__api__cancel_job_impl(
         },
     )
 }
+fn wire__crate__api__close_pdf_document_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "close_pdf_document",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_doc_id = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, String>((move || {
+                    let output_ok = crate::api::close_pdf_document(api_doc_id)?;
+                    Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
 fn wire__crate__api__echo_zero_copy_buffer_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -112,6 +145,38 @@ fn wire__crate__api__echo_zero_copy_buffer_impl(
         },
     )
 }
+fn wire__crate__api__ffi_pdf_metadata_default_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "ffi_pdf_metadata_default",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, ()>((move || {
+                    let output_ok = Result::<_, ()>::Ok(crate::api::FfiPdfMetadata::default())?;
+                    Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
 fn wire__crate__api__get_default_resource_limits_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -139,6 +204,38 @@ fn wire__crate__api__get_default_resource_limits_impl(
             move |context| {
                 transform_result_sse::<_, String>((move || {
                     let output_ok = crate::api::get_default_resource_limits(api_tier)?;
+                    Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__api__get_pdf_tile_cache_stats_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "get_pdf_tile_cache_stats",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, String>((move || {
+                    let output_ok = crate::api::get_pdf_tile_cache_stats()?;
                     Ok(output_ok)
                 })())
             }
@@ -205,6 +302,132 @@ fn wire__crate__api__init_app_impl(
                     let output_ok = Result::<_, ()>::Ok({
                         crate::api::init_app();
                     })?;
+                    Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__api__open_pdf_document_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "open_pdf_document",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_path = <String>::sse_decode(&mut deserializer);
+            let api_tier = <crate::api::FfiDeviceTier>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, String>((move || {
+                    let output_ok = crate::api::open_pdf_document(api_path, api_tier)?;
+                    Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__api__render_pdf_page_preview_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "render_pdf_page_preview",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_doc_id = <String>::sse_decode(&mut deserializer);
+            let api_page_index = <u32>::sse_decode(&mut deserializer);
+            let api_dpi = <u16>::sse_decode(&mut deserializer);
+            let api_max_width_px = <Option<u32>>::sse_decode(&mut deserializer);
+            let api_max_height_px = <Option<u32>>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, String>((move || {
+                    let output_ok = crate::api::render_pdf_page_preview(
+                        api_doc_id,
+                        api_page_index,
+                        api_dpi,
+                        api_max_width_px,
+                        api_max_height_px,
+                    )?;
+                    Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__api__render_pdf_viewport_tiles_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "render_pdf_viewport_tiles",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_doc_id = <String>::sse_decode(&mut deserializer);
+            let api_page_index = <u32>::sse_decode(&mut deserializer);
+            let api_dpi = <u16>::sse_decode(&mut deserializer);
+            let api_tile_size_px = <u32>::sse_decode(&mut deserializer);
+            let api_viewport_x0 = <f32>::sse_decode(&mut deserializer);
+            let api_viewport_y0 = <f32>::sse_decode(&mut deserializer);
+            let api_viewport_x1 = <f32>::sse_decode(&mut deserializer);
+            let api_viewport_y1 = <f32>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, String>((move || {
+                    let output_ok = crate::api::render_pdf_viewport_tiles(
+                        api_doc_id,
+                        api_page_index,
+                        api_dpi,
+                        api_tile_size_px,
+                        api_viewport_x0,
+                        api_viewport_y0,
+                        api_viewport_x1,
+                        api_viewport_y1,
+                    )?;
                     Ok(output_ok)
                 })())
             }
@@ -360,6 +583,13 @@ impl SseDecode for bool {
     }
 }
 
+impl SseDecode for f32 {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        deserializer.cursor.read_f32::<NativeEndian>().unwrap()
+    }
+}
+
 impl SseDecode for crate::api::FfiBufferEcho {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -431,6 +661,124 @@ impl SseDecode for crate::api::FfiJobEvent {
     }
 }
 
+impl SseDecode for crate::api::FfiOpenedPdfDocument {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_docId = <String>::sse_decode(deserializer);
+        let mut var_pageCount = <u32>::sse_decode(deserializer);
+        let mut var_pageSizesPt = <Vec<crate::api::FfiPdfPageSizePt>>::sse_decode(deserializer);
+        let mut var_metadata = <crate::api::FfiPdfMetadata>::sse_decode(deserializer);
+        let mut var_bookmarks = <Vec<crate::api::FfiPdfBookmark>>::sse_decode(deserializer);
+        return crate::api::FfiOpenedPdfDocument {
+            doc_id: var_docId,
+            page_count: var_pageCount,
+            page_sizes_pt: var_pageSizesPt,
+            metadata: var_metadata,
+            bookmarks: var_bookmarks,
+        };
+    }
+}
+
+impl SseDecode for crate::api::FfiPdfBookmark {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_title = <String>::sse_decode(deserializer);
+        let mut var_pageIndex = <Option<u32>>::sse_decode(deserializer);
+        let mut var_depth = <u32>::sse_decode(deserializer);
+        return crate::api::FfiPdfBookmark {
+            title: var_title,
+            page_index: var_pageIndex,
+            depth: var_depth,
+        };
+    }
+}
+
+impl SseDecode for crate::api::FfiPdfGridInfo {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_cols = <u32>::sse_decode(deserializer);
+        let mut var_rows = <u32>::sse_decode(deserializer);
+        let mut var_fullWidthPx = <u32>::sse_decode(deserializer);
+        let mut var_fullHeightPx = <u32>::sse_decode(deserializer);
+        let mut var_tileSizePx = <u32>::sse_decode(deserializer);
+        return crate::api::FfiPdfGridInfo {
+            cols: var_cols,
+            rows: var_rows,
+            full_width_px: var_fullWidthPx,
+            full_height_px: var_fullHeightPx,
+            tile_size_px: var_tileSizePx,
+        };
+    }
+}
+
+impl SseDecode for crate::api::FfiPdfMetadata {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_title = <Option<String>>::sse_decode(deserializer);
+        let mut var_author = <Option<String>>::sse_decode(deserializer);
+        let mut var_subject = <Option<String>>::sse_decode(deserializer);
+        let mut var_creator = <Option<String>>::sse_decode(deserializer);
+        let mut var_producer = <Option<String>>::sse_decode(deserializer);
+        return crate::api::FfiPdfMetadata {
+            title: var_title,
+            author: var_author,
+            subject: var_subject,
+            creator: var_creator,
+            producer: var_producer,
+        };
+    }
+}
+
+impl SseDecode for crate::api::FfiPdfPageSizePt {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_widthPt = <f32>::sse_decode(deserializer);
+        let mut var_heightPt = <f32>::sse_decode(deserializer);
+        return crate::api::FfiPdfPageSizePt {
+            width_pt: var_widthPt,
+            height_pt: var_heightPt,
+        };
+    }
+}
+
+impl SseDecode for crate::api::FfiRenderedPdfBitmap {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_width = <u32>::sse_decode(deserializer);
+        let mut var_height = <u32>::sse_decode(deserializer);
+        let mut var_rgbaBytes = <Vec<u8>>::sse_decode(deserializer);
+        return crate::api::FfiRenderedPdfBitmap {
+            width: var_width,
+            height: var_height,
+            rgba_bytes: var_rgbaBytes,
+        };
+    }
+}
+
+impl SseDecode for crate::api::FfiRenderedPdfTile {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_col = <u32>::sse_decode(deserializer);
+        let mut var_row = <u32>::sse_decode(deserializer);
+        let mut var_x = <u32>::sse_decode(deserializer);
+        let mut var_y = <u32>::sse_decode(deserializer);
+        let mut var_width = <u32>::sse_decode(deserializer);
+        let mut var_height = <u32>::sse_decode(deserializer);
+        let mut var_cacheHit = <bool>::sse_decode(deserializer);
+        let mut var_rgbaBytes = <Vec<u8>>::sse_decode(deserializer);
+        return crate::api::FfiRenderedPdfTile {
+            col: var_col,
+            row: var_row,
+            x: var_x,
+            y: var_y,
+            width: var_width,
+            height: var_height,
+            cache_hit: var_cacheHit,
+            rgba_bytes: var_rgbaBytes,
+        };
+    }
+}
+
 impl SseDecode for crate::api::FfiResourceLimits {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -469,10 +817,78 @@ impl SseDecode for crate::api::FfiSubsystemInfo {
     }
 }
 
+impl SseDecode for crate::api::FfiTileCacheStats {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_entryCount = <u64>::sse_decode(deserializer);
+        let mut var_residentBytes = <u64>::sse_decode(deserializer);
+        let mut var_maxBytes = <u64>::sse_decode(deserializer);
+        let mut var_hits = <u64>::sse_decode(deserializer);
+        let mut var_misses = <u64>::sse_decode(deserializer);
+        let mut var_evictions = <u64>::sse_decode(deserializer);
+        return crate::api::FfiTileCacheStats {
+            entry_count: var_entryCount,
+            resident_bytes: var_residentBytes,
+            max_bytes: var_maxBytes,
+            hits: var_hits,
+            misses: var_misses,
+            evictions: var_evictions,
+        };
+    }
+}
+
+impl SseDecode for crate::api::FfiViewportTileBatch {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_grid = <crate::api::FfiPdfGridInfo>::sse_decode(deserializer);
+        let mut var_tiles = <Vec<crate::api::FfiRenderedPdfTile>>::sse_decode(deserializer);
+        return crate::api::FfiViewportTileBatch {
+            grid: var_grid,
+            tiles: var_tiles,
+        };
+    }
+}
+
 impl SseDecode for i32 {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         deserializer.cursor.read_i32::<NativeEndian>().unwrap()
+    }
+}
+
+impl SseDecode for Vec<crate::api::FfiPdfBookmark> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::api::FfiPdfBookmark>::sse_decode(deserializer));
+        }
+        return ans_;
+    }
+}
+
+impl SseDecode for Vec<crate::api::FfiPdfPageSizePt> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::api::FfiPdfPageSizePt>::sse_decode(deserializer));
+        }
+        return ans_;
+    }
+}
+
+impl SseDecode for Vec<crate::api::FfiRenderedPdfTile> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::api::FfiRenderedPdfTile>::sse_decode(deserializer));
+        }
+        return ans_;
     }
 }
 
@@ -497,6 +913,35 @@ impl SseDecode for Vec<u8> {
             ans_.push(<u8>::sse_decode(deserializer));
         }
         return ans_;
+    }
+}
+
+impl SseDecode for Option<String> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<String>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
+impl SseDecode for Option<u32> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<u32>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
+impl SseDecode for u16 {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        deserializer.cursor.read_u16::<NativeEndian>().unwrap()
     }
 }
 
@@ -536,15 +981,23 @@ fn pde_ffi_dispatcher_primary_impl(
     // Codec=Pde (Serialization + dispatch), see doc to use other codecs
     match func_id {
         1 => wire__crate__api__cancel_job_impl(port, ptr, rust_vec_len, data_len),
-        2 => wire__crate__api__echo_zero_copy_buffer_impl(port, ptr, rust_vec_len, data_len),
-        3 => wire__crate__api__get_default_resource_limits_impl(port, ptr, rust_vec_len, data_len),
-        4 => wire__crate__api__get_runtime_topology_impl(port, ptr, rust_vec_len, data_len),
-        5 => wire__crate__api__init_app_impl(port, ptr, rust_vec_len, data_len),
-        6 => wire__crate__api__run_cancellable_probe_stream_impl(port, ptr, rust_vec_len, data_len),
-        7 => {
+        2 => wire__crate__api__close_pdf_document_impl(port, ptr, rust_vec_len, data_len),
+        3 => wire__crate__api__echo_zero_copy_buffer_impl(port, ptr, rust_vec_len, data_len),
+        4 => wire__crate__api__ffi_pdf_metadata_default_impl(port, ptr, rust_vec_len, data_len),
+        5 => wire__crate__api__get_default_resource_limits_impl(port, ptr, rust_vec_len, data_len),
+        6 => wire__crate__api__get_pdf_tile_cache_stats_impl(port, ptr, rust_vec_len, data_len),
+        7 => wire__crate__api__get_runtime_topology_impl(port, ptr, rust_vec_len, data_len),
+        8 => wire__crate__api__init_app_impl(port, ptr, rust_vec_len, data_len),
+        9 => wire__crate__api__open_pdf_document_impl(port, ptr, rust_vec_len, data_len),
+        10 => wire__crate__api__render_pdf_page_preview_impl(port, ptr, rust_vec_len, data_len),
+        11 => wire__crate__api__render_pdf_viewport_tiles_impl(port, ptr, rust_vec_len, data_len),
+        12 => {
+            wire__crate__api__run_cancellable_probe_stream_impl(port, ptr, rust_vec_len, data_len)
+        }
+        13 => {
             wire__crate__api__validate_image_dimensions_ffi_impl(port, ptr, rust_vec_len, data_len)
         }
-        8 => wire__crate__api__validate_relative_path_ffi_impl(port, ptr, rust_vec_len, data_len),
+        14 => wire__crate__api__validate_relative_path_ffi_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -645,6 +1098,152 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::FfiJobEvent> for crate::api::
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::FfiOpenedPdfDocument {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.doc_id.into_into_dart().into_dart(),
+            self.page_count.into_into_dart().into_dart(),
+            self.page_sizes_pt.into_into_dart().into_dart(),
+            self.metadata.into_into_dart().into_dart(),
+            self.bookmarks.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::FfiOpenedPdfDocument
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::FfiOpenedPdfDocument>
+    for crate::api::FfiOpenedPdfDocument
+{
+    fn into_into_dart(self) -> crate::api::FfiOpenedPdfDocument {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::FfiPdfBookmark {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.title.into_into_dart().into_dart(),
+            self.page_index.into_into_dart().into_dart(),
+            self.depth.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::FfiPdfBookmark {}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::FfiPdfBookmark> for crate::api::FfiPdfBookmark {
+    fn into_into_dart(self) -> crate::api::FfiPdfBookmark {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::FfiPdfGridInfo {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.cols.into_into_dart().into_dart(),
+            self.rows.into_into_dart().into_dart(),
+            self.full_width_px.into_into_dart().into_dart(),
+            self.full_height_px.into_into_dart().into_dart(),
+            self.tile_size_px.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::FfiPdfGridInfo {}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::FfiPdfGridInfo> for crate::api::FfiPdfGridInfo {
+    fn into_into_dart(self) -> crate::api::FfiPdfGridInfo {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::FfiPdfMetadata {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.title.into_into_dart().into_dart(),
+            self.author.into_into_dart().into_dart(),
+            self.subject.into_into_dart().into_dart(),
+            self.creator.into_into_dart().into_dart(),
+            self.producer.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::FfiPdfMetadata {}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::FfiPdfMetadata> for crate::api::FfiPdfMetadata {
+    fn into_into_dart(self) -> crate::api::FfiPdfMetadata {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::FfiPdfPageSizePt {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.width_pt.into_into_dart().into_dart(),
+            self.height_pt.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::FfiPdfPageSizePt {}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::FfiPdfPageSizePt>
+    for crate::api::FfiPdfPageSizePt
+{
+    fn into_into_dart(self) -> crate::api::FfiPdfPageSizePt {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::FfiRenderedPdfBitmap {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.width.into_into_dart().into_dart(),
+            self.height.into_into_dart().into_dart(),
+            self.rgba_bytes.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::FfiRenderedPdfBitmap
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::FfiRenderedPdfBitmap>
+    for crate::api::FfiRenderedPdfBitmap
+{
+    fn into_into_dart(self) -> crate::api::FfiRenderedPdfBitmap {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::FfiRenderedPdfTile {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.col.into_into_dart().into_dart(),
+            self.row.into_into_dart().into_dart(),
+            self.x.into_into_dart().into_dart(),
+            self.y.into_into_dart().into_dart(),
+            self.width.into_into_dart().into_dart(),
+            self.height.into_into_dart().into_dart(),
+            self.cache_hit.into_into_dart().into_dart(),
+            self.rgba_bytes.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::FfiRenderedPdfTile
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::FfiRenderedPdfTile>
+    for crate::api::FfiRenderedPdfTile
+{
+    fn into_into_dart(self) -> crate::api::FfiRenderedPdfTile {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::api::FfiResourceLimits {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
@@ -693,6 +1292,49 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::FfiSubsystemInfo>
         self
     }
 }
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::FfiTileCacheStats {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.entry_count.into_into_dart().into_dart(),
+            self.resident_bytes.into_into_dart().into_dart(),
+            self.max_bytes.into_into_dart().into_dart(),
+            self.hits.into_into_dart().into_dart(),
+            self.misses.into_into_dart().into_dart(),
+            self.evictions.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::FfiTileCacheStats {}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::FfiTileCacheStats>
+    for crate::api::FfiTileCacheStats
+{
+    fn into_into_dart(self) -> crate::api::FfiTileCacheStats {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::FfiViewportTileBatch {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.grid.into_into_dart().into_dart(),
+            self.tiles.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::FfiViewportTileBatch
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::FfiViewportTileBatch>
+    for crate::api::FfiViewportTileBatch
+{
+    fn into_into_dart(self) -> crate::api::FfiViewportTileBatch {
+        self
+    }
+}
 
 impl SseEncode for flutter_rust_bridge::for_generated::anyhow::Error {
     // Codec=Sse (Serialization based), see doc to use other codecs
@@ -721,6 +1363,13 @@ impl SseEncode for bool {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         serializer.cursor.write_u8(self as _).unwrap();
+    }
+}
+
+impl SseEncode for f32 {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        serializer.cursor.write_f32::<NativeEndian>(self).unwrap();
     }
 }
 
@@ -790,6 +1439,79 @@ impl SseEncode for crate::api::FfiJobEvent {
     }
 }
 
+impl SseEncode for crate::api::FfiOpenedPdfDocument {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.doc_id, serializer);
+        <u32>::sse_encode(self.page_count, serializer);
+        <Vec<crate::api::FfiPdfPageSizePt>>::sse_encode(self.page_sizes_pt, serializer);
+        <crate::api::FfiPdfMetadata>::sse_encode(self.metadata, serializer);
+        <Vec<crate::api::FfiPdfBookmark>>::sse_encode(self.bookmarks, serializer);
+    }
+}
+
+impl SseEncode for crate::api::FfiPdfBookmark {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.title, serializer);
+        <Option<u32>>::sse_encode(self.page_index, serializer);
+        <u32>::sse_encode(self.depth, serializer);
+    }
+}
+
+impl SseEncode for crate::api::FfiPdfGridInfo {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <u32>::sse_encode(self.cols, serializer);
+        <u32>::sse_encode(self.rows, serializer);
+        <u32>::sse_encode(self.full_width_px, serializer);
+        <u32>::sse_encode(self.full_height_px, serializer);
+        <u32>::sse_encode(self.tile_size_px, serializer);
+    }
+}
+
+impl SseEncode for crate::api::FfiPdfMetadata {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <Option<String>>::sse_encode(self.title, serializer);
+        <Option<String>>::sse_encode(self.author, serializer);
+        <Option<String>>::sse_encode(self.subject, serializer);
+        <Option<String>>::sse_encode(self.creator, serializer);
+        <Option<String>>::sse_encode(self.producer, serializer);
+    }
+}
+
+impl SseEncode for crate::api::FfiPdfPageSizePt {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <f32>::sse_encode(self.width_pt, serializer);
+        <f32>::sse_encode(self.height_pt, serializer);
+    }
+}
+
+impl SseEncode for crate::api::FfiRenderedPdfBitmap {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <u32>::sse_encode(self.width, serializer);
+        <u32>::sse_encode(self.height, serializer);
+        <Vec<u8>>::sse_encode(self.rgba_bytes, serializer);
+    }
+}
+
+impl SseEncode for crate::api::FfiRenderedPdfTile {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <u32>::sse_encode(self.col, serializer);
+        <u32>::sse_encode(self.row, serializer);
+        <u32>::sse_encode(self.x, serializer);
+        <u32>::sse_encode(self.y, serializer);
+        <u32>::sse_encode(self.width, serializer);
+        <u32>::sse_encode(self.height, serializer);
+        <bool>::sse_encode(self.cache_hit, serializer);
+        <Vec<u8>>::sse_encode(self.rgba_bytes, serializer);
+    }
+}
+
 impl SseEncode for crate::api::FfiResourceLimits {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -813,10 +1535,60 @@ impl SseEncode for crate::api::FfiSubsystemInfo {
     }
 }
 
+impl SseEncode for crate::api::FfiTileCacheStats {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <u64>::sse_encode(self.entry_count, serializer);
+        <u64>::sse_encode(self.resident_bytes, serializer);
+        <u64>::sse_encode(self.max_bytes, serializer);
+        <u64>::sse_encode(self.hits, serializer);
+        <u64>::sse_encode(self.misses, serializer);
+        <u64>::sse_encode(self.evictions, serializer);
+    }
+}
+
+impl SseEncode for crate::api::FfiViewportTileBatch {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <crate::api::FfiPdfGridInfo>::sse_encode(self.grid, serializer);
+        <Vec<crate::api::FfiRenderedPdfTile>>::sse_encode(self.tiles, serializer);
+    }
+}
+
 impl SseEncode for i32 {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         serializer.cursor.write_i32::<NativeEndian>(self).unwrap();
+    }
+}
+
+impl SseEncode for Vec<crate::api::FfiPdfBookmark> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::api::FfiPdfBookmark>::sse_encode(item, serializer);
+        }
+    }
+}
+
+impl SseEncode for Vec<crate::api::FfiPdfPageSizePt> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::api::FfiPdfPageSizePt>::sse_encode(item, serializer);
+        }
+    }
+}
+
+impl SseEncode for Vec<crate::api::FfiRenderedPdfTile> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::api::FfiRenderedPdfTile>::sse_encode(item, serializer);
+        }
     }
 }
 
@@ -837,6 +1609,33 @@ impl SseEncode for Vec<u8> {
         for item in self {
             <u8>::sse_encode(item, serializer);
         }
+    }
+}
+
+impl SseEncode for Option<String> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <String>::sse_encode(value, serializer);
+        }
+    }
+}
+
+impl SseEncode for Option<u32> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <u32>::sse_encode(value, serializer);
+        }
+    }
+}
+
+impl SseEncode for u16 {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        serializer.cursor.write_u16::<NativeEndian>(self).unwrap();
     }
 }
 

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
 import '../../core/config/app_info.dart';
 import '../../core/layout/breakpoints.dart';
@@ -117,6 +118,13 @@ class LibraryScreen extends ConsumerWidget {
                             leading: const Icon(Icons.description_outlined),
                             title: Text(file.name),
                             subtitle: Text('${file.sizeBytes} bytes'),
+                            trailing: FilledButton.tonalIcon(
+                              key: Key('open-viewer-${file.name}'),
+                              onPressed: () =>
+                                  context.goNamed('viewer', extra: file),
+                              icon: const Icon(Icons.visibility_outlined),
+                              label: const Text('Open Viewer'),
+                            ),
                           ),
                       ],
                     ),

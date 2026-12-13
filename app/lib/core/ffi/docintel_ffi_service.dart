@@ -15,8 +15,17 @@ export 'generated/api.dart'
         FfiJobEvent_Completed,
         FfiJobEvent_Progress,
         FfiJobEvent_Started,
+        FfiOpenedPdfDocument,
+        FfiPdfBookmark,
+        FfiPdfGridInfo,
+        FfiPdfMetadata,
+        FfiPdfPageSizePt,
+        FfiRenderedPdfBitmap,
+        FfiRenderedPdfTile,
         FfiResourceLimits,
-        FfiSubsystemInfo;
+        FfiSubsystemInfo,
+        FfiTileCacheStats,
+        FfiViewportTileBatch;
 
 /// Typed Dart facade wrapping the generated `flutter_rust_bridge` v2 Rust bindings.
 class DocIntelFfiService {
@@ -135,6 +144,64 @@ class DocIntelFfiService {
   Future<bool> cancelJob(String jobId) async {
     await ensureInitialized();
     return ffi_api.cancelJob(jobId: jobId);
+  }
+
+  Future<ffi_api.FfiOpenedPdfDocument> openPdfDocument({
+    required String path,
+    ffi_api.FfiDeviceTier tier = ffi_api.FfiDeviceTier.standardMobileOrLaptop,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.openPdfDocument(path: path, tier: tier);
+  }
+
+  Future<bool> closePdfDocument(String docId) async {
+    await ensureInitialized();
+    return ffi_api.closePdfDocument(docId: docId);
+  }
+
+  Future<ffi_api.FfiRenderedPdfBitmap> renderPdfPagePreview({
+    required String docId,
+    required int pageIndex,
+    required int dpi,
+    int? maxWidthPx,
+    int? maxHeightPx,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.renderPdfPagePreview(
+      docId: docId,
+      pageIndex: pageIndex,
+      dpi: dpi,
+      maxWidthPx: maxWidthPx,
+      maxHeightPx: maxHeightPx,
+    );
+  }
+
+  Future<ffi_api.FfiViewportTileBatch> renderPdfViewportTiles({
+    required String docId,
+    required int pageIndex,
+    required int dpi,
+    int tileSizePx = 512,
+    double viewportX0 = 0.0,
+    double viewportY0 = 0.0,
+    double viewportX1 = 1.0,
+    double viewportY1 = 1.0,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.renderPdfViewportTiles(
+      docId: docId,
+      pageIndex: pageIndex,
+      dpi: dpi,
+      tileSizePx: tileSizePx,
+      viewportX0: viewportX0,
+      viewportY0: viewportY0,
+      viewportX1: viewportX1,
+      viewportY1: viewportY1,
+    );
+  }
+
+  Future<ffi_api.FfiTileCacheStats> getPdfTileCacheStats() async {
+    await ensureInitialized();
+    return ffi_api.getPdfTileCacheStats();
   }
 }
 

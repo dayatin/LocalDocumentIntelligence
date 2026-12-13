@@ -8,22 +8,6 @@
 >>
 endobj
 
-3 0 obj
-<<
-  /Type /Font
-  /Subtype /Type1
-  /BaseFont /Helvetica
->>
-endobj
-
-4 0 obj
-<<
-  /Title (Corpus Clean 3-Page)
-  /Author (DocIntel QA)
-  /Producer (DocIntel Synthetic Corpus Generator)
->>
-endobj
-
 5 0 obj
 <<
   /Type /Page
@@ -117,6 +101,22 @@ ET
 endstream
 endobj
 
+3 0 obj
+<<
+  /Type /Font
+  /Subtype /Type1
+  /BaseFont /Helvetica
+>>
+endobj
+
+4 0 obj
+<<
+  /Title (Corpus Clean 3-Page)
+  /Author (DocIntel QA)
+  /Producer (DocIntel Synthetic Corpus Generator)
+>>
+endobj
+
 2 0 obj
 <<
   /Type /Pages
@@ -130,14 +130,14 @@ xref
 0000000000 65535 f
 0000000016 00000 n
 0000001222 00000 n
+0000001018 00000 n
+0000001095 00000 n
 0000000070 00000 n
-0000000147 00000 n
-0000000274 00000 n
-0000000427 00000 n
-0000000589 00000 n
-0000000742 00000 n
-0000000905 00000 n
-0000001059 00000 n
+0000000223 00000 n
+0000000385 00000 n
+0000000538 00000 n
+0000000701 00000 n
+0000000855 00000 n
 trailer
 <<
   /Size 11

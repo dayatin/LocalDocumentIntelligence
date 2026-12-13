@@ -9,8 +9,8 @@ pub mod tile_cache;
 pub mod tiled_renderer;
 
 pub use engine::{
-    page_target_size_px, PdfEngine, PdfHandle, PdfMetadata, PdfPageSizePt, PdfiumEngine,
-    RenderRequest, RenderTileRequest, RgbaImageBuffer,
+    page_target_size_px, PdfBookmarkEntry, PdfEngine, PdfHandle, PdfMetadata, PdfPageSizePt,
+    PdfiumEngine, RenderRequest, RenderTileRequest, RgbaImageBuffer,
 };
 pub use limits_guard::validate_pdf_bytes;
 pub use tile_cache::{TileCache, TileCacheStats, TileKey};

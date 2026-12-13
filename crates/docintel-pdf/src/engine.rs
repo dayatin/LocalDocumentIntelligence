@@ -144,6 +144,17 @@ pub struct RgbaImageBuffer {
     pub pixels_rgba: Vec<u8>,
 }
 
+/// Flattened outline / bookmark entry extracted from a PDF document tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PdfBookmarkEntry {
+    /// Human-readable outline title.
+    pub title: String,
+    /// Optional resolved zero-based destination page index.
+    pub page_index: Option<u32>,
+    /// Zero-based tree nesting depth (`0` for top-level chapters).
+    pub depth: u32,
+}
+
 /// Validated, thread-safe handle to an opened PDF document.
 #[derive(Debug, Clone)]
 pub struct PdfHandle {
@@ -152,6 +163,7 @@ pub struct PdfHandle {
     page_count: u32,
     page_sizes_pt: Vec<PdfPageSizePt>,
     metadata: PdfMetadata,
+    bookmarks: Vec<PdfBookmarkEntry>,
     limits: ResourceLimits,
 }
 
@@ -164,6 +176,11 @@ impl PdfHandle {
     /// Returns cached page sizes in points (`1/72` inch).
     pub fn page_sizes_pt(&self) -> &[PdfPageSizePt] {
         &self.page_sizes_pt
+    }
+
+    /// Returns extracted outline / bookmark entries in document reading order.
+    pub fn bookmarks(&self) -> &[PdfBookmarkEntry] {
+        &self.bookmarks
     }
 
     /// Returns the `ResourceLimits` enforced when this handle was opened.
@@ -349,12 +366,15 @@ impl PdfiumEngine {
                 page_count,
             };
 
+            let bookmarks = extract_bookmarks_from_doc(&doc);
+
             Ok(PdfHandle {
                 bytes: shared_bytes,
                 document_key,
                 page_count,
                 page_sizes_pt,
                 metadata,
+                bookmarks,
                 limits: lim_copy,
             })
         }))
@@ -442,6 +462,11 @@ impl PdfiumEngine {
 
         cancel.check("pdf_render_tile")?;
         Ok(rendered)
+    }
+
+    /// Returns cached document outline/bookmark entries.
+    pub fn extract_bookmarks(&self, handle: &PdfHandle) -> DocIntelResult<Vec<PdfBookmarkEntry>> {
+        Ok(handle.bookmarks.clone())
     }
 
     fn render_page_isolated<F>(
@@ -605,6 +630,53 @@ impl PdfEngine for PdfiumEngine {
     }
 }
 
+fn extract_bookmarks_from_doc(doc: &PdfDocument<'_>) -> Vec<PdfBookmarkEntry> {
+    const MAX_OUTLINE_ENTRIES: usize = 4096;
+    let mut entries = Vec::new();
+
+    let Some(root) = doc.bookmarks().root() else {
+        return entries;
+    };
+
+    let mut stack = vec![(root, 0_u32)];
+    while let Some((node, depth)) = stack.pop() {
+        if entries.len() >= MAX_OUTLINE_ENTRIES {
+            break;
+        }
+        let title = node.title().unwrap_or_default().trim().to_string();
+        let page_index = node
+            .destination()
+            .and_then(|dest| dest.page_index().ok())
+            .or_else(|| {
+                node.action().and_then(|action| match action {
+                    PdfAction::LocalDestination(local) => local
+                        .destination()
+                        .ok()
+                        .and_then(|dest| dest.page_index().ok()),
+                    _ => None,
+                })
+            })
+            .and_then(|idx| u32::try_from(idx).ok());
+
+        if !title.is_empty() {
+            entries.push(PdfBookmarkEntry {
+                title,
+                page_index,
+                depth,
+            });
+        }
+
+        if let Some(sibling) = node.next_sibling() {
+            stack.push((sibling, depth));
+        }
+        if let Some(child) = node.first_child() {
+            stack.push((child, depth.saturating_add(1)));
+        }
+    }
+
+    entries
+}
+
 const fn platform_native_subdir() -> &'static str {
     #[cfg(target_os = "windows")]
     {
@@ -641,7 +713,9 @@ const fn platform_native_subdir() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::corpus::{build_clean_multipage_pdf, build_deeply_nested_pdf};
+    use crate::corpus::{
+        build_clean_multipage_pdf, build_deeply_nested_pdf, build_outlined_multipage_pdf,
+    };
     use tempfile::TempDir;
 
     #[test]
@@ -731,5 +805,35 @@ mod tests {
             engine.open(&corrupt_path, &limits),
             Err(DocIntelError::InvalidInput { .. })
         ));
+    }
+
+    #[test]
+    fn pdfium_engine_extracts_nested_bookmarks_with_page_destinations() {
+        let Ok(engine) = PdfiumEngine::discover() else {
+            return;
+        };
+        let bytes = build_outlined_multipage_pdf(3, "Outlined Handbook", "DocIntel");
+        let handle = engine.open_bytes(bytes, &ResourceLimits::mobile_default());
+        assert!(handle.is_ok());
+        let Ok(handle) = handle else {
+            return;
+        };
+
+        let bookmarks = engine.extract_bookmarks(&handle);
+        assert!(bookmarks.is_ok());
+        if let Ok(items) = bookmarks {
+            assert_eq!(items.len(), 3);
+            assert_eq!(items[0].title, "Chapter 1: Overview");
+            assert_eq!(items[0].depth, 0);
+            assert_eq!(items[0].page_index, Some(0));
+
+            assert_eq!(items[1].title, "Chapter 2: Analysis");
+            assert_eq!(items[1].depth, 0);
+            assert_eq!(items[1].page_index, Some(1));
+
+            assert_eq!(items[2].title, "2.1 Detailed Results");
+            assert_eq!(items[2].depth, 1);
+            assert_eq!(items[2].page_index, Some(2));
+        }
     }
 }

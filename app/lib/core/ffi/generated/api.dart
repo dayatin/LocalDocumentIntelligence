@@ -8,9 +8,9 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'api.freezed.dart';
 
-// These functions are ignored because they are not marked as `pub`: `emit_event`, `fnv1a_hash`, `register`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `JobRegistrationGuard`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`
+// These functions are ignored because they are not marked as `pub`: `clone_pdf_session`, `emit_event`, `fnv1a_hash`, `register`, `with_pdf_runtime`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `JobRegistrationGuard`, `PdfSessionRuntime`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`
 
 /// Returns workspace runtime topology confirming offline isolation outside `docintel-models`.
 Future<List<FfiSubsystemInfo>> getRuntimeTopology() =>
@@ -43,6 +43,57 @@ Future<FfiBufferEcho> echoZeroCopyBuffer({required List<int> bytes}) =>
 /// Requests cooperative cancellation for an active FFI job.
 Future<bool> cancelJob({required String jobId}) =>
     RustLib.instance.api.crateApiCancelJob(jobId: jobId);
+
+/// Opens a local PDF document after pure-Rust anti-DoS pre-flight checks and returns an opaque
+/// session ID together with page geometry, metadata, and flattened bookmarks.
+Future<FfiOpenedPdfDocument> openPdfDocument({
+  required String path,
+  required FfiDeviceTier tier,
+}) => RustLib.instance.api.crateApiOpenPdfDocument(path: path, tier: tier);
+
+/// Closes an open PDF session and evicts all of its tiles from the LRU cache.
+Future<bool> closePdfDocument({required String docId}) =>
+    RustLib.instance.api.crateApiClosePdfDocument(docId: docId);
+
+/// Renders a single PDF page preview or thumbnail to RGBA8888 pixels.
+Future<FfiRenderedPdfBitmap> renderPdfPagePreview({
+  required String docId,
+  required int pageIndex,
+  required int dpi,
+  int? maxWidthPx,
+  int? maxHeightPx,
+}) => RustLib.instance.api.crateApiRenderPdfPagePreview(
+  docId: docId,
+  pageIndex: pageIndex,
+  dpi: dpi,
+  maxWidthPx: maxWidthPx,
+  maxHeightPx: maxHeightPx,
+);
+
+/// Renders only the visible tiles within a normalized viewport rectangle using the shared LRU cache.
+Future<FfiViewportTileBatch> renderPdfViewportTiles({
+  required String docId,
+  required int pageIndex,
+  required int dpi,
+  required int tileSizePx,
+  required double viewportX0,
+  required double viewportY0,
+  required double viewportX1,
+  required double viewportY1,
+}) => RustLib.instance.api.crateApiRenderPdfViewportTiles(
+  docId: docId,
+  pageIndex: pageIndex,
+  dpi: dpi,
+  tileSizePx: tileSizePx,
+  viewportX0: viewportX0,
+  viewportY0: viewportY0,
+  viewportX1: viewportX1,
+  viewportY1: viewportY1,
+);
+
+/// Returns current LRU tile cache residency and hit/miss counters.
+Future<FfiTileCacheStats> getPdfTileCacheStats() =>
+    RustLib.instance.api.crateApiGetPdfTileCacheStats();
 
 /// Executes a deterministic cancellable progress stream over `StreamSink<FfiJobEvent>`.
 Stream<FfiJobEvent> runCancellableProbeStream({
@@ -141,6 +192,289 @@ sealed class FfiJobEvent with _$FfiJobEvent {
   }) = FfiJobEvent_Cancelled;
 }
 
+/// FFI-safe handle and structural summary returned by `open_pdf_document`.
+class FfiOpenedPdfDocument {
+  /// Opaque session identifier for subsequent render/close calls.
+  final String docId;
+
+  /// Total PDF page count.
+  final int pageCount;
+
+  /// Per-page dimensions in PDF points.
+  final List<FfiPdfPageSizePt> pageSizesPt;
+
+  /// Extracted document metadata.
+  final FfiPdfMetadata metadata;
+
+  /// Flattened PDF outline / bookmark entries.
+  final List<FfiPdfBookmark> bookmarks;
+
+  const FfiOpenedPdfDocument({
+    required this.docId,
+    required this.pageCount,
+    required this.pageSizesPt,
+    required this.metadata,
+    required this.bookmarks,
+  });
+
+  @override
+  int get hashCode =>
+      docId.hashCode ^
+      pageCount.hashCode ^
+      pageSizesPt.hashCode ^
+      metadata.hashCode ^
+      bookmarks.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiOpenedPdfDocument &&
+          runtimeType == other.runtimeType &&
+          docId == other.docId &&
+          pageCount == other.pageCount &&
+          pageSizesPt == other.pageSizesPt &&
+          metadata == other.metadata &&
+          bookmarks == other.bookmarks;
+}
+
+/// FFI-safe PDF bookmark / outline entry.
+class FfiPdfBookmark {
+  /// Outline item title.
+  final String title;
+
+  /// Zero-based destination page index if resolved.
+  final int? pageIndex;
+
+  /// Outline tree nesting level (`0` = root).
+  final int depth;
+
+  const FfiPdfBookmark({
+    required this.title,
+    this.pageIndex,
+    required this.depth,
+  });
+
+  @override
+  int get hashCode => title.hashCode ^ pageIndex.hashCode ^ depth.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiPdfBookmark &&
+          runtimeType == other.runtimeType &&
+          title == other.title &&
+          pageIndex == other.pageIndex &&
+          depth == other.depth;
+}
+
+/// FFI-safe grid dimensions for tiled viewport rendering.
+class FfiPdfGridInfo {
+  /// Number of tile columns.
+  final int cols;
+
+  /// Number of tile rows.
+  final int rows;
+
+  /// Scaled full page width in pixels.
+  final int fullWidthPx;
+
+  /// Scaled full page height in pixels.
+  final int fullHeightPx;
+
+  /// Nominal square tile edge length in pixels.
+  final int tileSizePx;
+
+  const FfiPdfGridInfo({
+    required this.cols,
+    required this.rows,
+    required this.fullWidthPx,
+    required this.fullHeightPx,
+    required this.tileSizePx,
+  });
+
+  @override
+  int get hashCode =>
+      cols.hashCode ^
+      rows.hashCode ^
+      fullWidthPx.hashCode ^
+      fullHeightPx.hashCode ^
+      tileSizePx.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiPdfGridInfo &&
+          runtimeType == other.runtimeType &&
+          cols == other.cols &&
+          rows == other.rows &&
+          fullWidthPx == other.fullWidthPx &&
+          fullHeightPx == other.fullHeightPx &&
+          tileSizePx == other.tileSizePx;
+}
+
+/// FFI-safe document metadata properties.
+class FfiPdfMetadata {
+  /// Optional title.
+  final String? title;
+
+  /// Optional author.
+  final String? author;
+
+  /// Optional subject.
+  final String? subject;
+
+  /// Optional creator.
+  final String? creator;
+
+  /// Optional producer.
+  final String? producer;
+
+  const FfiPdfMetadata({
+    this.title,
+    this.author,
+    this.subject,
+    this.creator,
+    this.producer,
+  });
+
+  static Future<FfiPdfMetadata> default_() =>
+      RustLib.instance.api.crateApiFfiPdfMetadataDefault();
+
+  @override
+  int get hashCode =>
+      title.hashCode ^
+      author.hashCode ^
+      subject.hashCode ^
+      creator.hashCode ^
+      producer.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiPdfMetadata &&
+          runtimeType == other.runtimeType &&
+          title == other.title &&
+          author == other.author &&
+          subject == other.subject &&
+          creator == other.creator &&
+          producer == other.producer;
+}
+
+/// FFI-safe PDF page dimensions in PDF points (`1/72` inch).
+class FfiPdfPageSizePt {
+  /// Width in points.
+  final double widthPt;
+
+  /// Height in points.
+  final double heightPt;
+
+  const FfiPdfPageSizePt({required this.widthPt, required this.heightPt});
+
+  @override
+  int get hashCode => widthPt.hashCode ^ heightPt.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiPdfPageSizePt &&
+          runtimeType == other.runtimeType &&
+          widthPt == other.widthPt &&
+          heightPt == other.heightPt;
+}
+
+/// FFI-safe RGBA bitmap buffer rendered for thumbnails or full-page previews.
+class FfiRenderedPdfBitmap {
+  /// Pixel width.
+  final int width;
+
+  /// Pixel height.
+  final int height;
+
+  /// Tightly packed RGBA8888 pixels (`width * height * 4`).
+  final Uint8List rgbaBytes;
+
+  const FfiRenderedPdfBitmap({
+    required this.width,
+    required this.height,
+    required this.rgbaBytes,
+  });
+
+  @override
+  int get hashCode => width.hashCode ^ height.hashCode ^ rgbaBytes.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiRenderedPdfBitmap &&
+          runtimeType == other.runtimeType &&
+          width == other.width &&
+          height == other.height &&
+          rgbaBytes == other.rgbaBytes;
+}
+
+/// FFI-safe single rendered viewport tile.
+class FfiRenderedPdfTile {
+  /// Grid column index.
+  final int col;
+
+  /// Grid row index.
+  final int row;
+
+  /// Horizontal offset in pixels on scaled page.
+  final int x;
+
+  /// Vertical offset in pixels on scaled page.
+  final int y;
+
+  /// Tile pixel width.
+  final int width;
+
+  /// Tile pixel height.
+  final int height;
+
+  /// Whether this tile was served directly from the LRU cache.
+  final bool cacheHit;
+
+  /// Tightly packed RGBA8888 pixels.
+  final Uint8List rgbaBytes;
+
+  const FfiRenderedPdfTile({
+    required this.col,
+    required this.row,
+    required this.x,
+    required this.y,
+    required this.width,
+    required this.height,
+    required this.cacheHit,
+    required this.rgbaBytes,
+  });
+
+  @override
+  int get hashCode =>
+      col.hashCode ^
+      row.hashCode ^
+      x.hashCode ^
+      y.hashCode ^
+      width.hashCode ^
+      height.hashCode ^
+      cacheHit.hashCode ^
+      rgbaBytes.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiRenderedPdfTile &&
+          runtimeType == other.runtimeType &&
+          col == other.col &&
+          row == other.row &&
+          x == other.x &&
+          y == other.y &&
+          width == other.width &&
+          height == other.height &&
+          cacheHit == other.cacheHit &&
+          rgbaBytes == other.rgbaBytes;
+}
+
 /// FFI-safe anti-DoS resource limits snapshot.
 class FfiResourceLimits {
   /// Maximum allowed width or height in pixels.
@@ -233,4 +567,77 @@ class FfiSubsystemInfo {
           name == other.name &&
           version == other.version &&
           networkPermitted == other.networkPermitted;
+}
+
+/// FFI-safe snapshot of PDF LRU tile cache occupancy and hit statistics.
+class FfiTileCacheStats {
+  /// Resident tile count.
+  final BigInt entryCount;
+
+  /// Resident RGBA pixel bytes.
+  final BigInt residentBytes;
+
+  /// Configured upper byte budget.
+  final BigInt maxBytes;
+
+  /// Cumulative cache hits.
+  final BigInt hits;
+
+  /// Cumulative cache misses.
+  final BigInt misses;
+
+  /// Cumulative LRU evictions.
+  final BigInt evictions;
+
+  const FfiTileCacheStats({
+    required this.entryCount,
+    required this.residentBytes,
+    required this.maxBytes,
+    required this.hits,
+    required this.misses,
+    required this.evictions,
+  });
+
+  @override
+  int get hashCode =>
+      entryCount.hashCode ^
+      residentBytes.hashCode ^
+      maxBytes.hashCode ^
+      hits.hashCode ^
+      misses.hashCode ^
+      evictions.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiTileCacheStats &&
+          runtimeType == other.runtimeType &&
+          entryCount == other.entryCount &&
+          residentBytes == other.residentBytes &&
+          maxBytes == other.maxBytes &&
+          hits == other.hits &&
+          misses == other.misses &&
+          evictions == other.evictions;
+}
+
+/// FFI-safe batch of visible tiles rendered for a normalized viewport.
+class FfiViewportTileBatch {
+  /// Page tile grid metadata.
+  final FfiPdfGridInfo grid;
+
+  /// Rendered visible tiles for the requested viewport.
+  final List<FfiRenderedPdfTile> tiles;
+
+  const FfiViewportTileBatch({required this.grid, required this.tiles});
+
+  @override
+  int get hashCode => grid.hashCode ^ tiles.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiViewportTileBatch &&
+          runtimeType == other.runtimeType &&
+          grid == other.grid &&
+          tiles == other.tiles;
 }

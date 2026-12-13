@@ -33,6 +33,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool dco_decode_bool(dynamic raw);
 
   @protected
+  int dco_decode_box_autoadd_u_32(dynamic raw);
+
+  @protected
+  double dco_decode_f_32(dynamic raw);
+
+  @protected
   FfiBufferEcho dco_decode_ffi_buffer_echo(dynamic raw);
 
   @protected
@@ -42,13 +48,49 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FfiJobEvent dco_decode_ffi_job_event(dynamic raw);
 
   @protected
+  FfiOpenedPdfDocument dco_decode_ffi_opened_pdf_document(dynamic raw);
+
+  @protected
+  FfiPdfBookmark dco_decode_ffi_pdf_bookmark(dynamic raw);
+
+  @protected
+  FfiPdfGridInfo dco_decode_ffi_pdf_grid_info(dynamic raw);
+
+  @protected
+  FfiPdfMetadata dco_decode_ffi_pdf_metadata(dynamic raw);
+
+  @protected
+  FfiPdfPageSizePt dco_decode_ffi_pdf_page_size_pt(dynamic raw);
+
+  @protected
+  FfiRenderedPdfBitmap dco_decode_ffi_rendered_pdf_bitmap(dynamic raw);
+
+  @protected
+  FfiRenderedPdfTile dco_decode_ffi_rendered_pdf_tile(dynamic raw);
+
+  @protected
   FfiResourceLimits dco_decode_ffi_resource_limits(dynamic raw);
 
   @protected
   FfiSubsystemInfo dco_decode_ffi_subsystem_info(dynamic raw);
 
   @protected
+  FfiTileCacheStats dco_decode_ffi_tile_cache_stats(dynamic raw);
+
+  @protected
+  FfiViewportTileBatch dco_decode_ffi_viewport_tile_batch(dynamic raw);
+
+  @protected
   int dco_decode_i_32(dynamic raw);
+
+  @protected
+  List<FfiPdfBookmark> dco_decode_list_ffi_pdf_bookmark(dynamic raw);
+
+  @protected
+  List<FfiPdfPageSizePt> dco_decode_list_ffi_pdf_page_size_pt(dynamic raw);
+
+  @protected
+  List<FfiRenderedPdfTile> dco_decode_list_ffi_rendered_pdf_tile(dynamic raw);
 
   @protected
   List<FfiSubsystemInfo> dco_decode_list_ffi_subsystem_info(dynamic raw);
@@ -58,6 +100,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   Uint8List dco_decode_list_prim_u_8_strict(dynamic raw);
+
+  @protected
+  String? dco_decode_opt_String(dynamic raw);
+
+  @protected
+  int? dco_decode_opt_box_autoadd_u_32(dynamic raw);
+
+  @protected
+  int dco_decode_u_16(dynamic raw);
 
   @protected
   int dco_decode_u_32(dynamic raw);
@@ -86,6 +137,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool sse_decode_bool(SseDeserializer deserializer);
 
   @protected
+  int sse_decode_box_autoadd_u_32(SseDeserializer deserializer);
+
+  @protected
+  double sse_decode_f_32(SseDeserializer deserializer);
+
+  @protected
   FfiBufferEcho sse_decode_ffi_buffer_echo(SseDeserializer deserializer);
 
   @protected
@@ -93,6 +150,35 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FfiJobEvent sse_decode_ffi_job_event(SseDeserializer deserializer);
+
+  @protected
+  FfiOpenedPdfDocument sse_decode_ffi_opened_pdf_document(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiPdfBookmark sse_decode_ffi_pdf_bookmark(SseDeserializer deserializer);
+
+  @protected
+  FfiPdfGridInfo sse_decode_ffi_pdf_grid_info(SseDeserializer deserializer);
+
+  @protected
+  FfiPdfMetadata sse_decode_ffi_pdf_metadata(SseDeserializer deserializer);
+
+  @protected
+  FfiPdfPageSizePt sse_decode_ffi_pdf_page_size_pt(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiRenderedPdfBitmap sse_decode_ffi_rendered_pdf_bitmap(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiRenderedPdfTile sse_decode_ffi_rendered_pdf_tile(
+    SseDeserializer deserializer,
+  );
 
   @protected
   FfiResourceLimits sse_decode_ffi_resource_limits(
@@ -103,7 +189,32 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FfiSubsystemInfo sse_decode_ffi_subsystem_info(SseDeserializer deserializer);
 
   @protected
+  FfiTileCacheStats sse_decode_ffi_tile_cache_stats(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiViewportTileBatch sse_decode_ffi_viewport_tile_batch(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   int sse_decode_i_32(SseDeserializer deserializer);
+
+  @protected
+  List<FfiPdfBookmark> sse_decode_list_ffi_pdf_bookmark(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<FfiPdfPageSizePt> sse_decode_list_ffi_pdf_page_size_pt(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<FfiRenderedPdfTile> sse_decode_list_ffi_rendered_pdf_tile(
+    SseDeserializer deserializer,
+  );
 
   @protected
   List<FfiSubsystemInfo> sse_decode_list_ffi_subsystem_info(
@@ -115,6 +226,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   Uint8List sse_decode_list_prim_u_8_strict(SseDeserializer deserializer);
+
+  @protected
+  String? sse_decode_opt_String(SseDeserializer deserializer);
+
+  @protected
+  int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer);
+
+  @protected
+  int sse_decode_u_16(SseDeserializer deserializer);
 
   @protected
   int sse_decode_u_32(SseDeserializer deserializer);
@@ -147,6 +267,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_bool(bool self, SseSerializer serializer);
 
   @protected
+  void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_f_32(double self, SseSerializer serializer);
+
+  @protected
   void sse_encode_ffi_buffer_echo(FfiBufferEcho self, SseSerializer serializer);
 
   @protected
@@ -154,6 +280,48 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_ffi_job_event(FfiJobEvent self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ffi_opened_pdf_document(
+    FfiOpenedPdfDocument self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_pdf_bookmark(
+    FfiPdfBookmark self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_pdf_grid_info(
+    FfiPdfGridInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_pdf_metadata(
+    FfiPdfMetadata self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_pdf_page_size_pt(
+    FfiPdfPageSizePt self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_rendered_pdf_bitmap(
+    FfiRenderedPdfBitmap self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_rendered_pdf_tile(
+    FfiRenderedPdfTile self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_ffi_resource_limits(
@@ -168,7 +336,37 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_ffi_tile_cache_stats(
+    FfiTileCacheStats self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_viewport_tile_batch(
+    FfiViewportTileBatch self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_i_32(int self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_ffi_pdf_bookmark(
+    List<FfiPdfBookmark> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_ffi_pdf_page_size_pt(
+    List<FfiPdfPageSizePt> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_ffi_rendered_pdf_tile(
+    List<FfiRenderedPdfTile> self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_list_ffi_subsystem_info(
@@ -184,6 +382,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     Uint8List self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_opt_String(String? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_u_16(int self, SseSerializer serializer);
 
   @protected
   void sse_encode_u_32(int self, SseSerializer serializer);

@@ -178,4 +178,61 @@ void main() {
     );
     expect(received.length, lessThan(52));
   });
+
+  test('openPdfDocument, preview render, viewport tiles & LRU cache work via FFI',
+      () async {
+    final List<String> candidates = <String>[
+      '../tests/corpus/clean/sample_3page.pdf',
+      'tests/corpus/clean/sample_3page.pdf',
+    ];
+    final String? samplePath = candidates
+        .where((String p) => File(p).existsSync())
+        .map((String p) => File(p).absolute.path)
+        .firstOrNull;
+    expect(samplePath, isNotNull, reason: 'clean corpus sample PDF must exist');
+
+    final FfiOpenedPdfDocument doc = await service.openPdfDocument(
+      path: samplePath!,
+      tier: FfiDeviceTier.standardMobileOrLaptop,
+    );
+    expect(doc.pageCount, 3);
+    expect(doc.pageSizesPt, hasLength(3));
+    expect(doc.metadata.title, 'Corpus Clean 3-Page');
+
+    final FfiRenderedPdfBitmap thumb = await service.renderPdfPagePreview(
+      docId: doc.docId,
+      pageIndex: 0,
+      dpi: 72,
+      maxWidthPx: 144,
+      maxHeightPx: 220,
+    );
+    expect(thumb.width, greaterThan(0));
+    expect(thumb.width, lessThanOrEqualTo(144));
+    expect(thumb.rgbaBytes, hasLength(thumb.width * thumb.height * 4));
+
+    final FfiViewportTileBatch pass1 = await service.renderPdfViewportTiles(
+      docId: doc.docId,
+      pageIndex: 1,
+      dpi: 150,
+      tileSizePx: 512,
+    );
+    expect(pass1.grid.cols, 3);
+    expect(pass1.grid.rows, 4);
+    expect(pass1.tiles, hasLength(12));
+
+    final FfiViewportTileBatch pass2 = await service.renderPdfViewportTiles(
+      docId: doc.docId,
+      pageIndex: 1,
+      dpi: 150,
+      tileSizePx: 512,
+    );
+    expect(pass2.tiles.every((FfiRenderedPdfTile t) => t.cacheHit), isTrue);
+
+    final FfiTileCacheStats stats = await service.getPdfTileCacheStats();
+    expect(stats.hits, greaterThanOrEqualTo(BigInt.from(12)));
+    expect(stats.residentBytes, lessThanOrEqualTo(stats.maxBytes));
+
+    final bool closed = await service.closePdfDocument(doc.docId);
+    expect(closed, isTrue);
+  });
 }

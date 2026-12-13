@@ -1,16 +1,76 @@
 //! Public `flutter_rust_bridge` v2 API surface for `docintel-ffi`.
 
 use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex};
+use std::path::Path;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
-use docintel_types::{CancelToken, DeviceTier, DocIntelError, ResourceLimits};
+use docintel_core::pdf::{
+    PdfEngine, PdfHandle, PdfiumEngine, RenderRequest, TileCache, TileCacheStats, TiledPdfRenderer,
+};
+use docintel_types::{
+    CancelToken, DeviceTier, DocIntelError, NormalizedBBox, PageIndex, ResourceLimits,
+};
 
 use crate::frb_generated::StreamSink;
 use crate::guard::ffi_boundary;
 
 static ACTIVE_JOBS: LazyLock<Mutex<HashMap<String, CancelToken>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+
+struct PdfSessionRuntime {
+    engine: Arc<PdfiumEngine>,
+    cache: Arc<TileCache>,
+    renderer: TiledPdfRenderer,
+    sessions: HashMap<String, Arc<PdfHandle>>,
+    next_id: u64,
+}
+
+static PDF_SESSIONS: LazyLock<Mutex<Option<PdfSessionRuntime>>> =
+    LazyLock::new(|| Mutex::new(None));
+
+fn with_pdf_runtime<T>(
+    f: impl FnOnce(&mut PdfSessionRuntime) -> Result<T, DocIntelError>,
+) -> Result<T, DocIntelError> {
+    let mut guard = PDF_SESSIONS
+        .lock()
+        .map_err(|_| DocIntelError::EngineFailure {
+            subsystem: "pdf".to_string(),
+            code: "PDF_SESSION_LOCK_POISONED".to_string(),
+            detail: "PDF session registry lock poisoned".to_string(),
+        })?;
+    if guard.is_none() {
+        let engine = Arc::new(PdfiumEngine::discover()?);
+        let cache = Arc::new(TileCache::for_tier(DeviceTier::StandardMobileOrLaptop));
+        let renderer = TiledPdfRenderer::new(Arc::clone(&engine), Arc::clone(&cache));
+        *guard = Some(PdfSessionRuntime {
+            engine,
+            cache,
+            renderer,
+            sessions: HashMap::new(),
+            next_id: 1,
+        });
+    }
+    let Some(runtime) = guard.as_mut() else {
+        return Err(DocIntelError::EngineFailure {
+            subsystem: "pdf".to_string(),
+            code: "PDF_RUNTIME_UNINITIALIZED".to_string(),
+            detail: "failed to initialize PDF runtime".to_string(),
+        });
+    };
+    f(runtime)
+}
+
+fn clone_pdf_session(
+    doc_id: &str,
+) -> Result<(Arc<PdfiumEngine>, TiledPdfRenderer, Arc<PdfHandle>), DocIntelError> {
+    with_pdf_runtime(|rt| {
+        let handle = rt.sessions.get(doc_id).cloned().ok_or_else(|| {
+            DocIntelError::invalid_input("PDF_SESSION_NOT_FOUND", "document handle is not open")
+        })?;
+        Ok((Arc::clone(&rt.engine), rt.renderer.clone(), handle))
+    })
+}
 
 struct JobRegistrationGuard {
     job_id: String,
@@ -164,6 +224,142 @@ pub enum FfiJobEvent {
     },
 }
 
+/// FFI-safe PDF page dimensions in PDF points (`1/72` inch).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FfiPdfPageSizePt {
+    /// Width in points.
+    pub width_pt: f32,
+    /// Height in points.
+    pub height_pt: f32,
+}
+
+/// FFI-safe PDF bookmark / outline entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FfiPdfBookmark {
+    /// Outline item title.
+    pub title: String,
+    /// Zero-based destination page index if resolved.
+    pub page_index: Option<u32>,
+    /// Outline tree nesting level (`0` = root).
+    pub depth: u32,
+}
+
+/// FFI-safe document metadata properties.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FfiPdfMetadata {
+    /// Optional title.
+    pub title: Option<String>,
+    /// Optional author.
+    pub author: Option<String>,
+    /// Optional subject.
+    pub subject: Option<String>,
+    /// Optional creator.
+    pub creator: Option<String>,
+    /// Optional producer.
+    pub producer: Option<String>,
+}
+
+/// FFI-safe handle and structural summary returned by `open_pdf_document`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FfiOpenedPdfDocument {
+    /// Opaque session identifier for subsequent render/close calls.
+    pub doc_id: String,
+    /// Total PDF page count.
+    pub page_count: u32,
+    /// Per-page dimensions in PDF points.
+    pub page_sizes_pt: Vec<FfiPdfPageSizePt>,
+    /// Extracted document metadata.
+    pub metadata: FfiPdfMetadata,
+    /// Flattened PDF outline / bookmark entries.
+    pub bookmarks: Vec<FfiPdfBookmark>,
+}
+
+/// FFI-safe RGBA bitmap buffer rendered for thumbnails or full-page previews.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FfiRenderedPdfBitmap {
+    /// Pixel width.
+    pub width: u32,
+    /// Pixel height.
+    pub height: u32,
+    /// Tightly packed RGBA8888 pixels (`width * height * 4`).
+    pub rgba_bytes: Vec<u8>,
+}
+
+/// FFI-safe grid dimensions for tiled viewport rendering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FfiPdfGridInfo {
+    /// Number of tile columns.
+    pub cols: u32,
+    /// Number of tile rows.
+    pub rows: u32,
+    /// Scaled full page width in pixels.
+    pub full_width_px: u32,
+    /// Scaled full page height in pixels.
+    pub full_height_px: u32,
+    /// Nominal square tile edge length in pixels.
+    pub tile_size_px: u32,
+}
+
+/// FFI-safe single rendered viewport tile.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FfiRenderedPdfTile {
+    /// Grid column index.
+    pub col: u32,
+    /// Grid row index.
+    pub row: u32,
+    /// Horizontal offset in pixels on scaled page.
+    pub x: u32,
+    /// Vertical offset in pixels on scaled page.
+    pub y: u32,
+    /// Tile pixel width.
+    pub width: u32,
+    /// Tile pixel height.
+    pub height: u32,
+    /// Whether this tile was served directly from the LRU cache.
+    pub cache_hit: bool,
+    /// Tightly packed RGBA8888 pixels.
+    pub rgba_bytes: Vec<u8>,
+}
+
+/// FFI-safe batch of visible tiles rendered for a normalized viewport.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FfiViewportTileBatch {
+    /// Page tile grid metadata.
+    pub grid: FfiPdfGridInfo,
+    /// Rendered visible tiles for the requested viewport.
+    pub tiles: Vec<FfiRenderedPdfTile>,
+}
+
+/// FFI-safe snapshot of PDF LRU tile cache occupancy and hit statistics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FfiTileCacheStats {
+    /// Resident tile count.
+    pub entry_count: u64,
+    /// Resident RGBA pixel bytes.
+    pub resident_bytes: u64,
+    /// Configured upper byte budget.
+    pub max_bytes: u64,
+    /// Cumulative cache hits.
+    pub hits: u64,
+    /// Cumulative cache misses.
+    pub misses: u64,
+    /// Cumulative LRU evictions.
+    pub evictions: u64,
+}
+
+impl From<TileCacheStats> for FfiTileCacheStats {
+    fn from(s: TileCacheStats) -> Self {
+        Self {
+            entry_count: u64::try_from(s.entry_count).unwrap_or(u64::MAX),
+            resident_bytes: u64::try_from(s.resident_bytes).unwrap_or(u64::MAX),
+            max_bytes: u64::try_from(s.max_bytes).unwrap_or(u64::MAX),
+            hits: s.hits,
+            misses: s.misses,
+            evictions: s.evictions,
+        }
+    }
+}
+
 /// Initializes FFI runtime hooks (required by `flutter_rust_bridge` v2).
 #[flutter_rust_bridge::frb(init)]
 pub fn init_app() {
@@ -252,6 +448,154 @@ pub fn cancel_job(job_id: String) -> Result<bool, String> {
             Ok(false)
         }
     })
+}
+
+/// Opens a local PDF document after pure-Rust anti-DoS pre-flight checks and returns an opaque
+/// session ID together with page geometry, metadata, and flattened bookmarks.
+pub fn open_pdf_document(
+    path: String,
+    tier: FfiDeviceTier,
+) -> Result<FfiOpenedPdfDocument, String> {
+    ffi_boundary("pdf", || {
+        if path.trim().is_empty() {
+            return Err(DocIntelError::invalid_input(
+                "EMPTY_PDF_PATH",
+                "PDF path must not be empty",
+            ));
+        }
+        let limits = ResourceLimits::for_tier(tier.into());
+        let engine = with_pdf_runtime(|rt| Ok(Arc::clone(&rt.engine)))?;
+        let handle = Arc::new(engine.open(Path::new(&path), &limits)?);
+        let meta = engine.extract_metadata(&handle)?;
+
+        let doc_id = with_pdf_runtime(|rt| {
+            let id = format!("doc-{}", rt.next_id);
+            rt.next_id = rt.next_id.saturating_add(1);
+            rt.sessions.insert(id.clone(), Arc::clone(&handle));
+            Ok(id)
+        })?;
+
+        Ok(FfiOpenedPdfDocument {
+            doc_id,
+            page_count: engine.page_count(&handle)?,
+            page_sizes_pt: handle
+                .page_sizes_pt()
+                .iter()
+                .map(|sz| FfiPdfPageSizePt {
+                    width_pt: sz.width_pt,
+                    height_pt: sz.height_pt,
+                })
+                .collect(),
+            metadata: FfiPdfMetadata {
+                title: meta.title,
+                author: meta.author,
+                subject: meta.subject,
+                creator: meta.creator,
+                producer: meta.producer,
+            },
+            bookmarks: handle
+                .bookmarks()
+                .iter()
+                .map(|b| FfiPdfBookmark {
+                    title: b.title.clone(),
+                    page_index: b.page_index,
+                    depth: b.depth,
+                })
+                .collect(),
+        })
+    })
+}
+
+/// Closes an open PDF session and evicts all of its tiles from the LRU cache.
+pub fn close_pdf_document(doc_id: String) -> Result<bool, String> {
+    ffi_boundary("pdf", || {
+        with_pdf_runtime(|rt| {
+            if let Some(handle) = rt.sessions.remove(&doc_id) {
+                rt.cache.invalidate_document(handle.document_key());
+                Ok(true)
+            } else {
+                Ok(false)
+            }
+        })
+    })
+}
+
+/// Renders a single PDF page preview or thumbnail to RGBA8888 pixels.
+pub fn render_pdf_page_preview(
+    doc_id: String,
+    page_index: u32,
+    dpi: u16,
+    max_width_px: Option<u32>,
+    max_height_px: Option<u32>,
+) -> Result<FfiRenderedPdfBitmap, String> {
+    ffi_boundary("pdf", || {
+        let (engine, _renderer, handle) = clone_pdf_session(&doc_id)?;
+        let req = RenderRequest {
+            page_index: PageIndex(page_index),
+            dpi,
+            max_width_px,
+            max_height_px,
+        };
+        let cancel = CancelToken::new();
+        let bitmap = engine.render_page(&handle, &req, &cancel)?;
+        Ok(FfiRenderedPdfBitmap {
+            width: bitmap.width,
+            height: bitmap.height,
+            rgba_bytes: bitmap.pixels_rgba,
+        })
+    })
+}
+
+/// Renders only the visible tiles within a normalized viewport rectangle using the shared LRU cache.
+#[allow(clippy::too_many_arguments)]
+pub fn render_pdf_viewport_tiles(
+    doc_id: String,
+    page_index: u32,
+    dpi: u16,
+    tile_size_px: u32,
+    viewport_x0: f32,
+    viewport_y0: f32,
+    viewport_x1: f32,
+    viewport_y1: f32,
+) -> Result<FfiViewportTileBatch, String> {
+    ffi_boundary("pdf", || {
+        let (_engine, renderer, handle) = clone_pdf_session(&doc_id)?;
+        let viewport = NormalizedBBox::new(viewport_x0, viewport_y0, viewport_x1, viewport_y1)?;
+        let grid = renderer.page_grid(&handle, PageIndex(page_index), dpi, tile_size_px)?;
+        let coords = grid.visible_tiles(viewport);
+        let cancel = CancelToken::new();
+
+        let mut tiles = Vec::with_capacity(coords.len());
+        for coord in coords {
+            let rendered = renderer.render_tile_cached(&handle, &grid, coord, &cancel)?;
+            tiles.push(FfiRenderedPdfTile {
+                col: coord.col,
+                row: coord.row,
+                x: rendered.rect.x,
+                y: rendered.rect.y,
+                width: rendered.rect.width,
+                height: rendered.rect.height,
+                cache_hit: rendered.cache_hit,
+                rgba_bytes: rendered.bitmap.pixels_rgba.clone(),
+            });
+        }
+
+        Ok(FfiViewportTileBatch {
+            grid: FfiPdfGridInfo {
+                cols: grid.cols,
+                rows: grid.rows,
+                full_width_px: grid.full_width_px,
+                full_height_px: grid.full_height_px,
+                tile_size_px: grid.tile_size_px,
+            },
+            tiles,
+        })
+    })
+}
+
+/// Returns current LRU tile cache residency and hit/miss counters.
+pub fn get_pdf_tile_cache_stats() -> Result<FfiTileCacheStats, String> {
+    ffi_boundary("pdf", || with_pdf_runtime(|rt| Ok(rt.cache.stats().into())))
 }
 
 /// Executes a deterministic cancellable progress stream over `StreamSink<FfiJobEvent>`.
@@ -414,5 +758,57 @@ mod tests {
     #[test]
     fn cancel_job_returns_false_for_unknown_job() {
         assert_eq!(cancel_job("nonexistent-job".to_string()), Ok(false));
+    }
+
+    #[test]
+    fn pdf_viewer_ffi_opens_bookmarks_renders_preview_and_tiles() {
+        let pdf_bytes = docintel_core::pdf::corpus::build_outlined_multipage_pdf(
+            3,
+            "FFI Viewer Test",
+            "DocIntel",
+        );
+        let temp_path = std::env::temp_dir().join("docintel_ffi_viewer_smoke.pdf");
+        assert!(std::fs::write(&temp_path, &pdf_bytes).is_ok());
+
+        let opened = open_pdf_document(
+            temp_path.to_string_lossy().to_string(),
+            FfiDeviceTier::StandardMobileOrLaptop,
+        );
+        let _ = std::fs::remove_file(&temp_path);
+
+        assert!(opened.is_ok(), "open_pdf_document failed: {opened:?}");
+        let Ok(doc) = opened else {
+            return;
+        };
+        assert_eq!(doc.page_count, 3);
+        assert_eq!(doc.bookmarks.len(), 3);
+        assert_eq!(doc.bookmarks[0].title, "Chapter 1: Overview");
+        assert_eq!(doc.bookmarks[2].depth, 1);
+
+        let preview = render_pdf_page_preview(doc.doc_id.clone(), 0, 72, Some(160), Some(240));
+        assert!(preview.is_ok());
+        if let Ok(bmp) = preview {
+            assert!(bmp.width > 0 && bmp.width <= 160);
+            assert!(bmp.height > 0 && bmp.height <= 240);
+            assert_eq!(bmp.rgba_bytes.len(), (bmp.width * bmp.height * 4) as usize);
+        }
+
+        let tiles = render_pdf_viewport_tiles(doc.doc_id.clone(), 1, 150, 512, 0.0, 0.0, 1.0, 1.0);
+        assert!(tiles.is_ok());
+        if let Ok(batch) = tiles {
+            assert_eq!(batch.grid.cols, 3);
+            assert_eq!(batch.grid.rows, 4);
+            assert_eq!(batch.tiles.len(), 12);
+        }
+
+        let cached_tiles =
+            render_pdf_viewport_tiles(doc.doc_id.clone(), 1, 150, 512, 0.0, 0.0, 1.0, 1.0);
+        assert!(cached_tiles.is_ok());
+        if let Ok(batch) = cached_tiles {
+            assert!(batch.tiles.iter().all(|t| t.cache_hit));
+        }
+
+        assert!(get_pdf_tile_cache_stats().is_ok());
+        assert_eq!(close_pdf_document(doc.doc_id), Ok(true));
     }
 }
