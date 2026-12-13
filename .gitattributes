@@ -1,0 +1,37 @@
+# Enforce consistent LF line endings across macOS, Linux, and Windows
+* text=auto eol=lf
+
+# Explicit LF for cross-platform source, config, and docs
+*.rs text eol=lf
+*.toml text eol=lf
+*.dart text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+*.sh text eol=lf
+*.py text eol=lf
+*.cmake text eol=lf
+CMakeLists.txt text eol=lf
+*.gradle text eol=lf
+*.kts text eol=lf
+
+# Windows batch scripts require CRLF
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binary files
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.tiff binary
+*.tif binary
+*.pdf binary
+*.docx binary
+*.zip binary
+*.ttf binary
+*.otf binary
+*.woff2 binary
+*.ico binary
+*.icns binary

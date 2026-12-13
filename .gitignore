@@ -1,0 +1,77 @@
+# Rust / Cargo
+/target/
+**/target/
+**/*.rs.bk
+*.pdb
+
+# Flutter / Dart
+app/.dart_tool/
+app/.flutter-plugins
+app/.flutter-plugins-dependencies
+app/.packages
+app/build/
+app/.pub-cache/
+app/.pub/
+app/coverage/
+app/android/.gradle/
+app/android/local.properties
+app/android/app/debug/
+app/android/app/profile/
+app/android/app/release/
+app/ios/Pods/
+app/ios/.symlinks/
+app/ios/Flutter/ephemeral/
+app/macos/Pods/
+app/macos/Flutter/ephemeral/
+app/windows/flutter/ephemeral/
+app/linux/flutter/ephemeral/
+
+# Native prebuilt binaries (downloaded via native_deps.lock.json)
+native_libs/
+*.dll
+*.so
+*.dylib
+*.xcframework/
+
+# Downloaded AI / OCR models & language packs (never commit large weights)
+models/
+*.onnx
+*.onnx.data
+*.traineddata
+*.tflite
+
+# Local databases, caches & working temp files
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+.docintel_tmp/
+
+# Secrets, signing keys & certificates (NEVER commit)
+.env
+.env.*
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+*.mobileprovision
+*.cer
+key.properties
+
+# Python dev/benchmark tooling
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# OS & Editor artifacts
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/
+*.swp
+*.swo

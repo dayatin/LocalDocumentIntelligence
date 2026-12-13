@@ -1,0 +1,69 @@
+# Project Status — Local-First Cross-Platform Document Intelligence Platform
+
+> **Governance Rule:** Only `VERIFIED` and user-approved (`APPROVED`) subphases count as completed.
+> Status values: `NOT_STARTED` | `IN_PROGRESS` | `BLOCKED` | `IMPLEMENTED` | `TESTING` | `VERIFIED` | `APPROVED`.
+> Token counts marked `(est.)` are auditable proxy estimates because the IDE does not expose hidden model token counters.
+
+## Current State
+
+- **Active Stage:** Stage 0 — Project Audit and Engineering Foundation
+- **Active Phase:** Phase 0.3 — AI Engineering Environment
+- **Latest Completed Subphase:** `0.3.3` (`APPROVED`)
+- **Current Subphase:** `0.3.4` (`VERIFIED` — awaiting user approval)
+- **Repository Baseline:** Local Git initialized on `main` (Stage 0.1–0.3.4 governance active).
+
+---
+
+## Stage 0 — Project Audit and Engineering Foundation
+
+| Stage | Phase | Subphase | Status | Time | Tokens | Evidence |
+|---|---|---|---|---|---|---|
+| 0 | 0.1 Repository assessment | 0.1.1 Repository and Git inspection | APPROVED | ~1m AI / 15s cmd | ~11,500 (est.) | Read-only inspection confirmed empty workspace (`0` files), uninitialized Git, Flutter `3.44.6`/Dart `3.12.2` at `C:\flutter\bin`, Rust `1.100.1`, CMake `4.4.1`, Python `3.11.9`, Node `v20.18.0`, missing MSVC/Android SDK, and Antigravity `.agents/` customization support. |
+| 0 | 0.1 Repository assessment | 0.1.2 Existing feature and implementation audit | APPROVED | ~1m AI / 5s cmd | ~5,500 (est.) | Greenfield baseline formally recorded: 0 existing modules, 0 legacy UI/engine components, 0 mocked/broken components to preserve or migrate. Initial `PROJECT_STATUS.md` established. |
+| 0 | 0.1 Repository assessment | 0.1.3 Dependency, licensing and security audit | APPROVED | ~1.5m AI / 3s cmd | ~7,500 (est.) | Created `docs/audit/0.1.3-dependency-licensing-security-audit.md`: candidate stack license matrix (17 components), Tier 1–3 license policy, `cargo-deny`/SBOM plan, and 5-pillar security & zero-egress threat baseline. |
+| 0 | 0.1 Repository assessment | 0.1.4 Requirements gap analysis | APPROVED | ~2m AI / 5s cmd | ~9,500 (est.) | Created `docs/audit/0.1.4-requirements-gap-analysis.md`: 87 verified `REQ-*` IDs across 13 domains (86 MISSING, 1 PARTIAL) mapped against greenfield baseline, plus local Windows toolchain remediation plan. Completes Phase 0.1. |
+| 0 | 0.2 Architecture and planning | 0.2.1 Platform feasibility assessment | APPROVED | ~2m AI / 3s cmd | ~8,500 (est.) | Created `docs/architecture/0.2.1-platform-feasibility-assessment.md`: 5-platform ABI/FFI/native-packaging matrix, sandboxing/memory limits, standalone artifact strategy, GitHub Actions runner/signing matrix, and risk mitigations. |
+| 0 | 0.2 Architecture and planning | 0.2.2 Technology benchmarking and selection | APPROVED | ~2m AI / 3s cmd | ~9,000 (est.) | Created `docs/architecture/0.2.2-technology-selection.md`: 8-subsystem comparative selection (`ADR-001`..`ADR-008`), pure-Rust primary + benchmark-gated OpenCV policy, and empirical Stage 1–6 benchmark thresholds. |
+| 0 | 0.2 Architecture and planning | 0.2.3 Architecture and interface definitions | APPROVED | ~2.5m AI / 3s cmd | ~10,500 (est.) | Created `docs/architecture/0.2.3-architecture-and-interfaces.md`: Mermaid architecture & zero-egress boundary, 11-crate Rust workspace DAG, Flutter feature layout, 5 core Rust trait contracts, Document IR/provenance/error taxonomy, FFI stream contract, and SQLite schema outline. |
+| 0 | 0.2 Architecture and planning | 0.2.4 Performance and resource budgets | APPROVED | ~2m AI / 3s cmd | ~8,000 (est.) | Created `docs/architecture/0.2.4-performance-resource-budgets.md`: 3 device tiers, latency/RAM/binary budgets, adaptive EP & battery/thermal throttling policy, and 8 hard anti-DoS `ResourceLimits` defaults. |
+| 0 | 0.2 Architecture and planning | 0.2.5 Complete staged development roadmap | APPROVED | ~3m AI / 3s cmd | ~12,500 (est.) | Created `ROADMAP.md`: 95 independently deliverable subphases across Stages 0–10 with `REQ-*` coverage, dependencies, agents, complexity ratings, individual expected/hard-cap time & token budgets, and acceptance criteria. Completes Phase 0.2. |
+| 0 | 0.3 AI engineering environment | 0.3.1 Global engineering contract | APPROVED | ~2m AI / 3s cmd | ~8,000 (est.) | Verified Antigravity rules schema (`agy-customizations/docs/rules.md`); created `AGENTS.md` (5,446 B, <24 KB cap) and `GEMINI.md` (1,562 B) encoding the Global Engineering Contract and multi-agent rules. |
+| 0 | 0.3 AI engineering environment | 0.3.2 Specialized agents and agent skills | APPROVED | ~3.5m AI / 5s cmd | ~17,500 (est.) | Verified Antigravity skills schema (`agy-customizations/docs/skills.md`); created `AGENT_GUIDE.md` (14 specialized roles) and all 12 reusable project skills under `.agents/skills/*/SKILL.md` validated by automated script (frontmatter + all 7 required sections). |
+| 0 | 0.3 AI engineering environment | 0.3.3 Antigravity rules and workflows | APPROVED | ~2.5m AI / 5s cmd | ~12,500 (est.) | Created 3 contextual rules under `.agents/rules/` (total 3,287 B, well under 24 KB/file) and all 6 reusable workflow skills under `.agents/skills/workflow-*/SKILL.md` (code review, testing, security review, documentation, release, deviation recovery), all passing automated schema validation. |
+| 0 | 0.3 AI engineering environment | 0.3.4 GitHub repository and project governance | VERIFIED | ~2m AI / 5s cmd | ~9,000 (est.) | Initialized local Git on `main`; created `.gitignore`, `.gitattributes` (LF enforcement), PR template, YAML issue templates, `CODEOWNERS`, and `BRANCH_PROTECTION.md`; verified clean initial commit. |
+| 0 | 0.3 AI engineering environment | 0.3.5 Documentation and tracking system | NOT_STARTED | — | — | — |
+
+---
+
+## Stage 1–10 Master Roadmap Index (Phases Refined in Subphase 0.2.5)
+
+| Stage | Phase | Subphase | Status | Time | Tokens | Evidence |
+|---|---|---|---|---|---|---|
+| 1 | 1.1 Repository and workspace structure | TBD (0.2.5) | NOT_STARTED | — | — | — |
+| 1 | 1.2 Flutter application and design system | TBD (0.2.5) | NOT_STARTED | — | — | — |
+| 1 | 1.3 Rust processing core and FFI | TBD (0.2.5) | NOT_STARTED | — | — | — |
+| 1 | 1.4 Platform-specific integrations | TBD (0.2.5) | NOT_STARTED | — | — | — |
+| 1 | 1.5 Local database and filesystem architecture | TBD (0.2.5) | NOT_STARTED | — | — | — |
+| 1 | 1.6 Error handling, logging and task management | TBD (0.2.5) | NOT_STARTED | — | — | — |
+| 2 | 2.1–2.7 PDF and Document Engine | TBD (0.2.5) | NOT_STARTED | — | — | — |
+| 3 | 3.1–3.8 Image Processing and Restoration | TBD (0.2.5) | NOT_STARTED | — | — | — |
+| 4 | 4.1–4.8 OCR and Document Intelligence | TBD (0.2.5) | NOT_STARTED | — | — | — |
+| 5 | 5.1–5.7 Document Reconstruction | TBD (0.2.5) | NOT_STARTED | — | — | — |
+| 6 | 6.1–6.8 Local AI and Model Management | TBD (0.2.5) | NOT_STARTED | — | — | — |
+| 7 | 7.1–7.8 Advanced User Experience | TBD (0.2.5) | NOT_STARTED | — | — | — |
+| 8 | 8.1–8.8 Performance, Security and Reliability | TBD (0.2.5) | NOT_STARTED | — | — | — |
+| 9 | 9.1–9.7 GitHub Actions and Release Engineering | TBD (0.2.5) | NOT_STARTED | — | — | — |
+| 10 | 10.1–10.8 Production Readiness | TBD (0.2.5) | NOT_STARTED | — | — | — |
+
+---
+
+## Greenfield Baseline Audit Summary (Subphase 0.1.2)
+
+| Audit Category | Finding | Disposition |
+|---|---|---|
+| Existing UI / Flutter code | None (0 files) | Build from scratch in Stage 1 |
+| Existing Rust / C++ core | None (0 files) | Build from scratch in Stage 1 |
+| Existing PDF / Image / OCR / AI modules | None (0 files) | Build from scratch in Stages 2–6 |
+| Existing tests / CI / workflows | None (0 files) | Build from scratch in Stages 0, 1, 9 |
+| Existing documentation / history | None (0 files) | Establish full governance suite in Phase 0.3 |
+| Mocked / broken / duplicated components | None | Zero legacy debt to migrate or retire |

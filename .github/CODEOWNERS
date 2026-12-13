@@ -1,0 +1,10 @@
+# Default repository owners (replace @dayashimoga with team handles when scaling)
+* @dayashimoga
+
+# Security, licensing, and privacy-critical paths
+/.agents/rules/privacy-zero-egress.md @dayashimoga
+/deny.toml @dayashimoga
+/native_deps.lock.json @dayashimoga
+/.github/ @dayashimoga
+/SECURITY.md @dayashimoga
+/PRIVACY.md @dayashimoga

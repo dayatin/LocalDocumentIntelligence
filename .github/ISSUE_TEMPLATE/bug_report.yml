@@ -1,0 +1,45 @@
+name: Bug Report
+description: Report a defect, crash, accuracy issue, or privacy/security bug (for security vulnerabilities, see SECURITY.md).
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: >
+        **Privacy Notice:** Do NOT attach confidential documents or unredacted personal data to public issues.
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Android
+        - iOS / iPadOS
+        - Windows
+        - Linux
+        - macOS
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: App Version & OS Version
+      placeholder: "e.g. v0.1.0 on Windows 11 24H2"
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      placeholder: "1. Open synthetic sample PDF...\n2. Run OCR..."
+    validations:
+      required: true
+  - type: textarea
+    id: expected_actual
+    attributes:
+      label: Expected vs. Actual Behavior
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Redacted Logs / Error Code
+      description: Paste only redacted error codes/logs with no document content.
