@@ -8,9 +8,9 @@
 
 - **Active Stage:** Stage 1 — Cross-Platform Application Foundation
 - **Active Phase:** Phase 1.1 — Repository and Workspace Structure
-- **Latest Completed Subphase:** `0.3.5` (`APPROVED` — **Stage 0 Complete**)
-- **Current Subphase:** `1.1.1` (`VERIFIED` — awaiting user approval)
-- **Repository Baseline:** Local Git on `main`; Stage 0 complete (20-doc suite, 18 skills, 5 rules); 11-crate Rust workspace + `deny.toml` passing `fmt`/`clippy`/`test`/`cargo-deny`.
+- **Latest Completed Subphase:** `1.1.1` (`APPROVED`)
+- **Current Subphase:** `1.1.2` (`VERIFIED` — awaiting user approval)
+- **Repository Baseline:** Local Git on `main`; 11-crate Rust workspace + `deny.toml` + 5-platform Flutter app (`app/`) + `native_deps.lock.json` verified.
 
 ---
 
@@ -39,8 +39,8 @@
 
 | Stage | Phase | Subphase | Status | Time | Tokens | Evidence |
 |---|---|---|---|---|---|---|
-| 1 | 1.1 Repository and workspace structure | 1.1.1 Cargo workspace & 11 crate skeletons + `deny.toml` | VERIFIED | ~3m AI / 18s cmd | ~14,500 (est.) | Created root `Cargo.toml`, `Cargo.lock`, `deny.toml`, and all 11 `crates/docintel-*` crates matching `0.2.3` DAG; verified `cargo fmt` (0), `cargo clippy -D warnings` (0 warnings), `cargo test --workspace` (11/11 passed), `cargo deny check` (`advisories ok, bans ok, licenses ok, sources ok`), and `0` offline DAG violations. |
-| 1 | 1.1 Repository and workspace structure | 1.1.2 Flutter app scaffold (5 targets) & `native_deps.lock.json` | NOT_STARTED | — | — | — |
+| 1 | 1.1 Repository and workspace structure | 1.1.1 Cargo workspace & 11 crate skeletons + `deny.toml` | APPROVED | ~3m AI / 18s cmd | ~14,500 (est.) | Created root `Cargo.toml`, `Cargo.lock`, `deny.toml`, and all 11 `crates/docintel-*` crates matching `0.2.3` DAG; verified `cargo fmt` (0), `cargo clippy -D warnings` (0 warnings), `cargo test --workspace` (11/11 passed), `cargo deny check` (`advisories ok, bans ok, licenses ok, sources ok`), and `0` offline DAG violations (commit `72f88fd`). |
+| 1 | 1.1 Repository and workspace structure | 1.1.2 Flutter app scaffold (5 targets) & `native_deps.lock.json` | VERIFIED | ~3m AI / 25s cmd | ~13,500 (est.) | Generated 5-platform Flutter app under `app/` (`android`, `ios`, `windows`, `linux`, `macos`) with `flutter_riverpod 3.5.0` & `go_router 18.2.0`; created `native_deps.lock.json` (schema v1); verified `flutter analyze` (0 issues), `flutter test` (2/2 passed), and Rust regression (`11/11` passed). Completes Phase 1.1. |
 | 1 | 1.2 Flutter application and design system | 1.2.1 Design system, Material 3 light/dark theme & breakpoints | NOT_STARTED | — | — | — |
 | 1 | 1.2 Flutter application and design system | 1.2.2 Navigation (`go_router`), Riverpod state & zero-inert-control shell | NOT_STARTED | — | — | — |
 | 1 | 1.3 Rust processing core and FFI | 1.3.1 `docintel-types` domain models, `ResourceLimits` & `DocIntelError` | NOT_STARTED | — | — | — |

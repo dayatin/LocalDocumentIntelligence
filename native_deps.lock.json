@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "policy": "All prebuilt native libraries MUST be pinned by exact version, source URL, license SPDX, and verified SHA-256 checksum before download or bundling. No unpinned or fake hashes permitted.",
+  "artifacts": {
+    "pdfium": {
+      "license": "Apache-2.0 AND BSD-3-Clause",
+      "integration_subphase": "2.1.1",
+      "version": "PIN_IN_2_1_1",
+      "targets": {
+        "android-arm64-v8a": { "filename": "libpdfium.so", "url": null, "sha256": null, "status": "PENDING_STAGE_2_1_1" },
+        "ios-arm64": { "filename": "PDFium.xcframework.zip", "url": null, "sha256": null, "status": "PENDING_STAGE_2_1_1" },
+        "windows-x86_64": { "filename": "pdfium.dll", "url": null, "sha256": null, "status": "PENDING_STAGE_2_1_1" },
+        "linux-x86_64": { "filename": "libpdfium.so", "url": null, "sha256": null, "status": "PENDING_STAGE_2_1_1" },
+        "macos-universal": { "filename": "libpdfium.dylib", "url": null, "sha256": null, "status": "PENDING_STAGE_2_1_1" }
+      }
+    },
+    "onnxruntime": {
+      "license": "MIT",
+      "integration_subphase": "6.1.1",
+      "version": "PIN_IN_6_1_1",
+      "targets": {
+        "android-arm64-v8a": { "filename": "libonnxruntime.so", "url": null, "sha256": null, "status": "PENDING_STAGE_6_1_1" },
+        "ios-arm64": { "filename": "onnxruntime.xcframework.zip", "url": null, "sha256": null, "status": "PENDING_STAGE_6_1_1" },
+        "windows-x86_64": { "filename": "onnxruntime.dll", "url": null, "sha256": null, "status": "PENDING_STAGE_6_1_1" },
+        "linux-x86_64": { "filename": "libonnxruntime.so", "url": null, "sha256": null, "status": "PENDING_STAGE_6_1_1" },
+        "macos-universal": { "filename": "libonnxruntime.dylib", "url": null, "sha256": null, "status": "PENDING_STAGE_6_1_1" }
+      }
+    }
+  }
+}
