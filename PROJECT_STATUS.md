@@ -7,10 +7,10 @@
 ## Current State
 
 - **Active Stage:** Stage 2 — PDF and Document Engine
-- **Active Phase:** Phase 2.1 — PDF Parsing and Rendering
-- **Latest Completed Subphase:** `1.6.1` (`APPROVED` — **Stage 1 Complete**)
-- **Current Subphase:** `2.1.1` (`VERIFIED` — awaiting user approval)
-- **Repository Baseline:** Local Git on `main`; Stage 1 Complete (`APPROVED`) + Subphase `2.1.1` PDFium loader (`chromium/8206`), pre-flight `lopdf 0.48` limits guards, and synthetic corpus verified (`40/40` Rust tests incl. `corpus_smoke`, `26/26` Flutter tests, `cargo deny check` ok).
+- **Active Phase:** Phase 2.1 — PDF Parsing and Rendering (**Phase 2.1 Exit**)
+- **Latest Completed Subphase:** `2.1.1` (`APPROVED`)
+- **Current Subphase:** `2.1.2` (`VERIFIED` — awaiting user approval; **Phase 2.1 Complete**)
+- **Repository Baseline:** Local Git on `main`; Stage 1 Complete (`APPROVED`) + Phase 2.1 PDFium loader, anti-DoS pre-flight limits, progressive tiled renderer, and O(1) LRU tile cache verified (`46/46` Rust tests incl. `corpus_smoke`, `26/26` Flutter tests, `cargo deny check` ok).
 
 ---
 
@@ -57,8 +57,9 @@
 
 | Stage | Phase | Subphase | Status | Time | Tokens | Evidence |
 |---|---|---|---|---|---|---|
-| 2 | 2.1 PDF parsing and rendering | 2.1.1 PDFium loader (`pdfium-render`), malicious guards & test corpus setup | VERIFIED | ~8m AI / 65s cmd | ~24,000 (est.) | Pinned `pdfium` `chromium/8206` across all 5 targets in `native_deps.lock.json` and verified Windows `pdfium.dll` (`8,073,216` B, SHA-256 `6b24b1d1...`); implemented `PdfEngine` + `PdfiumEngine` (`pdfium-render 0.9.7`), `OnceLock<Arc<Pdfium>>`, `catch_unwind`, `CancelToken`, and `lopdf 0.48` O(V+E) non-recursive `validate_pdf_bytes` guards in `crates/docintel-pdf/src/{limits_guard,corpus,engine,lib}.rs`; generated & validated `tests/corpus/{clean/sample_3page.pdf,malicious/{empty,bad_header,truncated,nested_bomb}.pdf}`; verified `cargo fmt`/`clippy -D warnings`, `cargo test --workspace` (40/40 passed, 4 in `docintel-pdf` incl. `corpus_smoke`), `docintel-ffi` build, `cargo deny check` (all ok), `flutter analyze` (0), and `flutter test` (26/26 passed). |
-| 2 | 2.1 PDF parsing and rendering | 2.1.2 Progressive tiled renderer & LRU tile cache | NOT_STARTED | — | — | Pending `2.1.1` user approval. |
+| 2 | 2.1 PDF parsing and rendering | 2.1.1 PDFium loader (`pdfium-render`), malicious guards & test corpus setup | APPROVED | ~8m AI / 65s cmd | ~24,000 (est.) | Pinned `pdfium` `chromium/8206` across all 5 targets in `native_deps.lock.json` and verified Windows `pdfium.dll` (`8,073,216` B, SHA-256 `6b24b1d1...`); implemented `PdfEngine` + `PdfiumEngine` (`pdfium-render 0.9.7`), `OnceLock<Arc<Pdfium>>`, `catch_unwind`, `CancelToken`, and `lopdf 0.48` O(V+E) non-recursive `validate_pdf_bytes` guards in `crates/docintel-pdf/src/{limits_guard,corpus,engine,lib}.rs`; generated & validated `tests/corpus/{clean/sample_3page.pdf,malicious/{empty,bad_header,truncated,nested_bomb}.pdf}`; verified `cargo fmt`/`clippy -D warnings`, `cargo test --workspace` (40/40 passed, 4 in `docintel-pdf` incl. `corpus_smoke`), `docintel-ffi` build, `cargo deny check` (all ok), `flutter analyze` (0), and `flutter test` (26/26 passed) (commit `352405d`). |
+| 2 | 2.1 PDF parsing and rendering | 2.1.2 Progressive tiled renderer & LRU tile cache | VERIFIED | ~7m AI / 38s cmd | ~23,000 (est.) | Implemented bounded-byte O(1) index-slab LRU `TileCache` (`crates/docintel-pdf/src/tile_cache.rs`, Tier A/B/C 96/256/512 MB caps), native PDFium sub-page `render_tile` (`crates/docintel-pdf/src/engine.rs`), and 2-stage `TiledPdfRenderer` (`crates/docintel-pdf/src/tiled_renderer.rs`: `PageTileGrid` + viewport culling + preview->target progression + mid-stream cancellation); verified pixel stitching parity (`<= 2` max channel diff vs full-page render), 100% warm cache hits, debug-mode A4 render latency (`16.91 ms` @ 150 DPI 12 tiles, `48.16 ms` @ 300 DPI 35 tiles, `34,785,328` B resident), `cargo fmt`/`clippy -D warnings`, `cargo test --workspace` (46/46 passed, 10 in `docintel-pdf`), `docintel-ffi` build, `cargo deny check` (all ok), `flutter analyze` (0), and `flutter test` (26/26 passed). Completes Phase 2.1. |
+| 2 | 2.2 Document navigation and page management | 2.2.1 Document viewer UI, thumbnails, outline/bookmarks & zoom | NOT_STARTED | — | — | Pending `2.1.2` user approval. |
 
 ---
 

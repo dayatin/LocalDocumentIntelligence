@@ -24,3 +24,4 @@
 | Date | Stage/Subphase | Commit | Hardware / OS | Benchmark | Before | After | Budget Status |
 |---|---|---|---|---|---|---|---|
 | 2026-12-13 | `0.3.5` | Stage 0 | Windows 11 x64 | Baseline initialized | N/A | N/A | Pending Stage 1.3 `docintel-bench` |
+| 2026-12-13 | `2.1.2` | `2.1.2` HEAD | Windows 11 x64 (debug build, PDFium `chromium/8206`) | `tiled_render_latency_150_and_300_dpi_meets_tier_budgets` (`sample_3page.pdf` A4, 512px tiles) | N/A (new tiled engine) | `150 DPI` (`12` tiles): `16.91 ms`; `300 DPI` (`35` tiles): `48.16 ms`; cache resident: `34,785,328` B | **PASS** (150ms/350ms Tier A & 40ms/80ms Tier C latency; < 96 MB Tier A cache cap) |

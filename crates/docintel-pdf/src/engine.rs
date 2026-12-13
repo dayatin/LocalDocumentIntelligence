@@ -63,6 +63,76 @@ impl RenderRequest {
     }
 }
 
+/// Request parameters for rendering a sub-page rectangular tile at fixed full-page DPI dimensions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RenderTileRequest {
+    /// Zero-based page index.
+    pub page_index: PageIndex,
+    /// Target dots-per-inch (`1..=1200`).
+    pub dpi: u16,
+    /// Full scaled page width in pixels before tiling.
+    pub full_width_px: u32,
+    /// Full scaled page height in pixels before tiling.
+    pub full_height_px: u32,
+    /// Horizontal pixel offset of the tile's top-left corner within the full scaled page.
+    pub tile_x: u32,
+    /// Vertical pixel offset of the tile's top-left corner within the full scaled page.
+    pub tile_y: u32,
+    /// Tile bitmap width in pixels (`>= 1`).
+    pub tile_width: u32,
+    /// Tile bitmap height in pixels (`>= 1`).
+    pub tile_height: u32,
+}
+
+/// Computes scaled target pixel dimensions for `page_size` at `dpi` and validates against `limits`.
+pub fn page_target_size_px(
+    page_size: PdfPageSizePt,
+    dpi: u16,
+    max_width_px: Option<u32>,
+    max_height_px: Option<u32>,
+    limits: &ResourceLimits,
+) -> DocIntelResult<(u32, u32)> {
+    if dpi == 0 || dpi > 1200 {
+        return Err(DocIntelError::invalid_input(
+            "INVALID_RENDER_DPI",
+            "render DPI must be within 1..=1200",
+        ));
+    }
+
+    let scale = f64::from(dpi) / 72.0;
+    let mut target_w = ((f64::from(page_size.width_pt) * scale).round().max(1.0)) as u32;
+    let mut target_h = ((f64::from(page_size.height_pt) * scale).round().max(1.0)) as u32;
+
+    if let Some(max_w) = max_width_px {
+        if target_w > max_w && max_w > 0 {
+            let ratio = f64::from(max_w) / f64::from(target_w);
+            target_w = max_w;
+            target_h = ((f64::from(target_h) * ratio).round().max(1.0)) as u32;
+        }
+    }
+    if let Some(max_h) = max_height_px {
+        if target_h > max_h && max_h > 0 {
+            let ratio = f64::from(max_h) / f64::from(target_h);
+            target_h = max_h;
+            target_w = ((f64::from(target_w) * ratio).round().max(1.0)) as u32;
+        }
+    }
+
+    limits.validate_image_dimensions(target_w, target_h)?;
+    Ok((target_w, target_h))
+}
+
+fn fnv1a_128(bytes: &[u8]) -> u128 {
+    const OFFSET_BASIS: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
+    const PRIME: u128 = 0x0000_0000_0100_0000_0000_0000_0000_013b;
+    let mut hash = OFFSET_BASIS;
+    for &b in bytes {
+        hash ^= u128::from(b);
+        hash = hash.wrapping_mul(PRIME);
+    }
+    hash
+}
+
 /// Rendered RGBA8888 image buffer returned by [`PdfEngine::render_page`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RgbaImageBuffer {
@@ -78,6 +148,7 @@ pub struct RgbaImageBuffer {
 #[derive(Debug, Clone)]
 pub struct PdfHandle {
     bytes: Arc<Vec<u8>>,
+    document_key: u128,
     page_count: u32,
     page_sizes_pt: Vec<PdfPageSizePt>,
     metadata: PdfMetadata,
@@ -85,9 +156,19 @@ pub struct PdfHandle {
 }
 
 impl PdfHandle {
+    /// Returns the deterministic 128-bit content key of this opened document for cache keying.
+    pub fn document_key(&self) -> u128 {
+        self.document_key
+    }
+
     /// Returns cached page sizes in points (`1/72` inch).
     pub fn page_sizes_pt(&self) -> &[PdfPageSizePt] {
         &self.page_sizes_pt
+    }
+
+    /// Returns the `ResourceLimits` enforced when this handle was opened.
+    pub fn limits(&self) -> &ResourceLimits {
+        &self.limits
     }
 }
 
@@ -210,6 +291,7 @@ impl PdfiumEngine {
     /// Validates raw PDF bytes under `limits` and opens them with PDFium.
     pub fn open_bytes(&self, bytes: Vec<u8>, limits: &ResourceLimits) -> DocIntelResult<PdfHandle> {
         let lopdf_pages = validate_pdf_bytes(&bytes, limits)?;
+        let document_key = fnv1a_128(&bytes);
         let shared_bytes = Arc::new(bytes);
 
         let pdfium = Arc::clone(&self.pdfium);
@@ -269,6 +351,7 @@ impl PdfiumEngine {
 
             Ok(PdfHandle {
                 bytes: shared_bytes,
+                document_key,
                 page_count,
                 page_sizes_pt,
                 metadata,
@@ -279,6 +362,168 @@ impl PdfiumEngine {
             subsystem: "pdf".to_string(),
             code: "PDFIUM_OPEN_PANIC".to_string(),
             detail: "unexpected panic while opening PDF in PDFium".to_string(),
+        })?
+    }
+
+    /// Renders a rectangular sub-page tile directly into a bounded `tile_width x tile_height`
+    /// PDFium bitmap without allocating a full high-DPI page buffer.
+    pub fn render_tile(
+        &self,
+        handle: &PdfHandle,
+        req: &RenderTileRequest,
+        cancel: &CancelToken,
+    ) -> DocIntelResult<RgbaImageBuffer> {
+        cancel.check("pdf_render_tile")?;
+
+        if req.tile_width == 0 || req.tile_height == 0 {
+            return Err(DocIntelError::invalid_input(
+                "EMPTY_TILE_REGION",
+                "tile_width and tile_height must be non-zero",
+            ));
+        }
+        if req.tile_x.saturating_add(req.tile_width) > req.full_width_px
+            || req.tile_y.saturating_add(req.tile_height) > req.full_height_px
+        {
+            return Err(DocIntelError::invalid_input(
+                "TILE_OUT_OF_BOUNDS",
+                "requested tile rectangle extends outside scaled page dimensions",
+            ));
+        }
+
+        let page_idx = usize::try_from(req.page_index.0).map_err(|_| {
+            DocIntelError::invalid_input("PAGE_INDEX_OVERFLOW", "page index out of range")
+        })?;
+        if page_idx >= handle.page_sizes_pt.len() {
+            return Err(DocIntelError::invalid_input(
+                "PAGE_INDEX_OUT_OF_RANGE",
+                "requested page does not exist",
+            ));
+        }
+
+        handle
+            .limits
+            .validate_image_dimensions(req.full_width_px, req.full_height_px)?;
+        handle
+            .limits
+            .validate_image_dimensions(req.tile_width, req.tile_height)?;
+
+        let full_w_i32 = i32::try_from(req.full_width_px).map_err(|_| {
+            DocIntelError::limit_exceeded(
+                "render_full_width",
+                u64::from(req.full_width_px),
+                i32::MAX as u64,
+            )
+        })?;
+        let full_h_i32 = i32::try_from(req.full_height_px).map_err(|_| {
+            DocIntelError::limit_exceeded(
+                "render_full_height",
+                u64::from(req.full_height_px),
+                i32::MAX as u64,
+            )
+        })?;
+        let origin_x = -i32::try_from(req.tile_x).map_err(|_| {
+            DocIntelError::invalid_input("TILE_ORIGIN_OVERFLOW", "tile_x exceeds i32")
+        })?;
+        let origin_y = -i32::try_from(req.tile_y).map_err(|_| {
+            DocIntelError::invalid_input("TILE_ORIGIN_OVERFLOW", "tile_y exceeds i32")
+        })?;
+
+        let rendered = self.render_page_isolated(
+            handle,
+            req.page_index,
+            (req.tile_width, req.tile_height),
+            move || {
+                PdfRenderConfig::new()
+                    .set_fixed_size(full_w_i32, full_h_i32)
+                    .set_origin(origin_x, origin_y)
+                    .limit_render_image_cache_size(true)
+            },
+        )?;
+
+        cancel.check("pdf_render_tile")?;
+        Ok(rendered)
+    }
+
+    fn render_page_isolated<F>(
+        &self,
+        handle: &PdfHandle,
+        page_index: PageIndex,
+        bitmap_size: (u32, u32),
+        build_config: F,
+    ) -> DocIntelResult<RgbaImageBuffer>
+    where
+        F: FnOnce() -> PdfRenderConfig,
+    {
+        let pdfium = Arc::clone(&self.pdfium);
+        let bytes = Arc::clone(&handle.bytes);
+        let page_idx = i32::try_from(page_index.0).map_err(|_| {
+            DocIntelError::invalid_input(
+                "PAGE_INDEX_OVERFLOW",
+                "page index exceeds PDFium i32 range",
+            )
+        })?;
+        let (bmp_w_i32, bmp_h_i32) = (
+            i32::try_from(bitmap_size.0).map_err(|_| {
+                DocIntelError::limit_exceeded(
+                    "render_bitmap_width",
+                    u64::from(bitmap_size.0),
+                    i32::MAX as u64,
+                )
+            })?,
+            i32::try_from(bitmap_size.1).map_err(|_| {
+                DocIntelError::limit_exceeded(
+                    "render_bitmap_height",
+                    u64::from(bitmap_size.1),
+                    i32::MAX as u64,
+                )
+            })?,
+        );
+        let config = build_config();
+
+        panic::catch_unwind(AssertUnwindSafe(move || {
+            let doc = pdfium
+                .load_pdf_from_byte_slice(bytes.as_slice(), None)
+                .map_err(|err| DocIntelError::EngineFailure {
+                    subsystem: "pdf".to_string(),
+                    code: "PDFIUM_REOPEN_FAILED".to_string(),
+                    detail: format!("failed to access PDF document: {err}"),
+                })?;
+
+            let page = doc.pages().get(page_idx).map_err(|err| {
+                DocIntelError::invalid_input(
+                    "PAGE_FETCH_FAILED",
+                    format!("page fetch failed: {err}"),
+                )
+            })?;
+
+            let mut bitmap = PdfBitmap::empty(bmp_w_i32, bmp_h_i32, PdfBitmapFormat::default())
+                .map_err(|err| DocIntelError::EngineFailure {
+                    subsystem: "pdf".to_string(),
+                    code: "PDFIUM_BITMAP_ALLOC_FAILED".to_string(),
+                    detail: format!("bitmap allocation failed: {err}"),
+                })?;
+
+            page.render_into_bitmap_with_config(&mut bitmap, &config)
+                .map_err(|err| DocIntelError::EngineFailure {
+                    subsystem: "pdf".to_string(),
+                    code: "PDFIUM_RENDER_FAILED".to_string(),
+                    detail: format!("page rendering failed: {err}"),
+                })?;
+
+            let width = u32::try_from(bitmap.width()).unwrap_or(0);
+            let height = u32::try_from(bitmap.height()).unwrap_or(0);
+            let pixels_rgba = bitmap.as_rgba_bytes();
+
+            Ok(RgbaImageBuffer {
+                width,
+                height,
+                pixels_rgba,
+            })
+        }))
+        .map_err(|_| DocIntelError::EngineFailure {
+            subsystem: "pdf".to_string(),
+            code: "PDFIUM_RENDER_PANIC".to_string(),
+            detail: "unexpected panic while rendering page in PDFium".to_string(),
         })?
     }
 }
@@ -313,111 +558,43 @@ impl PdfEngine for PdfiumEngine {
     ) -> DocIntelResult<RgbaImageBuffer> {
         cancel.check("pdf_render")?;
 
-        if req.dpi == 0 || req.dpi > 1200 {
-            return Err(DocIntelError::invalid_input(
-                "INVALID_RENDER_DPI",
-                "render DPI must be within 1..=1200",
-            ));
-        }
-
         let page_idx = usize::try_from(req.page_index.0).map_err(|_| {
             DocIntelError::invalid_input("PAGE_INDEX_OVERFLOW", "page index out of range")
         })?;
-        let page_size = handle.page_sizes_pt.get(page_idx).ok_or_else(|| {
+        let page_size = *handle.page_sizes_pt.get(page_idx).ok_or_else(|| {
             DocIntelError::invalid_input("PAGE_INDEX_OUT_OF_RANGE", "requested page does not exist")
         })?;
 
-        let scale = f64::from(req.dpi) / 72.0;
-        let mut target_w = ((f64::from(page_size.width_pt) * scale).round().max(1.0)) as u32;
-        let mut target_h = ((f64::from(page_size.height_pt) * scale).round().max(1.0)) as u32;
-
-        if let Some(max_w) = req.max_width_px {
-            if target_w > max_w && max_w > 0 {
-                let ratio = f64::from(max_w) / f64::from(target_w);
-                target_w = max_w;
-                target_h = ((f64::from(target_h) * ratio).round().max(1.0)) as u32;
-            }
-        }
-        if let Some(max_h) = req.max_height_px {
-            if target_h > max_h && max_h > 0 {
-                let ratio = f64::from(max_h) / f64::from(target_h);
-                target_h = max_h;
-                target_w = ((f64::from(target_w) * ratio).round().max(1.0)) as u32;
-            }
-        }
-
-        handle
-            .limits
-            .validate_image_dimensions(target_w, target_h)?;
+        let (target_w, target_h) = page_target_size_px(
+            page_size,
+            req.dpi,
+            req.max_width_px,
+            req.max_height_px,
+            &handle.limits,
+        )?;
         cancel.check("pdf_render")?;
 
-        let pdfium = Arc::clone(&self.pdfium);
-        let bytes = Arc::clone(&handle.bytes);
-        let page_idx = i32::try_from(req.page_index.0).map_err(|_| {
-            DocIntelError::invalid_input(
-                "PAGE_INDEX_OVERFLOW",
-                "page index exceeds PDFium i32 range",
+        let w_i32 = i32::try_from(target_w).map_err(|_| {
+            DocIntelError::limit_exceeded(
+                "render_target_width",
+                u64::from(target_w),
+                i32::MAX as u64,
+            )
+        })?;
+        let h_i32 = i32::try_from(target_h).map_err(|_| {
+            DocIntelError::limit_exceeded(
+                "render_target_height",
+                u64::from(target_h),
+                i32::MAX as u64,
             )
         })?;
 
-        let rendered = panic::catch_unwind(AssertUnwindSafe(move || {
-            let doc = pdfium
-                .load_pdf_from_byte_slice(bytes.as_slice(), None)
-                .map_err(|err| DocIntelError::EngineFailure {
-                    subsystem: "pdf".to_string(),
-                    code: "PDFIUM_REOPEN_FAILED".to_string(),
-                    detail: format!("failed to access PDF document: {err}"),
-                })?;
-
-            let page = doc.pages().get(page_idx).map_err(|err| {
-                DocIntelError::invalid_input(
-                    "PAGE_FETCH_FAILED",
-                    format!("page fetch failed: {err}"),
-                )
+        let rendered =
+            self.render_page_isolated(handle, req.page_index, (target_w, target_h), move || {
+                PdfRenderConfig::new()
+                    .set_fixed_size(w_i32, h_i32)
+                    .limit_render_image_cache_size(true)
             })?;
-
-            let w_i32 = i32::try_from(target_w).map_err(|_| {
-                DocIntelError::limit_exceeded(
-                    "render_target_width",
-                    u64::from(target_w),
-                    i32::MAX as u64,
-                )
-            })?;
-            let h_i32 = i32::try_from(target_h).map_err(|_| {
-                DocIntelError::limit_exceeded(
-                    "render_target_height",
-                    u64::from(target_h),
-                    i32::MAX as u64,
-                )
-            })?;
-
-            let config = PdfRenderConfig::new()
-                .set_target_width(w_i32)
-                .set_maximum_height(h_i32);
-
-            let bitmap =
-                page.render_with_config(&config)
-                    .map_err(|err| DocIntelError::EngineFailure {
-                        subsystem: "pdf".to_string(),
-                        code: "PDFIUM_RENDER_FAILED".to_string(),
-                        detail: format!("page rendering failed: {err}"),
-                    })?;
-
-            let width = u32::try_from(bitmap.width()).unwrap_or(0);
-            let height = u32::try_from(bitmap.height()).unwrap_or(0);
-            let pixels_rgba = bitmap.as_rgba_bytes();
-
-            Ok(RgbaImageBuffer {
-                width,
-                height,
-                pixels_rgba,
-            })
-        }))
-        .map_err(|_| DocIntelError::EngineFailure {
-            subsystem: "pdf".to_string(),
-            code: "PDFIUM_RENDER_PANIC".to_string(),
-            detail: "unexpected panic while rendering page in PDFium".to_string(),
-        })??;
 
         cancel.check("pdf_render")?;
         Ok(rendered)

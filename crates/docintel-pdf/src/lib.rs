@@ -5,11 +5,19 @@
 pub mod corpus;
 pub mod engine;
 pub mod limits_guard;
+pub mod tile_cache;
+pub mod tiled_renderer;
 
 pub use engine::{
-    PdfEngine, PdfHandle, PdfMetadata, PdfPageSizePt, PdfiumEngine, RenderRequest, RgbaImageBuffer,
+    page_target_size_px, PdfEngine, PdfHandle, PdfMetadata, PdfPageSizePt, PdfiumEngine,
+    RenderRequest, RenderTileRequest, RgbaImageBuffer,
 };
 pub use limits_guard::validate_pdf_bytes;
+pub use tile_cache::{TileCache, TileCacheStats, TileKey};
+pub use tiled_renderer::{
+    PageTileGrid, ProgressiveFrame, ProgressivePass, ProgressiveStage, RenderedTile, TileCoord,
+    TileRectPx, TiledPdfRenderer, DEFAULT_TILE_SIZE_PX,
+};
 
 use docintel_types::SubsystemInfo;
 
