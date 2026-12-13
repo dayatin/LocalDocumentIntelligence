@@ -1,7 +1,17 @@
 //! Panic-safe `flutter_rust_bridge` v2 FFI layer exposing `docintel-core` and `docintel-models` to Flutter (`ADR-002`).
-//!
-//! Full FRB v2 codegen, zero-copy buffer transfers, and `StreamSink<JobEvent>` integration
-//! are implemented in Subphase `1.3.2`.
+
+pub mod api;
+pub mod guard;
+
+#[allow(
+    clippy::all,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    missing_docs,
+    unsafe_code
+)]
+mod frb_generated;
 
 use docintel_types::SubsystemInfo;
 

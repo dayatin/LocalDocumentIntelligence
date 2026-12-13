@@ -1,0 +1,181 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:docintel_app/core/ffi/docintel_ffi_service.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+ExternalLibrary _openCompiledRustLibrary() {
+  final String fileName = switch (Platform.operatingSystem) {
+    'windows' => 'docintel_ffi.dll',
+    'macos' => 'libdocintel_ffi.dylib',
+    'linux' => 'libdocintel_ffi.so',
+    _ => throw UnsupportedError('Unsupported test host: ${Platform.operatingSystem}'),
+  };
+
+  final List<String> candidates = <String>[
+    '../target/debug/$fileName',
+    'target/debug/$fileName',
+    '../target/release/$fileName',
+    'target/release/$fileName',
+  ];
+
+  for (final String path in candidates) {
+    if (File(path).existsSync()) {
+      return ExternalLibrary.open(File(path).absolute.path);
+    }
+  }
+  throw StateError(
+    'Compiled Rust library $fileName not found. Run `cargo build -p docintel-ffi` first.',
+  );
+}
+
+void main() {
+  late DocIntelFfiService service;
+
+  setUpAll(() async {
+    service = DocIntelFfiService();
+    await service.ensureInitialized(externalLibrary: _openCompiledRustLibrary());
+  });
+
+  tearDownAll(() {
+    DocIntelFfiService.resetForTest();
+  });
+
+  test('docIntelFfiProvider exposes initialized runtime topology', () async {
+    final ProviderContainer container = ProviderContainer();
+    addTearDown(container.dispose);
+
+    final List<FfiSubsystemInfo> topology =
+        await container.read(docIntelFfiProvider).getRuntimeTopology();
+
+    expect(topology, hasLength(3));
+    expect(topology[0].name, 'docintel-ffi');
+    expect(topology[0].networkPermitted, isFalse);
+    expect(topology[1].name, 'docintel-core');
+    expect(topology[1].networkPermitted, isFalse);
+    expect(topology[2].name, 'docintel-models');
+    expect(topology[2].networkPermitted, isTrue);
+  });
+
+  test('ResourceLimits and anti-DoS validators enforce bounds across FFI',
+      () async {
+    final FfiResourceLimits mobile =
+        await service.getDefaultResourceLimits(FfiDeviceTier.lowResourceMobile);
+    expect(mobile.maxImageDimensionPx, 12000);
+    expect(mobile.maxImageTotalPixels, BigInt.from(50000000));
+
+    await service.validateImageDimensions(
+      FfiDeviceTier.lowResourceMobile,
+      width: 2480,
+      height: 3508,
+    );
+
+    await expectLater(
+      service.validateImageDimensions(
+        FfiDeviceTier.lowResourceMobile,
+        width: 10000,
+        height: 10000,
+      ),
+      throwsA(
+        isA<String>().having(
+          (String s) => s,
+          'error',
+          contains('max_image_total_pixels'),
+        ),
+      ),
+    );
+
+    await service.validateRelativePath('pages/page_001.png');
+    await expectLater(
+      service.validateRelativePath('../etc/passwd'),
+      throwsA(
+        isA<String>().having(
+          (String s) => s,
+          'error',
+          contains('PATH_TRAVERSAL'),
+        ),
+      ),
+    );
+  });
+
+  test('echoZeroCopyBuffer transfers binary payload and returns deterministic FNV-1a hash',
+      () async {
+    final Uint8List payload = Uint8List.fromList(
+      List<int>.generate(65536, (int i) => (i * 31) & 0xFF),
+    );
+
+    final FfiBufferEcho echoed = await service.echoZeroCopyBuffer(payload);
+    expect(echoed.byteLen, BigInt.from(65536));
+    expect(echoed.bytes, orderedEquals(payload));
+    expect(echoed.fnv1A64, isNot(BigInt.zero));
+  });
+
+  test('runCancellableProbeStream streams Started, Progress, and Completed events',
+      () async {
+    final List<FfiJobEvent> events = await service
+        .runCancellableProbeStream(
+          jobId: 'probe-complete-1',
+          totalSteps: 4,
+          stepDelayMs: 1,
+        )
+        .toList();
+
+    expect(events, hasLength(6));
+    expect(
+      events.first,
+      const FfiJobEvent.started(jobId: 'probe-complete-1', totalSteps: 4),
+    );
+    expect(
+      events[1],
+      const FfiJobEvent.progress(
+        jobId: 'probe-complete-1',
+        completedSteps: 1,
+        totalSteps: 4,
+        stageLabel: 'ffi_probe',
+      ),
+    );
+    expect(
+      events.last,
+      const FfiJobEvent.completed(
+        jobId: 'probe-complete-1',
+        outputRef: 'probe:4',
+      ),
+    );
+  });
+
+  test('cancelJob stops an active probe stream cleanly with FfiJobEvent.cancelled',
+      () async {
+    final List<FfiJobEvent> received = <FfiJobEvent>[];
+    final Completer<void> done = Completer<void>();
+    bool cancelRequested = false;
+
+    final StreamSubscription<FfiJobEvent> sub = service
+        .runCancellableProbeStream(
+          jobId: 'probe-cancel-1',
+          totalSteps: 50,
+          stepDelayMs: 25,
+        )
+        .listen(
+          (FfiJobEvent event) {
+            received.add(event);
+            if (!cancelRequested && event is FfiJobEvent_Progress) {
+              cancelRequested = true;
+              service.cancelJob('probe-cancel-1');
+            }
+          },
+          onDone: done.complete,
+        );
+
+    await done.future;
+    await sub.cancel();
+
+    expect(received.first, isA<FfiJobEvent_Started>());
+    expect(
+      received.last,
+      const FfiJobEvent.cancelled(jobId: 'probe-cancel-1'),
+    );
+    expect(received.length, lessThan(52));
+  });
+}

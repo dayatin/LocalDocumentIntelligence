@@ -1,0 +1,9 @@
+rust_input: crate::api
+rust_root: crates/docintel-ffi
+dart_root: app
+dart_output: app/lib/core/ffi/generated
+rust_output: crates/docintel-ffi/src/frb_generated.rs
+add_mod_to_lib: false
+web: false
+auto_upgrade_dependency: false
+stop_on_error: true

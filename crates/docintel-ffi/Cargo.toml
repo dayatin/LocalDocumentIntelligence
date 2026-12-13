@@ -16,3 +16,4 @@ workspace = true
 docintel-types.workspace = true
 docintel-core.workspace = true
 docintel-models.workspace = true
+flutter_rust_bridge.workspace = true
