@@ -4,6 +4,7 @@
 
 pub mod crop;
 pub mod decode;
+pub mod denoise;
 pub mod geometry;
 pub mod types;
 
@@ -14,6 +15,10 @@ pub use crop::{
 pub use decode::{
     decode_image_from_bytes, decode_image_from_file, inspect_image_header, ImageDecodeOptions,
     PureRustImageDecoder,
+};
+pub use denoise::{
+    compute_quality_metrics, denoise_document_image, DenoiseConfig, DenoiseReport, DenoiseResult,
+    ImageQualityMetrics,
 };
 pub use geometry::{
     compute_homography, deskew_image, estimate_skew_angle, rectify_perspective,
