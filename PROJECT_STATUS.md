@@ -8,9 +8,9 @@
 
 - **Active Stage:** Stage 1 — Cross-Platform Application Foundation
 - **Active Phase:** Phase 1.2 — Flutter Application and Design System
-- **Latest Completed Subphase:** `1.1.2` (`APPROVED` — **Phase 1.1 Complete**)
-- **Current Subphase:** `1.2.1` (`VERIFIED` — awaiting user approval)
-- **Repository Baseline:** Local Git on `main`; 11-crate Rust workspace + `deny.toml` + 5-platform Flutter app with Material 3 design system, reactive `ThemeMode` controller, and adaptive breakpoints verified.
+- **Latest Completed Subphase:** `1.2.1` (`APPROVED`)
+- **Current Subphase:** `1.2.2` (`VERIFIED` — awaiting user approval; **Phase 1.2 Complete**)
+- **Repository Baseline:** Local Git on `main`; 11-crate Rust workspace + `deny.toml` + 5-platform Flutter app with Material 3 design system, adaptive `go_router` shell (`NavigationBar`/`NavigationRail`), keyboard shortcuts, and live Settings/Offline Lock controls verified.
 
 ---
 
@@ -41,8 +41,8 @@
 |---|---|---|---|---|---|---|
 | 1 | 1.1 Repository and workspace structure | 1.1.1 Cargo workspace & 11 crate skeletons + `deny.toml` | APPROVED | ~3m AI / 18s cmd | ~14,500 (est.) | Created root `Cargo.toml`, `Cargo.lock`, `deny.toml`, and all 11 `crates/docintel-*` crates matching `0.2.3` DAG; verified `cargo fmt` (0), `cargo clippy -D warnings` (0 warnings), `cargo test --workspace` (11/11 passed), `cargo deny check` (`advisories ok, bans ok, licenses ok, sources ok`), and `0` offline DAG violations (commit `72f88fd`). |
 | 1 | 1.1 Repository and workspace structure | 1.1.2 Flutter app scaffold (5 targets) & `native_deps.lock.json` | APPROVED | ~3m AI / 55s cmd | ~13,500 (est.) | Generated 5-platform Flutter app under `app/` (`android`, `ios`, `windows`, `linux`, `macos`) with `flutter_riverpod 3.5.0` & `go_router 18.2.0`; created `native_deps.lock.json` (schema v1); verified `flutter analyze` (0 issues), `flutter test` (2/2 passed), and Rust regression (`11/11` passed) (commit `44e7d76`). Completes Phase 1.1. |
-| 1 | 1.2 Flutter application and design system | 1.2.1 Design system, Material 3 light/dark theme & breakpoints | VERIFIED | ~3m AI / 12s cmd | ~15,000 (est.) | Implemented `AppTokens`, `DocIntelSemanticColors` (`ThemeExtension`), `AppTheme` light/dark Material 3 themes, `ThemeModeController` (Riverpod `Notifier`) wired to live app-bar theme toggle, and `AdaptiveLayout` (`compact`/`medium`/`expanded`); verified `flutter analyze` (0 issues), `flutter test` (10/10 passed across mobile/tablet/desktop viewports), and Rust regression (`11/11` passed). |
-| 1 | 1.2 Flutter application and design system | 1.2.2 Navigation (`go_router`), Riverpod state & zero-inert-control shell | NOT_STARTED | — | — | — |
+| 1 | 1.2 Flutter application and design system | 1.2.1 Design system, Material 3 light/dark theme & breakpoints | APPROVED | ~3m AI / 12s cmd | ~15,000 (est.) | Implemented `AppTokens`, `DocIntelSemanticColors` (`ThemeExtension`), `AppTheme` light/dark Material 3 themes, `ThemeModeController` (Riverpod `Notifier`) wired to live app-bar theme toggle, and `AdaptiveLayout` (`compact`/`medium`/`expanded`); verified `flutter analyze` (0 issues), `flutter test` (10/10 passed across mobile/tablet/desktop viewports), and Rust regression (`11/11` passed) (commit `48117d5`). |
+| 1 | 1.2 Flutter application and design system | 1.2.2 Navigation (`go_router`), Riverpod state & zero-inert-control shell | VERIFIED | ~4m AI / 15s cmd | ~17,500 (est.) | Implemented `StatefulShellRoute` adaptive shell (`NavigationBar` compact / `NavigationRail` medium & extended desktop), 4 feature routes (`Library`, `Batch Queue`, `Models`, `Settings`), desktop keyboard shortcuts (`Ctrl+1..4`, `Ctrl+Shift+T`) with focus-retention fix, and live `Offline Lock` + `SegmentedButton<ThemeMode>` controls; verified `flutter analyze` (0 issues), `flutter test` (14/14 passed), and Rust regression (`11/11` passed). Completes Phase 1.2. |
 | 1 | 1.3 Rust processing core and FFI | 1.3.1 `docintel-types` domain models, `ResourceLimits` & `DocIntelError` | NOT_STARTED | — | — | — |
 | 1 | 1.3 Rust processing core and FFI | 1.3.2 `flutter_rust_bridge` v2 integration, panic guard & stream probe | NOT_STARTED | — | — | — |
 | 1 | 1.4 Platform-specific integrations | 1.4.1 Desktop integrations (Windows/Linux/macOS file pickers & paths) | NOT_STARTED | — | — | — |
