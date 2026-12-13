@@ -1,0 +1,998 @@
+//! Automatic document page boundary detection (`PageQuad`) and rectangular cropping
+//! with manual quad override (`REQ-IMG-002`).
+
+use std::collections::VecDeque;
+
+use docintel_types::{CancelToken, DocIntelError, DocIntelResult, NormalizedBBox};
+
+use crate::types::ImageBuffer;
+
+/// Normalized 2D point (`0.0..=1.0` top-left origin) on a document image.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Point2f {
+    /// Horizontal normalized coordinate (`0.0` = left, `1.0` = right).
+    pub x: f32,
+    /// Vertical normalized coordinate (`0.0` = top, `1.0` = bottom).
+    pub y: f32,
+}
+
+impl Point2f {
+    /// Validates and constructs a normalized point within `0.0..=1.0`.
+    pub fn new(x: f32, y: f32) -> DocIntelResult<Self> {
+        if !x.is_finite()
+            || !y.is_finite()
+            || !(0.0..=1.0).contains(&x)
+            || !(0.0..=1.0).contains(&y)
+        {
+            return Err(DocIntelError::invalid_input(
+                "POINT_OUT_OF_RANGE",
+                "page quad point coordinates must be finite and within 0.0..=1.0",
+            ));
+        }
+        Ok(Self { x, y })
+    }
+}
+
+/// Ordered clockwise page boundary quadrilateral in normalized top-left `0.0..=1.0` coordinates.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PageQuad {
+    /// Upper-left page corner.
+    pub top_left: Point2f,
+    /// Upper-right page corner.
+    pub top_right: Point2f,
+    /// Lower-right page corner.
+    pub bottom_right: Point2f,
+    /// Lower-left page corner.
+    pub bottom_left: Point2f,
+}
+
+impl PageQuad {
+    /// Full-frame unit quadrilateral `[0,0]..[1,1]`.
+    pub const fn full_frame() -> Self {
+        Self {
+            top_left: Point2f { x: 0.0, y: 0.0 },
+            top_right: Point2f { x: 1.0, y: 0.0 },
+            bottom_right: Point2f { x: 1.0, y: 1.0 },
+            bottom_left: Point2f { x: 0.0, y: 1.0 },
+        }
+    }
+
+    /// Orders an arbitrary set of 4 corners clockwise starting from the top-left corner and
+    /// validates non-degenerate positive area (`> 1e-4`).
+    pub fn from_points(pts: [Point2f; 4]) -> DocIntelResult<Self> {
+        let mut validated = [Point2f { x: 0.0, y: 0.0 }; 4];
+        for (idx, p) in pts.iter().enumerate() {
+            validated[idx] = Point2f::new(p.x, p.y)?;
+        }
+
+        let cx = validated.iter().map(|p| p.x).sum::<f32>() * 0.25;
+        let cy = validated.iter().map(|p| p.y).sum::<f32>() * 0.25;
+
+        // Sort clockwise around centroid in screen coordinates (x right, y down => atan2 ascending).
+        validated.sort_by(|a, b| {
+            let ang_a = (a.y - cy).atan2(a.x - cx);
+            let ang_b = (b.y - cy).atan2(b.x - cx);
+            ang_a.total_cmp(&ang_b)
+        });
+
+        // Rotate slice so the vertex closest to (0, 0) becomes top_left.
+        let mut tl_idx = 0usize;
+        let mut best_dist = f32::INFINITY;
+        for (idx, p) in validated.iter().enumerate() {
+            let d = p.x * p.x + p.y * p.y;
+            if d < best_dist {
+                best_dist = d;
+                tl_idx = idx;
+            }
+        }
+        validated.rotate_left(tl_idx);
+
+        let quad = Self {
+            top_left: validated[0],
+            top_right: validated[1],
+            bottom_right: validated[2],
+            bottom_left: validated[3],
+        };
+        if quad.area() < 1e-4 {
+            return Err(DocIntelError::invalid_input(
+                "DEGENERATE_PAGE_QUAD",
+                "page quadrilateral area must be non-degenerate",
+            ));
+        }
+        Ok(quad)
+    }
+
+    /// Returns vertices in clockwise order: `[top_left, top_right, bottom_right, bottom_left]`.
+    pub const fn as_array(&self) -> [Point2f; 4] {
+        [
+            self.top_left,
+            self.top_right,
+            self.bottom_right,
+            self.bottom_left,
+        ]
+    }
+
+    /// Computes normalized polygon area (`0.0..=1.0`) via the shoelace formula.
+    pub fn area(&self) -> f32 {
+        polygon_area(&self.as_array())
+    }
+
+    /// Computes the tight axis-aligned normalized bounding box enclosing all 4 corners.
+    pub fn bounding_box(&self) -> DocIntelResult<NormalizedBBox> {
+        let pts = self.as_array();
+        let x0 = pts.iter().map(|p| p.x).fold(1.0_f32, f32::min);
+        let y0 = pts.iter().map(|p| p.y).fold(1.0_f32, f32::min);
+        let x1 = pts.iter().map(|p| p.x).fold(0.0_f32, f32::max);
+        let y1 = pts.iter().map(|p| p.y).fold(0.0_f32, f32::max);
+        NormalizedBBox::new(x0, y0, x1, y1)
+    }
+
+    /// Computes exact convex quadrilateral Intersection-over-Union (`0.0..=1.0`).
+    pub fn iou(&self, other: &Self) -> f32 {
+        let subj = self.as_array();
+        let clip = other.as_array();
+        let inter_poly = clip_convex_polygon(&subj, &clip);
+        let inter_area = polygon_area(&inter_poly);
+        let union_area = self.area() + other.area() - inter_area;
+        if union_area <= f32::EPSILON {
+            0.0
+        } else {
+            (inter_area / union_area).clamp(0.0, 1.0)
+        }
+    }
+}
+
+/// Configuration for automatic page boundary detection.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PageDetectConfig {
+    /// Maximum edge size of internal analysis mask (`128..=1024`, default `384`).
+    pub analysis_max_edge_px: u32,
+    /// Minimum fraction of frame area required to accept a page candidate (default `0.12`).
+    pub min_page_area_ratio: f32,
+}
+
+impl Default for PageDetectConfig {
+    fn default() -> Self {
+        Self {
+            analysis_max_edge_px: 384,
+            min_page_area_ratio: 0.12,
+        }
+    }
+}
+
+/// Output of automatic page-boundary analysis.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PageDetectionResult {
+    /// Detected ordered clockwise page corners (or full frame fallback).
+    pub quad: PageQuad,
+    /// Tight axis-aligned normalized crop rectangle.
+    pub bounds: NormalizedBBox,
+    /// Detection confidence (`0.0..=1.0`) combining boundary crispness and foreground solidity.
+    pub confidence: f32,
+    /// `true` when no distinct outer background border existed and full frame was retained.
+    pub is_full_frame_fallback: bool,
+}
+
+/// Detects the primary document page quadrilateral in an image purely in Rust.
+pub fn detect_page_boundary(
+    image: &ImageBuffer,
+    config: &PageDetectConfig,
+    cancel: &CancelToken,
+) -> DocIntelResult<PageDetectionResult> {
+    cancel.check("page_detect_start")?;
+    if image.width < 8 || image.height < 8 {
+        return Err(DocIntelError::invalid_input(
+            "IMAGE_TOO_SMALL",
+            "page detection requires images at least 8x8 pixels",
+        ));
+    }
+    let max_edge = config.analysis_max_edge_px.clamp(64, 1024);
+
+    let gray_full = image.to_gray8();
+    let (w, h, gray_small) = downsample_luma_area(&gray_full, image.width, image.height, max_edge);
+    cancel.check("page_detect_blur")?;
+
+    let smoothed = box_blur_3x3(&gray_small, w, h);
+    let border_stats = sample_border_luma(&smoothed, w, h);
+
+    // Compute Otsu threshold to separate foreground document paper from surrounding surface.
+    let otsu_thresh = otsu_threshold(&smoothed);
+    let center_mean = sample_center_luma(&smoothed, w, h);
+
+    // Check if the entire frame is already a clean tightly cropped white/uniform page.
+    let full_frame_paper = border_stats.median >= 185.0
+        && (center_mean - border_stats.median).abs() < 45.0
+        && border_stats.iqr < 32.0;
+
+    if full_frame_paper {
+        let quad = PageQuad::full_frame();
+        return Ok(PageDetectionResult {
+            quad,
+            bounds: quad.bounding_box()?,
+            confidence: 0.90,
+            is_full_frame_fallback: true,
+        });
+    }
+
+    // Determine whether paper is brighter than border background (standard desk/table scan)
+    // or darker than a bright lightbox border.
+    let paper_brighter = center_mean >= border_stats.median;
+    let adaptive_mid = ((border_stats.median + center_mean) * 0.5).clamp(20.0, 235.0);
+    let threshold = ((f32::from(otsu_thresh) + adaptive_mid) * 0.5).round() as u8;
+
+    let mut mask = vec![0_u8; w * h];
+    for (idx, &pix) in smoothed.iter().enumerate() {
+        mask[idx] = if paper_brighter {
+            u8::from(pix >= threshold)
+        } else {
+            u8::from(pix <= threshold)
+        };
+    }
+
+    // Morphological close + exterior hole fill ensures printed text lines inside the paper
+    // never create artificial interior voids when computing solidity or page perimeter.
+    let closed = fill_interior_holes(&morph_close_3x3(&mask, w, h), w, h);
+    cancel.check("page_detect_components")?;
+
+    let min_blob_px = ((w * h) as f32 * config.min_page_area_ratio).max(16.0) as usize;
+    let Some((blob_area_px, component_pts)) = find_best_page_component(&closed, w, h, min_blob_px)
+    else {
+        let quad = PageQuad::full_frame();
+        return Ok(PageDetectionResult {
+            quad,
+            bounds: quad.bounding_box()?,
+            confidence: 0.35,
+            is_full_frame_fallback: true,
+        });
+    };
+
+    cancel.check("page_detect_hull")?;
+    let hull = convex_hull_monotone_chain(&component_pts);
+    if hull.len() < 4 {
+        let quad = PageQuad::full_frame();
+        return Ok(PageDetectionResult {
+            quad,
+            bounds: quad.bounding_box()?,
+            confidence: 0.40,
+            is_full_frame_fallback: true,
+        });
+    }
+
+    let corners = reduce_convex_hull_to_quad(&hull);
+    let mut norm_corners = [Point2f { x: 0.0, y: 0.0 }; 4];
+    let wf = w as f32;
+    let hf = h as f32;
+    for (idx, &(cx, cy)) in corners.iter().enumerate() {
+        norm_corners[idx] = Point2f::new((cx / wf).clamp(0.0, 1.0), (cy / hf).clamp(0.0, 1.0))?;
+    }
+
+    let Ok(quad) = PageQuad::from_points(norm_corners) else {
+        let fallback = PageQuad::full_frame();
+        return Ok(PageDetectionResult {
+            quad: fallback,
+            bounds: fallback.bounding_box()?,
+            confidence: 0.35,
+            is_full_frame_fallback: true,
+        });
+    };
+
+    let area_ratio = quad.area();
+    if area_ratio < config.min_page_area_ratio {
+        let fallback = PageQuad::full_frame();
+        return Ok(PageDetectionResult {
+            quad: fallback,
+            bounds: fallback.bounding_box()?,
+            confidence: 0.35,
+            is_full_frame_fallback: true,
+        });
+    }
+
+    let blob_px = blob_area_px as f32;
+    let expected_px = area_ratio * (w * h) as f32;
+    let solidity = (blob_px / expected_px.max(1.0)).clamp(0.0, 1.0);
+    let contrast = ((center_mean - border_stats.median).abs() / 128.0).clamp(0.0, 1.0);
+    let confidence = (0.55 * solidity + 0.45 * contrast).clamp(0.45, 0.99);
+
+    Ok(PageDetectionResult {
+        quad,
+        bounds: quad.bounding_box()?,
+        confidence,
+        is_full_frame_fallback: false,
+    })
+}
+
+/// Crops `image` to a manual or detected [`PageQuad`] bounding region with optional normalized
+/// padding (`margin_ratio` within `0.0..=0.25`), preserving original [`PixelFormat`].
+pub fn crop_image_by_quad(
+    image: &ImageBuffer,
+    quad: &PageQuad,
+    margin_ratio: f32,
+    cancel: &CancelToken,
+) -> DocIntelResult<ImageBuffer> {
+    if !margin_ratio.is_finite() || !(0.0..=0.25).contains(&margin_ratio) {
+        return Err(DocIntelError::invalid_input(
+            "INVALID_CROP_MARGIN",
+            "crop margin_ratio must be finite and within 0.0..=0.25",
+        ));
+    }
+    let bbox = quad.bounding_box()?;
+    let pad_w = bbox.width() * margin_ratio;
+    let pad_h = bbox.height() * margin_ratio;
+    let padded = NormalizedBBox::new(
+        (bbox.x0 - pad_w).clamp(0.0, 1.0),
+        (bbox.y0 - pad_h).clamp(0.0, 1.0),
+        (bbox.x1 + pad_w).clamp(0.0, 1.0),
+        (bbox.y1 + pad_h).clamp(0.0, 1.0),
+    )?;
+    crop_image_to_bounds(image, &padded, cancel)
+}
+
+/// Crops `image` strictly to an axis-aligned normalized rectangle [`NormalizedBBox`], preserving
+/// original pixel resolution and channel layout.
+pub fn crop_image_to_bounds(
+    image: &ImageBuffer,
+    bounds: &NormalizedBBox,
+    cancel: &CancelToken,
+) -> DocIntelResult<ImageBuffer> {
+    cancel.check("image_crop_start")?;
+    let valid = NormalizedBBox::new(bounds.x0, bounds.y0, bounds.x1, bounds.y1)?;
+    let x0 = ((valid.x0 * image.width as f32).floor() as u32).min(image.width.saturating_sub(1));
+    let y0 = ((valid.y0 * image.height as f32).floor() as u32).min(image.height.saturating_sub(1));
+    let x1 = ((valid.x1 * image.width as f32).ceil() as u32).clamp(x0 + 1, image.width);
+    let y1 = ((valid.y1 * image.height as f32).ceil() as u32).clamp(y0 + 1, image.height);
+
+    let crop_w = x1 - x0;
+    let crop_h = y1 - y0;
+    let ch = image.format.channels();
+    let src_stride = image.width as usize * ch;
+    let row_bytes = crop_w as usize * ch;
+
+    let mut out = Vec::with_capacity(crop_h as usize * row_bytes);
+    for row in y0..y1 {
+        if row % 256 == 0 {
+            cancel.check("image_crop_rows")?;
+        }
+        let start = row as usize * src_stride + x0 as usize * ch;
+        out.extend_from_slice(&image.data[start..start + row_bytes]);
+    }
+
+    ImageBuffer::new(crop_w, crop_h, image.format, out, image.header.clone())
+}
+
+fn downsample_luma_area(
+    gray: &[u8],
+    width: u32,
+    height: u32,
+    max_edge: u32,
+) -> (usize, usize, Vec<u8>) {
+    let long = width.max(height);
+    if long <= max_edge {
+        return (width as usize, height as usize, gray.to_vec());
+    }
+    let scale = max_edge as f32 / long as f32;
+    let dst_w = ((width as f32 * scale).round() as usize).max(16);
+    let dst_h = ((height as f32 * scale).round() as usize).max(16);
+    let src_w = width as usize;
+    let src_h = height as usize;
+
+    let mut out = vec![0_u8; dst_w * dst_h];
+    for dy in 0..dst_h {
+        let sy0 = (dy * src_h) / dst_h;
+        let sy1 = (((dy + 1) * src_h) / dst_h).max(sy0 + 1).min(src_h);
+        for dx in 0..dst_w {
+            let sx0 = (dx * src_w) / dst_w;
+            let sx1 = (((dx + 1) * src_w) / dst_w).max(sx0 + 1).min(src_w);
+            let mut sum = 0_u32;
+            let mut count = 0_u32;
+            for sy in sy0..sy1 {
+                let row = &gray[sy * src_w..];
+                for &v in &row[sx0..sx1] {
+                    sum += u32::from(v);
+                    count += 1;
+                }
+            }
+            out[dy * dst_w + dx] = (sum / count.max(1)) as u8;
+        }
+    }
+    (dst_w, dst_h, out)
+}
+
+fn box_blur_3x3(src: &[u8], w: usize, h: usize) -> Vec<u8> {
+    let mut dst = vec![0_u8; w * h];
+    for y in 0..h {
+        let y0 = y.saturating_sub(1);
+        let y1 = (y + 1).min(h - 1);
+        for x in 0..w {
+            let x0 = x.saturating_sub(1);
+            let x1 = (x + 1).min(w - 1);
+            let mut sum = 0_u32;
+            let mut count = 0_u32;
+            for ny in y0..=y1 {
+                for nx in x0..=x1 {
+                    sum += u32::from(src[ny * w + nx]);
+                    count += 1;
+                }
+            }
+            dst[y * w + x] = (sum / count) as u8;
+        }
+    }
+    dst
+}
+
+struct BorderStats {
+    median: f32,
+    iqr: f32,
+}
+
+fn sample_border_luma(img: &[u8], w: usize, h: usize) -> BorderStats {
+    let ring = ((w.min(h)) / 24).clamp(2, 12);
+    let mut samples = Vec::with_capacity(w * ring * 2 + h * ring * 2);
+    for y in 0..h {
+        let in_top_or_bot = y < ring || y >= h - ring;
+        for x in 0..w {
+            if in_top_or_bot || x < ring || x >= w - ring {
+                samples.push(img[y * w + x]);
+            }
+        }
+    }
+    samples.sort_unstable();
+    if samples.is_empty() {
+        return BorderStats {
+            median: 128.0,
+            iqr: 0.0,
+        };
+    }
+    let q25 = f32::from(samples[samples.len() / 4]);
+    let median = f32::from(samples[samples.len() / 2]);
+    let q75 = f32::from(samples[(samples.len() * 3) / 4]);
+    BorderStats {
+        median,
+        iqr: (q75 - q25).abs(),
+    }
+}
+
+fn sample_center_luma(img: &[u8], w: usize, h: usize) -> f32 {
+    let x0 = w / 4;
+    let x1 = (w * 3) / 4;
+    let y0 = h / 4;
+    let y1 = (h * 3) / 4;
+    let mut sum = 0_u64;
+    let mut count = 0_u64;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            sum += u64::from(img[y * w + x]);
+            count += 1;
+        }
+    }
+    if count == 0 {
+        128.0
+    } else {
+        sum as f32 / count as f32
+    }
+}
+
+fn otsu_threshold(img: &[u8]) -> u8 {
+    let mut hist = [0_u64; 256];
+    for &p in img {
+        hist[usize::from(p)] += 1;
+    }
+    let total = img.len() as f64;
+    let sum_all: f64 = hist
+        .iter()
+        .enumerate()
+        .map(|(i, &c)| i as f64 * c as f64)
+        .sum();
+
+    let mut sum_bg = 0.0_f64;
+    let mut weight_bg = 0.0_f64;
+    let mut best_var = -1.0_f64;
+    let mut best_thresh = 128_u8;
+
+    for (t, &cnt) in hist.iter().enumerate() {
+        weight_bg += cnt as f64;
+        if weight_bg <= 0.0 {
+            continue;
+        }
+        let weight_fg = total - weight_bg;
+        if weight_fg <= 0.0 {
+            break;
+        }
+        sum_bg += t as f64 * cnt as f64;
+        let mean_bg = sum_bg / weight_bg;
+        let mean_fg = (sum_all - sum_bg) / weight_fg;
+        let diff = mean_bg - mean_fg;
+        let var = weight_bg * weight_fg * diff * diff;
+        if var > best_var {
+            best_var = var;
+            best_thresh = t as u8;
+        }
+    }
+    best_thresh
+}
+
+fn morph_close_3x3(mask: &[u8], w: usize, h: usize) -> Vec<u8> {
+    let mut dilated = vec![0_u8; w * h];
+    for y in 0..h {
+        let y0 = y.saturating_sub(1);
+        let y1 = (y + 1).min(h - 1);
+        for x in 0..w {
+            let x0 = x.saturating_sub(1);
+            let x1 = (x + 1).min(w - 1);
+            let mut any_on = false;
+            'nbr: for ny in y0..=y1 {
+                for nx in x0..=x1 {
+                    if mask[ny * w + nx] != 0 {
+                        any_on = true;
+                        break 'nbr;
+                    }
+                }
+            }
+            dilated[y * w + x] = u8::from(any_on);
+        }
+    }
+
+    let mut eroded = vec![0_u8; w * h];
+    for y in 0..h {
+        let y0 = y.saturating_sub(1);
+        let y1 = (y + 1).min(h - 1);
+        for x in 0..w {
+            let x0 = x.saturating_sub(1);
+            let x1 = (x + 1).min(w - 1);
+            let mut all_on = true;
+            'nbr_e: for ny in y0..=y1 {
+                for nx in x0..=x1 {
+                    if dilated[ny * w + nx] == 0 {
+                        all_on = false;
+                        break 'nbr_e;
+                    }
+                }
+            }
+            eroded[y * w + x] = u8::from(all_on);
+        }
+    }
+    eroded
+}
+
+fn fill_interior_holes(mask: &[u8], w: usize, h: usize) -> Vec<u8> {
+    let mut is_exterior_bg = vec![false; w * h];
+    let mut queue = VecDeque::new();
+
+    for x in 0..w {
+        for y in [0, h.saturating_sub(1)] {
+            let idx = y * w + x;
+            if mask[idx] == 0 && !is_exterior_bg[idx] {
+                is_exterior_bg[idx] = true;
+                queue.push_back((x, y));
+            }
+        }
+    }
+    for y in 0..h {
+        for x in [0, w.saturating_sub(1)] {
+            let idx = y * w + x;
+            if mask[idx] == 0 && !is_exterior_bg[idx] {
+                is_exterior_bg[idx] = true;
+                queue.push_back((x, y));
+            }
+        }
+    }
+
+    while let Some((px, py)) = queue.pop_front() {
+        let nbrs = [
+            (px.wrapping_sub(1), py, px > 0),
+            (px + 1, py, px + 1 < w),
+            (px, py.wrapping_sub(1), py > 0),
+            (px, py + 1, py + 1 < h),
+        ];
+        for (nx, ny, in_bounds) in nbrs {
+            if !in_bounds {
+                continue;
+            }
+            let nidx = ny * w + nx;
+            if mask[nidx] == 0 && !is_exterior_bg[nidx] {
+                is_exterior_bg[nidx] = true;
+                queue.push_back((nx, ny));
+            }
+        }
+    }
+
+    is_exterior_bg
+        .into_iter()
+        .map(|outside| u8::from(!outside))
+        .collect()
+}
+
+fn find_best_page_component(
+    mask: &[u8],
+    w: usize,
+    h: usize,
+    min_blob_px: usize,
+) -> Option<(usize, Vec<(f32, f32)>)> {
+    let mut visited = vec![false; w * h];
+    let mut best_pts: Option<(usize, Vec<(f32, f32)>)> = None;
+    let mut best_score = 0.0_f32;
+    let mut queue = VecDeque::new();
+    let cx = w as f32 * 0.5;
+    let cy = h as f32 * 0.5;
+
+    for y in 0..h {
+        for x in 0..w {
+            let start = y * w + x;
+            if mask[start] == 0 || visited[start] {
+                continue;
+            }
+            visited[start] = true;
+            queue.push_back((x, y));
+            let mut blob_boundary = Vec::new();
+            let mut area = 0usize;
+            let mut sum_x = 0.0_f32;
+            let mut sum_y = 0.0_f32;
+
+            while let Some((px, py)) = queue.pop_front() {
+                area += 1;
+                sum_x += px as f32;
+                sum_y += py as f32;
+
+                let mut is_edge = px == 0 || py == 0 || px + 1 == w || py + 1 == h;
+                let nbrs = [
+                    (px.wrapping_sub(1), py, px > 0),
+                    (px + 1, py, px + 1 < w),
+                    (px, py.wrapping_sub(1), py > 0),
+                    (px, py + 1, py + 1 < h),
+                ];
+                for (nx, ny, in_bounds) in nbrs {
+                    if !in_bounds {
+                        continue;
+                    }
+                    let nidx = ny * w + nx;
+                    if mask[nidx] == 0 {
+                        is_edge = true;
+                    } else if !visited[nidx] {
+                        visited[nidx] = true;
+                        queue.push_back((nx, ny));
+                    }
+                }
+                if is_edge {
+                    blob_boundary.push((px as f32 + 0.5, py as f32 + 0.5));
+                }
+            }
+
+            if area < min_blob_px {
+                continue;
+            }
+            let bx = sum_x / area as f32;
+            let by = sum_y / area as f32;
+            let norm_dist = (((bx - cx) / w as f32).powi(2) + ((by - cy) / h as f32).powi(2))
+                .sqrt()
+                .clamp(0.0, 1.0);
+            let centrality_weight = 1.0 - 0.35 * norm_dist;
+            let score = area as f32 * centrality_weight;
+            if score > best_score {
+                best_score = score;
+                best_pts = Some((area, blob_boundary));
+            }
+        }
+    }
+
+    best_pts
+}
+
+fn convex_hull_monotone_chain(points: &[(f32, f32)]) -> Vec<(f32, f32)> {
+    if points.len() <= 3 {
+        return points.to_vec();
+    }
+    let mut sorted = points.to_vec();
+    sorted.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
+    sorted.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-4 && (a.1 - b.1).abs() < 1e-4);
+
+    let cross = |o: (f32, f32), a: (f32, f32), b: (f32, f32)| -> f32 {
+        (a.0 - o.0) * (b.1 - o.1) - (a.1 - o.1) * (b.0 - o.0)
+    };
+
+    let mut lower = Vec::new();
+    for &p in &sorted {
+        while lower.len() >= 2 && cross(lower[lower.len() - 2], lower[lower.len() - 1], p) <= 0.0 {
+            lower.pop();
+        }
+        lower.push(p);
+    }
+
+    let mut upper = Vec::new();
+    for &p in sorted.iter().rev() {
+        while upper.len() >= 2 && cross(upper[upper.len() - 2], upper[upper.len() - 1], p) <= 0.0 {
+            upper.pop();
+        }
+        upper.push(p);
+    }
+
+    lower.pop();
+    upper.pop();
+    lower.extend(upper);
+    lower
+}
+
+/// Simplifies a convex hull by iteratively removing the vertex that contributes the least
+/// triangle area until exactly 4 sharp corners remain.
+fn reduce_convex_hull_to_quad(hull: &[(f32, f32)]) -> [(f32, f32); 4] {
+    let mut verts = hull.to_vec();
+    while verts.len() > 4 {
+        let n = verts.len();
+        let mut best_remove = 0usize;
+        let mut min_loss = f32::INFINITY;
+        for i in 0..n {
+            let prev = verts[(i + n - 1) % n];
+            let curr = verts[i];
+            let next = verts[(i + 1) % n];
+            let loss = 0.5
+                * ((prev.0 * (curr.1 - next.1)
+                    + curr.0 * (next.1 - prev.1)
+                    + next.0 * (prev.1 - curr.1))
+                    .abs());
+            if loss < min_loss {
+                min_loss = loss;
+                best_remove = i;
+            }
+        }
+        verts.remove(best_remove);
+    }
+    [verts[0], verts[1], verts[2], verts[3]]
+}
+
+fn polygon_area(pts: &[Point2f]) -> f32 {
+    if pts.len() < 3 {
+        return 0.0;
+    }
+    let n = pts.len();
+    let mut acc = 0.0_f32;
+    for i in 0..n {
+        let j = (i + 1) % n;
+        acc += pts[i].x * pts[j].y - pts[j].x * pts[i].y;
+    }
+    0.5 * acc.abs()
+}
+
+/// Sutherland-Hodgman polygon clipping between two clockwise normalized convex quadrilaterals.
+fn clip_convex_polygon(subject: &[Point2f], clip: &[Point2f]) -> Vec<Point2f> {
+    let mut output = subject.to_vec();
+    if clip.len() < 3 {
+        return Vec::new();
+    }
+    for i in 0..clip.len() {
+        let cp1 = clip[i];
+        let cp2 = clip[(i + 1) % clip.len()];
+        let input = output;
+        output = Vec::new();
+        if input.is_empty() {
+            break;
+        }
+        let mut s = *input.last().unwrap_or(&input[0]);
+        for &e in &input {
+            if is_inside_cw_edge(e, cp1, cp2) {
+                if !is_inside_cw_edge(s, cp1, cp2) {
+                    if let Some(ix) = line_intersection(s, e, cp1, cp2) {
+                        output.push(ix);
+                    }
+                }
+                output.push(e);
+            } else if is_inside_cw_edge(s, cp1, cp2) {
+                if let Some(ix) = line_intersection(s, e, cp1, cp2) {
+                    output.push(ix);
+                }
+            }
+            s = e;
+        }
+    }
+    output
+}
+
+#[inline]
+fn is_inside_cw_edge(p: Point2f, a: Point2f, b: Point2f) -> bool {
+    // In screen space (x right, y down), clockwise interior lies on non-negative right-hand cross side.
+    (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x) >= -1e-6
+}
+
+fn line_intersection(p1: Point2f, p2: Point2f, p3: Point2f, p4: Point2f) -> Option<Point2f> {
+    let a1 = p2.y - p1.y;
+    let b1 = p1.x - p2.x;
+    let c1 = a1 * p1.x + b1 * p1.y;
+
+    let a2 = p4.y - p3.y;
+    let b2 = p3.x - p4.x;
+    let c2 = a2 * p3.x + b2 * p3.y;
+
+    let det = a1 * b2 - a2 * b1;
+    if det.abs() <= 1e-8 {
+        return None;
+    }
+    Some(Point2f {
+        x: ((b2 * c1 - b1 * c2) / det).clamp(0.0, 1.0),
+        y: ((a1 * c2 - a2 * c1) / det).clamp(0.0, 1.0),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::PixelFormat;
+
+    fn point_in_convex_quad(px: f32, py: f32, quad: &PageQuad) -> bool {
+        let edges = quad.as_array();
+        for i in 0..4 {
+            let a = edges[i];
+            let b = edges[(i + 1) % 4];
+            if !is_inside_cw_edge(Point2f { x: px, y: py }, a, b) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Synthesizes a realistic camera scan buffer with textured background desk,
+    /// arbitrary perspective/rotated `PageQuad`, printed text lines inside paper, and noise.
+    fn synthesize_scan_fixture(
+        w: u32,
+        h: u32,
+        gt_quad: &PageQuad,
+        dark_desk: bool,
+        add_noise: bool,
+    ) -> DocIntelResult<ImageBuffer> {
+        let mut rgba = vec![0_u8; (w * h * 4) as usize];
+        for y in 0..h {
+            let ny = (y as f32 + 0.5) / h as f32;
+            for x in 0..w {
+                let nx = (x as f32 + 0.5) / w as f32;
+                let inside = point_in_convex_quad(nx, ny, gt_quad);
+                let hash = (x.wrapping_mul(73856093) ^ y.wrapping_mul(19349663)) & 0xFF;
+                let jitter = if add_noise { (hash % 19) as i16 - 9 } else { 0 };
+
+                let (r, g, b) = if inside {
+                    // Cream/white paper with dark horizontal printed text bands cleanly inset from edges
+                    let is_text_line =
+                        nx > 0.25 && nx < 0.75 && ny > 0.24 && ny < 0.76 && (y % 28 < 5);
+                    let base = if is_text_line { 48_i16 } else { 244_i16 };
+                    let v = (base + jitter).clamp(0, 255) as u8;
+                    (v, v.saturating_sub(2), v.saturating_sub(4))
+                } else if dark_desk {
+                    let stripe = ((x + y) % 16) as i16 / 2;
+                    let base = 42_i16 + stripe + jitter;
+                    (
+                        (base + 6).clamp(0, 255) as u8,
+                        base.clamp(0, 255) as u8,
+                        (base - 6).clamp(0, 255) as u8,
+                    )
+                } else {
+                    let base = 240_i16 + jitter;
+                    (
+                        base.clamp(0, 255) as u8,
+                        base.clamp(0, 255) as u8,
+                        base.clamp(0, 255) as u8,
+                    )
+                };
+                let idx = ((y * w + x) * 4) as usize;
+                rgba[idx] = r;
+                rgba[idx + 1] = g;
+                rgba[idx + 2] = b;
+                rgba[idx + 3] = 255;
+            }
+        }
+        ImageBuffer::new(w, h, PixelFormat::Rgba8, rgba, None)
+    }
+
+    #[test]
+    fn detects_page_boundaries_across_clean_perspective_rotated_and_noisy_scans_with_high_iou(
+    ) -> DocIntelResult<()> {
+        let cancel = CancelToken::new();
+        let cfg = PageDetectConfig::default();
+
+        let scenarios = [
+            (
+                "upright_dark_desk",
+                PageQuad::from_points([
+                    Point2f::new(0.14, 0.10)?,
+                    Point2f::new(0.86, 0.10)?,
+                    Point2f::new(0.86, 0.90)?,
+                    Point2f::new(0.14, 0.90)?,
+                ])?,
+                false,
+            ),
+            (
+                "perspective_trapezoid_noisy",
+                PageQuad::from_points([
+                    Point2f::new(0.20, 0.12)?,
+                    Point2f::new(0.80, 0.14)?,
+                    Point2f::new(0.90, 0.88)?,
+                    Point2f::new(0.10, 0.86)?,
+                ])?,
+                true,
+            ),
+            (
+                "rotated_16deg_scan",
+                PageQuad::from_points([
+                    Point2f::new(0.26, 0.08)?,
+                    Point2f::new(0.88, 0.24)?,
+                    Point2f::new(0.74, 0.92)?,
+                    Point2f::new(0.12, 0.76)?,
+                ])?,
+                true,
+            ),
+        ];
+
+        for (label, gt_quad, noisy) in scenarios {
+            let img = synthesize_scan_fixture(640, 480, &gt_quad, true, noisy)?;
+            let detected = detect_page_boundary(&img, &cfg, &cancel)?;
+            assert!(
+                !detected.is_full_frame_fallback,
+                "{label}: unexpectedly fell back to full frame"
+            );
+            assert!(
+                detected.confidence > 0.65,
+                "{label}: confidence {} too low",
+                detected.confidence
+            );
+            let iou = detected.quad.iou(&gt_quad);
+            assert!(
+                iou >= 0.90,
+                "{label}: expected IoU >= 0.90, got {iou:.4} (detected={:?})",
+                detected.quad
+            );
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn supports_full_frame_fallback_manual_quad_override_and_pixel_crop() -> DocIntelResult<()> {
+        let cancel = CancelToken::new();
+        let full = PageQuad::full_frame();
+        let cropped_scan = synthesize_scan_fixture(320, 420, &full, false, false)?;
+        let detected = detect_page_boundary(&cropped_scan, &PageDetectConfig::default(), &cancel)?;
+        assert!(detected.is_full_frame_fallback);
+        assert!(detected.quad.iou(&full) > 0.99);
+
+        // Manual quad override crop around known sub-region extracts exact white/desk interior
+        let gt_quad = PageQuad::from_points([
+            Point2f::new(0.20, 0.20)?,
+            Point2f::new(0.70, 0.20)?,
+            Point2f::new(0.70, 0.80)?,
+            Point2f::new(0.20, 0.80)?,
+        ])?;
+        let desk_scan = synthesize_scan_fixture(400, 300, &gt_quad, true, false)?;
+        let cropped = crop_image_by_quad(&desk_scan, &gt_quad, 0.0, &cancel)?;
+        assert_eq!(cropped.width, 200);
+        assert_eq!(cropped.height, 180);
+        assert_eq!(cropped.format, PixelFormat::Rgba8);
+
+        // Verify top-left pixel inside cropped document is white paper, not dark desk!
+        assert!(cropped.data[0] > 220 && cropped.data[1] > 220 && cropped.data[2] > 220);
+
+        Ok(())
+    }
+
+    #[test]
+    fn crop_and_quad_guards_enforce_validation_and_cancellation() -> DocIntelResult<()> {
+        let cancel = CancelToken::new();
+        let tiny = ImageBuffer::new(4, 4, PixelFormat::Gray8, vec![200; 16], None)?;
+        assert!(detect_page_boundary(&tiny, &PageDetectConfig::default(), &cancel).is_err());
+
+        // Collinear quad must be rejected
+        let collinear = PageQuad::from_points([
+            Point2f::new(0.1, 0.1)?,
+            Point2f::new(0.3, 0.1)?,
+            Point2f::new(0.6, 0.1)?,
+            Point2f::new(0.9, 0.1)?,
+        ]);
+        assert!(collinear.is_err());
+
+        // Margin out of bounds rejected
+        let valid_img = ImageBuffer::new(40, 40, PixelFormat::Gray8, vec![200; 1600], None)?;
+        assert!(crop_image_by_quad(&valid_img, &PageQuad::full_frame(), 0.5, &cancel).is_err());
+
+        // Cancelled token honored cleanly
+        let cancelled = CancelToken::new();
+        cancelled.cancel();
+        assert!(matches!(
+            detect_page_boundary(&valid_img, &PageDetectConfig::default(), &cancelled),
+            Err(DocIntelError::Cancelled { .. })
+        ));
+        Ok(())
+    }
+}

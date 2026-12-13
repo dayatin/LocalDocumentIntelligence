@@ -2,9 +2,14 @@
 //!
 //! Zero network dependencies permitted (`REQ-SEC-001`, `REQ-IMG-001`).
 
+pub mod crop;
 pub mod decode;
 pub mod types;
 
+pub use crop::{
+    crop_image_by_quad, crop_image_to_bounds, detect_page_boundary, PageDetectConfig,
+    PageDetectionResult, PageQuad, Point2f,
+};
 pub use decode::{
     decode_image_from_bytes, decode_image_from_file, inspect_image_header, ImageDecodeOptions,
     PureRustImageDecoder,
