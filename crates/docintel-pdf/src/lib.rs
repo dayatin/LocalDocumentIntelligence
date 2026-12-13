@@ -6,6 +6,7 @@ pub mod corpus;
 pub mod engine;
 pub mod limits_guard;
 pub mod metadata;
+pub mod page_ops;
 pub mod tile_cache;
 pub mod tiled_renderer;
 
@@ -13,10 +14,16 @@ pub use engine::{
     page_target_size_px, PdfBookmarkEntry, PdfEngine, PdfHandle, PdfMetadata, PdfPageSizePt,
     PdfiumEngine, RenderRequest, RenderTileRequest, RgbaImageBuffer,
 };
-pub use limits_guard::validate_pdf_bytes;
+pub use limits_guard::{persist_validated_pdf_atomic, read_pdf_file_bounded, validate_pdf_bytes};
 pub use metadata::{
     apply_metadata_patch_to_bytes, read_metadata_from_bytes, write_pdf_with_metadata_atomic,
     MetadataFieldPatch, PdfMetadataPatch,
+};
+pub use page_ops::{
+    delete_pdf_pages, delete_pdf_pages_file, extract_pages_from_bytes, extract_pages_to_file,
+    merge_pdf_bytes, merge_pdf_files, reorder_pdf_file, reorder_pdf_pages, rotate_pdf_pages,
+    rotate_pdf_pages_file, split_pdf_by_ranges, split_pdf_file_into_chunks, split_pdf_into_chunks,
+    PageRotationSpec, PdfPageRange, PdfRotation,
 };
 pub use tile_cache::{TileCache, TileCacheStats, TileKey};
 pub use tiled_renderer::{

@@ -3,7 +3,7 @@
 use std::fs;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use docintel_types::{CancelToken, DocIntelError, DocIntelResult, PageIndex, ResourceLimits};
 use pdfium_render::prelude::*;
@@ -11,6 +11,7 @@ use pdfium_render::prelude::*;
 use crate::limits_guard::validate_pdf_bytes;
 
 static PDFIUM_SINGLETON: OnceLock<Arc<Pdfium>> = OnceLock::new();
+static PDFIUM_INIT_MUTEX: Mutex<()> = Mutex::new(());
 
 /// Page dimensions in PDF points (`1/72` inch).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -268,6 +269,16 @@ impl PdfiumEngine {
 
     /// Initializes [`PdfiumEngine`] by loading PDFium from `library_path` (once per process).
     pub fn from_library_path(library_path: &Path) -> DocIntelResult<Self> {
+        if let Some(existing) = PDFIUM_SINGLETON.get() {
+            return Ok(Self {
+                pdfium: Arc::clone(existing),
+            });
+        }
+
+        let _init_guard = PDFIUM_INIT_MUTEX
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+
         if let Some(existing) = PDFIUM_SINGLETON.get() {
             return Ok(Self {
                 pdfium: Arc::clone(existing),

@@ -2,9 +2,62 @@
 //! before passing untrusted input to C++ PDFium (`ADR-003`).
 
 use std::collections::HashMap;
+use std::fs;
+use std::io::Write as _;
+use std::path::Path;
 
 use docintel_types::{DocIntelError, DocIntelResult, ResourceLimits};
 use lopdf::{Document, Object, ObjectId};
+use tempfile::NamedTempFile;
+
+/// Reads a PDF file from `path` after checking file size against `limits.max_pdf_file_bytes`.
+pub fn read_pdf_file_bounded(path: &Path, limits: &ResourceLimits) -> DocIntelResult<Vec<u8>> {
+    let meta = fs::metadata(path).map_err(|err| DocIntelError::IoFailure {
+        code: format!("PDF_STAT_{:?}", err.kind()),
+    })?;
+    if meta.len() > limits.max_pdf_file_bytes {
+        return Err(DocIntelError::limit_exceeded(
+            "max_pdf_file_bytes",
+            meta.len(),
+            limits.max_pdf_file_bytes,
+        ));
+    }
+    fs::read(path).map_err(|err| DocIntelError::IoFailure {
+        code: format!("PDF_READ_{:?}", err.kind()),
+    })
+}
+
+/// Validates `bytes` under `limits` and writes them atomically to `dst_path` (temp file + fsync + persist).
+pub fn persist_validated_pdf_atomic(
+    bytes: &[u8],
+    dst_path: &Path,
+    limits: &ResourceLimits,
+) -> DocIntelResult<u32> {
+    let page_count = validate_pdf_bytes(bytes, limits)?;
+    let parent = dst_path.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).map_err(|err| DocIntelError::IoFailure {
+        code: format!("PDF_MKDIR_{:?}", err.kind()),
+    })?;
+
+    let mut tmp = NamedTempFile::new_in(parent).map_err(|err| DocIntelError::IoFailure {
+        code: format!("PDF_TEMP_CREATE_{:?}", err.kind()),
+    })?;
+    tmp.write_all(bytes)
+        .map_err(|err| DocIntelError::IoFailure {
+            code: format!("PDF_TEMP_WRITE_{:?}", err.kind()),
+        })?;
+    tmp.as_file()
+        .sync_all()
+        .map_err(|err| DocIntelError::IoFailure {
+            code: format!("PDF_TEMP_SYNC_{:?}", err.kind()),
+        })?;
+    tmp.persist(dst_path)
+        .map_err(|err| DocIntelError::IoFailure {
+            code: format!("PDF_PERSIST_{:?}", err.error.kind()),
+        })?;
+
+    Ok(page_count)
+}
 
 /// Validates raw untrusted PDF bytes against `limits` without recursion or C++ FFI exposure.
 pub fn validate_pdf_bytes(bytes: &[u8], limits: &ResourceLimits) -> DocIntelResult<u32> {

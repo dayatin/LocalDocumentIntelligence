@@ -20,3 +20,7 @@
 
 - [ ] `[SEC-001]` Evaluate prebuilt OpenSSL (`OPENSSL_DIR`) or Strawberry Perl in CI if page-level `--features sqlcipher` builds are enabled on Windows/Linux (`sqlcipher-src` carries `WTFPL` in Cargo metadata; pure-Rust AES-256-GCM `SealedDatabaseSession` is the verified default per `ADR-010`).
 - [ ] `[ENV-005]` Connect `SecureKeyProvider` to OS secure storage plugins (`flutter_secure_storage` / DPAPI / Keychain / Keystore / Secret Service) when wiring user unlock flows in Stage `7.8`.
+
+## 2026-12-13 — Subphase `2.4.1`
+
+- [ ] `[ENV-006]` Enable `cargo-llvm-cov` coverage enforcement on Linux/macOS/Windows-MSVC CI runners in Stage `9.3` (local Windows `stable-x86_64-pc-windows-gnu` toolchain lacks `profiler_builtins`).

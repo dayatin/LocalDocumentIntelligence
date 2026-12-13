@@ -1,15 +1,14 @@
 //! Pure-Rust (`lopdf`) PDF metadata reader, property editor, and privacy scrubber (`REQ-PDF-003`).
 
-use std::fs;
-use std::io::Write as _;
 use std::path::Path;
 
 use docintel_types::{DocIntelError, DocIntelResult, ResourceLimits};
 use lopdf::{Dictionary, Document, Object, StringFormat};
-use tempfile::NamedTempFile;
 
 use crate::engine::PdfMetadata;
-use crate::limits_guard::validate_pdf_bytes;
+use crate::limits_guard::{
+    persist_validated_pdf_atomic, read_pdf_file_bounded, validate_pdf_bytes,
+};
 
 /// Mutation directive for an individual PDF `/Info` metadata field.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -175,45 +174,10 @@ pub fn write_pdf_with_metadata_atomic(
     patch: &PdfMetadataPatch,
     limits: &ResourceLimits,
 ) -> DocIntelResult<PdfMetadata> {
-    let meta = fs::metadata(src_path).map_err(|err| DocIntelError::IoFailure {
-        code: format!("PDF_STAT_{:?}", err.kind()),
-    })?;
-    if meta.len() > limits.max_pdf_file_bytes {
-        return Err(DocIntelError::limit_exceeded(
-            "max_pdf_file_bytes",
-            meta.len(),
-            limits.max_pdf_file_bytes,
-        ));
-    }
-
-    let input_bytes = fs::read(src_path).map_err(|err| DocIntelError::IoFailure {
-        code: format!("PDF_READ_{:?}", err.kind()),
-    })?;
+    let input_bytes = read_pdf_file_bounded(src_path, limits)?;
     let updated_bytes = apply_metadata_patch_to_bytes(&input_bytes, patch, limits)?;
     let resulting_meta = read_metadata_from_bytes(&updated_bytes, limits)?;
-
-    let parent = dst_path.parent().unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent).map_err(|err| DocIntelError::IoFailure {
-        code: format!("PDF_MKDIR_{:?}", err.kind()),
-    })?;
-
-    let mut tmp = NamedTempFile::new_in(parent).map_err(|err| DocIntelError::IoFailure {
-        code: format!("PDF_TEMP_CREATE_{:?}", err.kind()),
-    })?;
-    tmp.write_all(&updated_bytes)
-        .map_err(|err| DocIntelError::IoFailure {
-            code: format!("PDF_TEMP_WRITE_{:?}", err.kind()),
-        })?;
-    tmp.as_file()
-        .sync_all()
-        .map_err(|err| DocIntelError::IoFailure {
-            code: format!("PDF_TEMP_SYNC_{:?}", err.kind()),
-        })?;
-    tmp.persist(dst_path)
-        .map_err(|err| DocIntelError::IoFailure {
-            code: format!("PDF_PERSIST_{:?}", err.error.kind()),
-        })?;
-
+    persist_validated_pdf_atomic(&updated_bytes, dst_path, limits)?;
     Ok(resulting_meta)
 }
 
@@ -300,7 +264,7 @@ mod tests {
                 code: format!("TMP_{:?}", err.kind()),
             })?;
         let pdf_path = tmp.path().join("sample.pdf");
-        fs::write(&pdf_path, &seed_bytes).map_err(|err| DocIntelError::IoFailure {
+        std::fs::write(&pdf_path, &seed_bytes).map_err(|err| DocIntelError::IoFailure {
             code: format!("WRITE_{:?}", err.kind()),
         })?;
 
@@ -418,7 +382,7 @@ mod tests {
         };
         let src = tmp.path().join("corrupt.pdf");
         let dst = tmp.path().join("should_not_exist.pdf");
-        assert!(fs::write(&src, b"not a valid pdf").is_ok());
+        assert!(std::fs::write(&src, b"not a valid pdf").is_ok());
 
         let res =
             write_pdf_with_metadata_atomic(&src, &dst, &PdfMetadataPatch::strip_all(), &limits);

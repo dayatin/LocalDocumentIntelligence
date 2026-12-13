@@ -9,7 +9,9 @@ use docintel_core::pdf::{
     write_pdf_with_metadata_atomic, MetadataFieldPatch, PdfEngine, PdfHandle, PdfMetadata,
     PdfMetadataPatch, PdfiumEngine, RenderRequest, TileCache, TileCacheStats, TiledPdfRenderer,
 };
-use docintel_types::{CancelToken, DeviceTier, DocIntelError, NormalizedBBox, PageIndex, ResourceLimits};
+use docintel_types::{
+    CancelToken, DeviceTier, DocIntelError, NormalizedBBox, PageIndex, ResourceLimits,
+};
 
 use crate::frb_generated::StreamSink;
 use crate::guard::ffi_boundary;
@@ -908,8 +910,7 @@ mod tests {
         assert_eq!(doc.bookmarks[0].title, "Chapter 1: Overview");
         assert_eq!(doc.bookmarks[2].depth, 1);
 
-        let preview =
-            render_pdf_page_preview(doc.doc_id.clone(), 0, 72, Some(160), Some(240));
+        let preview = render_pdf_page_preview(doc.doc_id.clone(), 0, 72, Some(160), Some(240));
         assert!(preview.is_ok());
         if let Ok(bmp) = preview {
             assert!(bmp.width > 0 && bmp.width <= 160);
