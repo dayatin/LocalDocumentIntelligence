@@ -15,3 +15,8 @@
 ## 2026-12-13 — Subphase `1.4.1`
 
 - [ ] `[ENV-004]` Enable Windows Developer Mode (`start ms-settings:developers`) so Flutter Windows builds with plugins (`path_provider`, `file_selector`) can create symlinks (noticed during `flutter pub add` in `1.4.1`).
+
+## 2026-12-13 — Subphase `1.5.2`
+
+- [ ] `[SEC-001]` Evaluate prebuilt OpenSSL (`OPENSSL_DIR`) or Strawberry Perl in CI if page-level `--features sqlcipher` builds are enabled on Windows/Linux (`sqlcipher-src` carries `WTFPL` in Cargo metadata; pure-Rust AES-256-GCM `SealedDatabaseSession` is the verified default per `ADR-010`).
+- [ ] `[ENV-005]` Connect `SecureKeyProvider` to OS secure storage plugins (`flutter_secure_storage` / DPAPI / Keychain / Keystore / Secret Service) when wiring user unlock flows in Stage `7.8`.

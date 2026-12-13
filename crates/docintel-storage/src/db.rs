@@ -125,6 +125,40 @@ impl LocalDatabase {
         Ok(Self { conn })
     }
 
+    /// Opens a page-level encrypted SQLCipher database when compiled with `--features sqlcipher`.
+    #[cfg(feature = "sqlcipher")]
+    pub fn open_sqlcipher(
+        path: &Path,
+        key: &crate::encryption::DatabaseCipherKey,
+    ) -> DocIntelResult<Self> {
+        let mut conn =
+            Connection::open(path).map_err(|err| map_sqlite_err("DB_OPEN_SQLCIPHER", err))?;
+        let key_literal = key.to_sqlcipher_hex_literal();
+        conn.pragma_update(None, "key", &*key_literal)
+            .map_err(|err| map_sqlite_err("SQLCIPHER_KEY", err))?;
+        configure_and_migrate(&mut conn)?;
+        Ok(Self { conn })
+    }
+
+    /// Rotates the SQLCipher encryption key on an open database (`--features sqlcipher`).
+    #[cfg(feature = "sqlcipher")]
+    pub fn rekey_sqlcipher(
+        &self,
+        new_key: &crate::encryption::DatabaseCipherKey,
+    ) -> DocIntelResult<()> {
+        let key_literal = new_key.to_sqlcipher_hex_literal();
+        self.conn
+            .pragma_update(None, "rekey", &*key_literal)
+            .map_err(|err| map_sqlite_err("SQLCIPHER_REKEY", err))
+    }
+
+    /// Flushes and truncates the SQLite WAL file into the primary database file before sealing.
+    pub(crate) fn checkpoint_wal_truncate(&self) -> DocIntelResult<()> {
+        self.conn
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+            .map_err(|err| map_sqlite_err("WAL_CHECKPOINT", err))
+    }
+
     /// Returns the current applied schema migration version.
     pub fn schema_version(&self) -> DocIntelResult<u32> {
         current_schema_version(&self.conn)

@@ -1,14 +1,20 @@
-//! Local SQLite, FTS5, optional SQLCipher, content-addressed blob store, and RAII temp management.
+//! Local SQLite, FTS5, optional AES-256-GCM/SQLCipher encryption, content-addressed blob store,
+//! and RAII temp management.
 //!
 //! Zero network dependencies permitted.
 
 pub mod blob_store;
 pub mod db;
+pub mod encryption;
 pub mod migrations;
 pub mod temp;
 
 pub use blob_store::{sha256_hex, BlobRef, BlobStore};
 pub use db::{DocumentRecord, FtsSearchHit, JobRecord, LocalDatabase, ModelRecord, PageRecord};
+pub use encryption::{
+    seal_bytes, unseal_bytes, DatabaseCipherKey, InMemoryKeyStore, SealedDatabaseSession,
+    SecureKeyProvider,
+};
 pub use temp::{ScopedTempDir, TempWorkspaceManager};
 
 use docintel_types::SubsystemInfo;
