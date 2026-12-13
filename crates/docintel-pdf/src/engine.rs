@@ -24,16 +24,22 @@ pub struct PdfPageSizePt {
 /// Extracted PDF document metadata properties.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PdfMetadata {
-    /// Optional document title.
+    /// Optional document title (`/Title`).
     pub title: Option<String>,
-    /// Optional author.
+    /// Optional author (`/Author`).
     pub author: Option<String>,
-    /// Optional subject.
+    /// Optional subject (`/Subject`).
     pub subject: Option<String>,
-    /// Optional creator application.
+    /// Optional search keywords (`/Keywords`).
+    pub keywords: Option<String>,
+    /// Optional creator application (`/Creator`).
     pub creator: Option<String>,
-    /// Optional PDF producer.
+    /// Optional PDF producer (`/Producer`).
     pub producer: Option<String>,
+    /// Optional PDF creation timestamp (`/CreationDate`).
+    pub creation_date: Option<String>,
+    /// Optional PDF modification timestamp (`/ModDate`).
+    pub modification_date: Option<String>,
     /// Total page count.
     pub page_count: u32,
 }
@@ -347,22 +353,21 @@ impl PdfiumEngine {
             }
 
             let meta_tags = doc.metadata();
+            let read_tag = |tag: PdfDocumentMetadataTagType| {
+                meta_tags
+                    .get(tag)
+                    .map(|t| t.value().to_string())
+                    .filter(|s| !s.is_empty())
+            };
             let metadata = PdfMetadata {
-                title: meta_tags
-                    .get(PdfDocumentMetadataTagType::Title)
-                    .map(|t| t.value().to_string()),
-                author: meta_tags
-                    .get(PdfDocumentMetadataTagType::Author)
-                    .map(|t| t.value().to_string()),
-                subject: meta_tags
-                    .get(PdfDocumentMetadataTagType::Subject)
-                    .map(|t| t.value().to_string()),
-                creator: meta_tags
-                    .get(PdfDocumentMetadataTagType::Creator)
-                    .map(|t| t.value().to_string()),
-                producer: meta_tags
-                    .get(PdfDocumentMetadataTagType::Producer)
-                    .map(|t| t.value().to_string()),
+                title: read_tag(PdfDocumentMetadataTagType::Title),
+                author: read_tag(PdfDocumentMetadataTagType::Author),
+                subject: read_tag(PdfDocumentMetadataTagType::Subject),
+                keywords: read_tag(PdfDocumentMetadataTagType::Keywords),
+                creator: read_tag(PdfDocumentMetadataTagType::Creator),
+                producer: read_tag(PdfDocumentMetadataTagType::Producer),
+                creation_date: read_tag(PdfDocumentMetadataTagType::CreationDate),
+                modification_date: read_tag(PdfDocumentMetadataTagType::ModificationDate),
                 page_count,
             };
 

@@ -10,7 +10,7 @@ part 'api.freezed.dart';
 
 // These functions are ignored because they are not marked as `pub`: `clone_pdf_session`, `emit_event`, `fnv1a_hash`, `register`, `with_pdf_runtime`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `JobRegistrationGuard`, `PdfSessionRuntime`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`
 
 /// Returns workspace runtime topology confirming offline isolation outside `docintel-models`.
 Future<List<FfiSubsystemInfo>> getRuntimeTopology() =>
@@ -94,6 +94,30 @@ Future<FfiViewportTileBatch> renderPdfViewportTiles({
 /// Returns current LRU tile cache residency and hit/miss counters.
 Future<FfiTileCacheStats> getPdfTileCacheStats() =>
     RustLib.instance.api.crateApiGetPdfTileCacheStats();
+
+/// Applies metadata property updates atomically (`src_path` -> `dst_path`) and returns verified properties.
+Future<FfiPdfMetadata> updatePdfMetadata({
+  required String srcPath,
+  required String dstPath,
+  required FfiPdfMetadataPatch patch,
+  required FfiDeviceTier tier,
+}) => RustLib.instance.api.crateApiUpdatePdfMetadata(
+  srcPath: srcPath,
+  dstPath: dstPath,
+  patch: patch,
+  tier: tier,
+);
+
+/// Strips all `/Info` properties and XMP `/Metadata` atomically for privacy-safe PDF sharing.
+Future<FfiPdfMetadata> stripPdfMetadata({
+  required String srcPath,
+  required String dstPath,
+  required FfiDeviceTier tier,
+}) => RustLib.instance.api.crateApiStripPdfMetadata(
+  srcPath: srcPath,
+  dstPath: dstPath,
+  tier: tier,
+);
 
 /// Executes a deterministic cancellable progress stream over `StreamSink<FfiJobEvent>`.
 Stream<FfiJobEvent> runCancellableProbeStream({
@@ -190,6 +214,22 @@ sealed class FfiJobEvent with _$FfiJobEvent {
     /// Job identifier.
     required String jobId,
   }) = FfiJobEvent_Cancelled;
+}
+
+@freezed
+sealed class FfiMetadataFieldPatch with _$FfiMetadataFieldPatch {
+  const FfiMetadataFieldPatch._();
+
+  /// Leave existing value untouched.
+  const factory FfiMetadataFieldPatch.preserve() =
+      FfiMetadataFieldPatch_Preserve;
+
+  /// Set field to a new string value.
+  const factory FfiMetadataFieldPatch.set_(String field0) =
+      FfiMetadataFieldPatch_Set;
+
+  /// Remove the property completely.
+  const factory FfiMetadataFieldPatch.clear() = FfiMetadataFieldPatch_Clear;
 }
 
 /// FFI-safe handle and structural summary returned by `open_pdf_document`.
@@ -323,18 +363,30 @@ class FfiPdfMetadata {
   /// Optional subject.
   final String? subject;
 
+  /// Optional keywords.
+  final String? keywords;
+
   /// Optional creator.
   final String? creator;
 
   /// Optional producer.
   final String? producer;
 
+  /// Optional creation date string.
+  final String? creationDate;
+
+  /// Optional modification date string.
+  final String? modificationDate;
+
   const FfiPdfMetadata({
     this.title,
     this.author,
     this.subject,
+    this.keywords,
     this.creator,
     this.producer,
+    this.creationDate,
+    this.modificationDate,
   });
 
   static Future<FfiPdfMetadata> default_() =>
@@ -345,8 +397,11 @@ class FfiPdfMetadata {
       title.hashCode ^
       author.hashCode ^
       subject.hashCode ^
+      keywords.hashCode ^
       creator.hashCode ^
-      producer.hashCode;
+      producer.hashCode ^
+      creationDate.hashCode ^
+      modificationDate.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -356,8 +411,80 @@ class FfiPdfMetadata {
           title == other.title &&
           author == other.author &&
           subject == other.subject &&
+          keywords == other.keywords &&
           creator == other.creator &&
-          producer == other.producer;
+          producer == other.producer &&
+          creationDate == other.creationDate &&
+          modificationDate == other.modificationDate;
+}
+
+/// FFI-safe patch applied to PDF document metadata and optional XMP stream.
+class FfiPdfMetadataPatch {
+  /// Update directive for `/Title`.
+  final FfiMetadataFieldPatch title;
+
+  /// Update directive for `/Author`.
+  final FfiMetadataFieldPatch author;
+
+  /// Update directive for `/Subject`.
+  final FfiMetadataFieldPatch subject;
+
+  /// Update directive for `/Keywords`.
+  final FfiMetadataFieldPatch keywords;
+
+  /// Update directive for `/Creator`.
+  final FfiMetadataFieldPatch creator;
+
+  /// Update directive for `/Producer`.
+  final FfiMetadataFieldPatch producer;
+
+  /// Update directive for `/CreationDate`.
+  final FfiMetadataFieldPatch creationDate;
+
+  /// Update directive for `/ModDate`.
+  final FfiMetadataFieldPatch modificationDate;
+
+  /// When `true`, also removes embedded XMP `/Metadata` streams.
+  final bool stripXmpMetadata;
+
+  const FfiPdfMetadataPatch({
+    required this.title,
+    required this.author,
+    required this.subject,
+    required this.keywords,
+    required this.creator,
+    required this.producer,
+    required this.creationDate,
+    required this.modificationDate,
+    required this.stripXmpMetadata,
+  });
+
+  @override
+  int get hashCode =>
+      title.hashCode ^
+      author.hashCode ^
+      subject.hashCode ^
+      keywords.hashCode ^
+      creator.hashCode ^
+      producer.hashCode ^
+      creationDate.hashCode ^
+      modificationDate.hashCode ^
+      stripXmpMetadata.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiPdfMetadataPatch &&
+          runtimeType == other.runtimeType &&
+          title == other.title &&
+          author == other.author &&
+          subject == other.subject &&
+          keywords == other.keywords &&
+          creator == other.creator &&
+          producer == other.producer &&
+          creationDate == other.creationDate &&
+          modificationDate == other.modificationDate &&
+          stripXmpMetadata == other.stripXmpMetadata;
 }
 
 /// FFI-safe PDF page dimensions in PDF points (`1/72` inch).

@@ -6,11 +6,10 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use docintel_core::pdf::{
-    PdfEngine, PdfHandle, PdfiumEngine, RenderRequest, TileCache, TileCacheStats, TiledPdfRenderer,
+    write_pdf_with_metadata_atomic, MetadataFieldPatch, PdfEngine, PdfHandle, PdfMetadata,
+    PdfMetadataPatch, PdfiumEngine, RenderRequest, TileCache, TileCacheStats, TiledPdfRenderer,
 };
-use docintel_types::{
-    CancelToken, DeviceTier, DocIntelError, NormalizedBBox, PageIndex, ResourceLimits,
-};
+use docintel_types::{CancelToken, DeviceTier, DocIntelError, NormalizedBBox, PageIndex, ResourceLimits};
 
 use crate::frb_generated::StreamSink;
 use crate::guard::ffi_boundary;
@@ -253,10 +252,91 @@ pub struct FfiPdfMetadata {
     pub author: Option<String>,
     /// Optional subject.
     pub subject: Option<String>,
+    /// Optional keywords.
+    pub keywords: Option<String>,
     /// Optional creator.
     pub creator: Option<String>,
     /// Optional producer.
     pub producer: Option<String>,
+    /// Optional creation date string.
+    pub creation_date: Option<String>,
+    /// Optional modification date string.
+    pub modification_date: Option<String>,
+}
+
+impl From<PdfMetadata> for FfiPdfMetadata {
+    fn from(meta: PdfMetadata) -> Self {
+        Self {
+            title: meta.title,
+            author: meta.author,
+            subject: meta.subject,
+            keywords: meta.keywords,
+            creator: meta.creator,
+            producer: meta.producer,
+            creation_date: meta.creation_date,
+            modification_date: meta.modification_date,
+        }
+    }
+}
+
+/// FFI-safe directive for updating an individual PDF metadata field.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FfiMetadataFieldPatch {
+    /// Leave existing value untouched.
+    Preserve,
+    /// Set field to a new string value.
+    Set(String),
+    /// Remove the property completely.
+    Clear,
+}
+
+impl From<FfiMetadataFieldPatch> for MetadataFieldPatch {
+    fn from(p: FfiMetadataFieldPatch) -> Self {
+        match p {
+            FfiMetadataFieldPatch::Preserve => Self::Preserve,
+            FfiMetadataFieldPatch::Set(v) => Self::Set(v),
+            FfiMetadataFieldPatch::Clear => Self::Clear,
+        }
+    }
+}
+
+/// FFI-safe patch applied to PDF document metadata and optional XMP stream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FfiPdfMetadataPatch {
+    /// Update directive for `/Title`.
+    pub title: FfiMetadataFieldPatch,
+    /// Update directive for `/Author`.
+    pub author: FfiMetadataFieldPatch,
+    /// Update directive for `/Subject`.
+    pub subject: FfiMetadataFieldPatch,
+    /// Update directive for `/Keywords`.
+    pub keywords: FfiMetadataFieldPatch,
+    /// Update directive for `/Creator`.
+    pub creator: FfiMetadataFieldPatch,
+    /// Update directive for `/Producer`.
+    pub producer: FfiMetadataFieldPatch,
+    /// Update directive for `/CreationDate`.
+    pub creation_date: FfiMetadataFieldPatch,
+    /// Update directive for `/ModDate`.
+    pub modification_date: FfiMetadataFieldPatch,
+    /// When `true`, also removes embedded XMP `/Metadata` streams.
+    pub strip_xmp_metadata: bool,
+}
+
+impl From<FfiPdfMetadataPatch> for PdfMetadataPatch {
+    fn from(p: FfiPdfMetadataPatch) -> Self {
+        Self {
+            title: p.title.into(),
+            author: p.author.into(),
+            subject: p.subject.into(),
+            keywords: p.keywords.into(),
+            creator: p.creator.into(),
+            producer: p.producer.into(),
+            creation_date: p.creation_date.into(),
+            modification_date: p.modification_date.into(),
+            strip_xmp_metadata: p.strip_xmp_metadata,
+        }
+    }
 }
 
 /// FFI-safe handle and structural summary returned by `open_pdf_document`.
@@ -486,13 +566,7 @@ pub fn open_pdf_document(
                     height_pt: sz.height_pt,
                 })
                 .collect(),
-            metadata: FfiPdfMetadata {
-                title: meta.title,
-                author: meta.author,
-                subject: meta.subject,
-                creator: meta.creator,
-                producer: meta.producer,
-            },
+            metadata: meta.into(),
             bookmarks: handle
                 .bookmarks()
                 .iter()
@@ -596,6 +670,55 @@ pub fn render_pdf_viewport_tiles(
 /// Returns current LRU tile cache residency and hit/miss counters.
 pub fn get_pdf_tile_cache_stats() -> Result<FfiTileCacheStats, String> {
     ffi_boundary("pdf", || with_pdf_runtime(|rt| Ok(rt.cache.stats().into())))
+}
+
+/// Applies metadata property updates atomically (`src_path` -> `dst_path`) and returns verified properties.
+pub fn update_pdf_metadata(
+    src_path: String,
+    dst_path: String,
+    patch: FfiPdfMetadataPatch,
+    tier: FfiDeviceTier,
+) -> Result<FfiPdfMetadata, String> {
+    ffi_boundary("pdf", || {
+        if src_path.trim().is_empty() || dst_path.trim().is_empty() {
+            return Err(DocIntelError::invalid_input(
+                "EMPTY_PDF_PATH",
+                "source and destination PDF paths must not be empty",
+            ));
+        }
+        let limits = ResourceLimits::for_tier(tier.into());
+        let updated = write_pdf_with_metadata_atomic(
+            Path::new(&src_path),
+            Path::new(&dst_path),
+            &patch.into(),
+            &limits,
+        )?;
+        Ok(updated.into())
+    })
+}
+
+/// Strips all `/Info` properties and XMP `/Metadata` atomically for privacy-safe PDF sharing.
+pub fn strip_pdf_metadata(
+    src_path: String,
+    dst_path: String,
+    tier: FfiDeviceTier,
+) -> Result<FfiPdfMetadata, String> {
+    ffi_boundary("pdf", || {
+        if src_path.trim().is_empty() || dst_path.trim().is_empty() {
+            return Err(DocIntelError::invalid_input(
+                "EMPTY_PDF_PATH",
+                "source and destination PDF paths must not be empty",
+            ));
+        }
+        let limits = ResourceLimits::for_tier(tier.into());
+        let updated = write_pdf_with_metadata_atomic(
+            Path::new(&src_path),
+            Path::new(&dst_path),
+            &PdfMetadataPatch::strip_all(),
+            &limits,
+        )?;
+        Ok(updated.into())
+    })
 }
 
 /// Executes a deterministic cancellable progress stream over `StreamSink<FfiJobEvent>`.
@@ -785,7 +908,8 @@ mod tests {
         assert_eq!(doc.bookmarks[0].title, "Chapter 1: Overview");
         assert_eq!(doc.bookmarks[2].depth, 1);
 
-        let preview = render_pdf_page_preview(doc.doc_id.clone(), 0, 72, Some(160), Some(240));
+        let preview =
+            render_pdf_page_preview(doc.doc_id.clone(), 0, 72, Some(160), Some(240));
         assert!(preview.is_ok());
         if let Ok(bmp) = preview {
             assert!(bmp.width > 0 && bmp.width <= 160);
@@ -810,5 +934,57 @@ mod tests {
 
         assert!(get_pdf_tile_cache_stats().is_ok());
         assert_eq!(close_pdf_document(doc.doc_id), Ok(true));
+    }
+
+    #[test]
+    fn pdf_metadata_ffi_updates_and_strips_atomically() {
+        let seed = docintel_core::pdf::corpus::build_clean_multipage_pdf(
+            2,
+            "FFI Original",
+            "Author Alpha",
+        );
+        let src_path = std::env::temp_dir().join("docintel_ffi_meta_src.pdf");
+        let dst_path = std::env::temp_dir().join("docintel_ffi_meta_dst.pdf");
+        assert!(std::fs::write(&src_path, &seed).is_ok());
+
+        let patch = FfiPdfMetadataPatch {
+            title: FfiMetadataFieldPatch::Set("FFI Updated Title".to_string()),
+            author: FfiMetadataFieldPatch::Preserve,
+            subject: FfiMetadataFieldPatch::Set("FFI Subject".to_string()),
+            keywords: FfiMetadataFieldPatch::Set("ffi, metadata".to_string()),
+            creator: FfiMetadataFieldPatch::Preserve,
+            producer: FfiMetadataFieldPatch::Preserve,
+            creation_date: FfiMetadataFieldPatch::Preserve,
+            modification_date: FfiMetadataFieldPatch::Preserve,
+            strip_xmp_metadata: false,
+        };
+
+        let updated = update_pdf_metadata(
+            src_path.to_string_lossy().to_string(),
+            dst_path.to_string_lossy().to_string(),
+            patch,
+            FfiDeviceTier::StandardMobileOrLaptop,
+        );
+        assert!(updated.is_ok(), "update_pdf_metadata failed: {updated:?}");
+        if let Ok(m) = updated {
+            assert_eq!(m.title.as_deref(), Some("FFI Updated Title"));
+            assert_eq!(m.author.as_deref(), Some("Author Alpha"));
+            assert_eq!(m.keywords.as_deref(), Some("ffi, metadata"));
+        }
+
+        let stripped = strip_pdf_metadata(
+            dst_path.to_string_lossy().to_string(),
+            dst_path.to_string_lossy().to_string(),
+            FfiDeviceTier::StandardMobileOrLaptop,
+        );
+        assert!(stripped.is_ok());
+        if let Ok(s) = stripped {
+            assert_eq!(s.title, None);
+            assert_eq!(s.author, None);
+            assert_eq!(s.keywords, None);
+        }
+
+        let _ = std::fs::remove_file(&src_path);
+        let _ = std::fs::remove_file(&dst_path);
     }
 }

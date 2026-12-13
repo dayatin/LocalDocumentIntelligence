@@ -5,6 +5,7 @@
 pub mod corpus;
 pub mod engine;
 pub mod limits_guard;
+pub mod metadata;
 pub mod tile_cache;
 pub mod tiled_renderer;
 
@@ -13,6 +14,10 @@ pub use engine::{
     PdfiumEngine, RenderRequest, RenderTileRequest, RgbaImageBuffer,
 };
 pub use limits_guard::validate_pdf_bytes;
+pub use metadata::{
+    apply_metadata_patch_to_bytes, read_metadata_from_bytes, write_pdf_with_metadata_atomic,
+    MetadataFieldPatch, PdfMetadataPatch,
+};
 pub use tile_cache::{TileCache, TileCacheStats, TileKey};
 pub use tiled_renderer::{
     PageTileGrid, ProgressiveFrame, ProgressivePass, ProgressiveStage, RenderedTile, TileCoord,

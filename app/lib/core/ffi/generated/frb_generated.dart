@@ -66,7 +66,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.12.0';
 
   @override
-  int get rustContentHash => 467286855;
+  int get rustContentHash => 1471378237;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -124,6 +124,19 @@ abstract class RustLibApi extends BaseApi {
     required String jobId,
     required int totalSteps,
     required int stepDelayMs,
+  });
+
+  Future<FfiPdfMetadata> crateApiStripPdfMetadata({
+    required String srcPath,
+    required String dstPath,
+    required FfiDeviceTier tier,
+  });
+
+  Future<FfiPdfMetadata> crateApiUpdatePdfMetadata({
+    required String srcPath,
+    required String dstPath,
+    required FfiPdfMetadataPatch patch,
+    required FfiDeviceTier tier,
   });
 
   Future<void> crateApiValidateImageDimensionsFfi({
@@ -553,6 +566,80 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<FfiPdfMetadata> crateApiStripPdfMetadata({
+    required String srcPath,
+    required String dstPath,
+    required FfiDeviceTier tier,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(srcPath, serializer);
+          sse_encode_String(dstPath, serializer);
+          sse_encode_ffi_device_tier(tier, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 13,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_ffi_pdf_metadata,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiStripPdfMetadataConstMeta,
+        argValues: [srcPath, dstPath, tier],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiStripPdfMetadataConstMeta => const TaskConstMeta(
+    debugName: "strip_pdf_metadata",
+    argNames: ["srcPath", "dstPath", "tier"],
+  );
+
+  @override
+  Future<FfiPdfMetadata> crateApiUpdatePdfMetadata({
+    required String srcPath,
+    required String dstPath,
+    required FfiPdfMetadataPatch patch,
+    required FfiDeviceTier tier,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(srcPath, serializer);
+          sse_encode_String(dstPath, serializer);
+          sse_encode_box_autoadd_ffi_pdf_metadata_patch(patch, serializer);
+          sse_encode_ffi_device_tier(tier, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 14,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_ffi_pdf_metadata,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiUpdatePdfMetadataConstMeta,
+        argValues: [srcPath, dstPath, patch, tier],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiUpdatePdfMetadataConstMeta => const TaskConstMeta(
+    debugName: "update_pdf_metadata",
+    argNames: ["srcPath", "dstPath", "patch", "tier"],
+  );
+
+  @override
   Future<void> crateApiValidateImageDimensionsFfi({
     required FfiDeviceTier tier,
     required int width,
@@ -568,7 +655,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 13,
+            funcId: 15,
             port: port_,
           );
         },
@@ -599,7 +686,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 14,
+            funcId: 16,
             port: port_,
           );
         },
@@ -644,6 +731,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   bool dco_decode_bool(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw as bool;
+  }
+
+  @protected
+  FfiPdfMetadataPatch dco_decode_box_autoadd_ffi_pdf_metadata_patch(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_ffi_pdf_metadata_patch(raw);
   }
 
   @protected
@@ -706,6 +801,21 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  FfiMetadataFieldPatch dco_decode_ffi_metadata_field_patch(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    switch (raw[0]) {
+      case 0:
+        return FfiMetadataFieldPatch_Preserve();
+      case 1:
+        return FfiMetadataFieldPatch_Set(dco_decode_String(raw[1]));
+      case 2:
+        return FfiMetadataFieldPatch_Clear();
+      default:
+        throw Exception("unreachable");
+    }
+  }
+
+  @protected
   FfiOpenedPdfDocument dco_decode_ffi_opened_pdf_document(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
@@ -752,14 +862,36 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   FfiPdfMetadata dco_decode_ffi_pdf_metadata(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 5)
-      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
+    if (arr.length != 8)
+      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
     return FfiPdfMetadata(
       title: dco_decode_opt_String(arr[0]),
       author: dco_decode_opt_String(arr[1]),
       subject: dco_decode_opt_String(arr[2]),
-      creator: dco_decode_opt_String(arr[3]),
-      producer: dco_decode_opt_String(arr[4]),
+      keywords: dco_decode_opt_String(arr[3]),
+      creator: dco_decode_opt_String(arr[4]),
+      producer: dco_decode_opt_String(arr[5]),
+      creationDate: dco_decode_opt_String(arr[6]),
+      modificationDate: dco_decode_opt_String(arr[7]),
+    );
+  }
+
+  @protected
+  FfiPdfMetadataPatch dco_decode_ffi_pdf_metadata_patch(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 9)
+      throw Exception('unexpected arr length: expect 9 but see ${arr.length}');
+    return FfiPdfMetadataPatch(
+      title: dco_decode_ffi_metadata_field_patch(arr[0]),
+      author: dco_decode_ffi_metadata_field_patch(arr[1]),
+      subject: dco_decode_ffi_metadata_field_patch(arr[2]),
+      keywords: dco_decode_ffi_metadata_field_patch(arr[3]),
+      creator: dco_decode_ffi_metadata_field_patch(arr[4]),
+      producer: dco_decode_ffi_metadata_field_patch(arr[5]),
+      creationDate: dco_decode_ffi_metadata_field_patch(arr[6]),
+      modificationDate: dco_decode_ffi_metadata_field_patch(arr[7]),
+      stripXmpMetadata: dco_decode_bool(arr[8]),
     );
   }
 
@@ -980,6 +1112,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  FfiPdfMetadataPatch sse_decode_box_autoadd_ffi_pdf_metadata_patch(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_ffi_pdf_metadata_patch(deserializer));
+  }
+
+  @protected
   int sse_decode_box_autoadd_u_32(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_u_32(deserializer));
@@ -1051,6 +1191,26 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  FfiMetadataFieldPatch sse_decode_ffi_metadata_field_patch(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var tag_ = sse_decode_i_32(deserializer);
+    switch (tag_) {
+      case 0:
+        return FfiMetadataFieldPatch_Preserve();
+      case 1:
+        var var_field0 = sse_decode_String(deserializer);
+        return FfiMetadataFieldPatch_Set(var_field0);
+      case 2:
+        return FfiMetadataFieldPatch_Clear();
+      default:
+        throw UnimplementedError('');
+    }
+  }
+
+  @protected
   FfiOpenedPdfDocument sse_decode_ffi_opened_pdf_document(
     SseDeserializer deserializer,
   ) {
@@ -1105,14 +1265,49 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_title = sse_decode_opt_String(deserializer);
     var var_author = sse_decode_opt_String(deserializer);
     var var_subject = sse_decode_opt_String(deserializer);
+    var var_keywords = sse_decode_opt_String(deserializer);
     var var_creator = sse_decode_opt_String(deserializer);
     var var_producer = sse_decode_opt_String(deserializer);
+    var var_creationDate = sse_decode_opt_String(deserializer);
+    var var_modificationDate = sse_decode_opt_String(deserializer);
     return FfiPdfMetadata(
       title: var_title,
       author: var_author,
       subject: var_subject,
+      keywords: var_keywords,
       creator: var_creator,
       producer: var_producer,
+      creationDate: var_creationDate,
+      modificationDate: var_modificationDate,
+    );
+  }
+
+  @protected
+  FfiPdfMetadataPatch sse_decode_ffi_pdf_metadata_patch(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_title = sse_decode_ffi_metadata_field_patch(deserializer);
+    var var_author = sse_decode_ffi_metadata_field_patch(deserializer);
+    var var_subject = sse_decode_ffi_metadata_field_patch(deserializer);
+    var var_keywords = sse_decode_ffi_metadata_field_patch(deserializer);
+    var var_creator = sse_decode_ffi_metadata_field_patch(deserializer);
+    var var_producer = sse_decode_ffi_metadata_field_patch(deserializer);
+    var var_creationDate = sse_decode_ffi_metadata_field_patch(deserializer);
+    var var_modificationDate = sse_decode_ffi_metadata_field_patch(
+      deserializer,
+    );
+    var var_stripXmpMetadata = sse_decode_bool(deserializer);
+    return FfiPdfMetadataPatch(
+      title: var_title,
+      author: var_author,
+      subject: var_subject,
+      keywords: var_keywords,
+      creator: var_creator,
+      producer: var_producer,
+      creationDate: var_creationDate,
+      modificationDate: var_modificationDate,
+      stripXmpMetadata: var_stripXmpMetadata,
     );
   }
 
@@ -1401,6 +1596,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_box_autoadd_ffi_pdf_metadata_patch(
+    FfiPdfMetadataPatch self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_ffi_pdf_metadata_patch(self, serializer);
+  }
+
+  @protected
   void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_u_32(self, serializer);
@@ -1468,6 +1672,23 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_ffi_metadata_field_patch(
+    FfiMetadataFieldPatch self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    switch (self) {
+      case FfiMetadataFieldPatch_Preserve():
+        sse_encode_i_32(0, serializer);
+      case FfiMetadataFieldPatch_Set(field0: final field0):
+        sse_encode_i_32(1, serializer);
+        sse_encode_String(field0, serializer);
+      case FfiMetadataFieldPatch_Clear():
+        sse_encode_i_32(2, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_ffi_opened_pdf_document(
     FfiOpenedPdfDocument self,
     SseSerializer serializer,
@@ -1513,8 +1734,28 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_String(self.title, serializer);
     sse_encode_opt_String(self.author, serializer);
     sse_encode_opt_String(self.subject, serializer);
+    sse_encode_opt_String(self.keywords, serializer);
     sse_encode_opt_String(self.creator, serializer);
     sse_encode_opt_String(self.producer, serializer);
+    sse_encode_opt_String(self.creationDate, serializer);
+    sse_encode_opt_String(self.modificationDate, serializer);
+  }
+
+  @protected
+  void sse_encode_ffi_pdf_metadata_patch(
+    FfiPdfMetadataPatch self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_ffi_metadata_field_patch(self.title, serializer);
+    sse_encode_ffi_metadata_field_patch(self.author, serializer);
+    sse_encode_ffi_metadata_field_patch(self.subject, serializer);
+    sse_encode_ffi_metadata_field_patch(self.keywords, serializer);
+    sse_encode_ffi_metadata_field_patch(self.creator, serializer);
+    sse_encode_ffi_metadata_field_patch(self.producer, serializer);
+    sse_encode_ffi_metadata_field_patch(self.creationDate, serializer);
+    sse_encode_ffi_metadata_field_patch(self.modificationDate, serializer);
+    sse_encode_bool(self.stripXmpMetadata, serializer);
   }
 
   @protected

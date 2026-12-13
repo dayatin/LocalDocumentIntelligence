@@ -33,6 +33,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool dco_decode_bool(dynamic raw);
 
   @protected
+  FfiPdfMetadataPatch dco_decode_box_autoadd_ffi_pdf_metadata_patch(
+    dynamic raw,
+  );
+
+  @protected
   int dco_decode_box_autoadd_u_32(dynamic raw);
 
   @protected
@@ -48,6 +53,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FfiJobEvent dco_decode_ffi_job_event(dynamic raw);
 
   @protected
+  FfiMetadataFieldPatch dco_decode_ffi_metadata_field_patch(dynamic raw);
+
+  @protected
   FfiOpenedPdfDocument dco_decode_ffi_opened_pdf_document(dynamic raw);
 
   @protected
@@ -58,6 +66,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FfiPdfMetadata dco_decode_ffi_pdf_metadata(dynamic raw);
+
+  @protected
+  FfiPdfMetadataPatch dco_decode_ffi_pdf_metadata_patch(dynamic raw);
 
   @protected
   FfiPdfPageSizePt dco_decode_ffi_pdf_page_size_pt(dynamic raw);
@@ -137,6 +148,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool sse_decode_bool(SseDeserializer deserializer);
 
   @protected
+  FfiPdfMetadataPatch sse_decode_box_autoadd_ffi_pdf_metadata_patch(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   int sse_decode_box_autoadd_u_32(SseDeserializer deserializer);
 
   @protected
@@ -152,6 +168,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FfiJobEvent sse_decode_ffi_job_event(SseDeserializer deserializer);
 
   @protected
+  FfiMetadataFieldPatch sse_decode_ffi_metadata_field_patch(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   FfiOpenedPdfDocument sse_decode_ffi_opened_pdf_document(
     SseDeserializer deserializer,
   );
@@ -164,6 +185,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FfiPdfMetadata sse_decode_ffi_pdf_metadata(SseDeserializer deserializer);
+
+  @protected
+  FfiPdfMetadataPatch sse_decode_ffi_pdf_metadata_patch(
+    SseDeserializer deserializer,
+  );
 
   @protected
   FfiPdfPageSizePt sse_decode_ffi_pdf_page_size_pt(
@@ -267,6 +293,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_bool(bool self, SseSerializer serializer);
 
   @protected
+  void sse_encode_box_autoadd_ffi_pdf_metadata_patch(
+    FfiPdfMetadataPatch self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer);
 
   @protected
@@ -280,6 +312,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_ffi_job_event(FfiJobEvent self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ffi_metadata_field_patch(
+    FfiMetadataFieldPatch self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_ffi_opened_pdf_document(
@@ -302,6 +340,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_ffi_pdf_metadata(
     FfiPdfMetadata self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_pdf_metadata_patch(
+    FfiPdfMetadataPatch self,
     SseSerializer serializer,
   );
 

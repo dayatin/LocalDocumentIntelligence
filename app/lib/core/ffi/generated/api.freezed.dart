@@ -498,4 +498,300 @@ as String,
 
 }
 
+/// @nodoc
+mixin _$FfiMetadataFieldPatch {
+
+
+
+
+
+@override
+bool operator ==(Object other) {
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is FfiMetadataFieldPatch);
+}
+
+
+@override
+int get hashCode => runtimeType.hashCode;
+
+@override
+String toString() {
+  return 'FfiMetadataFieldPatch()';
+}
+
+
+}
+
+/// @nodoc
+class $FfiMetadataFieldPatchCopyWith<$Res>  {
+$FfiMetadataFieldPatchCopyWith(FfiMetadataFieldPatch _, $Res Function(FfiMetadataFieldPatch) __);
+}
+
+
+/// Adds pattern-matching-related methods to [FfiMetadataFieldPatch].
+extension FfiMetadataFieldPatchPatterns on FfiMetadataFieldPatch {
+/// A variant of `map` that fallback to returning `orElse`.
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case final Subclass value:
+///     return ...;
+///   case _:
+///     return orElse();
+/// }
+/// ```
+
+@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( FfiMetadataFieldPatch_Preserve value)?  preserve,TResult Function( FfiMetadataFieldPatch_Set value)?  set_,TResult Function( FfiMetadataFieldPatch_Clear value)?  clear,required TResult orElse(),}){
+final _that = this;
+switch (_that) {
+case FfiMetadataFieldPatch_Preserve() when preserve != null:
+return preserve(_that);case FfiMetadataFieldPatch_Set() when set_ != null:
+return set_(_that);case FfiMetadataFieldPatch_Clear() when clear != null:
+return clear(_that);case _:
+  return orElse();
+
+}
+}
+/// A `switch`-like method, using callbacks.
+///
+/// Callbacks receives the raw object, upcasted.
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case final Subclass value:
+///     return ...;
+///   case final Subclass2 value:
+///     return ...;
+/// }
+/// ```
+
+@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( FfiMetadataFieldPatch_Preserve value)  preserve,required TResult Function( FfiMetadataFieldPatch_Set value)  set_,required TResult Function( FfiMetadataFieldPatch_Clear value)  clear,}){
+final _that = this;
+switch (_that) {
+case FfiMetadataFieldPatch_Preserve():
+return preserve(_that);case FfiMetadataFieldPatch_Set():
+return set_(_that);case FfiMetadataFieldPatch_Clear():
+return clear(_that);}
+}
+/// A variant of `map` that fallback to returning `null`.
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case final Subclass value:
+///     return ...;
+///   case _:
+///     return null;
+/// }
+/// ```
+
+@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( FfiMetadataFieldPatch_Preserve value)?  preserve,TResult? Function( FfiMetadataFieldPatch_Set value)?  set_,TResult? Function( FfiMetadataFieldPatch_Clear value)?  clear,}){
+final _that = this;
+switch (_that) {
+case FfiMetadataFieldPatch_Preserve() when preserve != null:
+return preserve(_that);case FfiMetadataFieldPatch_Set() when set_ != null:
+return set_(_that);case FfiMetadataFieldPatch_Clear() when clear != null:
+return clear(_that);case _:
+  return null;
+
+}
+}
+/// A variant of `when` that fallback to an `orElse` callback.
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case Subclass(:final field):
+///     return ...;
+///   case _:
+///     return orElse();
+/// }
+/// ```
+
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function()?  preserve,TResult Function( String field0)?  set_,TResult Function()?  clear,required TResult orElse(),}) {final _that = this;
+switch (_that) {
+case FfiMetadataFieldPatch_Preserve() when preserve != null:
+return preserve();case FfiMetadataFieldPatch_Set() when set_ != null:
+return set_(_that.field0);case FfiMetadataFieldPatch_Clear() when clear != null:
+return clear();case _:
+  return orElse();
+
+}
+}
+/// A `switch`-like method, using callbacks.
+///
+/// As opposed to `map`, this offers destructuring.
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case Subclass(:final field):
+///     return ...;
+///   case Subclass2(:final field2):
+///     return ...;
+/// }
+/// ```
+
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function()  preserve,required TResult Function( String field0)  set_,required TResult Function()  clear,}) {final _that = this;
+switch (_that) {
+case FfiMetadataFieldPatch_Preserve():
+return preserve();case FfiMetadataFieldPatch_Set():
+return set_(_that.field0);case FfiMetadataFieldPatch_Clear():
+return clear();}
+}
+/// A variant of `when` that fallback to returning `null`
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case Subclass(:final field):
+///     return ...;
+///   case _:
+///     return null;
+/// }
+/// ```
+
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function()?  preserve,TResult? Function( String field0)?  set_,TResult? Function()?  clear,}) {final _that = this;
+switch (_that) {
+case FfiMetadataFieldPatch_Preserve() when preserve != null:
+return preserve();case FfiMetadataFieldPatch_Set() when set_ != null:
+return set_(_that.field0);case FfiMetadataFieldPatch_Clear() when clear != null:
+return clear();case _:
+  return null;
+
+}
+}
+
+}
+
+/// @nodoc
+
+
+class FfiMetadataFieldPatch_Preserve extends FfiMetadataFieldPatch {
+  const FfiMetadataFieldPatch_Preserve(): super._();
+  
+
+
+
+
+
+
+@override
+bool operator ==(Object other) {
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is FfiMetadataFieldPatch_Preserve);
+}
+
+
+@override
+int get hashCode => runtimeType.hashCode;
+
+@override
+String toString() {
+  return 'FfiMetadataFieldPatch.preserve()';
+}
+
+
+}
+
+
+
+
+/// @nodoc
+
+
+class FfiMetadataFieldPatch_Set extends FfiMetadataFieldPatch {
+  const FfiMetadataFieldPatch_Set(this.field0): super._();
+  
+
+ final  String field0;
+
+/// Create a copy of FfiMetadataFieldPatch
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$FfiMetadataFieldPatch_SetCopyWith<FfiMetadataFieldPatch_Set> get copyWith => _$FfiMetadataFieldPatch_SetCopyWithImpl<FfiMetadataFieldPatch_Set>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is FfiMetadataFieldPatch_Set&&(identical(other.field0, field0) || other.field0 == field0));
+}
+
+
+@override
+int get hashCode => Object.hash(runtimeType,field0);
+
+@override
+String toString() {
+  return 'FfiMetadataFieldPatch.set_(field0: $field0)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $FfiMetadataFieldPatch_SetCopyWith<$Res> implements $FfiMetadataFieldPatchCopyWith<$Res> {
+  factory $FfiMetadataFieldPatch_SetCopyWith(FfiMetadataFieldPatch_Set value, $Res Function(FfiMetadataFieldPatch_Set) _then) = _$FfiMetadataFieldPatch_SetCopyWithImpl;
+@useResult
+$Res call({
+ String field0
+});
+
+
+
+
+}
+/// @nodoc
+class _$FfiMetadataFieldPatch_SetCopyWithImpl<$Res>
+    implements $FfiMetadataFieldPatch_SetCopyWith<$Res> {
+  _$FfiMetadataFieldPatch_SetCopyWithImpl(this._self, this._then);
+
+  final FfiMetadataFieldPatch_Set _self;
+  final $Res Function(FfiMetadataFieldPatch_Set) _then;
+
+/// Create a copy of FfiMetadataFieldPatch
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? field0 = null,}) {
+  return _then(FfiMetadataFieldPatch_Set(
+null == field0 ? _self.field0 : field0 // ignore: cast_nullable_to_non_nullable
+as String,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class FfiMetadataFieldPatch_Clear extends FfiMetadataFieldPatch {
+  const FfiMetadataFieldPatch_Clear(): super._();
+  
+
+
+
+
+
+
+@override
+bool operator ==(Object other) {
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is FfiMetadataFieldPatch_Clear);
+}
+
+
+@override
+int get hashCode => runtimeType.hashCode;
+
+@override
+String toString() {
+  return 'FfiMetadataFieldPatch.clear()';
+}
+
+
+}
+
+
+
+
 // dart format on
