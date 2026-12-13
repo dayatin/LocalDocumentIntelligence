@@ -1,6 +1,15 @@
 //! Pure-Rust primary document image decoding and restoration pipeline (`ADR-004`).
 //!
-//! Zero network dependencies permitted. Full implementation scheduled in Stage `3`.
+//! Zero network dependencies permitted (`REQ-SEC-001`, `REQ-IMG-001`).
+
+pub mod decode;
+pub mod types;
+
+pub use decode::{
+    decode_image_from_bytes, decode_image_from_file, inspect_image_header, ImageDecodeOptions,
+    PureRustImageDecoder,
+};
+pub use types::{ExifOrientationTag, ImageBuffer, ImageFormatKind, ImageHeaderInfo, PixelFormat};
 
 use docintel_types::SubsystemInfo;
 

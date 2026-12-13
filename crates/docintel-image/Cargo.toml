@@ -11,3 +11,7 @@ workspace = true
 
 [dependencies]
 docintel-types.workspace = true
+image.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
