@@ -1,7 +1,23 @@
 //! Canonical shared types for the Local-First Cross-Platform Document Intelligence Platform.
 //!
-//! This crate has zero I/O and zero network dependencies. Full domain models,
-//! `ResourceLimits`, `DocIntelError`, and `CancelToken` are implemented in Subphase `1.3.1`.
+//! This crate has zero I/O and zero network dependencies.
+
+pub mod cancel;
+pub mod error;
+pub mod geometry;
+pub mod ir;
+pub mod job;
+pub mod limits;
+
+pub use cancel::CancelToken;
+pub use error::{DocIntelError, DocIntelResult};
+pub use geometry::{Confidence, NormalizedBBox, Provenance};
+pub use ir::{
+    BlockIr, BlockKind, DocumentId, DocumentIr, DocumentMetadata, PageIndex, PageIr, TableCell,
+    TextSpan, CURRENT_IR_SCHEMA_VERSION,
+};
+pub use job::{JobEvent, JobId};
+pub use limits::{DeviceTier, ResourceLimits};
 
 /// Compile-time metadata describing a workspace subsystem crate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
