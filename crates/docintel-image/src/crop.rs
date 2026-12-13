@@ -359,7 +359,7 @@ pub fn crop_image_to_bounds(
     ImageBuffer::new(crop_w, crop_h, image.format, out, image.header.clone())
 }
 
-fn downsample_luma_area(
+pub(crate) fn downsample_luma_area(
     gray: &[u8],
     width: u32,
     height: u32,
@@ -471,7 +471,7 @@ fn sample_center_luma(img: &[u8], w: usize, h: usize) -> f32 {
     }
 }
 
-fn otsu_threshold(img: &[u8]) -> u8 {
+pub(crate) fn otsu_threshold(img: &[u8]) -> u8 {
     let mut hist = [0_u64; 256];
     for &p in img {
         hist[usize::from(p)] += 1;
