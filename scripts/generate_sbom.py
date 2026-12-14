@@ -320,48 +320,43 @@ def load_dart_components() -> list[ComponentRecord]:
     return components
 
 
-def load_native_components() -> list[ComponentRecord]:
+def load_native_components() -> tuple[list[ComponentRecord], list[str]]:
     lock = json.loads((REPO_ROOT / "native_deps.lock.json").read_text(encoding="utf-8"))
+    artifacts = lock.get("artifacts", lock)
     components: list[ComponentRecord] = []
+    violations: list[str] = []
 
-    pdfium = lock.get("pdfium", {})
-    pdf_ver = pdfium.get("version", "chromium/8206")
-    pdf_lic = pdfium.get("license", "Apache-2.0 AND BSD-3-Clause")
-    for target, spec in sorted(pdfium.get("platforms", {}).items()):
-        components.append(
-            ComponentRecord(
-                bom_ref=f"native:pdfium-{target}@{pdf_ver}",
-                ecosystem="native",
-                name=f"pdfium-{target}",
-                version=str(pdf_ver),
-                license_spdx=pdf_lic,
-                purl=f"pkg:generic/pdfium-{target}@{pdf_ver.replace('/', '_')}",
-                sha256=spec.get("lib_sha256") or spec.get("archive_sha256"),
-                source_url=spec.get("url"),
-                description=f"PDFium binary for {target}",
+    for pkg_key, default_ver, default_lic, label in (
+        ("pdfium", "chromium/8206", "Apache-2.0 AND BSD-3-Clause", "PDFium binary"),
+        ("onnxruntime", "1.23.2", "MIT", "ONNX Runtime binary"),
+    ):
+        entry = artifacts.get(pkg_key, {})
+        ver = str(entry.get("version", default_ver))
+        lic = str(entry.get("license", default_lic))
+        targets = entry.get("targets") or entry.get("platforms") or {}
+        for target, spec in sorted(targets.items()):
+            status = spec.get("status")
+            if status == "PODSPEC_OPT_GRACEFUL_CPU_FALLBACK":
+                continue
+            sha = spec.get("sha256") or spec.get("lib_sha256") or spec.get("archive_sha256")
+            if not sha:
+                violations.append(
+                    f"Pinned native target `{pkg_key}-{target}` (status={status}) lacks SHA-256 checksum in native_deps.lock.json"
+                )
+                continue
+            components.append(
+                ComponentRecord(
+                    bom_ref=f"native:{pkg_key}-{target}@{ver}",
+                    ecosystem="native",
+                    name=f"{pkg_key}-{target}",
+                    version=ver,
+                    license_spdx=lic,
+                    purl=f"pkg:generic/{pkg_key}-{target}@{ver.replace('/', '_')}",
+                    sha256=sha,
+                    source_url=spec.get("url"),
+                    description=f"{label} for {target}",
+                )
             )
-        )
-
-    ort = lock.get("onnxruntime", {})
-    ort_ver = ort.get("version", "1.23.2")
-    ort_lic = ort.get("license", "MIT")
-    for target, spec in sorted(ort.get("platforms", {}).items()):
-        sha = spec.get("lib_sha256") or spec.get("archive_sha256")
-        if not sha:
-            continue
-        components.append(
-            ComponentRecord(
-                bom_ref=f"native:onnxruntime-{target}@{ort_ver}",
-                ecosystem="native",
-                name=f"onnxruntime-{target}",
-                version=str(ort_ver),
-                license_spdx=ort_lic,
-                purl=f"pkg:generic/onnxruntime-{target}@{ort_ver}",
-                sha256=sha,
-                source_url=spec.get("url"),
-                description=f"ONNX Runtime binary for {target}",
-            )
-        )
 
     # Documented static typography fallback family contract from Stage 5.3.
     components.append(
@@ -375,7 +370,7 @@ def load_native_components() -> list[ComponentRecord]:
             description="Bundled Noto Sans / Serif / Mono fallback metric & SFNT loader",
         )
     )
-    return components
+    return components, violations
 
 
 def is_license_compliant(expr: str) -> bool:
@@ -612,9 +607,10 @@ def main() -> int:
     parser.add_argument("--check-notices", action="store_true")
     args = parser.parse_args()
 
-    cargo_components, pre_violations = load_cargo_components()
+    cargo_components, cargo_violations = load_cargo_components()
     dart_components = load_dart_components()
-    native_components = load_native_components()
+    native_components, native_violations = load_native_components()
+    pre_violations = cargo_violations + native_violations
     all_components = cargo_components + dart_components + native_components
 
     if args.check_policy:

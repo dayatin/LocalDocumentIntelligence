@@ -7,7 +7,7 @@ This file is automatically synchronized by `scripts/generate_sbom.py` from `Carg
 - **Lockfile SHA-256 Fingerprint:** `91afd467ece0121e310deb228e1a53c390fac497b020981949f958c90a45cb7f`
 - **External Rust Crates (`Cargo.lock`):** `253`
 - **Dart / Flutter Packages (`app/pubspec.lock`):** `106`
-- **Pinned Native Binaries (`native_deps.lock.json`):** `0`
+- **Pinned Native Binaries (`native_deps.lock.json`):** `11`
 - **Bundled Typography Fallback Catalog:** `noto-fallback-catalog` (`OFL-1.1`)
 
 ## SPDX License Breakdown
@@ -16,10 +16,11 @@ This file is automatically synchronized by `scripts/generate_sbom.py` from `Carg
 |---|---:|---|
 | `MIT OR Apache-2.0` | 140 | Tier 1/2 Approved |
 | `BSD-3-Clause` | 97 | Tier 1/2 Approved |
-| `MIT` | 39 | Tier 1/2 Approved |
+| `MIT` | 45 | Tier 1/2 Approved |
 | `Apache-2.0 OR MIT` | 23 | Tier 1/2 Approved |
 | `Apache-2.0` | 19 | Tier 1/2 Approved |
 | `MIT/Apache-2.0` | 18 | Tier 1/2 Approved |
+| `Apache-2.0 AND BSD-3-Clause` | 5 | Tier 1/2 Approved |
 | `Unlicense OR MIT` | 5 | Tier 1/2 Approved |
 | `(MIT OR Apache-2.0) AND Unicode-3.0` | 3 | Tier 1/2 Approved |
 | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | 3 | Tier 1/2 Approved |
@@ -44,6 +45,17 @@ This file is automatically synchronized by `scripts/generate_sbom.py` from `Carg
 
 | Binary Target | Version | SPDX License | SHA-256 Digest |
 |---|---|---|---|
+| `pdfium-android-arm64-v8a` | `chromium/8206` | `Apache-2.0 AND BSD-3-Clause` | `d8112248d71d55a8a6d95377ae3fb9a683fdc795f29577d41c11fc6d9646ff9f` |
+| `pdfium-ios-arm64` | `chromium/8206` | `Apache-2.0 AND BSD-3-Clause` | `ad59aa2301ce0d893b12007cbdb879b44f188d15ffeed147f6175cd2439b1819` |
+| `pdfium-linux-x86_64` | `chromium/8206` | `Apache-2.0 AND BSD-3-Clause` | `d9a0530e58ba813240eb699ad47c1c699e4dd6f967941b4a76ca1e9e61f38d89` |
+| `pdfium-macos-universal` | `chromium/8206` | `Apache-2.0 AND BSD-3-Clause` | `e10ba3e47c70dbd9d16f087d132568d543d3bc8bf243136e66aa853323318bbf` |
+| `pdfium-windows-x86_64` | `chromium/8206` | `Apache-2.0 AND BSD-3-Clause` | `6b24b1d1247e2471ef90042546ec8500bffc3d6948b03c367bc148e87dd45489` |
+| `onnxruntime-android-arm64-v8a` | `1.23.2` | `MIT` | `e40f09d07dc53726b8bfbf48a7907673b8f86718a057655a62790a39874a7302` |
+| `onnxruntime-android-x86_64` | `1.23.2` | `MIT` | `972c17c056eaae946a415d9efdd8018b729639974df075e495f0092441478fb7` |
+| `onnxruntime-linux-x86_64` | `1.23.2` | `MIT` | `0f9b4ae77f8e3c9bee50c27bc1beede83f786fe1d52e99ac85aa8d65a01e9b77` |
+| `onnxruntime-macos-arm64` | `1.23.2` | `MIT` | `b8f029a6b98d3cf5be564d52802bb50a8489ab73409fa9db0bf583eabb7c2321` |
+| `onnxruntime-macos-x86_64` | `1.23.2` | `MIT` | `218295a8acae83905f6f1aed8cacb8e3eb3bd7513a13fe4ba3b2664a19fc4a6b` |
+| `onnxruntime-windows-x86_64` | `1.23.2` | `MIT` | `93457c4f17904d0ab98f3e9ac27ed153993f4b5b769337cbfd6f4c528fb0a509` |
 
 ## Rust Crate Attributions (`Cargo.lock`)
 

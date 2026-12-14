@@ -17,7 +17,7 @@
 | **Task Cancellation** | <= 150 ms | <= 100 ms | <= 50 ms |
 | **Base Installer Size** | <= 60 MB / ABI | <= 60 MB / ABI | <= 60 MB / ABI |
 
-## 2. Empirical Benchmark Log (Populated in Stages 1–8)
+## 2. Empirical Benchmark Log (Stages 1–10)
 
 > **Discipline Rule:** No benchmark numbers are fabricated prior to running real code. All entries below must cite commit SHA, hardware/OS, command, and observed before/after numbers.
 

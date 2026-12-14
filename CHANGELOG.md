@@ -569,3 +569,16 @@
   - `cargo run --release -p docintel-bench --example stage8_stress_bench` ok (`120/120` SQLite-checkpointed pages in `14,768.92 ms`, `6.59 ms` PDF+DOCX emit, `1,420.01 ms` PDFium 150 DPI tiled render with `1,523,648 B` TileCache peak / `1,436` LRU evictions, `15.49 MB` peak RSS).
   - `cargo test -p docintel-core --test crash_recovery_audit` ok (`2/2` passed).
   - `cargo fmt --all -- --check` ok, `cargo clippy --workspace --all-targets -- -D warnings` ok, `cargo deny --offline check --hide-inclusion-graph` ok, `cargo test --workspace` (`190/190` passed across `27` suites), `cargo build -p docintel-ffi` ok, `flutter analyze` (`0` issues), and `flutter test --timeout 30s` (`65/65` passed).
+
+
+## [Subphase 10.7.1] - Documentation, Onboarding & Notices Review (VERIFIED — Completes Phase 10.7)
+- **Objective:** Audit and synchronize all 20 core engineering/governance documents (`REQ-GOV-001`), validate all internal markdown links and onboarding workflows, resolve `[SBOM-001]`, and regenerate `THIRD_PARTY_NOTICES.md` + CycloneDX/SPDX SBOMs.
+- **Changes:**
+  - `scripts/generate_sbom.py`: Updated `load_native_components()` to parse `native_deps.lock.json` under `artifacts.{pdfium,onnxruntime}.targets` (`sha256` / `lib_sha256` / `archive_sha256`), skip `PODSPEC_OPT_GRACEFUL_CPU_FALLBACK` explicitly, and fail closed if any non-fallback native target lacks a SHA-256 digest.
+  - `THIRD_PARTY_NOTICES.md`, `SBOM.md`: Synchronized lockfile inventory (`382` CycloneDX `1.5` components / `383` SPDX `2.3` packages incl. `11` pinned PDFium `chromium/8206` & ONNX Runtime `1.23.2` binaries) with `0` policy violations.
+  - `README.md`, `DEVELOPMENT.md`, `PROJECT_TREE.md`, `RELEASE.md`, `TESTING.md`, `PRIVACY.md`, `SECURITY.md`, `PERFORMANCE.md`, `REQUIREMENTS.md`: Refreshed Stage 0 placeholders (`PROJECT_TREE.md` unified layout w/ `ADR-001..ADR-010`, `DEVELOPMENT.md` native deps & offline commands, `REQUIREMENTS.md` Section 2 heading + `REQ-GOV-001` / `REQ-REL-004`), converted `file:///` links in `SBOM.md` & `RELEASE.md` to portable repo-relative links, and documented `ADR-010` AES-256-GCM vault + Windows/Linux offline isolation parity.
+  - `TODO.md`, `PROJECT_STATUS.md`: Appended `[SBOM-001]` completion entry (strictly append-only), promoted `10.6.1` (`8508dc5`) to `APPROVED`, and recorded `10.7.1` (`VERIFIED`).
+- **Verification:**
+  - `python -m py_compile scripts/generate_sbom.py` ok; `python scripts/generate_sbom.py --out-dir dist/sbom --check-policy --check-notices` (`0` violations across `382` components, `THIRD_PARTY_NOTICES.md` matches lockfiles).
+  - Repo-wide markdown link audit (`0` broken links), `verify_requirements_traceability.py` (`87/87` `APPROVED`), `verify_platform_matrix.py` (`5/5`), `verify_signing_workflow.py` ok, and Independent Docs Reviewer findings resolved.
+  - `cargo fmt --all -- --check` ok, `cargo clippy --workspace --all-targets -- -D warnings` ok, `cargo deny --offline check --hide-inclusion-graph` ok, `cargo test --workspace` (`190/190` passed across `27` suites), `cargo build -p docintel-ffi` ok, `flutter analyze` (`0` issues), and `flutter test --timeout 30s` (`65/65` passed).

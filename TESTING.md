@@ -9,14 +9,14 @@
 3. **End-to-End (E2E) & Widget Tests:** Real Flutter user workflows (import → render → restore → OCR → reconstruct → export) with zero inert controls.
 4. **Regression Tests:** Full workspace test execution before every subphase completion.
 5. **Performance & Memory Tests:** `criterion` benchmarks (`docintel-bench`) and Tier A/B/C RSS validation (`PERFORMANCE.md`).
-6. **Security & Offline Isolation Tests:** `cargo-deny`, malicious corpus tests, tamper-rejection tests, and Linux `unshare -n` zero-egress E2E tests.
+6. **Security & Offline Isolation Tests:** `cargo-deny`, malicious corpus tests, tamper-rejection tests, Linux `unshare -n` (`scripts/verify_offline_isolation.sh`), and Windows PID socket audit (`scripts/verify_offline_isolation.ps1`) zero-egress E2E tests.
 
 ## 2. Coverage & Semantic Assertion Policy
 
-- **Critical Processing & Business Logic:** Target **>= 95% meaningful test coverage** measured via `cargo llvm-cov --workspace` and `flutter test --coverage`.
+- **Critical Processing & Business Logic:** Target **>= 95% meaningful test coverage** enforced on CI via `scripts/check_coverage_gate.py` (`cargo llvm-cov --workspace` / `flutter test --coverage`). Local regression baseline: `190` Rust tests across `27` suites (`cargo test --workspace`) + `65` Flutter tests (`flutter test --timeout 30s`).
 - **Semantic Output Validation:** Tests must assert real outputs (exact page count, page order, CER/WER bounds, bounding-box alignment, schema-valid OOXML/PDF reopening, round-trip metadata/annotations), never merely `Result::is_ok()` or exit code `0`.
 
-## 3. 10-Category Representative Test Document Corpus (`tests/corpus/` — Built in Stages 2–4)
+## 3. 10-Category Representative Test Document Corpus (`tests/corpus/` — See [tests/corpus/README.md](tests/corpus/README.md))
 
 | # | Category | Validation Focus |
 |---|---|---|

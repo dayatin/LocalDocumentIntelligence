@@ -29,3 +29,8 @@
 ## 2026-12-14 — Subphase `10.3.1`
 
 - [ ] `[SBOM-001]` Update `scripts/generate_sbom.py::load_native_components()` to read `native_deps.lock.json` under `artifacts.{pdfium,onnxruntime}.targets` (`sha256` / `archive_sha256`) and re-sync `THIRD_PARTY_NOTICES.md` during Subphase `10.7.1`.
+
+
+## 2026-12-14 — Subphase `10.7.1`
+
+- [x] `[SBOM-001]` Resolved in Subphase `10.7.1`: `scripts/generate_sbom.py::load_native_components()` now reads `native_deps.lock.json` under `artifacts.{pdfium,onnxruntime}.targets` (`sha256` / `lib_sha256` / `archive_sha256`) with explicit `PODSPEC_OPT_GRACEFUL_CPU_FALLBACK` skip and fail-closed violation reporting; regenerated `THIRD_PARTY_NOTICES.md` and SBOMs (`382` CycloneDX components / `383` SPDX packages incl. `11` pinned native binaries, `0` policy violations).
