@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -69,6 +70,7 @@ class _AdaptiveShellScaffoldState extends ConsumerState<AdaptiveShellScaffold> {
   }
 
   Widget _buildDesktopMenuBar(AppSettingsState settings) {
+    final bool isMac = defaultTargetPlatform == TargetPlatform.macOS;
     return Container(
       decoration: BoxDecoration(
         color: Theme.of(context).colorScheme.surfaceContainerLow,
@@ -95,9 +97,10 @@ class _AdaptiveShellScaffoldState extends ConsumerState<AdaptiveShellScaffold> {
                     MenuItemButton(
                       key: const Key('desktop-menu-import'),
                       leadingIcon: const Icon(Icons.file_open_outlined, size: 18),
-                      shortcut: const SingleActivator(
+                      shortcut: SingleActivator(
                         LogicalKeyboardKey.keyO,
-                        control: true,
+                        control: !isMac,
+                        meta: isMac,
                       ),
                       onPressed: () {
                         unawaited(_importDocumentsFromShell());
@@ -132,36 +135,40 @@ class _AdaptiveShellScaffoldState extends ConsumerState<AdaptiveShellScaffold> {
                   menuChildren: <Widget>[
                     MenuItemButton(
                       key: const Key('desktop-menu-nav-library'),
-                      shortcut: const SingleActivator(
+                      shortcut: SingleActivator(
                         LogicalKeyboardKey.digit1,
-                        control: true,
+                        control: !isMac,
+                        meta: isMac,
                       ),
                       onPressed: () => _goBranch(0),
                       child: const Text('Open Library Workspace'),
                     ),
                     MenuItemButton(
                       key: const Key('desktop-menu-nav-batch'),
-                      shortcut: const SingleActivator(
+                      shortcut: SingleActivator(
                         LogicalKeyboardKey.digit2,
-                        control: true,
+                        control: !isMac,
+                        meta: isMac,
                       ),
                       onPressed: () => _goBranch(1),
                       child: const Text('Open Batch Queue'),
                     ),
                     MenuItemButton(
                       key: const Key('desktop-menu-nav-models'),
-                      shortcut: const SingleActivator(
+                      shortcut: SingleActivator(
                         LogicalKeyboardKey.digit3,
-                        control: true,
+                        control: !isMac,
+                        meta: isMac,
                       ),
                       onPressed: () => _goBranch(2),
                       child: const Text('Open Model Manager'),
                     ),
                     MenuItemButton(
                       key: const Key('desktop-menu-nav-settings'),
-                      shortcut: const SingleActivator(
+                      shortcut: SingleActivator(
                         LogicalKeyboardKey.digit4,
-                        control: true,
+                        control: !isMac,
+                        meta: isMac,
                       ),
                       onPressed: () => _goBranch(3),
                       child: const Text('Open Settings'),
@@ -194,9 +201,10 @@ class _AdaptiveShellScaffoldState extends ConsumerState<AdaptiveShellScaffold> {
                     MenuItemButton(
                       key: const Key('desktop-menu-cycle-theme'),
                       leadingIcon: const Icon(Icons.brightness_6_outlined, size: 18),
-                      shortcut: const SingleActivator(
+                      shortcut: SingleActivator(
                         LogicalKeyboardKey.keyT,
-                        control: true,
+                        control: !isMac,
+                        meta: isMac,
                         shift: true,
                       ),
                       onPressed: () =>
@@ -206,9 +214,10 @@ class _AdaptiveShellScaffoldState extends ConsumerState<AdaptiveShellScaffold> {
                     MenuItemButton(
                       key: const Key('desktop-menu-shortcuts'),
                       leadingIcon: const Icon(Icons.keyboard_outlined, size: 18),
-                      shortcut: const SingleActivator(
+                      shortcut: SingleActivator(
                         LogicalKeyboardKey.slash,
-                        control: true,
+                        control: !isMac,
+                        meta: isMac,
                       ),
                       onPressed: () => showShortcutsHelpDialog(context),
                       child: const Text('Keyboard Shortcuts'),
@@ -243,18 +252,34 @@ class _AdaptiveShellScaffoldState extends ConsumerState<AdaptiveShellScaffold> {
         <ShortcutActivator, VoidCallback>{
       const SingleActivator(LogicalKeyboardKey.digit1, control: true): () =>
           _goBranch(0),
+      const SingleActivator(LogicalKeyboardKey.digit1, meta: true): () =>
+          _goBranch(0),
       const SingleActivator(LogicalKeyboardKey.digit2, control: true): () =>
+          _goBranch(1),
+      const SingleActivator(LogicalKeyboardKey.digit2, meta: true): () =>
           _goBranch(1),
       const SingleActivator(LogicalKeyboardKey.digit3, control: true): () =>
           _goBranch(2),
+      const SingleActivator(LogicalKeyboardKey.digit3, meta: true): () =>
+          _goBranch(2),
       const SingleActivator(LogicalKeyboardKey.digit4, control: true): () =>
+          _goBranch(3),
+      const SingleActivator(LogicalKeyboardKey.digit4, meta: true): () =>
           _goBranch(3),
       const SingleActivator(
         LogicalKeyboardKey.keyT,
         control: true,
         shift: true,
       ): () => ref.read(themeModeProvider.notifier).cycleThemeMode(),
+      const SingleActivator(
+        LogicalKeyboardKey.keyT,
+        meta: true,
+        shift: true,
+      ): () => ref.read(themeModeProvider.notifier).cycleThemeMode(),
       const SingleActivator(LogicalKeyboardKey.keyO, control: true): () {
+        unawaited(_importDocumentsFromShell());
+      },
+      const SingleActivator(LogicalKeyboardKey.keyO, meta: true): () {
         unawaited(_importDocumentsFromShell());
       },
       const SingleActivator(
@@ -262,7 +287,15 @@ class _AdaptiveShellScaffoldState extends ConsumerState<AdaptiveShellScaffold> {
         control: true,
         shift: true,
       ): () => ref.read(appSettingsProvider.notifier).toggleOfflineLock(),
+      const SingleActivator(
+        LogicalKeyboardKey.keyO,
+        meta: true,
+        shift: true,
+      ): () => ref.read(appSettingsProvider.notifier).toggleOfflineLock(),
       const SingleActivator(LogicalKeyboardKey.slash, control: true): () {
+        unawaited(showShortcutsHelpDialog(context));
+      },
+      const SingleActivator(LogicalKeyboardKey.slash, meta: true): () {
         unawaited(showShortcutsHelpDialog(context));
       },
       const SingleActivator(LogicalKeyboardKey.f1): () {
@@ -420,7 +453,8 @@ class _AdaptiveShellScaffoldState extends ConsumerState<AdaptiveShellScaffold> {
                     children: <Widget>[
                       NavigationRail(
                         key: const Key('adaptive-nav-rail'),
-                        extended: sizeClass == WindowSizeClass.expanded,
+                        extended:
+                            sizeClass == WindowSizeClass.expanded && !isViewerRoute,
                         selectedIndex: currentIndex,
                         onDestinationSelected: _goBranch,
                         destinations: AppDestination.values
@@ -458,15 +492,16 @@ class _AdaptiveShellScaffoldState extends ConsumerState<AdaptiveShellScaffold> {
 /// Modal dialog listing DocIntel desktop/keyboard shortcuts & accessibility controls (`REQ-UX-007`).
 Future<void> showShortcutsHelpDialog(BuildContext context) {
   const List<({String keys, String action})> items = <({String keys, String action})>[
-    (keys: 'Ctrl + 1..4', action: 'Switch Library, Batch Queue, Models, Settings'),
-    (keys: 'Ctrl + O', action: 'Import Local Document(s)'),
-    (keys: 'Ctrl + Shift + O', action: 'Toggle Offline Lock'),
-    (keys: 'Ctrl + Shift + T', action: 'Cycle System / Light / Dark Theme'),
-    (keys: 'Ctrl + F', action: 'Focus Local FTS5 Search (Library)'),
+    (keys: 'Ctrl / Cmd + 1..4', action: 'Switch Library, Batch Queue, Models, Settings'),
+    (keys: 'Ctrl / Cmd + O', action: 'Import Local Document(s)'),
+    (keys: 'Ctrl / Cmd + Shift + O', action: 'Toggle Offline Lock'),
+    (keys: 'Ctrl / Cmd + Shift + T', action: 'Cycle System / Light / Dark Theme'),
+    (keys: 'Ctrl / Cmd + F', action: 'Search Workspace FTS5 (Library) or Find in Document (Viewer)'),
+    (keys: 'Ctrl / Cmd + G', action: 'Jump to Page (Viewer)'),
     (keys: 'Left / Right · PageUp / Down', action: 'Previous / Next PDF Page (Viewer)'),
-    (keys: 'Ctrl + I / Ctrl + B / Ctrl + T', action: 'Toggle Inspector, Outline, Thumbnails (Viewer)'),
-    (keys: 'Ctrl + = / - / 0', action: 'Zoom In, Zoom Out, Reset 100% (Viewer & Comparison)'),
-    (keys: 'Ctrl + / or F1', action: 'Open Keyboard Shortcuts Guide'),
+    (keys: 'Ctrl / Cmd + I / B / T', action: 'Toggle Inspector, Outline, Thumbnails (Viewer)'),
+    (keys: 'Ctrl / Cmd + = / - / 0', action: 'Zoom In, Zoom Out, Reset 100% (Viewer & Comparison)'),
+    (keys: 'Ctrl / Cmd + / or F1', action: 'Open Keyboard Shortcuts Guide'),
   ];
 
   return showDialog<void>(

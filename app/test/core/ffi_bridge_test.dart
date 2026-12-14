@@ -1393,6 +1393,15 @@ void main() {
         await service.openPdfDocument(path: splitRes.parts[0].outputPath);
     expect(chunk0.pageCount, equals(1));
     await service.closePdfDocument(chunk0.docId);
+
+    final List<FfiDocumentSearchHit> docHits = await service.searchPdfDocumentText(
+      srcPath: mergedPath,
+      query: 'factura',
+    );
+    expect(docHits.length, equals(1));
+    expect(docHits.first.pageIndex, equals(1));
+    expect(docHits.first.matchCount, greaterThanOrEqualTo(1));
+    expect(docHits.first.snippet.toLowerCase(), contains('factura'));
   });
 }
 

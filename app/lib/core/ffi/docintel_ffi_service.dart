@@ -23,6 +23,7 @@ export 'generated/api.dart'
         FfiComparisonQualityMetrics,
         FfiCuratedStarterPack,
         FfiDeviceTier,
+        FfiDocumentSearchHit,
         FfiExportedFile,
         FfiExtractedKeyValue,
         FfiHardwareCapabilityReport,
@@ -993,6 +994,25 @@ class DocIntelFfiService {
       dstDir: dstDir,
       fileStem: fileStem,
       pagesPerChunk: pagesPerChunk,
+      tier: tier ?? effectiveDeviceTier,
+    );
+  }
+
+  Future<List<ffi_api.FfiDocumentSearchHit>> searchPdfDocumentText({
+    required String srcPath,
+    String? workspaceDir,
+    String? docId,
+    required String query,
+    int limit = 200,
+    ffi_api.FfiDeviceTier? tier,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.searchPdfDocumentText(
+      srcPath: srcPath,
+      workspaceDir: workspaceDir,
+      docId: docId,
+      query: query,
+      limit: limit,
       tier: tier ?? effectiveDeviceTier,
     );
   }

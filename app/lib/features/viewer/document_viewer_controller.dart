@@ -203,6 +203,22 @@ abstract class PdfViewerBackend {
   }) {
     throw UnimplementedError();
   }
+
+  Future<List<FfiDocumentSearchHit>> searchDocumentText({
+    required String srcPath,
+    String? workspaceDir,
+    String? docId,
+    required String query,
+    int limit = 200,
+  }) async =>
+      const <FfiDocumentSearchHit>[];
+}
+
+/// Page-fit mode tracked alongside custom zoom level (`v2-5.1.1`).
+enum ViewerFitMode {
+  custom,
+  fitPage,
+  fitWidth,
 }
 
 /// Production FFI backend wired to [DocIntelFfiService] + PDFium.
@@ -533,6 +549,22 @@ class FfiPdfViewerBackend implements PdfViewerBackend {
         fileStem: fileStem,
         pagesPerChunk: pagesPerChunk,
       );
+
+  @override
+  Future<List<FfiDocumentSearchHit>> searchDocumentText({
+    required String srcPath,
+    String? workspaceDir,
+    String? docId,
+    required String query,
+    int limit = 200,
+  }) =>
+      _ffi.searchPdfDocumentText(
+        srcPath: srcPath,
+        workspaceDir: workspaceDir,
+        docId: docId,
+        query: query,
+        limit: limit,
+      );
 }
 
 final Provider<PdfViewerBackend> pdfViewerBackendProvider =
@@ -560,6 +592,13 @@ class DocumentViewerState {
     this.imagePixelSize,
     this.currentPageIndex = 0,
     this.zoom = 1.0,
+    this.fitMode = ViewerFitMode.fitPage,
+    this.showSearchBar = false,
+    this.isSearchingDoc = false,
+    this.docSearchQuery = '',
+    this.docSearchHits = const <FfiDocumentSearchHit>[],
+    this.activeSearchHitIndex = -1,
+    this.docSearchStatusMessage,
     this.showThumbnails = true,
     this.showOutline = false,
     this.showAnnotationsPanel = false,
@@ -612,6 +651,13 @@ class DocumentViewerState {
   final ui.Size? imagePixelSize;
   final int currentPageIndex;
   final double zoom;
+  final ViewerFitMode fitMode;
+  final bool showSearchBar;
+  final bool isSearchingDoc;
+  final String docSearchQuery;
+  final List<FfiDocumentSearchHit> docSearchHits;
+  final int activeSearchHitIndex;
+  final String? docSearchStatusMessage;
   final bool showThumbnails;
   final bool showOutline;
   final bool showAnnotationsPanel;
@@ -691,6 +737,14 @@ class DocumentViewerState {
     bool clearImagePixelSize = false,
     int? currentPageIndex,
     double? zoom,
+    ViewerFitMode? fitMode,
+    bool? showSearchBar,
+    bool? isSearchingDoc,
+    String? docSearchQuery,
+    List<FfiDocumentSearchHit>? docSearchHits,
+    int? activeSearchHitIndex,
+    String? docSearchStatusMessage,
+    bool clearDocSearchStatusMessage = false,
     bool? showThumbnails,
     bool? showOutline,
     bool? showAnnotationsPanel,
@@ -758,6 +812,15 @@ class DocumentViewerState {
           : (imagePixelSize ?? this.imagePixelSize),
       currentPageIndex: currentPageIndex ?? this.currentPageIndex,
       zoom: zoom ?? this.zoom,
+      fitMode: fitMode ?? this.fitMode,
+      showSearchBar: showSearchBar ?? this.showSearchBar,
+      isSearchingDoc: isSearchingDoc ?? this.isSearchingDoc,
+      docSearchQuery: docSearchQuery ?? this.docSearchQuery,
+      docSearchHits: docSearchHits ?? this.docSearchHits,
+      activeSearchHitIndex: activeSearchHitIndex ?? this.activeSearchHitIndex,
+      docSearchStatusMessage: clearDocSearchStatusMessage
+          ? null
+          : (docSearchStatusMessage ?? this.docSearchStatusMessage),
       showThumbnails: showThumbnails ?? this.showThumbnails,
       showOutline: showOutline ?? this.showOutline,
       showAnnotationsPanel: showAnnotationsPanel ?? this.showAnnotationsPanel,
@@ -1030,6 +1093,12 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
           clearGrid: true,
           currentPageIndex: 0,
           zoom: 1.0,
+          fitMode: ViewerFitMode.fitPage,
+          showSearchBar: false,
+          docSearchQuery: '',
+          docSearchHits: const <FfiDocumentSearchHit>[],
+          activeSearchHitIndex: -1,
+          clearDocSearchStatusMessage: true,
           showThumbnails: false,
           showOutline: false,
           showAnnotationsPanel: false,
@@ -1082,6 +1151,12 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
         clearImagePixelSize: true,
         currentPageIndex: startPage,
         zoom: 1.0,
+        fitMode: ViewerFitMode.fitPage,
+        showSearchBar: false,
+        docSearchQuery: '',
+        docSearchHits: const <FfiDocumentSearchHit>[],
+        activeSearchHitIndex: -1,
+        clearDocSearchStatusMessage: true,
         clearError: true,
         clearInspection: true,
         clearHighlightedBlock: true,
@@ -1131,12 +1206,15 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
 
   Future<void> previousPage() => goToPage(state.currentPageIndex - 1);
 
-  Future<void> setZoom(double nextZoom) async {
+  Future<void> setZoom(
+    double nextZoom, {
+    ViewerFitMode fitMode = ViewerFitMode.custom,
+  }) async {
     final double clamped = nextZoom.clamp(minZoom, maxZoom);
     final bool crossedHighResThreshold =
         (state.zoom < 1.75 && clamped >= 1.75) ||
             (state.zoom >= 1.75 && clamped < 1.75);
-    state = state.copyWith(zoom: clamped);
+    state = state.copyWith(zoom: clamped, fitMode: fitMode);
     if (crossedHighResThreshold && state.document != null) {
       final int epoch = ++_renderEpoch;
       await _renderActivePage(epoch);
@@ -1147,7 +1225,112 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
 
   Future<void> zoomOut() => setZoom(state.zoom - 0.25);
 
-  Future<void> resetZoom() => setZoom(1.0);
+  Future<void> resetZoom() =>
+      setZoom(1.0, fitMode: ViewerFitMode.fitPage);
+
+  Future<void> jumpToOneBasedPage(int oneBasedPage) async {
+    if (state.pageCount <= 0) {
+      return;
+    }
+    final int target = (oneBasedPage - 1).clamp(0, state.pageCount - 1);
+    await goToPage(target);
+  }
+
+  void toggleDocSearchBar() {
+    final bool next = !state.showSearchBar;
+    state = state.copyWith(showSearchBar: next);
+  }
+
+  void openDocSearchBar() {
+    if (!state.showSearchBar) {
+      state = state.copyWith(showSearchBar: true);
+    }
+  }
+
+  void closeDocSearchBar() {
+    state = state.copyWith(
+      showSearchBar: false,
+      docSearchQuery: '',
+      docSearchHits: const <FfiDocumentSearchHit>[],
+      activeSearchHitIndex: -1,
+      clearDocSearchStatusMessage: true,
+    );
+  }
+
+  Future<void> searchInDocument(String query) async {
+    final String trimmed = query.trim();
+    final String? path = state.filePath;
+    if (trimmed.isEmpty || path == null) {
+      state = state.copyWith(
+        docSearchQuery: trimmed,
+        docSearchHits: const <FfiDocumentSearchHit>[],
+        activeSearchHitIndex: -1,
+        clearDocSearchStatusMessage: true,
+      );
+      return;
+    }
+    final int epoch = _renderEpoch;
+    state = state.copyWith(
+      isSearchingDoc: true,
+      docSearchQuery: trimmed,
+      clearDocSearchStatusMessage: true,
+    );
+    try {
+      final List<FfiDocumentSearchHit> hits = await _backend.searchDocumentText(
+        srcPath: path,
+        workspaceDir: state.workspaceDirPath,
+        docId: state.workspaceDocId,
+        query: trimmed,
+      );
+      if (epoch != _renderEpoch) {
+        return;
+      }
+      if (hits.isEmpty) {
+        state = state.copyWith(
+          isSearchingDoc: false,
+          docSearchHits: const <FfiDocumentSearchHit>[],
+          activeSearchHitIndex: -1,
+          docSearchStatusMessage: 'No matches for "$trimmed"',
+        );
+        return;
+      }
+      final int firstIdx = 0;
+      state = state.copyWith(
+        isSearchingDoc: false,
+        docSearchHits: hits,
+        activeSearchHitIndex: firstIdx,
+        clearDocSearchStatusMessage: true,
+      );
+      await goToPage(hits[firstIdx].pageIndex);
+    } catch (err) {
+      if (epoch != _renderEpoch) {
+        return;
+      }
+      state = state.copyWith(
+        isSearchingDoc: false,
+        docSearchHits: const <FfiDocumentSearchHit>[],
+        activeSearchHitIndex: -1,
+        docSearchStatusMessage: 'Document search failed: $err',
+      );
+    }
+  }
+
+  Future<void> jumpToSearchHit(int index) async {
+    if (state.docSearchHits.isEmpty) {
+      return;
+    }
+    final int wrapped =
+        ((index % state.docSearchHits.length) + state.docSearchHits.length) %
+            state.docSearchHits.length;
+    state = state.copyWith(activeSearchHitIndex: wrapped);
+    await goToPage(state.docSearchHits[wrapped].pageIndex);
+  }
+
+  Future<void> nextSearchHit() =>
+      jumpToSearchHit(state.activeSearchHitIndex + 1);
+
+  Future<void> previousSearchHit() =>
+      jumpToSearchHit(state.activeSearchHitIndex - 1);
 
   void toggleThumbnails() {
     state = state.copyWith(showThumbnails: !state.showThumbnails);

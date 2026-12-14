@@ -8,9 +8,9 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'api.freezed.dart';
 
-// These functions are ignored because they are not marked as `pub`: `apply_restoration_tuning`, `boxes_overlap`, `build_tuned_restoration_config`, `canonicalize_best_effort`, `clone_pdf_session`, `emit_event`, `finalize_comparison_and_persist`, `fnv1a_hash`, `format_diff_reason_label`, `format_provenance_label`, `invalidate_cached_pdf_path`, `is_paused`, `new`, `normalize_theme_mode`, `now_epoch_secs_i64`, `ocr_block_kind_label`, `open_library_stores`, `open_or_reuse_pdf_for_path`, `page_ocr_to_ffi`, `probed_host_device_tier`, `register`, `run_streaming_batch_core`, `run_streaming_model_download_core`, `run_streaming_ocr_core`, `set_paused`, `to_ffi_library_doc`, `to_ffi_reconstruct_report`, `to_run_config`, `wait_while_paused`, `wake`, `with_pdf_runtime`
+// These functions are ignored because they are not marked as `pub`: `apply_restoration_tuning`, `boxes_overlap`, `build_search_snippet`, `build_tuned_restoration_config`, `canonicalize_best_effort`, `clone_pdf_session`, `emit_event`, `finalize_comparison_and_persist`, `fnv1a_hash`, `format_diff_reason_label`, `format_provenance_label`, `invalidate_cached_pdf_path`, `is_paused`, `new`, `normalize_theme_mode`, `now_epoch_secs_i64`, `ocr_block_kind_label`, `open_library_stores`, `open_or_reuse_pdf_for_path`, `page_ocr_to_ffi`, `probed_host_device_tier`, `register`, `run_streaming_batch_core`, `run_streaming_model_download_core`, `run_streaming_ocr_core`, `set_paused`, `to_ffi_library_doc`, `to_ffi_reconstruct_report`, `to_run_config`, `wait_while_paused`, `wake`, `with_pdf_runtime`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `JobPauseSignal`, `JobRegistrationGuard`, `PdfSessionEntry`, `PdfSessionRuntime`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`
 
 /// Returns workspace runtime topology confirming offline isolation outside `docintel-models`.
 Future<List<FfiSubsystemInfo>> getRuntimeTopology() =>
@@ -746,6 +746,24 @@ Future<FfiPdfSplitResult> splitPdfDocumentFfi({
   tier: tier,
 );
 
+/// Searches across every page of `src_path` locally using pooled PDFium text extraction plus
+/// optional SQLite `ocr_fts` fallback (`v2-5.1.1`, zero network egress).
+Future<List<FfiDocumentSearchHit>> searchPdfDocumentText({
+  required String srcPath,
+  String? workspaceDir,
+  String? docId,
+  required String query,
+  required int limit,
+  required FfiDeviceTier tier,
+}) => RustLib.instance.api.crateApiSearchPdfDocumentText(
+  srcPath: srcPath,
+  workspaceDir: workspaceDir,
+  docId: docId,
+  query: query,
+  limit: limit,
+  tier: tier,
+);
+
 /// Persistent local application preferences stored in SQLite (`REQ-UX-008`, `REQ-SEC-003`).
 class FfiAppSettings {
   /// When true, all optional model/language-pack HTTPS downloads are blocked (`REQ-SEC-003`).
@@ -1224,6 +1242,37 @@ enum FfiDeviceTier {
 
   /// Tier C: High-spec desktop (<= 3.0 GB RSS).
   highSpecDesktop,
+}
+
+/// FFI-safe per-page match returned by [`search_pdf_document_text`] (`v2-5.1.1`).
+class FfiDocumentSearchHit {
+  /// Zero-based matching page index.
+  final int pageIndex;
+
+  /// Number of occurrences found on this page.
+  final int matchCount;
+
+  /// Context snippet around the first occurrence.
+  final String snippet;
+
+  const FfiDocumentSearchHit({
+    required this.pageIndex,
+    required this.matchCount,
+    required this.snippet,
+  });
+
+  @override
+  int get hashCode =>
+      pageIndex.hashCode ^ matchCount.hashCode ^ snippet.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiDocumentSearchHit &&
+          runtimeType == other.runtimeType &&
+          pageIndex == other.pageIndex &&
+          matchCount == other.matchCount &&
+          snippet == other.snippet;
 }
 
 /// Metadata summary for a locally written export file.

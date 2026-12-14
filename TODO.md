@@ -83,3 +83,8 @@
 ## 2026-12-14 — Subphase `v2-4.2.1`
 
 - [x] `[V2-P0-5]` Fully resolved (`v2-3.1.1`..`v2-4.2.1`, completing Stage `v2-4`): added offline Local AI orchestration (`crates/docintel-ffi/src/ai_bridge.rs` + `LocalDatabase::get_indexed_pages_text` in `docintel-storage`), exposed `analyze_document_local_ai`, `merge_pdf_documents_ffi`, and `split_pdf_document_ffi` over `docintel-ffi` + FRB v2 (`DocIntelFfiService`), built Viewer **Local AI & Split** panel (`_LocalAiAndSplitPanel` w/ category, extractive summary, KV table, glossary translation, page-citation jumps, chunked PDF split), and added multi-PDF merge & per-doc split dialogs in `LibraryController`/`LibraryScreen`.
+
+
+## 2026-12-14 — Subphase `v2-5.1.1`
+
+- [ ] `[V2-P1-1]` Partial milestone (`v2-5.1.1` Viewer UX modernization completed; `v2-5.2.1` Library grid & expanded Settings remaining): exposed pooled `search_pdf_document_text` (PDFium + SQLite `ocr_fts` fallback) over `docintel-ffi` + FRB v2, grouped the desktop Viewer toolbar into a single clean row at `1280px+` (`viewer-toolbar-single-row` + `viewer-page-tools-menu-button`), added editable `[Page]/N` jump (`Ctrl/Cmd+G`), Fit Width / Fit Page zoom modes, inline in-document Find bar (`Ctrl/Cmd+F`), compact Viewer `NavigationRail`, and dual `Ctrl`/`Cmd` (`meta: true`) shortcuts across desktop UI & comparison views.

@@ -1,5 +1,4 @@
 import 'dart:io';
-import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:docintel_app/app.dart';
@@ -10,6 +9,7 @@ import 'package:docintel_app/features/viewer/document_viewer_controller.dart';
 import 'package:docintel_app/features/viewer/document_viewer_screen.dart';
 import 'package:docintel_app/features/viewer/rgba_image_decoder.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -45,6 +45,7 @@ class _TestPdfViewerBackend extends PdfViewerBackend {
   (String?, String?)? lastTranslatePair;
   int? lastSummaryCount;
   (String, String, int)? lastSplitPdfCall;
+  final List<String> searchQueries = <String>[];
   String? lastClosedDocId;
   int _nextAnnotNum = 1;
   final List<FfiPdfAnnotation> _storedAnnots = <FfiPdfAnnotation>[];
@@ -745,6 +746,32 @@ class _TestPdfViewerBackend extends PdfViewerBackend {
       ],
     );
   }
+
+  @override
+  Future<List<FfiDocumentSearchHit>> searchDocumentText({
+    required String srcPath,
+    String? workspaceDir,
+    String? docId,
+    required String query,
+    int limit = 200,
+  }) async {
+    searchQueries.add(query);
+    if (query.toLowerCase().contains('quarterly')) {
+      return const <FfiDocumentSearchHit>[
+        FfiDocumentSearchHit(
+          pageIndex: 1,
+          matchCount: 2,
+          snippet: '...quarterly cloud invoice summary...',
+        ),
+        FfiDocumentSearchHit(
+          pageIndex: 2,
+          matchCount: 1,
+          snippet: '...final quarterly signoff...',
+        ),
+      ];
+    }
+    return const <FfiDocumentSearchHit>[];
+  }
 }
 
 class _FakeFilePickerService extends FilePickerService {
@@ -900,6 +927,12 @@ void main() {
     await tester.tap(find.byKey(const Key('library-select-document-button')));
     await tester.pumpAndSettle();
 
+    // Shell rail is extended on Library root.
+    expect(
+      tester.widget<NavigationRail>(find.byKey(const Key('adaptive-nav-rail'))).extended,
+      isTrue,
+    );
+
     await tester.tap(find.byKey(const Key('open-viewer-contract.pdf')));
     await tester.pumpAndSettle();
 
@@ -907,6 +940,11 @@ void main() {
     expect(find.text('contract.pdf'), findsOneWidget);
     // Shell AppBar 'Library' must NOT stack above DocumentViewerScreen (`v2-1.3.1`).
     expect(find.widgetWithText(AppBar, 'Library'), findsNothing);
+    // Compact NavigationRail in Viewer frees horizontal canvas/toolbar width (`v2-5.1.1`).
+    expect(
+      tester.widget<NavigationRail>(find.byKey(const Key('adaptive-nav-rail'))).extended,
+      isFalse,
+    );
 
     await tester.tap(find.byKey(const Key('viewer-back-button')));
     await tester.pumpAndSettle();
@@ -1101,17 +1139,23 @@ void main() {
     await tester.pumpAndSettle();
 
     // 1. Rotate page 0 -> swapped dimensions & reload
+    await tester.tap(find.byKey(const Key('viewer-page-tools-menu-button')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('viewer-rotate-right-button')));
     await tester.pumpAndSettle();
     expect(backend._pageSizes[0].widthPt, 842.0);
 
     // 2. Move page 0 down -> swaps into page index 1
+    await tester.tap(find.byKey(const Key('viewer-page-tools-menu-button')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('viewer-move-page-down-button')));
     await tester.pumpAndSettle();
     expect(find.text('Page 2 / 3'), findsOneWidget);
     expect(backend._pageSizes[1].widthPt, 842.0);
 
     // 3. Edit metadata via modal dialog & reload updated title/author
+    await tester.tap(find.byKey(const Key('viewer-page-tools-menu-button')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('viewer-edit-metadata-button')));
     await tester.pumpAndSettle();
     await tester.enterText(
@@ -1133,6 +1177,8 @@ void main() {
     expect(find.text('Title: Updated Editor Title'), findsNothing);
 
     // 5. Extract pages 1..=2
+    await tester.tap(find.byKey(const Key('viewer-page-tools-menu-button')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('viewer-extract-pages-button')));
     await tester.pumpAndSettle();
     await tester.enterText(
@@ -1149,6 +1195,8 @@ void main() {
     expect(backend.lastExtractCall?.$2, 1);
 
     // 6. Delete current page -> 2 pages remain
+    await tester.tap(find.byKey(const Key('viewer-page-tools-menu-button')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('viewer-delete-page-button')));
     await tester.pumpAndSettle();
     expect(find.text('Page 2 / 2'), findsOneWidget);
@@ -1435,6 +1483,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(backend.lastExportOptions, isNull);
 
+    await tester.tap(find.byKey(const Key('viewer-page-tools-menu-button')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('viewer-extract-pages-button')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('viewer-extract-confirm-button')));
@@ -1744,6 +1794,101 @@ void main() {
     tester.view.physicalSize = const Size(390, 844);
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('viewer-local-ai-panel')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'DocumentViewerScreen grouped single-row toolbar, editable page jump, Fit Width/Page & in-doc Find work cleanly (v2-5.1.1)',
+      (WidgetTester tester) async {
+    final _TestPdfViewerBackend backend = _TestPdfViewerBackend();
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        key: const ValueKey<String>('viewer-ux-modern-scope'),
+        overrides: [
+          pdfViewerBackendProvider.overrideWithValue(backend),
+          rgbaImageDecoderProvider.overrideWithValue(_testSyncImageDecoder),
+        ],
+        child: const MaterialApp(
+          home: Scaffold(
+            body: DocumentViewerScreen(
+              filePath: 'C:/docs/annual_plan.pdf',
+              displayName: 'annual_plan.pdf',
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 1. Single-row grouped desktop toolbar at 1280px (`viewer-toolbar-single-row`).
+    expect(find.byKey(const Key('viewer-toolbar-single-row')), findsOneWidget);
+    final double navY = tester
+        .getRect(find.byKey(const Key('viewer-prev-page-button')))
+        .center
+        .dy;
+    final double zoomY = tester
+        .getRect(find.byKey(const Key('viewer-fit-width-button')))
+        .center
+        .dy;
+    final double panelsY = tester
+        .getRect(find.byKey(const Key('viewer-toggle-find-button')))
+        .center
+        .dy;
+    final double exportY =
+        tester.getRect(find.byKey(const Key('viewer-export-button'))).center.dy;
+    expect((navY - zoomY).abs(), lessThan(1.0));
+    expect((navY - panelsY).abs(), lessThan(1.0));
+    expect((navY - exportY).abs(), lessThan(1.0));
+
+    // 2. Editable [Page]/N jump: tap indicator -> enter "3" -> submit -> Page 3 / 3.
+    await tester.tap(find.byKey(const Key('viewer-page-indicator')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('viewer-page-jump-input')), findsOneWidget);
+    await tester.enterText(
+      find.byKey(const Key('viewer-page-jump-input')),
+      '3',
+    );
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(find.text('Page 3 / 3'), findsOneWidget);
+
+    // 3. Fit Width computes >100% zoom cleanly, Fit Page restores 100%.
+    await tester.tap(find.byKey(const Key('viewer-fit-width-button')));
+    await tester.pumpAndSettle();
+    expect(find.text('100%'), findsNothing);
+    await tester.tap(find.byKey(const Key('viewer-fit-page-button')));
+    await tester.pumpAndSettle();
+    expect(find.text('100%'), findsOneWidget);
+
+    // 4. Ctrl+F opens in-doc Find bar, jumps across page hits, and Esc closes cleanly.
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('viewer-find-bar')), findsOneWidget);
+
+    await tester.enterText(
+      find.byKey(const Key('viewer-find-input')),
+      'quarterly',
+    );
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(backend.searchQueries, <String>['quarterly']);
+    expect(find.text('1 / 2 page(s)'), findsOneWidget);
+    expect(find.text('Page 2 / 3'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('viewer-find-next-button')));
+    await tester.pumpAndSettle();
+    expect(find.text('2 / 2 page(s)'), findsOneWidget);
+    expect(find.text('Page 3 / 3'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('viewer-find-close-button')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('viewer-find-bar')), findsNothing);
     expect(tester.takeException(), isNull);
   });
 }

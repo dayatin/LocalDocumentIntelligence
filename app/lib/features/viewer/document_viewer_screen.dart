@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -44,6 +45,12 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
   final TransformationController _transformController =
       TransformationController();
   final FocusNode _viewerFocusNode = FocusNode(debugLabel: 'DocumentViewer');
+  final TextEditingController _pageJumpCtrl = TextEditingController();
+  final FocusNode _pageJumpFocusNode = FocusNode(debugLabel: 'PageJumpInput');
+  final TextEditingController _findCtrl = TextEditingController();
+  final FocusNode _findFocusNode = FocusNode(debugLabel: 'ViewerFindInput');
+  bool _isEditingPageJump = false;
+  double _fitWidthScaleRatio = 1.35;
 
   @override
   void initState() {
@@ -90,20 +97,79 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
   void dispose() {
     _transformController.dispose();
     _viewerFocusNode.dispose();
+    _pageJumpCtrl.dispose();
+    _pageJumpFocusNode.dispose();
+    _findCtrl.dispose();
+    _findFocusNode.dispose();
     super.dispose();
   }
 
-  void _applyZoom(double zoom) {
+  void _applyZoom(double zoom, {ViewerFitMode fitMode = ViewerFitMode.custom}) {
     final double clamped = zoom.clamp(
       DocumentViewerController.minZoom,
       DocumentViewerController.maxZoom,
     );
     _transformController.value = Matrix4.diagonal3Values(clamped, clamped, 1.0);
-    ref.read(documentViewerProvider.notifier).setZoom(clamped);
+    ref.read(documentViewerProvider.notifier).setZoom(clamped, fitMode: fitMode);
   }
 
   void _stepZoom(double delta) {
     _applyZoom(ref.read(documentViewerProvider).zoom + delta);
+  }
+
+  void _applyFitWidth() {
+    final double target = _fitWidthScaleRatio.clamp(
+      DocumentViewerController.minZoom,
+      DocumentViewerController.maxZoom,
+    );
+    _applyZoom(target, fitMode: ViewerFitMode.fitWidth);
+  }
+
+  void _applyFitPage() {
+    _applyZoom(1.0, fitMode: ViewerFitMode.fitPage);
+  }
+
+  void _startPageJump(DocumentViewerState viewState) {
+    if (viewState.pageCount <= 0) {
+      return;
+    }
+    setState(() {
+      _isEditingPageJump = true;
+      _pageJumpCtrl.text = '${viewState.currentPageIndex + 1}';
+      _pageJumpCtrl.selection = TextSelection(
+        baseOffset: 0,
+        extentOffset: _pageJumpCtrl.text.length,
+      );
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _pageJumpFocusNode.requestFocus();
+      }
+    });
+  }
+
+  void _commitPageJump() {
+    final int? parsed = int.tryParse(_pageJumpCtrl.text.trim());
+    setState(() => _isEditingPageJump = false);
+    if (parsed != null) {
+      unawaited(
+        ref.read(documentViewerProvider.notifier).jumpToOneBasedPage(parsed),
+      );
+    }
+    _viewerFocusNode.requestFocus();
+  }
+
+  void _openDocSearch() {
+    final DocumentViewerController ctrl =
+        ref.read(documentViewerProvider.notifier);
+    final DocumentViewerState st = ref.read(documentViewerProvider);
+    ctrl.openDocSearchBar();
+    _findCtrl.text = st.docSearchQuery;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _findFocusNode.requestFocus();
+      }
+    });
   }
 
   Future<void> _promptAndAddNote(double normX, double normY) async {
@@ -515,18 +581,49 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
       const SingleActivator(LogicalKeyboardKey.pageDown): controller.nextPage,
       const SingleActivator(LogicalKeyboardKey.equal, control: true): () =>
           _stepZoom(0.25),
+      const SingleActivator(LogicalKeyboardKey.equal, meta: true): () =>
+          _stepZoom(0.25),
       const SingleActivator(LogicalKeyboardKey.minus, control: true): () =>
           _stepZoom(-0.25),
-      const SingleActivator(LogicalKeyboardKey.digit0, control: true): () =>
-          _applyZoom(1.0),
+      const SingleActivator(LogicalKeyboardKey.minus, meta: true): () =>
+          _stepZoom(-0.25),
+      const SingleActivator(LogicalKeyboardKey.digit0, control: true):
+          _applyFitPage,
+      const SingleActivator(LogicalKeyboardKey.digit0, meta: true):
+          _applyFitPage,
       const SingleActivator(LogicalKeyboardKey.keyI, control: true):
+          controller.toggleInspector,
+      const SingleActivator(LogicalKeyboardKey.keyI, meta: true):
           controller.toggleInspector,
       const SingleActivator(LogicalKeyboardKey.keyB, control: true):
           controller.toggleOutline,
+      const SingleActivator(LogicalKeyboardKey.keyB, meta: true):
+          controller.toggleOutline,
       const SingleActivator(LogicalKeyboardKey.keyT, control: true):
           controller.toggleThumbnails,
-      const SingleActivator(LogicalKeyboardKey.escape): () =>
-          controller.setAnnotationTool(ViewerAnnotationTool.pan),
+      const SingleActivator(LogicalKeyboardKey.keyT, meta: true):
+          controller.toggleThumbnails,
+      const SingleActivator(LogicalKeyboardKey.keyF, control: true):
+          _openDocSearch,
+      const SingleActivator(LogicalKeyboardKey.keyF, meta: true):
+          _openDocSearch,
+      const SingleActivator(LogicalKeyboardKey.keyG, control: true): () =>
+          _startPageJump(viewState),
+      const SingleActivator(LogicalKeyboardKey.keyG, meta: true): () =>
+          _startPageJump(viewState),
+      const SingleActivator(LogicalKeyboardKey.escape): () {
+        if (_isEditingPageJump) {
+          setState(() => _isEditingPageJump = false);
+          _viewerFocusNode.requestFocus();
+          return;
+        }
+        if (viewState.showSearchBar) {
+          controller.closeDocSearchBar();
+          _viewerFocusNode.requestFocus();
+          return;
+        }
+        controller.setAnnotationTool(ViewerAnnotationTool.pan);
+      },
     };
 
     return CallbackShortcuts(
@@ -594,13 +691,56 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                             : null,
                         icon: const Icon(Icons.chevron_left),
                       ),
-                      Text(
-                        viewState.pageCount > 0
-                            ? 'Page ${viewState.currentPageIndex + 1} / ${viewState.pageCount}'
-                            : 'Page —',
-                        key: const Key('viewer-page-indicator'),
-                        style: text.labelLarge,
-                      ),
+                      if (_isEditingPageJump)
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            SizedBox(
+                              width: 52,
+                              child: TextField(
+                                key: const Key('viewer-page-jump-input'),
+                                controller: _pageJumpCtrl,
+                                focusNode: _pageJumpFocusNode,
+                                keyboardType: TextInputType.number,
+                                textAlign: TextAlign.center,
+                                style: text.labelLarge,
+                                decoration: const InputDecoration(
+                                  isDense: true,
+                                  contentPadding: EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 6,
+                                  ),
+                                  border: OutlineInputBorder(),
+                                ),
+                                onSubmitted: (_) => _commitPageJump(),
+                              ),
+                            ),
+                            Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 6),
+                              child: Text(
+                                '/ ${viewState.pageCount}',
+                                style: text.labelLarge,
+                              ),
+                            ),
+                          ],
+                        )
+                      else
+                        TextButton(
+                          key: const Key('viewer-page-indicator'),
+                          onPressed: viewState.pageCount > 0
+                              ? () => _startPageJump(viewState)
+                              : null,
+                          style: TextButton.styleFrom(
+                            minimumSize: const Size(48, 48),
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                          ),
+                          child: Text(
+                            viewState.pageCount > 0
+                                ? 'Page ${viewState.currentPageIndex + 1} / ${viewState.pageCount}'
+                                : 'Page —',
+                            style: text.labelLarge,
+                          ),
+                        ),
                       IconButton(
                         key: const Key('viewer-next-page-button'),
                         tooltip: 'Next page',
@@ -610,7 +750,10 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                             : null,
                         icon: const Icon(Icons.chevron_right),
                       ),
-                      const SizedBox(width: AppTokens.spaceSm),
+                      const SizedBox(
+                        height: 24,
+                        child: VerticalDivider(width: 12),
+                      ),
                       IconButton(
                         key: const Key('viewer-zoom-out-button'),
                         tooltip: 'Zoom out',
@@ -625,7 +768,7 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                         child: ActionChip(
                           key: const Key('viewer-zoom-reset-button'),
                           label: Text('${(viewState.zoom * 100).round()}%'),
-                          onPressed: () => _applyZoom(1.0),
+                          onPressed: _applyFitPage,
                         ),
                       ),
                       IconButton(
@@ -637,7 +780,39 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                                 : null,
                         icon: const Icon(Icons.zoom_in),
                       ),
-                      const SizedBox(width: AppTokens.spaceXs),
+                      IconButton(
+                        key: const Key('viewer-fit-width-button'),
+                        tooltip: 'Fit width',
+                        isSelected: viewState.fitMode == ViewerFitMode.fitWidth,
+                        onPressed: viewState.pageCount > 0 ? _applyFitWidth : null,
+                        icon: const Icon(Icons.fit_screen_outlined),
+                      ),
+                      IconButton(
+                        key: const Key('viewer-fit-page-button'),
+                        tooltip: 'Fit whole page',
+                        isSelected: viewState.fitMode == ViewerFitMode.fitPage,
+                        onPressed: viewState.pageCount > 0 ? _applyFitPage : null,
+                        icon: const Icon(Icons.crop_free_outlined),
+                      ),
+                      const SizedBox(
+                        height: 24,
+                        child: VerticalDivider(width: 12),
+                      ),
+                      IconButton(
+                        key: const Key('viewer-toggle-find-button'),
+                        tooltip: 'Find in document (Ctrl/Cmd+F)',
+                        isSelected: viewState.showSearchBar,
+                        onPressed: viewState.filePath != null
+                            ? () {
+                                if (viewState.showSearchBar) {
+                                  controller.closeDocSearchBar();
+                                } else {
+                                  _openDocSearch();
+                                }
+                              }
+                            : null,
+                        icon: const Icon(Icons.search_outlined),
+                      ),
                       IconButton(
                         key: const Key('viewer-toggle-thumbnails-button'),
                         tooltip: 'Toggle thumbnails',
@@ -688,72 +863,112 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                             : null,
                         icon: const Icon(Icons.auto_awesome_outlined),
                       ),
-                      IconButton(
-                        key: const Key('viewer-rotate-left-button'),
-                        tooltip: 'Rotate page 90° counter-clockwise',
-                        onPressed: viewState.document != null &&
-                                !viewState.isSavingAnnotation
-                            ? () => controller.rotateCurrentPage(-90)
-                            : null,
-                        icon: const Icon(Icons.rotate_left),
+                      const SizedBox(
+                        height: 24,
+                        child: VerticalDivider(width: 12),
                       ),
-                      IconButton(
-                        key: const Key('viewer-rotate-right-button'),
-                        tooltip: 'Rotate page 90° clockwise',
-                        onPressed: viewState.document != null &&
-                                !viewState.isSavingAnnotation
-                            ? () => controller.rotateCurrentPage(90)
-                            : null,
-                        icon: const Icon(Icons.rotate_right),
-                      ),
-                      IconButton(
-                        key: const Key('viewer-move-page-up-button'),
-                        tooltip: 'Move page earlier',
-                        onPressed: viewState.document != null &&
-                                !viewState.isSavingAnnotation &&
-                                viewState.currentPageIndex > 0
-                            ? () => controller.moveCurrentPage(-1)
-                            : null,
-                        icon: const Icon(Icons.arrow_upward),
-                      ),
-                      IconButton(
-                        key: const Key('viewer-move-page-down-button'),
-                        tooltip: 'Move page later',
-                        onPressed: viewState.document != null &&
-                                !viewState.isSavingAnnotation &&
-                                viewState.currentPageIndex + 1 <
-                                    viewState.pageCount
-                            ? () => controller.moveCurrentPage(1)
-                            : null,
-                        icon: const Icon(Icons.arrow_downward),
-                      ),
-                      IconButton(
-                        key: const Key('viewer-delete-page-button'),
-                        tooltip: 'Delete current page',
-                        onPressed: viewState.document != null &&
-                                !viewState.isSavingAnnotation &&
-                                viewState.pageCount > 1
-                            ? controller.deleteCurrentPage
-                            : null,
-                        icon: const Icon(Icons.delete_sweep_outlined),
-                      ),
-                      IconButton(
-                        key: const Key('viewer-extract-pages-button'),
-                        tooltip: 'Extract page range',
-                        onPressed: viewState.document != null &&
-                                !viewState.isSavingAnnotation
-                            ? () => _promptAndExtractPages(viewState)
-                            : null,
-                        icon: const Icon(Icons.content_cut_outlined),
-                      ),
-                      IconButton(
-                        key: const Key('viewer-edit-metadata-button'),
-                        tooltip: 'Edit PDF metadata',
-                        onPressed: viewState.document != null &&
-                                !viewState.isSavingAnnotation
-                            ? () => _promptAndEditMetadata(viewState)
-                            : null,
+                      PopupMenuButton<String>(
+                        key: const Key('viewer-page-tools-menu-button'),
+                        tooltip: 'Page operations & metadata',
+                        enabled: viewState.document != null &&
+                            !viewState.isSavingAnnotation,
                         icon: const Icon(Icons.tune_outlined),
+                        onSelected: (String action) {
+                          switch (action) {
+                            case 'rot_l':
+                              controller.rotateCurrentPage(-90);
+                            case 'rot_r':
+                              controller.rotateCurrentPage(90);
+                            case 'move_up':
+                              controller.moveCurrentPage(-1);
+                            case 'move_down':
+                              controller.moveCurrentPage(1);
+                            case 'delete':
+                              controller.deleteCurrentPage();
+                            case 'extract':
+                              _promptAndExtractPages(viewState);
+                            case 'meta':
+                              _promptAndEditMetadata(viewState);
+                          }
+                        },
+                        itemBuilder: (BuildContext context) =>
+                            <PopupMenuEntry<String>>[
+                          const PopupMenuItem<String>(
+                            key: Key('viewer-rotate-left-button'),
+                            value: 'rot_l',
+                            child: ListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              leading: Icon(Icons.rotate_left),
+                              title: Text('Rotate 90° CCW'),
+                            ),
+                          ),
+                          const PopupMenuItem<String>(
+                            key: Key('viewer-rotate-right-button'),
+                            value: 'rot_r',
+                            child: ListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              leading: Icon(Icons.rotate_right),
+                              title: Text('Rotate 90° CW'),
+                            ),
+                          ),
+                          PopupMenuItem<String>(
+                            key: const Key('viewer-move-page-up-button'),
+                            value: 'move_up',
+                            enabled: viewState.currentPageIndex > 0,
+                            child: const ListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              leading: Icon(Icons.arrow_upward),
+                              title: Text('Move Page Earlier'),
+                            ),
+                          ),
+                          PopupMenuItem<String>(
+                            key: const Key('viewer-move-page-down-button'),
+                            value: 'move_down',
+                            enabled: viewState.currentPageIndex + 1 <
+                                viewState.pageCount,
+                            child: const ListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              leading: Icon(Icons.arrow_downward),
+                              title: Text('Move Page Later'),
+                            ),
+                          ),
+                          const PopupMenuDivider(),
+                          const PopupMenuItem<String>(
+                            key: Key('viewer-extract-pages-button'),
+                            value: 'extract',
+                            child: ListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              leading: Icon(Icons.content_cut_outlined),
+                              title: Text('Extract Page Range...'),
+                            ),
+                          ),
+                          const PopupMenuItem<String>(
+                            key: Key('viewer-edit-metadata-button'),
+                            value: 'meta',
+                            child: ListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              leading: Icon(Icons.info_outline),
+                              title: Text('Edit PDF Metadata...'),
+                            ),
+                          ),
+                          PopupMenuItem<String>(
+                            key: const Key('viewer-delete-page-button'),
+                            value: 'delete',
+                            enabled: viewState.pageCount > 1,
+                            child: const ListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              leading: Icon(Icons.delete_sweep_outlined),
+                              title: Text('Delete Current Page'),
+                            ),
+                          ),
+                        ],
                       ),
                       IconButton(
                         key: const Key('viewer-export-button'),
@@ -880,17 +1095,21 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                       crossAxisAlignment: CrossAxisAlignment.center,
                       children: <Widget>[
                         ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 260),
+                          constraints: const BoxConstraints(maxWidth: 184),
                           child: backAndTitle,
                         ),
-                        const SizedBox(width: AppTokens.spaceSm),
+                        const SizedBox(width: AppTokens.spaceXs),
                         Expanded(
                           child: Align(
                             alignment: Alignment.centerRight,
-                            child: Wrap(
-                              alignment: WrapAlignment.end,
-                              crossAxisAlignment: WrapCrossAlignment.center,
-                              children: controlItems,
+                            child: SingleChildScrollView(
+                              key: const Key('viewer-toolbar-single-row'),
+                              scrollDirection: Axis.horizontal,
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.center,
+                                children: controlItems,
+                              ),
                             ),
                           ),
                         ),
@@ -900,6 +1119,83 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                 ),
               ),
             ),
+            if (viewState.showSearchBar)
+              Material(
+                key: const Key('viewer-find-bar'),
+                color: colors.surfaceContainer,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: AppTokens.spaceMd,
+                    vertical: AppTokens.spaceXs,
+                  ),
+                  child: Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 340),
+                          child: TextField(
+                            key: const Key('viewer-find-input'),
+                            controller: _findCtrl,
+                            focusNode: _findFocusNode,
+                            decoration: const InputDecoration(
+                              isDense: true,
+                              hintText: 'Find text in open document...',
+                              prefixIcon: Icon(Icons.search, size: 18),
+                              border: OutlineInputBorder(),
+                            ),
+                            onSubmitted: controller.searchInDocument,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: AppTokens.spaceXs),
+                      FilledButton.tonal(
+                        key: const Key('viewer-find-submit-button'),
+                        onPressed: viewState.isSearchingDoc
+                            ? null
+                            : () => controller.searchInDocument(_findCtrl.text),
+                        child: const Text('Find'),
+                      ),
+                      const SizedBox(width: AppTokens.spaceSm),
+                      Flexible(
+                        child: Text(
+                          viewState.docSearchHits.isNotEmpty
+                              ? '${viewState.activeSearchHitIndex + 1} / ${viewState.docSearchHits.length} page(s)'
+                              : (viewState.docSearchStatusMessage ?? ''),
+                          key: const Key('viewer-find-count'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: text.labelMedium,
+                        ),
+                      ),
+                      IconButton(
+                        key: const Key('viewer-find-prev-button'),
+                        tooltip: 'Previous matching page',
+                        onPressed: viewState.docSearchHits.isNotEmpty
+                            ? controller.previousSearchHit
+                            : null,
+                        icon: const Icon(Icons.keyboard_arrow_up),
+                      ),
+                      IconButton(
+                        key: const Key('viewer-find-next-button'),
+                        tooltip: 'Next matching page',
+                        onPressed: viewState.docSearchHits.isNotEmpty
+                            ? controller.nextSearchHit
+                            : null,
+                        icon: const Icon(Icons.keyboard_arrow_down),
+                      ),
+                      IconButton(
+                        key: const Key('viewer-find-close-button'),
+                        tooltip: 'Close Find bar (Esc)',
+                        onPressed: () {
+                          controller.closeDocSearchBar();
+                          _viewerFocusNode.requestFocus();
+                        },
+                        icon: const Icon(Icons.close),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
             const Divider(height: 1),
             if (viewState.isLoading ||
                 viewState.isRenderingPage ||
@@ -907,7 +1203,8 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                 viewState.isInspectingPage ||
                 viewState.isRunningOcr ||
                 viewState.isReconstructing ||
-                viewState.isAnalyzingLocalAi)
+                viewState.isAnalyzingLocalAi ||
+                viewState.isSearchingDoc)
               const LinearProgressIndicator(minHeight: 2),
             Expanded(
               child: viewState.errorMessage != null
@@ -965,6 +1262,9 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                                   controller.selectInspectorBlock,
                               onSelectDiffHighlight:
                                   controller.selectDiffHighlight,
+                              onViewportFitWidthRatio: (double ratio) {
+                                _fitWidthScaleRatio = ratio;
+                              },
                             ),
                           ),
                         ),
@@ -1087,6 +1387,7 @@ class _PageViewportCanvas extends StatefulWidget {
     required this.onTapNote,
     required this.onSelectInspectorBlock,
     required this.onSelectDiffHighlight,
+    this.onViewportFitWidthRatio,
   });
 
   final DocumentViewerState viewState;
@@ -1103,6 +1404,7 @@ class _PageViewportCanvas extends StatefulWidget {
   final Future<void> Function(double normX, double normY) onTapNote;
   final ValueChanged<int?> onSelectInspectorBlock;
   final ValueChanged<int?> onSelectDiffHighlight;
+  final ValueChanged<double>? onViewportFitWidthRatio;
 
   @override
   State<_PageViewportCanvas> createState() => _PageViewportCanvasState();
@@ -1140,6 +1442,9 @@ class _PageViewportCanvasState extends State<_PageViewportCanvas> {
         if (pageH > maxH) {
           pageH = maxH;
           pageW = pageH * aspect;
+        }
+        if (pageW > 0) {
+          widget.onViewportFitWidthRatio?.call(maxW / pageW);
         }
 
         final FfiPdfGridInfo? grid = viewState.activeGrid;

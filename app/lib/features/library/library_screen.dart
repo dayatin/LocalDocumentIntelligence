@@ -379,6 +379,9 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
         const SingleActivator(LogicalKeyboardKey.keyF, control: true): () {
           _searchFocusNode.requestFocus();
         },
+        const SingleActivator(LogicalKeyboardKey.keyF, meta: true): () {
+          _searchFocusNode.requestFocus();
+        },
       },
       child: SingleChildScrollView(
         padding: AdaptiveLayout.contentPadding(sizeClass),

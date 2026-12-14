@@ -156,6 +156,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FfiDeviceTier dco_decode_ffi_device_tier(dynamic raw);
 
   @protected
+  FfiDocumentSearchHit dco_decode_ffi_document_search_hit(dynamic raw);
+
+  @protected
   FfiExportedFile dco_decode_ffi_exported_file(dynamic raw);
 
   @protected
@@ -396,6 +399,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<FfiCuratedStarterPack> dco_decode_list_ffi_curated_starter_pack(
+    dynamic raw,
+  );
+
+  @protected
+  List<FfiDocumentSearchHit> dco_decode_list_ffi_document_search_hit(
     dynamic raw,
   );
 
@@ -700,6 +708,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FfiDeviceTier sse_decode_ffi_device_tier(SseDeserializer deserializer);
+
+  @protected
+  FfiDocumentSearchHit sse_decode_ffi_document_search_hit(
+    SseDeserializer deserializer,
+  );
 
   @protected
   FfiExportedFile sse_decode_ffi_exported_file(SseDeserializer deserializer);
@@ -1044,6 +1057,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<FfiCuratedStarterPack> sse_decode_list_ffi_curated_starter_pack(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<FfiDocumentSearchHit> sse_decode_list_ffi_document_search_hit(
     SseDeserializer deserializer,
   );
 
@@ -1410,6 +1428,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_ffi_device_tier(FfiDeviceTier self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ffi_document_search_hit(
+    FfiDocumentSearchHit self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_ffi_exported_file(
@@ -1846,6 +1870,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_ffi_curated_starter_pack(
     List<FfiCuratedStarterPack> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_ffi_document_search_hit(
+    List<FfiDocumentSearchHit> self,
     SseSerializer serializer,
   );
 

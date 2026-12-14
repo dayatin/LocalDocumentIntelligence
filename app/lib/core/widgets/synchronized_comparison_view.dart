@@ -125,9 +125,15 @@ class _SynchronizedComparisonViewState extends State<SynchronizedComparisonView>
       bindings: <ShortcutActivator, VoidCallback>{
         const SingleActivator(LogicalKeyboardKey.equal, control: true): () =>
             _stepZoom(0.5),
+        const SingleActivator(LogicalKeyboardKey.equal, meta: true): () =>
+            _stepZoom(0.5),
         const SingleActivator(LogicalKeyboardKey.minus, control: true): () =>
             _stepZoom(-0.5),
+        const SingleActivator(LogicalKeyboardKey.minus, meta: true): () =>
+            _stepZoom(-0.5),
         const SingleActivator(LogicalKeyboardKey.digit0, control: true): () =>
+            _applyScale(1.0),
+        const SingleActivator(LogicalKeyboardKey.digit0, meta: true): () =>
             _applyScale(1.0),
       },
       child: Column(

@@ -5671,6 +5671,119 @@ pub fn split_pdf_document_ffi(
     })
 }
 
+/// FFI-safe per-page match returned by [`search_pdf_document_text`] (`v2-5.1.1`).
+#[derive(Debug, Clone)]
+pub struct FfiDocumentSearchHit {
+    /// Zero-based matching page index.
+    pub page_index: u32,
+    /// Number of occurrences found on this page.
+    pub match_count: u32,
+    /// Context snippet around the first occurrence.
+    pub snippet: String,
+}
+
+fn build_search_snippet(text: &str, needle_lower: &str) -> (u32, String) {
+    let lower = text.to_lowercase();
+    let matches: Vec<(usize, &str)> = lower.match_indices(needle_lower).collect();
+    if matches.is_empty() {
+        return (0, String::new());
+    }
+    let count = u32::try_from(matches.len()).unwrap_or(u32::MAX);
+    // Walk character boundaries on original text safely via lower-to-char mapping fallback.
+    let chars: Vec<char> = text.chars().collect();
+    let lower_prefix_chars = lower[..matches[0].0].chars().count();
+    let query_chars = needle_lower.chars().count();
+    let start_c = lower_prefix_chars.saturating_sub(28);
+    let end_c = (lower_prefix_chars + query_chars + 48).min(chars.len());
+    let mut snippet = String::new();
+    if start_c > 0 {
+        snippet.push_str("...");
+    }
+    for ch in &chars[start_c..end_c] {
+        if *ch == '\n' || *ch == '\r' {
+            snippet.push(' ');
+        } else {
+            snippet.push(*ch);
+        }
+    }
+    if end_c < chars.len() {
+        snippet.push_str("...");
+    }
+    (count, snippet.trim().to_string())
+}
+
+/// Searches across every page of `src_path` locally using pooled PDFium text extraction plus
+/// optional SQLite `ocr_fts` fallback (`v2-5.1.1`, zero network egress).
+pub fn search_pdf_document_text(
+    src_path: String,
+    workspace_dir: Option<String>,
+    doc_id: Option<String>,
+    query: String,
+    limit: u32,
+    tier: FfiDeviceTier,
+) -> Result<Vec<FfiDocumentSearchHit>, String> {
+    ffi_boundary("pdf", || {
+        let trimmed_src = src_path.trim();
+        let trimmed_query = query.trim();
+        if trimmed_src.is_empty() || trimmed_query.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let limits = ResourceLimits::for_tier(tier.into());
+        let cancel = CancelToken::new();
+        let cap = usize::try_from(limit.clamp(1, 500)).unwrap_or(500);
+        let needle_lower = trimmed_query.to_lowercase();
+        let fts_pages =
+            crate::ai_bridge::load_fts_page_texts(workspace_dir.as_deref(), doc_id.as_deref());
+
+        let hits = if crate::ocr_bridge::path_looks_like_pdf(Path::new(trimmed_src))? {
+            let (engine, handle) = open_or_reuse_pdf_for_path(Path::new(trimmed_src), &limits)?;
+            let pages = extract_document_text(&engine, &handle, &cancel)?;
+            let mut out = Vec::new();
+            for page in pages {
+                cancel.check("search_pdf_document_text")?;
+                let page_text = if page.full_text.trim().is_empty() {
+                    fts_pages
+                        .get(&page.page_index.0)
+                        .map(String::as_str)
+                        .unwrap_or("")
+                } else {
+                    page.full_text.as_str()
+                };
+                if page_text.is_empty() {
+                    continue;
+                }
+                let (match_count, snippet) = build_search_snippet(page_text, &needle_lower);
+                if match_count > 0 {
+                    out.push(FfiDocumentSearchHit {
+                        page_index: page.page_index.0,
+                        match_count,
+                        snippet,
+                    });
+                    if out.len() >= cap {
+                        break;
+                    }
+                }
+            }
+            out
+        } else if let Some(page_text) = fts_pages.get(&0) {
+            let (match_count, snippet) = build_search_snippet(page_text, &needle_lower);
+            if match_count > 0 {
+                vec![FfiDocumentSearchHit {
+                    page_index: 0,
+                    match_count,
+                    snippet,
+                }]
+            } else {
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        };
+
+        Ok(hits)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -8029,6 +8142,39 @@ mod tests {
         if let Ok(fts_ok) = fts_ai {
             assert!(fts_ok.analyzed_pages >= 1);
             assert!(!fts_ok.summary_sentences.is_empty());
+        }
+
+        let pdf_hits = search_pdf_document_text(
+            merged_pdf.to_string_lossy().to_string(),
+            None,
+            None,
+            "factura".to_string(),
+            20,
+            FfiDeviceTier::StandardMobileOrLaptop,
+        );
+        assert!(
+            pdf_hits.is_ok(),
+            "search_pdf_document_text failed: {pdf_hits:?}"
+        );
+        if let Ok(hits) = pdf_hits {
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].page_index, 1);
+            assert!(hits[0].match_count >= 1);
+            assert!(hits[0].snippet.to_lowercase().contains("factura"));
+        }
+
+        let fts_hits = search_pdf_document_text(
+            scanned_pdf.to_string_lossy().to_string(),
+            Some(ws_dir.to_string_lossy().to_string()),
+            Some("scanned-ai-1".to_string()),
+            "indemnify".to_string(),
+            20,
+            FfiDeviceTier::StandardMobileOrLaptop,
+        );
+        assert!(fts_hits.is_ok());
+        if let Ok(hits) = fts_hits {
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].page_index, 0);
         }
 
         let _ = std::fs::remove_dir_all(&dir);

@@ -43,7 +43,10 @@ pub(crate) struct LocalAiRunParams<'a> {
     pub(crate) tier: DeviceTier,
 }
 
-fn load_fts_page_texts(workspace_dir: Option<&str>, doc_id: Option<&str>) -> BTreeMap<u32, String> {
+pub(crate) fn load_fts_page_texts(
+    workspace_dir: Option<&str>,
+    doc_id: Option<&str>,
+) -> BTreeMap<u32, String> {
     let (Some(ws), Some(did)) = (workspace_dir, doc_id) else {
         return BTreeMap::new();
     };
