@@ -1522,6 +1522,9 @@ mod tests {
             matched_opt && diff_raw_opt <= 1e-6,
             "Level3 drifted by {diff_raw_opt}: {ref_notes:?}"
         );
+        // Free CPU sessions before loading EP session so Tier A (max 2 sessions) stays within cap.
+        runtime.unload_session(s_raw)?;
+        runtime.unload_session(s_opt)?;
 
         // Verify accelerated EP routing (DirectML on Windows / Xnnpack / CoreML when compiled)
         // preserves exact numerical output relative to CPU.
@@ -1560,8 +1563,6 @@ mod tests {
         assert!(pruning_report.kept_operator_count <= 3);
         assert!(pruning_report.operator_reduction_pct > 95.0);
 
-        runtime.unload_session(s_raw)?;
-        runtime.unload_session(s_opt)?;
         runtime.unload_session(outcome.session_id)?;
         Ok(())
     }

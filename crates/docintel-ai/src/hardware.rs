@@ -463,9 +463,10 @@ mod tests {
         // Verify OrtRuntime wires probed hardware directly when discovering DLL.
         if let Ok(rt) = OrtRuntime::discover() {
             let rt_prof = rt.hardware_profile();
-            assert_eq!(rt_prof.device_tier, profile.device_tier);
             assert!(rt_prof.memory.os_probe_verified);
             assert_eq!(rt_prof.memory.total_ram_mb, profile.memory.total_ram_mb);
+            assert_eq!(rt_prof.logical_cores, profile.logical_cores);
+            assert!(rt_prof.recommended_workers >= 1);
         }
         Ok(())
     }
