@@ -117,6 +117,15 @@ elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../target/release/libdocintel_ffi.
     COMPONENT Runtime)
 endif()
 
+# Bundle pinned Linux PDFium and ONNX Runtime shared libraries into lib/ ($ORIGIN/lib).
+foreach(_docintel_native_so "libpdfium.so" "libonnxruntime.so" "libonnxruntime_providers_shared.so")
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../native_libs/linux-x86_64/${_docintel_native_so}")
+    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../../native_libs/linux-x86_64/${_docintel_native_so}"
+      DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+      COMPONENT Runtime)
+  endif()
+endforeach()
+
 # Copy the native assets provided by the build.dart from all packages.
 set(NATIVE_ASSETS_DIR "${PROJECT_BUILD_DIR}native_assets/linux/")
 install(DIRECTORY "${NATIVE_ASSETS_DIR}"

@@ -1,0 +1,406 @@
+name: Standalone Per-Platform Builds
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Target platform(s) to build as separate standalone artifacts
+        required: true
+        default: all
+        type: choice
+        options:
+          - all
+          - android
+          - ios
+          - windows
+          - linux
+          - macos
+      version_label:
+        description: Optional artifact version label
+        required: false
+        default: '0.1.0'
+        type: string
+  workflow_call:
+    inputs:
+      target:
+        type: string
+        default: all
+      version_label:
+        type: string
+        default: '0.1.0'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-platforms-${{ github.ref }}-${{ inputs.target || 'all' }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-android:
+    name: standalone-android
+    if: ${{ (inputs.target || 'all') == 'all' || inputs.target == 'android' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+
+      - name: Setup Java 17
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK & NDK
+        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+
+      - name: Install Android NDK 27 & CMake
+        run: sdkmanager "ndk;27.2.12479018" "cmake;3.22.1"
+
+      - name: Setup pinned Rust toolchain + Android targets
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: '1.100.1'
+          targets: aarch64-linux-android,x86_64-linux-android
+
+      - name: Cache Cargo registry and Android FFI build
+        uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+        with:
+          shared-key: android-ffi
+
+      - name: Install cargo-ndk & build docintel-ffi Android .so libraries
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/27.2.12479018
+        run: |
+          cargo install cargo-ndk --locked
+          python scripts/fetch_native_deps.py --platform android-arm64-v8a
+          cargo ndk -t arm64-v8a -p 28 -o app/android/app/src/main/jniLibs build -p docintel-ffi --release --locked
+
+      - name: Setup pinned Flutter SDK
+        uses: subosito/flutter-action@835556bdbcaad4a6dc140fd68af2662b10a53df4 # v2
+        with:
+          flutter-version: '3.44.6'
+          channel: 'stable'
+          cache: true
+
+      - name: Build standalone Android APK (arm64-v8a) & AAB
+        working-directory: app
+        run: |
+          flutter pub get
+          flutter build apk --release --target-platform android-arm64
+          flutter build appbundle --release --target-platform android-arm64
+
+      - name: Prepare standalone Android release files (zero nested ZIPs)
+        shell: bash
+        run: |
+          VER="${{ inputs.version_label || '0.1.0' }}"
+          mkdir -p dist/android
+          cp app/build/app/outputs/flutter-apk/app-release.apk "dist/android/docintel-${VER}-android-arm64.apk"
+          cp app/build/app/outputs/bundle/release/app-release.aab "dist/android/docintel-${VER}-android.aab"
+          ls -lh dist/android
+
+      - name: Upload standalone Android APK
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: docintel-android-arm64-apk
+          path: dist/android/docintel-*-android-arm64.apk
+          if-no-files-found: error
+
+      - name: Upload standalone Android AAB
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: docintel-android-aab
+          path: dist/android/docintel-*-android.aab
+          if-no-files-found: error
+
+  build-ios:
+    name: standalone-ios
+    if: ${{ (inputs.target || 'all') == 'all' || inputs.target == 'ios' }}
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Select Xcode
+        uses: maxim-lobanov/setup-xcode@1242409711ff5721add51979e9e11e23ebb7e5a4 # v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+
+      - name: Setup pinned Rust toolchain + iOS target
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: '1.100.1'
+          targets: aarch64-apple-ios
+
+      - name: Cache Cargo registry and iOS FFI build
+        uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+        with:
+          shared-key: ios-ffi
+
+      - name: Fetch pinned iOS static PDFium & compile Rust docintel-ffi (arm64)
+        run: |
+          python scripts/fetch_native_deps.py --platform ios-arm64
+          cargo build -p docintel-ffi --release --target aarch64-apple-ios --locked
+
+      - name: Setup pinned Flutter SDK
+        uses: subosito/flutter-action@835556bdbcaad4a6dc140fd68af2662b10a53df4 # v2
+        with:
+          flutter-version: '3.44.6'
+          channel: 'stable'
+          cache: true
+
+      - name: Build unsigned iOS runner & package standalone .xcarchive
+        run: |
+          VER="${{ inputs.version_label || '0.1.0' }}"
+          cd app
+          flutter pub get
+          flutter build ios --release --no-codesign
+          mkdir -p ../dist/ios
+          xcodebuild -workspace ios/Runner.xcworkspace -scheme Runner -configuration Release \
+            -archivePath "../dist/ios/docintel-${VER}-ios-arm64.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO archive
+          ls -lh ../dist/ios
+
+      - name: Upload standalone iOS xcarchive
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: docintel-ios-arm64-xcarchive
+          path: dist/ios/docintel-*-ios-arm64.xcarchive
+          if-no-files-found: error
+
+  build-windows:
+    name: standalone-windows
+    if: ${{ (inputs.target || 'all') == 'all' || inputs.target == 'windows' }}
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+
+      - name: Setup pinned Rust toolchain (x86_64 MSVC)
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: '1.100.1'
+
+      - name: Cache Cargo registry and Windows FFI build
+        uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+        with:
+          shared-key: windows-ffi
+
+      - name: Fetch pinned Windows binaries & compile docintel_ffi.dll
+        run: |
+          python scripts/fetch_native_deps.py --platform windows-x86_64
+          cargo build -p docintel-ffi --release --locked
+
+      - name: Setup pinned Flutter SDK
+        uses: subosito/flutter-action@835556bdbcaad4a6dc140fd68af2662b10a53df4 # v2
+        with:
+          flutter-version: '3.44.6'
+          channel: 'stable'
+          cache: true
+
+      - name: Build Windows Release bundle & standalone Inno Setup installer (.exe)
+        shell: pwsh
+        run: |
+          $ver = ("${{ inputs.version_label || '0.1.0' }}").TrimStart('v')
+          Set-Location app
+          flutter pub get
+          flutter build windows --release
+          Set-Location ..
+          New-Item -ItemType Directory -Force -Path dist/windows | Out-Null
+          $outDir = (Resolve-Path "dist/windows").Path
+          $bundleDir = (Resolve-Path "app/build/windows/x64/runner/Release").Path
+          if (-not (Test-Path "$bundleDir/docintel_ffi.dll")) { throw "Missing bundled docintel_ffi.dll" }
+          if (-not (Test-Path "$bundleDir/pdfium.dll")) { throw "Missing bundled pdfium.dll" }
+          $issLines = @(
+            "[Setup]",
+            "AppName=DocIntel",
+            "AppVersion=$ver",
+            "DefaultDirName={autopf}\DocIntel",
+            "DefaultGroupName=DocIntel",
+            "OutputDir=$outDir",
+            "OutputBaseFilename=docintel-$ver-windows-x64-setup",
+            "Compression=lzma2",
+            "SolidCompression=yes",
+            "ArchitecturesAllowed=x64compatible",
+            "ArchitecturesInstallIn64BitMode=x64compatible",
+            "[Files]",
+            "Source: `"$bundleDir\*`"; DestDir: `"{app}`"; Flags: ignoreversion recursesubdirs createallsubdirs",
+            "[Icons]",
+            "Name: `"{group}\DocIntel`"; Filename: `"{app}\docintel_app.exe`""
+          )
+          Set-Content -Path dist/docintel.iss -Value $issLines -Encoding UTF8
+          iscc dist/docintel.iss
+          Get-ChildItem dist/windows
+
+      - name: Upload standalone Windows setup executable
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: docintel-windows-x64-setup-exe
+          path: dist/windows/docintel-*-windows-x64-setup.exe
+          if-no-files-found: error
+
+  build-linux:
+    name: standalone-linux
+    if: ${{ (inputs.target || 'all') == 'all' || inputs.target == 'linux' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Linux desktop build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-3-dev clang cmake ninja-build pkg-config libsqlite3-dev dpkg-dev
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+
+      - name: Setup pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: '1.100.1'
+
+      - name: Cache Cargo registry and Linux FFI build
+        uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+        with:
+          shared-key: linux-ffi
+
+      - name: Fetch pinned Linux binaries & compile libdocintel_ffi.so
+        run: |
+          python scripts/fetch_native_deps.py --platform linux-x86_64
+          cargo build -p docintel-ffi --release --locked
+
+      - name: Setup pinned Flutter SDK
+        uses: subosito/flutter-action@835556bdbcaad4a6dc140fd68af2662b10a53df4 # v2
+        with:
+          flutter-version: '3.44.6'
+          channel: 'stable'
+          cache: true
+
+      - name: Build Linux Release bundle & package standalone .deb
+        shell: bash
+        run: |
+          VER="${{ inputs.version_label || '0.1.0' }}"
+          DEB_VER="${VER#v}"
+          cd app
+          flutter pub get
+          flutter build linux --release
+          cd ..
+          BUNDLE="app/build/linux/x64/release/bundle"
+          test -f "$BUNDLE/lib/libdocintel_ffi.so"
+          test -f "$BUNDLE/lib/libpdfium.so"
+          PKG="dist/linux/pkgroot"
+          mkdir -p "$PKG/DEBIAN" "$PKG/opt/docintel" "$PKG/usr/local/bin" "$PKG/usr/share/applications"
+          chmod 0755 "$PKG/DEBIAN"
+          cp -r "$BUNDLE"/* "$PKG/opt/docintel/"
+          printf '%s\n' \
+            "Package: docintel" \
+            "Version: ${DEB_VER}" \
+            "Architecture: amd64" \
+            "Maintainer: DocIntel Maintainers <maintainers@docintel.local>" \
+            "Description: Offline-capable local Document Intelligence Platform" \
+            > "$PKG/DEBIAN/control"
+          ln -sfn /opt/docintel/docintel_app "$PKG/usr/local/bin/docintel"
+          printf '%s\n' \
+            "[Desktop Entry]" \
+            "Type=Application" \
+            "Name=DocIntel" \
+            "Exec=/opt/docintel/docintel_app" \
+            "Categories=Office;Utility;" \
+            > "$PKG/usr/share/applications/docintel.desktop"
+          dpkg-deb --build "$PKG" "dist/linux/docintel-${DEB_VER}-linux-x64.deb"
+          dpkg-deb --info "dist/linux/docintel-${DEB_VER}-linux-x64.deb"
+
+      - name: Upload standalone Linux .deb package
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: docintel-linux-x64-deb
+          path: dist/linux/docintel-*-linux-x64.deb
+          if-no-files-found: error
+
+  build-macos:
+    name: standalone-macos
+    if: ${{ (inputs.target || 'all') == 'all' || inputs.target == 'macos' }}
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Select Xcode
+        uses: maxim-lobanov/setup-xcode@1242409711ff5721add51979e9e11e23ebb7e5a4 # v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+
+      - name: Setup pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: '1.100.1'
+
+      - name: Cache Cargo registry and macOS FFI build
+        uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+        with:
+          shared-key: macos-ffi
+
+      - name: Fetch pinned macOS binaries & compile libdocintel_ffi.dylib
+        run: |
+          python scripts/fetch_native_deps.py --platform macos-arm64
+          cargo build -p docintel-ffi --release --locked
+
+      - name: Setup pinned Flutter SDK
+        uses: subosito/flutter-action@835556bdbcaad4a6dc140fd68af2662b10a53df4 # v2
+        with:
+          flutter-version: '3.44.6'
+          channel: 'stable'
+          cache: true
+
+      - name: Build macOS .app bundle & package standalone .dmg (ad-hoc signed)
+        shell: bash
+        run: |
+          VER="${{ inputs.version_label || '0.1.0' }}"
+          cd app
+          flutter pub get
+          flutter build macos --release
+          cd ..
+          APP_PATH="app/build/macos/Build/Products/Release/docintel_app.app"
+          test -d "$APP_PATH"
+          mkdir -p "$APP_PATH/Contents/Frameworks"
+          cp target/release/libdocintel_ffi.dylib "$APP_PATH/Contents/Frameworks/"
+          cp native_libs/macos-universal/*.dylib "$APP_PATH/Contents/Frameworks/"
+          codesign --force --deep --sign - "$APP_PATH"
+          mkdir -p dist/macos
+          hdiutil create -volname "DocIntel" -srcfolder "$APP_PATH" -ov -format UDZO \
+            "dist/macos/docintel-${VER}-macos-arm64.dmg"
+          hdiutil verify "dist/macos/docintel-${VER}-macos-arm64.dmg"
+
+      - name: Upload standalone macOS .dmg installer
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: docintel-macos-arm64-dmg
+          path: dist/macos/docintel-*-macos-arm64.dmg
+          if-no-files-found: error

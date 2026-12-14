@@ -98,6 +98,15 @@ elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../target/release/docintel_ffi.dll
     COMPONENT Runtime)
 endif()
 
+# Bundle pinned Windows PDFium and ONNX Runtime shared libraries beside the executable when present.
+foreach(_docintel_native_dll "pdfium.dll" "onnxruntime.dll" "onnxruntime_providers_shared.dll")
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../native_libs/windows-x86_64/${_docintel_native_dll}")
+    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../../native_libs/windows-x86_64/${_docintel_native_dll}"
+      DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+      COMPONENT Runtime)
+  endif()
+endforeach()
+
 # Copy the native assets provided by the build.dart from all packages.
 set(NATIVE_ASSETS_DIR "${PROJECT_BUILD_DIR}native_assets/windows/")
 install(DIRECTORY "${NATIVE_ASSETS_DIR}"

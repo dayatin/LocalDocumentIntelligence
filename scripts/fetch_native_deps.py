@@ -9,6 +9,7 @@ import io
 import json
 import pathlib
 import platform
+import shutil
 import sys
 import tarfile
 import urllib.request
@@ -46,7 +47,7 @@ def download_and_verify(url: str, expected_sha256: str) -> bytes:
     return data
 
 
-def install_pdfium(lock: dict, plat: str, out_root: pathlib.Path) -> None:
+def install_pdfium(lock: dict, plat: str, out_root: pathlib.Path) -> pathlib.Path:
     pdfium_key = "macos-universal" if plat.startswith("macos-") else plat
     spec = lock["artifacts"]["pdfium"]["targets"][pdfium_key]
     out_dir = out_root / pdfium_key
@@ -54,7 +55,7 @@ def install_pdfium(lock: dict, plat: str, out_root: pathlib.Path) -> None:
     dest = out_dir / spec["filename"]
     if dest.is_file():
         print(f"[native_deps] Using cached {dest}")
-        return
+        return dest
 
     tgz_bytes = download_and_verify(spec["url"], spec["sha256"])
     target_member = spec["archive_path"].lstrip("./")
@@ -69,12 +70,16 @@ def install_pdfium(lock: dict, plat: str, out_root: pathlib.Path) -> None:
                     raise RuntimeError(f"Failed reading {member.name} from PDFium archive")
                 dest.write_bytes(extracted.read())
                 print(f"[native_deps] Installed verified {dest} ({dest.stat().st_size} bytes)")
-                return
+                return dest
     raise RuntimeError(f"Member '{target_member}' not found in {spec['url']}")
 
 
-def install_onnxruntime(lock: dict, plat: str, out_root: pathlib.Path) -> None:
+def install_onnxruntime(lock: dict, plat: str, out_root: pathlib.Path) -> pathlib.Path | None:
     spec = lock["artifacts"]["onnxruntime"]["targets"][plat]
+    if not spec.get("url"):
+        print(f"[native_deps] Skipping optional ORT dynamic binary for {plat} ({spec.get('status')})")
+        return None
+
     out_dir = out_root / spec.get("output_subdir", plat)
     out_dir.mkdir(parents=True, exist_ok=True)
     dest = out_dir / spec["filename"]
@@ -84,11 +89,25 @@ def install_onnxruntime(lock: dict, plat: str, out_root: pathlib.Path) -> None:
         if pinned_file_sha and sha256_bytes(dest.read_bytes()) != pinned_file_sha.lower():
             raise RuntimeError(f"SHA-256 mismatch on existing {dest}")
         print(f"[native_deps] Using verified {dest}")
-        return
+        return dest
 
-    whl_bytes = download_and_verify(spec["url"], spec["archive_sha256"])
+    archive_bytes = download_and_verify(spec["url"], spec["archive_sha256"])
+
+    # Android Maven AAR archive path extraction
+    if spec["url"].endswith(".aar"):
+        target_member = spec["archive_path"].lstrip("./")
+        with zipfile.ZipFile(io.BytesIO(archive_bytes), "r") as zf:
+            payload = zf.read(target_member)
+        pinned_file_sha = spec.get("sha256")
+        if pinned_file_sha and sha256_bytes(payload) != pinned_file_sha.lower():
+            raise RuntimeError(f"Extracted SHA-256 mismatch for {dest}")
+        dest.write_bytes(payload)
+        print(f"[native_deps] Installed verified {dest} ({len(payload)} bytes)")
+        return dest
+
+    # Desktop PyPI wheel extraction
     installed_main = False
-    with zipfile.ZipFile(io.BytesIO(whl_bytes), "r") as zf:
+    with zipfile.ZipFile(io.BytesIO(archive_bytes), "r") as zf:
         for info in zf.infolist():
             if info.is_dir():
                 continue
@@ -96,7 +115,6 @@ def install_onnxruntime(lock: dict, plat: str, out_root: pathlib.Path) -> None:
             if not name.startswith("onnxruntime/capi/"):
                 continue
             base = name.rsplit("/", 1)[-1]
-            # Extract main ORT shared library under canonical cross-platform filename plus providers_shared.
             if (
                 base == spec["filename"]
                 or base.startswith("libonnxruntime.so.")
@@ -118,6 +136,16 @@ def install_onnxruntime(lock: dict, plat: str, out_root: pathlib.Path) -> None:
 
     if not installed_main:
         raise RuntimeError(f"Could not locate {spec['filename']} inside {spec['url']}")
+    return dest
+
+
+def stage_android_jni_libs(out_root: pathlib.Path, pdfium_path: pathlib.Path, ort_path: pathlib.Path | None) -> None:
+    jni_dir = REPO_ROOT / "app" / "android" / "app" / "src" / "main" / "jniLibs" / "arm64-v8a"
+    jni_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(pdfium_path, jni_dir / pdfium_path.name)
+    if ort_path is not None:
+        shutil.copy2(ort_path, jni_dir / ort_path.name)
+    print(f"[native_deps] Staged Android jniLibs into {jni_dir}")
 
 
 def validate_lockfile(lock: dict) -> None:
@@ -136,8 +164,16 @@ def main() -> int:
     parser.add_argument(
         "--platform",
         default="auto",
-        choices=["auto", "windows-x86_64", "linux-x86_64", "macos-arm64", "macos-x86_64"],
-        help="Target desktop platform subdir to populate under native_libs/",
+        choices=[
+            "auto",
+            "windows-x86_64",
+            "linux-x86_64",
+            "macos-arm64",
+            "macos-x86_64",
+            "android-arm64-v8a",
+            "ios-arm64",
+        ],
+        help="Target platform subdir to populate under native_libs/",
     )
     parser.add_argument(
         "--check-lock",
@@ -153,8 +189,10 @@ def main() -> int:
 
     plat = resolve_host_platform() if args.platform == "auto" else args.platform
     out_root = REPO_ROOT / "native_libs"
-    install_pdfium(lock, plat, out_root)
-    install_onnxruntime(lock, plat, out_root)
+    pdfium_path = install_pdfium(lock, plat, out_root)
+    ort_path = install_onnxruntime(lock, plat, out_root)
+    if plat == "android-arm64-v8a":
+        stage_android_jni_libs(out_root, pdfium_path, ort_path)
     return 0
 
 
