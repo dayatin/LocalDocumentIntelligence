@@ -606,3 +606,7 @@
 
 ## [2026-12-14 — CI Android SDK Setup Fix (`v1.0.0-rc.3`)]
 - **`.github/workflows/build-platforms.yml` (`build-android`):** Replaced `android-actions/setup-android@9fc6c4e9...` (which failed calling deprecated upstream `sdkmanager tools`) with direct runner `sdkmanager` license acceptance and `"platform-tools" "ndk;27.2.12479018" "cmake;3.22.1"` installation using `ANDROID_SDK_ROOT`.
+
+## [2026-12-14 — CI Corpus Fixture Tracking Fix (`v1.0.0-rc.4`)]
+- **`.gitignore` & `tests/corpus/malicious/malformed_onnx_depth.onnx`:** Added `!tests/corpus/malicious/*.onnx` exception and committed the 96-byte `malformed_onnx_depth.onnx` test fixture so CI runners receive all `15` malicious corpus fixtures required by `cross_platform_regression` and `security_threat_audit`.
+- **`crates/docintel-ocr/src/engine.rs` (`end_to_end_math_onnx_and_structural_parser_recover_latex_and_formula_ir`):** Set explicit `OrtSessionOptions { max_loaded_sessions: 4, .. }` on the test `OrtRuntime` so simultaneous `det + rec + math` session loading never flakes under parallel-test Tier A RAM pressure.

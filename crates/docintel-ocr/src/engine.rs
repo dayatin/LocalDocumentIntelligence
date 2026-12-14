@@ -1567,7 +1567,19 @@ mod tests {
 
         let registry = LocalOcrModelRegistry::new();
         registry.register_manifest(dir.path(), manifest)?;
-        let runtime: Arc<dyn InferenceRuntime> = Arc::new(OrtRuntime::discover()?);
+        let ort_path =
+            OrtRuntime::locate_library(None).ok_or_else(|| DocIntelError::EngineFailure {
+                subsystem: "ocr".into(),
+                code: "ORT_LIBRARY_NOT_FOUND".into(),
+                detail: "ONNX Runtime library missing for math recognition test".into(),
+            })?;
+        let runtime: Arc<dyn InferenceRuntime> = Arc::new(OrtRuntime::from_library_path(
+            &ort_path,
+            docintel_ai::OrtSessionOptions {
+                max_loaded_sessions: 4,
+                ..docintel_ai::OrtSessionOptions::default()
+            },
+        )?);
         let link = Arc::new(PaddleOrtRuntimeLink::from_registry(
             runtime,
             &registry,
@@ -1724,7 +1736,19 @@ mod tests {
 
         let registry = LocalOcrModelRegistry::new();
         registry.register_manifest(dir.path(), manifest)?;
-        let runtime: Arc<dyn InferenceRuntime> = Arc::new(OrtRuntime::discover()?);
+        let ort_path =
+            OrtRuntime::locate_library(None).ok_or_else(|| DocIntelError::EngineFailure {
+                subsystem: "ocr".into(),
+                code: "ORT_LIBRARY_NOT_FOUND".into(),
+                detail: "ONNX Runtime library missing for math recognition test".into(),
+            })?;
+        let runtime: Arc<dyn InferenceRuntime> = Arc::new(OrtRuntime::from_library_path(
+            &ort_path,
+            docintel_ai::OrtSessionOptions {
+                max_loaded_sessions: 4,
+                ..docintel_ai::OrtSessionOptions::default()
+            },
+        )?);
         let link = Arc::new(PaddleOrtRuntimeLink::from_registry(
             runtime,
             &registry,
@@ -1845,7 +1869,19 @@ mod tests {
 
         let registry = LocalOcrModelRegistry::new();
         registry.register_manifest(dir.path(), manifest)?;
-        let runtime: Arc<dyn InferenceRuntime> = Arc::new(OrtRuntime::discover()?);
+        let ort_path =
+            OrtRuntime::locate_library(None).ok_or_else(|| DocIntelError::EngineFailure {
+                subsystem: "ocr".into(),
+                code: "ORT_LIBRARY_NOT_FOUND".into(),
+                detail: "ONNX Runtime library missing for math recognition test".into(),
+            })?;
+        let runtime: Arc<dyn InferenceRuntime> = Arc::new(OrtRuntime::from_library_path(
+            &ort_path,
+            docintel_ai::OrtSessionOptions {
+                max_loaded_sessions: 4,
+                ..docintel_ai::OrtSessionOptions::default()
+            },
+        )?);
         let link = Arc::new(PaddleOrtRuntimeLink::from_registry(
             runtime,
             &registry,
@@ -2021,7 +2057,19 @@ mod tests {
 
         let registry = LocalOcrModelRegistry::new();
         registry.register_manifest(dir.path(), manifest)?;
-        let runtime: Arc<dyn InferenceRuntime> = Arc::new(OrtRuntime::discover()?);
+        let ort_path =
+            OrtRuntime::locate_library(None).ok_or_else(|| DocIntelError::EngineFailure {
+                subsystem: "ocr".into(),
+                code: "ORT_LIBRARY_NOT_FOUND".into(),
+                detail: "ONNX Runtime library missing for math recognition test".into(),
+            })?;
+        let runtime: Arc<dyn InferenceRuntime> = Arc::new(OrtRuntime::from_library_path(
+            &ort_path,
+            docintel_ai::OrtSessionOptions {
+                max_loaded_sessions: 4,
+                ..docintel_ai::OrtSessionOptions::default()
+            },
+        )?);
         let link = Arc::new(PaddleOrtRuntimeLink::from_registry(
             runtime,
             &registry,
@@ -2147,7 +2195,19 @@ mod tests {
 
         let registry = LocalOcrModelRegistry::new();
         registry.register_manifest(dir.path(), manifest)?;
-        let runtime: Arc<dyn InferenceRuntime> = Arc::new(OrtRuntime::discover()?);
+        let ort_path =
+            OrtRuntime::locate_library(None).ok_or_else(|| DocIntelError::EngineFailure {
+                subsystem: "ocr".into(),
+                code: "ORT_LIBRARY_NOT_FOUND".into(),
+                detail: "ONNX Runtime library missing for math recognition test".into(),
+            })?;
+        let runtime: Arc<dyn InferenceRuntime> = Arc::new(OrtRuntime::from_library_path(
+            &ort_path,
+            docintel_ai::OrtSessionOptions {
+                max_loaded_sessions: 4,
+                ..docintel_ai::OrtSessionOptions::default()
+            },
+        )?);
         let link = Arc::new(PaddleOrtRuntimeLink::from_registry(
             runtime,
             &registry,

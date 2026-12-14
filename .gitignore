@@ -36,6 +36,7 @@ native_libs/
 # Downloaded AI / OCR models & language packs (never commit large weights)
 /models/
 *.onnx
+!tests/corpus/malicious/*.onnx
 *.onnx.data
 *.traineddata
 *.tflite
