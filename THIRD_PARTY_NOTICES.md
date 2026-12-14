@@ -4,7 +4,7 @@ This file is automatically synchronized by `scripts/generate_sbom.py` from `Carg
 
 ## Lockfile Inventory Summary
 
-- **Lockfile SHA-256 Fingerprint:** `91afd467ece0121e310deb228e1a53c390fac497b020981949f958c90a45cb7f`
+- **Lockfile SHA-256 Fingerprint:** `1594d0dd14d502e6a6eaf8e9456c70b6d6398c5491e266cc132200626267d78b`
 - **External Rust Crates (`Cargo.lock`):** `253`
 - **Dart / Flutter Packages (`app/pubspec.lock`):** `106`
 - **Pinned Native Binaries (`native_deps.lock.json`):** `11`
@@ -55,7 +55,7 @@ This file is automatically synchronized by `scripts/generate_sbom.py` from `Carg
 | `onnxruntime-linux-x86_64` | `1.23.2` | `MIT` | `0f9b4ae77f8e3c9bee50c27bc1beede83f786fe1d52e99ac85aa8d65a01e9b77` |
 | `onnxruntime-macos-arm64` | `1.23.2` | `MIT` | `b8f029a6b98d3cf5be564d52802bb50a8489ab73409fa9db0bf583eabb7c2321` |
 | `onnxruntime-macos-x86_64` | `1.23.2` | `MIT` | `218295a8acae83905f6f1aed8cacb8e3eb3bd7513a13fe4ba3b2664a19fc4a6b` |
-| `onnxruntime-windows-x86_64` | `1.23.2` | `MIT` | `93457c4f17904d0ab98f3e9ac27ed153993f4b5b769337cbfd6f4c528fb0a509` |
+| `onnxruntime-windows-x86_64` | `1.23.2` | `MIT` | `462ea8e85b881b26388c595f96b1b9b39e57565aa4725fe29136695c1ead179f` |
 
 ## Rust Crate Attributions (`Cargo.lock`)
 

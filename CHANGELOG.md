@@ -600,3 +600,6 @@
 ## [Project Production Approval — `v1.0.0-rc.1`]
 - **Status:** User approved Subphase `10.8.1` (`proceed`), completing **Stages 0–10 (`95/95` subphases)** and **`87/87` canonical `REQ-*`** (`APPROVED`).
 - **Git Sign-Off:** Annotated tag `v1.0.0-rc.1` updated cleanly to final approved `HEAD` on `main`.
+
+## [2026-12-14 — CI Native Digest Fix (`v1.0.0-rc.2`)]
+- **`native_deps.lock.json` (`artifacts.onnxruntime.targets.windows-x86_64`):** Aligned extracted `onnxruntime.dll` (`15,709,728` bytes, `pypi:onnxruntime==1.23.2` `win_amd64.whl` verified `archive_sha256: 25de5214923ce941a3523739d34a520aac30f21e631de53bba9174dc9c004435`) `sha256` from stale local copy `93457c4f...` to exact PyPI wheel payload SHA-256 `462ea8e85b881b26388c595f96b1b9b39e57565aa4725fe29136695c1ead179f`, verified both Android AAR extracted ORT hashes (`android-arm64-v8a`, `android-x86_64`), re-synced `THIRD_PARTY_NOTICES.md` (`generate_sbom.py --write-notices`), and re-verified `fetch_native_deps.py`, clean-env `docintel_ffi.dll` load, Rust (`190/190`), and Flutter (`65/65`).

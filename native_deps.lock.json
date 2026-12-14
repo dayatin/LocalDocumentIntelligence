@@ -78,7 +78,7 @@
           "source": "pypi:onnxruntime==1.23.2",
           "url": "https://files.pythonhosted.org/packages/c0/b4/569d298f9fc4d286c11c45e85d9ffa9e877af12ace98af8cab52396e8f46/onnxruntime-1.23.2-cp312-cp312-win_amd64.whl",
           "archive_sha256": "25de5214923ce941a3523739d34a520aac30f21e631de53bba9174dc9c004435",
-          "sha256": "93457c4f17904d0ab98f3e9ac27ed153993f4b5b769337cbfd6f4c528fb0a509",
+          "sha256": "462ea8e85b881b26388c595f96b1b9b39e57565aa4725fe29136695c1ead179f",
           "status": "PINNED_VERIFIED"
         },
         "linux-x86_64": {
