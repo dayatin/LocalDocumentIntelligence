@@ -152,3 +152,9 @@
 ## 2026-12-14 — Subphase `v1.1-3.1.1`
 
 - [x] `[V1.1-6]` Resolved in Subphase `v1.1-3.1.1` (completing Phase `v1.1-3.1`): built shared responsive 3-step `ZeroEgressQuickstartCard` (`app/lib/core/widgets/zero_egress_quickstart_card.dart`) wired into empty states of `LibraryScreen` and `ModelsScreen`; updated `LibraryController` (`ensureCoverThumbnail` scaled by `devicePixelRatio`, `selectedDocumentIds`, `deleteSelectedDocuments`, `exportSelectedDocumentsMarkdown`); upgraded `LibraryScreen` document items to elevated hover-responsive `_DocumentPosterCard` poster cards with status pills and wired `library-multiselect-bar` (`Batch OCR`, `Merge`, `Export MD`, `Delete`); verified `99/99` Flutter tests, `offline_network_isolation`, `verify_platform_matrix.py` (`5/5`), and `verify_requirements_traceability.py` (`87/87`).
+
+
+
+## 2026-12-14 — Subphase `v1.1-3.2.1`
+
+- [x] `[V1.1-7]` Resolved in Subphase `v1.1-3.2.1` (completing Phase `v1.1-3.2`): consolidated `DocumentViewerScreen` right-pane panels behind `_ViewerRightIconRail` (desktop/tablet) and `_CompactDrawerTabStrip` (compact mobile `< 600 px`), added bidirectional hover highlight syncing (`hoveredDiffOrder`) across PDF canvas diff overlays, Reconstruct span cards, Markdown provenance chips, and Split Diff chips, and built `_SplitDiffComparisonPane` wrapping `SynchronizedComparisonView` (Side-by-Side Sync-Zoom, Split Slider, Overlay) against live RAII-managed reconstructed sheet previews in `DocumentViewerController`; verified `flutter analyze` (`0`), `flutter test --timeout 30s` (`100/100`), `offline_network_isolation` (`2/2`), `verify_platform_matrix.py` (`5/5`), `verify_requirements_traceability.py` (`87/87`), and `0` broken links across `54` tracked `.md` files.

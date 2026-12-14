@@ -600,6 +600,15 @@ final Provider<PdfViewerBackend> pdfViewerBackendProvider =
 const FfiPdfAnnotationColor kDefaultHighlightColor =
     FfiPdfAnnotationColor(r: 255, g: 229, b: 72, a: 110);
 
+/// Unified right-pane inspector tab identifiers (`v1.1-3.2.1`).
+enum ViewerInspectorTab {
+  outline,
+  inspector,
+  reconstruct,
+  localAi,
+  annotations,
+}
+
 /// Immutable UI state for [DocumentViewerScreen].
 class DocumentViewerState {
   const DocumentViewerState({
@@ -637,6 +646,9 @@ class DocumentViewerState {
     this.reconstructReport,
     this.reconstructStatusMessage,
     this.highlightedDiffOrder,
+    this.hoveredDiffOrder,
+    this.showSplitDiffCanvas = false,
+    this.splitDiffAfterImage,
     this.localAiReport,
     this.localAiStatusMessage,
     this.localAiTranslateSource,
@@ -698,6 +710,9 @@ class DocumentViewerState {
   final FfiReconstructionReport? reconstructReport;
   final String? reconstructStatusMessage;
   final int? highlightedDiffOrder;
+  final int? hoveredDiffOrder;
+  final bool showSplitDiffCanvas;
+  final ui.Image? splitDiffAfterImage;
   final FfiLocalAiReport? localAiReport;
   final String? localAiStatusMessage;
   final String? localAiTranslateSource;
@@ -726,6 +741,25 @@ class DocumentViewerState {
 
   int get pageCount =>
       isImageDocument ? (previewImage != null ? 1 : 0) : (document?.pageCount ?? 0);
+
+  ViewerInspectorTab? get activeRightTab {
+    if (showAnnotationsPanel) {
+      return ViewerInspectorTab.annotations;
+    }
+    if (showOutline) {
+      return ViewerInspectorTab.outline;
+    }
+    if (showInspector) {
+      return ViewerInspectorTab.inspector;
+    }
+    if (showReconstructPanel) {
+      return ViewerInspectorTab.reconstruct;
+    }
+    if (showLocalAiPanel) {
+      return ViewerInspectorTab.localAi;
+    }
+    return null;
+  }
 
   List<FfiPdfAnnotation> get currentPageAnnotations => annotations
       .where((FfiPdfAnnotation a) => a.pageIndex == currentPageIndex)
@@ -790,6 +824,11 @@ class DocumentViewerState {
     bool clearReconstructStatusMessage = false,
     int? highlightedDiffOrder,
     bool clearHighlightedDiff = false,
+    int? hoveredDiffOrder,
+    bool clearHoveredDiff = false,
+    bool? showSplitDiffCanvas,
+    ui.Image? splitDiffAfterImage,
+    bool clearSplitDiffAfterImage = false,
     FfiLocalAiReport? localAiReport,
     bool clearLocalAiReport = false,
     String? localAiStatusMessage,
@@ -874,6 +913,12 @@ class DocumentViewerState {
       highlightedDiffOrder: clearHighlightedDiff
           ? null
           : (highlightedDiffOrder ?? this.highlightedDiffOrder),
+      hoveredDiffOrder:
+          clearHoveredDiff ? null : (hoveredDiffOrder ?? this.hoveredDiffOrder),
+      showSplitDiffCanvas: showSplitDiffCanvas ?? this.showSplitDiffCanvas,
+      splitDiffAfterImage: clearSplitDiffAfterImage
+          ? null
+          : (splitDiffAfterImage ?? this.splitDiffAfterImage),
       localAiReport:
           clearLocalAiReport ? null : (localAiReport ?? this.localAiReport),
       localAiStatusMessage: clearLocalAiStatusMessage
@@ -1235,6 +1280,9 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
     if (epoch == _renderEpoch && state.showInspector) {
       await refreshPageInspection();
     }
+    if (epoch == _renderEpoch && state.showSplitDiffCanvas) {
+      await _refreshSplitDiffAfterImage();
+    }
   }
 
   Future<void> nextPage() => goToPage(state.currentPageIndex + 1);
@@ -1422,6 +1470,8 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
       showInspector: next ? false : state.showInspector,
       showLocalAiPanel: next ? false : state.showLocalAiPanel,
       clearHighlightedDiff: !next,
+      clearHoveredDiff: !next,
+      showSplitDiffCanvas: next ? state.showSplitDiffCanvas : false,
     );
   }
 
@@ -1554,6 +1604,136 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
       return;
     }
     state = state.copyWith(highlightedDiffOrder: readingOrder);
+    if (state.showSplitDiffCanvas) {
+      unawaited(_refreshSplitDiffAfterImage());
+    }
+  }
+
+  /// Synchronizes hover highlight state across PDF canvas, diff list, Markdown, and split canvas (`v1.1-3.2.1`).
+  void setHoveredDiffHighlight(int? readingOrder) {
+    if (state.hoveredDiffOrder == readingOrder) {
+      return;
+    }
+    if (readingOrder == null) {
+      state = state.copyWith(clearHoveredDiff: true);
+    } else {
+      state = state.copyWith(hoveredDiffOrder: readingOrder);
+    }
+    if (state.showSplitDiffCanvas) {
+      unawaited(_refreshSplitDiffAfterImage());
+    }
+  }
+
+  /// Toggles interactive Split-Screen Side-by-Side Diff Canvas (`SynchronizedComparisonView`, `v1.1-3.2.1`).
+  Future<void> toggleSplitDiffCanvas({bool? enabled}) async {
+    final bool next = enabled ?? !state.showSplitDiffCanvas;
+    if (!next) {
+      _releaseImage(state.splitDiffAfterImage);
+      state = state.copyWith(
+        showSplitDiffCanvas: false,
+        clearSplitDiffAfterImage: true,
+      );
+      return;
+    }
+    state = state.copyWith(showSplitDiffCanvas: true);
+    await _refreshSplitDiffAfterImage();
+  }
+
+  Future<void> _refreshSplitDiffAfterImage() async {
+    final ui.Image? beforeImg = state.previewImage;
+    final FfiReconstructionReport? report = state.reconstructReport;
+    if (beforeImg == null || report == null) {
+      return;
+    }
+    final int epoch = _renderEpoch;
+    final int targetW = beforeImg.width.clamp(240, 1280);
+    final int targetH = beforeImg.height.clamp(320, 1600);
+    final ui.PictureRecorder recorder = ui.PictureRecorder();
+    final ui.Canvas canvas = ui.Canvas(recorder);
+
+    // Paint clean reconstructed paper canvas background.
+    canvas.drawRect(
+      ui.Rect.fromLTWH(0, 0, targetW.toDouble(), targetH.toDouble()),
+      ui.Paint()..color = const ui.Color(0xFFFAF9F6),
+    );
+    canvas.drawRect(
+      ui.Rect.fromLTWH(0, 0, targetW.toDouble(), 34),
+      ui.Paint()..color = const ui.Color(0xFFE8EDF6),
+    );
+
+    final List<String> lines = report.markdownPreview
+        .split('\n')
+        .where((String l) => l.trim().isNotEmpty)
+        .take(22)
+        .toList(growable: false);
+
+    final ui.ParagraphBuilder headerPb = ui.ParagraphBuilder(
+      ui.ParagraphStyle(fontSize: 13, fontWeight: ui.FontWeight.w700),
+    )
+      ..pushStyle(ui.TextStyle(color: const ui.Color(0xFF1E3A8A)))
+      ..addText(
+        'Reconstructed Sheet · Page ${state.currentPageIndex + 1} · ${report.directBlocksCount + report.ocrBlocksCount + report.inferredBlocksCount} blocks',
+      );
+    final ui.Paragraph headerPara = headerPb.build()
+      ..layout(ui.ParagraphConstraints(width: (targetW - 24).toDouble()));
+    canvas.drawParagraph(headerPara, const ui.Offset(12, 8));
+
+    final ui.ParagraphBuilder bodyPb = ui.ParagraphBuilder(
+      ui.ParagraphStyle(fontSize: 11, height: 1.35),
+    )..pushStyle(ui.TextStyle(color: const ui.Color(0xFF1F2937)));
+    for (final String line in lines) {
+      bodyPb.addText('${line.trim()}\n');
+    }
+    final ui.Paragraph bodyPara = bodyPb.build()
+      ..layout(ui.ParagraphConstraints(width: (targetW - 32).toDouble()));
+    canvas.drawParagraph(bodyPara, const ui.Offset(16, 46));
+
+    // Overlay matching page diff span highlights synchronized with selected/hovered order.
+    for (final FfiReconstructHighlightSpan span in report.highlightedSpans) {
+      if (span.pageIndex != state.currentPageIndex) {
+        continue;
+      }
+      final double nx0 = span.bbox.x0.clamp(0.0, 1.0);
+      final double ny0 = span.bbox.y0.clamp(0.0, 1.0);
+      final double nx1 = span.bbox.x1.clamp(nx0, 1.0);
+      final double ny1 = span.bbox.y1.clamp(ny0, 1.0);
+      final ui.Rect r = ui.Rect.fromLTRB(
+        nx0 * targetW,
+        ny0 * targetH,
+        nx1 * targetW,
+        ny1 * targetH,
+      );
+      final bool active = state.highlightedDiffOrder == span.readingOrder ||
+          state.hoveredDiffOrder == span.readingOrder;
+      canvas.drawRect(
+        r,
+        ui.Paint()
+          ..color = active
+              ? const ui.Color(0x552563EB)
+              : const ui.Color(0x33D97706),
+      );
+      canvas.drawRect(
+        r,
+        ui.Paint()
+          ..style = ui.PaintingStyle.stroke
+          ..strokeWidth = active ? 3.0 : 1.5
+          ..color = active
+              ? const ui.Color(0xFF1D4ED8)
+              : const ui.Color(0xFFD97706),
+      );
+    }
+
+    final ui.Picture picture = recorder.endRecording();
+    final ui.Image rendered =
+        _trackImage(picture.toImageSync(targetW, targetH));
+    picture.dispose();
+    if (epoch != _renderEpoch) {
+      _releaseImage(rendered);
+      return;
+    }
+    final ui.Image? prev = state.splitDiffAfterImage;
+    state = state.copyWith(splitDiffAfterImage: rendered);
+    _releaseImage(prev);
   }
 
   FfiReconstructOptions get _activeReconstructOptions => FfiReconstructOptions(
@@ -1599,6 +1779,9 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
             ? 'Reconstruction verified (${report.pdfPageCount} pages in ${report.elapsedMs.round()} ms).'
             : 'Reconstruction completed with ${report.failureReasons.length} diff warning(s).',
       );
+      if (state.showSplitDiffCanvas) {
+        await _refreshSplitDiffAfterImage();
+      }
       return report;
     } catch (err) {
       if (epoch != _renderEpoch) {
@@ -2490,6 +2673,9 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
     await _renderActivePage(epoch);
     if (epoch == _renderEpoch && state.showInspector) {
       await refreshPageInspection();
+    }
+    if (epoch == _renderEpoch && state.showSplitDiffCanvas) {
+      await _refreshSplitDiffAfterImage();
     }
   }
 

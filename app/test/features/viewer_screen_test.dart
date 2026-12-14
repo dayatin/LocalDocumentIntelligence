@@ -2085,4 +2085,121 @@ void main() {
     );
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+      'DocumentViewerScreen unified right icon-rail drawer switches panels, syncs hover across canvas/markdown, and renders Split Diff Canvas cleanly (v1.1-3.2.1)',
+      (WidgetTester tester) async {
+    final _TestPdfViewerBackend backend = _TestPdfViewerBackend();
+    tester.view.physicalSize = const Size(1280, 820);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        key: const ValueKey<String>('viewer-unified-drawer-split-scope'),
+        overrides: [
+          pdfViewerBackendProvider.overrideWithValue(backend),
+          rgbaImageDecoderProvider.overrideWithValue(_testSyncImageDecoder),
+          libraryWorkspaceDirOverrideProvider.overrideWithValue('C:/tmp/ws'),
+          modelsDirOverrideProvider.overrideWithValue('C:/tmp/models'),
+        ],
+        child: const MaterialApp(
+          home: Scaffold(
+            body: DocumentViewerScreen(
+              filePath: 'C:/docs/annual_report.pdf',
+              displayName: 'annual_report.pdf',
+              docId: 'doc-split-diff-1',
+              workspaceDirPath: 'C:/tmp/ws',
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 1. Unified right-edge icon rail renders cleanly on desktop.
+    expect(find.byKey(const Key('viewer-right-icon-rail')), findsOneWidget);
+    expect(find.byKey(const Key('viewer-rail-tab-inspector')), findsOneWidget);
+    expect(find.byKey(const Key('viewer-rail-tab-reconstruct')), findsOneWidget);
+    expect(find.byKey(const Key('viewer-rail-tab-local-ai')), findsOneWidget);
+    expect(find.byKey(const Key('viewer-rail-tab-annotations')), findsOneWidget);
+    expect(find.byKey(const Key('viewer-rail-tab-outline')), findsOneWidget);
+
+    // 2. Tap Inspector tab -> Reconstruct & Diff tab -> auto-runs preview diff.
+    await tester.tap(find.byKey(const Key('viewer-rail-tab-inspector')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('viewer-inspector-panel')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('viewer-rail-tab-reconstruct')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('viewer-reconstruct-panel')), findsOneWidget);
+
+    // Move to Page 2 where the sample highlighted span (pageIndex: 1, readingOrder: 2) resides.
+    await tester.tap(find.byKey(const Key('viewer-next-page-button')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('viewer-diff-overlay-2')), findsOneWidget);
+
+    // 3. Mouse hover on span #2 inside Reconstruct list emphasizes overlay #2 on original canvas.
+    final Container overlayBeforeHover = tester.widget<Container>(
+      find.byKey(const Key('viewer-diff-overlay-2')),
+    );
+    final BorderSide sideBefore =
+        (overlayBeforeHover.decoration! as BoxDecoration).border!.top;
+    expect(sideBefore.width, equals(1.5));
+
+    final TestGesture mouse = await tester.createGesture(
+      kind: ui.PointerDeviceKind.mouse,
+    );
+    await mouse.addPointer(location: Offset.zero);
+    addTearDown(mouse.removePointer);
+    final Finder span2Item = find.byKey(const Key('reconstruct-span-item-2'));
+    await tester.ensureVisible(span2Item);
+    await mouse.moveTo(tester.getCenter(span2Item));
+    await tester.pumpAndSettle();
+
+    final Container overlayAfterHover = tester.widget<Container>(
+      find.byKey(const Key('viewer-diff-overlay-2')),
+    );
+    final BorderSide sideAfter =
+        (overlayAfterHover.decoration! as BoxDecoration).border!.top;
+    expect(sideAfter.width, equals(2.5));
+
+    // Switch to Markdown subview -> synced span chip visible cleanly.
+    final Finder mdChip = find.byKey(const Key('reconstruct-subview-markdown'));
+    await tester.ensureVisible(mdChip);
+    await tester.tap(mdChip);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('reconstruct-md-sync-span-2')), findsOneWidget);
+
+    // 4. Activate Split Diff Canvas -> renders SynchronizedComparisonView + mode switches + close.
+    final Finder splitToggle =
+        find.byKey(const Key('reconstruct-split-diff-toggle'));
+    await tester.ensureVisible(splitToggle);
+    await tester.tap(splitToggle);
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('viewer-split-diff-canvas')), findsOneWidget);
+    expect(find.byKey(const Key('comparison-viewer-before')), findsOneWidget);
+    expect(find.byKey(const Key('comparison-viewer-after')), findsOneWidget);
+    expect(find.byKey(const Key('split-diff-span-chip-2')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('split-diff-mode-split')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('comparison-split-viewer')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('split-diff-mode-side-by-side')));
+    await tester.pumpAndSettle();
+
+    // 5. Compact mobile viewport (390x844) shows compact drawer tab strip + split diff without overflow.
+    tester.view.physicalSize = const Size(390, 844);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('viewer-compact-drawer-strip')), findsOneWidget);
+    expect(find.byKey(const Key('viewer-split-diff-canvas')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('viewer-close-split-diff-btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('viewer-split-diff-canvas')), findsNothing);
+    expect(find.byKey(const Key('viewer-interactive-canvas')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 }

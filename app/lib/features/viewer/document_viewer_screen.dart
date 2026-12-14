@@ -13,6 +13,7 @@ import '../../core/platform/file_picker_service.dart';
 import '../../core/settings/app_settings_controller.dart';
 import '../../core/theme/app_tokens.dart';
 import '../../core/widgets/ocr_uncertainty_indicator.dart';
+import '../../core/widgets/synchronized_comparison_view.dart';
 import '../batch/batch_restoration_controller.dart';
 import '../library/library_controller.dart';
 import 'document_viewer_controller.dart';
@@ -52,6 +53,9 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
   final FocusNode _findFocusNode = FocusNode(debugLabel: 'ViewerFindInput');
   bool _isEditingPageJump = false;
   double _fitWidthScaleRatio = 1.35;
+  ComparisonViewMode _diffComparisonMode = ComparisonViewMode.sideBySide;
+  double _diffSplitPosition = 0.5;
+  bool _diffSyncZoom = true;
 
   @override
   void initState() {
@@ -438,6 +442,26 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
       return;
     }
     await controller.runLocalAiAnalysis(modelsDir: modelsDir);
+  }
+
+  Future<void> _selectRightDrawerTab(
+    ViewerInspectorTab tab,
+    DocumentViewerState viewState,
+  ) async {
+    final DocumentViewerController controller =
+        ref.read(documentViewerProvider.notifier);
+    switch (tab) {
+      case ViewerInspectorTab.outline:
+        controller.toggleOutline();
+      case ViewerInspectorTab.inspector:
+        controller.toggleInspector();
+      case ViewerInspectorTab.reconstruct:
+        await _toggleReconstructPanel(viewState);
+      case ViewerInspectorTab.localAi:
+        await _toggleLocalAiPanel(viewState);
+      case ViewerInspectorTab.annotations:
+        controller.toggleAnnotationsPanel();
+    }
   }
 
   Future<void> _refreshLocalAiAnalysis() async {
@@ -1327,144 +1351,199 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                         Expanded(
                           child: Container(
                             color: colors.surfaceContainerLowest,
-                            child: _PageViewportCanvas(
-                              viewState: viewState,
-                              transformController: _transformController,
-                              onInteractionZoom: (double z) =>
-                                  controller.setZoom(z),
-                              onCommitRect: (
-                                FfiPdfAnnotationKind kind,
-                                double x0,
-                                double y0,
-                                double x1,
-                                double y1,
-                              ) =>
-                                  controller.addRectAnnotation(
-                                kind: kind,
-                                x0: x0,
-                                y0: y0,
-                                x1: x1,
-                                y1: y1,
-                              ),
-                              onCommitInk: (List<FfiNormalizedPoint> pts) =>
-                                  controller.addInkAnnotation(points: pts),
-                              onCommitRedaction: (
-                                double x0,
-                                double y0,
-                                double x1,
-                                double y1,
-                              ) =>
-                                  controller.stageRedactionBox(
-                                x0: x0,
-                                y0: y0,
-                                x1: x1,
-                                y1: y1,
-                              ),
-                              onTapNote: _promptAndAddNote,
-                              onSelectInspectorBlock:
-                                  controller.selectInspectorBlock,
-                              onSelectDiffHighlight:
-                                  controller.selectDiffHighlight,
-                              onViewportFitWidthRatio: (double ratio) {
-                                _fitWidthScaleRatio = ratio;
-                              },
-                            ),
+                            child: viewState.showSplitDiffCanvas &&
+                                    viewState.previewImage != null &&
+                                    viewState.splitDiffAfterImage != null
+                                ? _SplitDiffComparisonPane(
+                                    viewState: viewState,
+                                    mode: _diffComparisonMode,
+                                    splitPosition: _diffSplitPosition,
+                                    syncZoom: _diffSyncZoom,
+                                    onModeChanged: (ComparisonViewMode m) =>
+                                        setState(() => _diffComparisonMode = m),
+                                    onSplitChanged: (double pos) =>
+                                        setState(() => _diffSplitPosition = pos),
+                                    onSyncZoomChanged: (bool sync) =>
+                                        setState(() => _diffSyncZoom = sync),
+                                    onHoverDiffHighlight:
+                                        controller.setHoveredDiffHighlight,
+                                    onSelectDiffHighlight:
+                                        controller.selectDiffHighlight,
+                                    onClose: () => controller
+                                        .toggleSplitDiffCanvas(enabled: false),
+                                  )
+                                : _PageViewportCanvas(
+                                    viewState: viewState,
+                                    transformController: _transformController,
+                                    onInteractionZoom: (double z) =>
+                                        controller.setZoom(z),
+                                    onCommitRect: (
+                                      FfiPdfAnnotationKind kind,
+                                      double x0,
+                                      double y0,
+                                      double x1,
+                                      double y1,
+                                    ) =>
+                                        controller.addRectAnnotation(
+                                      kind: kind,
+                                      x0: x0,
+                                      y0: y0,
+                                      x1: x1,
+                                      y1: y1,
+                                    ),
+                                    onCommitInk:
+                                        (List<FfiNormalizedPoint> pts) =>
+                                            controller.addInkAnnotation(
+                                      points: pts,
+                                    ),
+                                    onCommitRedaction: (
+                                      double x0,
+                                      double y0,
+                                      double x1,
+                                      double y1,
+                                    ) =>
+                                        controller.stageRedactionBox(
+                                      x0: x0,
+                                      y0: y0,
+                                      x1: x1,
+                                      y1: y1,
+                                    ),
+                                    onTapNote: _promptAndAddNote,
+                                    onSelectInspectorBlock:
+                                        controller.selectInspectorBlock,
+                                    onSelectDiffHighlight:
+                                        controller.selectDiffHighlight,
+                                    onHoverDiffHighlight:
+                                        controller.setHoveredDiffHighlight,
+                                    onViewportFitWidthRatio: (double ratio) {
+                                      _fitWidthScaleRatio = ratio;
+                                    },
+                                  ),
                           ),
                         ),
-                        if (viewState.showAnnotationsPanel) ...<Widget>[
+                        if (viewState.activeRightTab != null) ...<Widget>[
                           const VerticalDivider(width: 1),
                           SizedBox(
-                            width: isCompact ? 172 : 268,
-                            child: _AnnotationsPanel(
-                              viewState: viewState,
-                              onSelectTool: controller.setAnnotationTool,
-                              onSelectColor: controller.setAnnotationColor,
-                              onSelectPage: controller.goToPage,
-                              onDeleteAnnotation: controller.deleteAnnotation,
-                              onRemoveStagedRedaction:
-                                  controller.removeStagedRedactionAt,
-                              onClearStagedRedactions:
-                                  controller.clearStagedRedactions,
-                              onApplyRedactions: () =>
-                                  _promptAndApplyRedactions(viewState),
+                            width: isCompact
+                                ? 188
+                                : (viewState.showReconstructPanel ||
+                                        viewState.showLocalAiPanel
+                                    ? 316
+                                    : 276),
+                            child: Column(
+                              children: <Widget>[
+                                if (isCompact) ...<Widget>[
+                                  _CompactDrawerTabStrip(
+                                    activeTab: viewState.activeRightTab,
+                                    isImageDocument: viewState.isImageDocument,
+                                    onSelectTab: (ViewerInspectorTab tab) =>
+                                        _selectRightDrawerTab(tab, viewState),
+                                  ),
+                                  const Divider(height: 1),
+                                ],
+                                Expanded(
+                                  child: switch (viewState.activeRightTab!) {
+                                    ViewerInspectorTab.annotations =>
+                                      _AnnotationsPanel(
+                                        viewState: viewState,
+                                        onSelectTool: controller.setAnnotationTool,
+                                        onSelectColor:
+                                            controller.setAnnotationColor,
+                                        onSelectPage: controller.goToPage,
+                                        onDeleteAnnotation:
+                                            controller.deleteAnnotation,
+                                        onRemoveStagedRedaction:
+                                            controller.removeStagedRedactionAt,
+                                        onClearStagedRedactions:
+                                            controller.clearStagedRedactions,
+                                        onApplyRedactions: () =>
+                                            _promptAndApplyRedactions(viewState),
+                                      ),
+                                    ViewerInspectorTab.outline =>
+                                      _OutlineAndMetadataPanel(
+                                        viewState: viewState,
+                                        onSelectBookmark: (int pageIdx) =>
+                                            controller.goToPage(pageIdx),
+                                        onEditMetadata: () =>
+                                            _promptAndEditMetadata(viewState),
+                                        onStripMetadata:
+                                            controller.stripMetadata,
+                                      ),
+                                    ViewerInspectorTab.inspector =>
+                                      _ProcessingInspectorPanel(
+                                        viewState: viewState,
+                                        onRefresh:
+                                            controller.refreshPageInspection,
+                                        onToggleReadingOrder: controller
+                                            .setShowReadingOrderOverlay,
+                                        onToggleUncertainOnly:
+                                            controller.setShowUncertaintyOnly,
+                                        onSelectBlock:
+                                            controller.selectInspectorBlock,
+                                        onRunOcrPage: _runOcrCurrentPage,
+                                        onRunOcrAll: _runOcrFullDocument,
+                                        onCancelOcr: controller.cancelOcrJob,
+                                        onExportSearchablePdf: () =>
+                                            _promptAndExportSearchablePdf(
+                                          viewState,
+                                        ),
+                                      ),
+                                    ViewerInspectorTab.reconstruct =>
+                                      _ReconstructAndDiffPanel(
+                                        viewState: viewState,
+                                        onRefresh: _refreshReconstructionPreview,
+                                        onToggleComments: controller
+                                            .setReconstructIncludeComments,
+                                        onToggleOflFonts: controller
+                                            .setReconstructEmbedOflFonts,
+                                        onJumpToPage: controller.goToPage,
+                                        onSelectDiffHighlight:
+                                            controller.selectDiffHighlight,
+                                        onHoverDiffHighlight:
+                                            controller.setHoveredDiffHighlight,
+                                        onToggleSplitDiffCanvas: () =>
+                                            controller.toggleSplitDiffCanvas(),
+                                        onExportFormat:
+                                            (FfiReconstructFormat format) =>
+                                                _promptAndExportReconstructed(
+                                          viewState,
+                                          format,
+                                        ),
+                                      ),
+                                    ViewerInspectorTab.localAi =>
+                                      _LocalAiAndSplitPanel(
+                                        viewState: viewState,
+                                        onRunAnalysis: _refreshLocalAiAnalysis,
+                                        onSelectSummaryCount: controller
+                                            .setLocalAiSummarySentences,
+                                        onSelectTranslationPair: controller
+                                            .setLocalAiTranslationPair,
+                                        onJumpToPage: controller.goToPage,
+                                        onSplitPdf: (int pagesPerChunk) =>
+                                            _promptAndSplitCurrentPdf(
+                                          viewState,
+                                          pagesPerChunk,
+                                        ),
+                                        onExportTables:
+                                            (FfiReconstructFormat format) =>
+                                                _promptAndExportReconstructed(
+                                          viewState,
+                                          format,
+                                        ),
+                                      ),
+                                  },
+                                ),
+                              ],
                             ),
                           ),
-                        ] else if (viewState.showOutline) ...<Widget>[
+                        ],
+                        if (!isCompact && viewState.pageCount > 0) ...<Widget>[
                           const VerticalDivider(width: 1),
-                          SizedBox(
-                            width: isCompact ? 180 : 260,
-                            child: _OutlineAndMetadataPanel(
-                              viewState: viewState,
-                              onSelectBookmark: (int pageIdx) =>
-                                  controller.goToPage(pageIdx),
-                              onEditMetadata: () =>
-                                  _promptAndEditMetadata(viewState),
-                              onStripMetadata: controller.stripMetadata,
-                            ),
-                          ),
-                        ] else if (viewState.showInspector) ...<Widget>[
-                          const VerticalDivider(width: 1),
-                          SizedBox(
-                            width: isCompact ? 188 : 292,
-                            child: _ProcessingInspectorPanel(
-                              viewState: viewState,
-                              onRefresh: controller.refreshPageInspection,
-                              onToggleReadingOrder:
-                                  controller.setShowReadingOrderOverlay,
-                              onToggleUncertainOnly:
-                                  controller.setShowUncertaintyOnly,
-                              onSelectBlock: controller.selectInspectorBlock,
-                              onRunOcrPage: _runOcrCurrentPage,
-                              onRunOcrAll: _runOcrFullDocument,
-                              onCancelOcr: controller.cancelOcrJob,
-                              onExportSearchablePdf: () =>
-                                  _promptAndExportSearchablePdf(viewState),
-                            ),
-                          ),
-                        ] else if (viewState.showReconstructPanel) ...<Widget>[
-                          const VerticalDivider(width: 1),
-                          SizedBox(
-                            width: isCompact ? 188 : 312,
-                            child: _ReconstructAndDiffPanel(
-                              viewState: viewState,
-                              onRefresh: _refreshReconstructionPreview,
-                              onToggleComments:
-                                  controller.setReconstructIncludeComments,
-                              onToggleOflFonts:
-                                  controller.setReconstructEmbedOflFonts,
-                              onJumpToPage: controller.goToPage,
-                              onSelectDiffHighlight:
-                                  controller.selectDiffHighlight,
-                              onExportFormat: (FfiReconstructFormat format) =>
-                                  _promptAndExportReconstructed(
-                                viewState,
-                                format,
-                              ),
-                            ),
-                          ),
-                        ] else if (viewState.showLocalAiPanel) ...<Widget>[
-                          const VerticalDivider(width: 1),
-                          SizedBox(
-                            width: isCompact ? 188 : 320,
-                            child: _LocalAiAndSplitPanel(
-                              viewState: viewState,
-                              onRunAnalysis: _refreshLocalAiAnalysis,
-                              onSelectSummaryCount:
-                                  controller.setLocalAiSummarySentences,
-                              onSelectTranslationPair:
-                                  controller.setLocalAiTranslationPair,
-                              onJumpToPage: controller.goToPage,
-                              onSplitPdf: (int pagesPerChunk) =>
-                                  _promptAndSplitCurrentPdf(
-                                viewState,
-                                pagesPerChunk,
-                              ),
-                              onExportTables: (FfiReconstructFormat format) =>
-                                  _promptAndExportReconstructed(
-                                viewState,
-                                format,
-                              ),
-                            ),
+                          _ViewerRightIconRail(
+                            activeTab: viewState.activeRightTab,
+                            isImageDocument: viewState.isImageDocument,
+                            onSelectTab: (ViewerInspectorTab tab) =>
+                                _selectRightDrawerTab(tab, viewState),
                           ),
                         ],
                       ],
@@ -1502,6 +1581,7 @@ class _PageViewportCanvas extends StatefulWidget {
     required this.onTapNote,
     required this.onSelectInspectorBlock,
     required this.onSelectDiffHighlight,
+    required this.onHoverDiffHighlight,
     this.onViewportFitWidthRatio,
   });
 
@@ -1521,6 +1601,7 @@ class _PageViewportCanvas extends StatefulWidget {
   final Future<void> Function(double normX, double normY) onTapNote;
   final ValueChanged<int?> onSelectInspectorBlock;
   final ValueChanged<int?> onSelectDiffHighlight;
+  final ValueChanged<int?> onHoverDiffHighlight;
   final ValueChanged<double>? onViewportFitWidthRatio;
 
   @override
@@ -1642,7 +1723,8 @@ class _PageViewportCanvasState extends State<_PageViewportCanvas> {
                       pageW: pageW,
                       pageH: pageH,
                       isSelected:
-                          viewState.highlightedDiffOrder == span.readingOrder,
+                          viewState.highlightedDiffOrder == span.readingOrder ||
+                              viewState.hoveredDiffOrder == span.readingOrder,
                       ignorePointer: drawingActive,
                     ),
               for (int i = 0; i < viewState.stagedRedactions.length; i++)
@@ -1888,18 +1970,22 @@ class _PageViewportCanvasState extends State<_PageViewportCanvas> {
       height: (ny1 - ny0) * pageH,
       child: IgnorePointer(
         ignoring: ignorePointer,
-        child: Semantics(
-          label:
-              'Reconstructed diff span ${span.readingOrder + 1}, ${(span.confidence * 100).round()} percent confidence',
-          child: GestureDetector(
-            onTap: () => widget.onSelectDiffHighlight(span.readingOrder),
-            child: Container(
-              key: Key('viewer-diff-overlay-${span.readingOrder}'),
-              decoration: BoxDecoration(
-                color: stroke.withValues(alpha: isSelected ? 0.28 : 0.14),
-                border: Border.all(
-                  color: stroke,
-                  width: isSelected ? 2.5 : 1.5,
+        child: MouseRegion(
+          onEnter: (_) => widget.onHoverDiffHighlight(span.readingOrder),
+          onExit: (_) => widget.onHoverDiffHighlight(null),
+          child: Semantics(
+            label:
+                'Reconstructed diff span ${span.readingOrder + 1}, ${(span.confidence * 100).round()} percent confidence',
+            child: GestureDetector(
+              onTap: () => widget.onSelectDiffHighlight(span.readingOrder),
+              child: Container(
+                key: Key('viewer-diff-overlay-${span.readingOrder}'),
+                decoration: BoxDecoration(
+                  color: stroke.withValues(alpha: isSelected ? 0.30 : 0.14),
+                  border: Border.all(
+                    color: stroke,
+                    width: isSelected ? 2.5 : 1.5,
+                  ),
                 ),
               ),
             ),
@@ -3551,6 +3637,8 @@ class _ReconstructAndDiffPanel extends StatefulWidget {
     required this.onToggleOflFonts,
     required this.onJumpToPage,
     required this.onSelectDiffHighlight,
+    required this.onHoverDiffHighlight,
+    required this.onToggleSplitDiffCanvas,
     required this.onExportFormat,
   });
 
@@ -3560,6 +3648,8 @@ class _ReconstructAndDiffPanel extends StatefulWidget {
   final ValueChanged<bool> onToggleOflFonts;
   final Future<void> Function(int pageIndex) onJumpToPage;
   final ValueChanged<int?> onSelectDiffHighlight;
+  final ValueChanged<int?> onHoverDiffHighlight;
+  final VoidCallback onToggleSplitDiffCanvas;
   final ValueChanged<FfiReconstructFormat> onExportFormat;
 
   @override
@@ -3900,6 +3990,14 @@ class _ReconstructAndDiffPanelState extends State<_ReconstructAndDiffPanel> {
                                   () => _subView = _ReconstructSubView.json,
                                 ),
                               ),
+                              FilterChip(
+                                key: const Key('reconstruct-split-diff-toggle'),
+                                avatar: const Icon(Icons.compare_outlined, size: 16),
+                                label: const Text('Split Diff Canvas'),
+                                selected: viewState.showSplitDiffCanvas,
+                                onSelected: (_) =>
+                                    widget.onToggleSplitDiffCanvas(),
+                              ),
                             ],
                           ),
                           const SizedBox(height: AppTokens.spaceXs),
@@ -3992,56 +4090,67 @@ class _ReconstructAndDiffPanelState extends State<_ReconstructAndDiffPanel> {
                                   in report.highlightedSpans)
                                 Padding(
                                   padding: const EdgeInsets.only(bottom: 6),
-                                  child: Material(
-                                    key: Key(
-                                      'reconstruct-span-item-${span.readingOrder}',
+                                  child: MouseRegion(
+                                    onEnter: (_) => widget.onHoverDiffHighlight(
+                                      span.readingOrder,
                                     ),
-                                    color: viewState.highlightedDiffOrder ==
-                                            span.readingOrder
-                                        ? const Color(0xFFD97706)
-                                            .withValues(alpha: 0.14)
-                                        : colors.surface,
-                                    shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(
-                                        AppTokens.radiusSm,
+                                    onExit: (_) =>
+                                        widget.onHoverDiffHighlight(null),
+                                    child: Material(
+                                      key: Key(
+                                        'reconstruct-span-item-${span.readingOrder}',
                                       ),
-                                      side: BorderSide(
-                                        color: viewState.highlightedDiffOrder ==
-                                                span.readingOrder
-                                            ? const Color(0xFFD97706)
-                                            : colors.outlineVariant,
-                                      ),
-                                    ),
-                                    child: InkWell(
-                                      borderRadius: BorderRadius.circular(
-                                        AppTokens.radiusSm,
-                                      ),
-                                      onTap: () async {
-                                        if (viewState.currentPageIndex !=
-                                            span.pageIndex) {
-                                          await widget.onJumpToPage(
-                                            span.pageIndex,
-                                          );
-                                        }
-                                        widget.onSelectDiffHighlight(
-                                          span.readingOrder,
-                                        );
-                                      },
-                                      child: Padding(
-                                        padding: const EdgeInsets.all(
-                                          AppTokens.spaceXs,
+                                      color: (viewState.highlightedDiffOrder ==
+                                                  span.readingOrder ||
+                                              viewState.hoveredDiffOrder ==
+                                                  span.readingOrder)
+                                          ? const Color(0xFFD97706)
+                                              .withValues(alpha: 0.16)
+                                          : colors.surface,
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(
+                                          AppTokens.radiusSm,
                                         ),
-                                        child: Column(
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.start,
-                                          children: <Widget>[
-                                            Text(
-                                              '#${span.readingOrder + 1} · P.${span.pageIndex + 1} · ${(span.confidence * 100).round()}% · ${span.provenance}',
-                                              style: text.labelSmall?.copyWith(
-                                                color: const Color(0xFFB45309),
-                                                fontWeight: FontWeight.w700,
+                                        side: BorderSide(
+                                          color:
+                                              (viewState.highlightedDiffOrder ==
+                                                          span.readingOrder ||
+                                                      viewState.hoveredDiffOrder ==
+                                                          span.readingOrder)
+                                                  ? const Color(0xFFD97706)
+                                                  : colors.outlineVariant,
+                                        ),
+                                      ),
+                                      child: InkWell(
+                                        borderRadius: BorderRadius.circular(
+                                          AppTokens.radiusSm,
+                                        ),
+                                        onTap: () async {
+                                          if (viewState.currentPageIndex !=
+                                              span.pageIndex) {
+                                            await widget.onJumpToPage(
+                                              span.pageIndex,
+                                            );
+                                          }
+                                          widget.onSelectDiffHighlight(
+                                            span.readingOrder,
+                                          );
+                                        },
+                                        child: Padding(
+                                          padding: const EdgeInsets.all(
+                                            AppTokens.spaceXs,
+                                          ),
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: <Widget>[
+                                              Text(
+                                                '#${span.readingOrder + 1} · P.${span.pageIndex + 1} · ${(span.confidence * 100).round()}% · ${span.provenance}',
+                                                style: text.labelSmall?.copyWith(
+                                                  color: const Color(0xFFB45309),
+                                                  fontWeight: FontWeight.w700,
+                                                ),
                                               ),
-                                            ),
                                             if (span.textExcerpt
                                                 .isNotEmpty) ...<Widget>[
                                               const SizedBox(height: 2),
@@ -4068,6 +4177,7 @@ class _ReconstructAndDiffPanelState extends State<_ReconstructAndDiffPanel> {
                                     ),
                                   ),
                                 ),
+                              ),
                             ],
                           ] else if (_subView ==
                               _ReconstructSubView.markdown) ...<Widget>[
@@ -4080,11 +4190,73 @@ class _ReconstructAndDiffPanelState extends State<_ReconstructAndDiffPanel> {
                                     BorderRadius.circular(AppTokens.radiusSm),
                                 border: Border.all(color: colors.outlineVariant),
                               ),
-                              child: SelectableText(
-                                report.markdownPreview.isEmpty
-                                    ? '(Empty Markdown preview)'
-                                    : report.markdownPreview,
-                                style: text.bodySmall,
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: <Widget>[
+                                  SelectableText(
+                                    report.markdownPreview.isEmpty
+                                        ? '(Empty Markdown preview)'
+                                        : report.markdownPreview,
+                                    style: text.bodySmall,
+                                  ),
+                                  if (report.highlightedSpans.isNotEmpty) ...<Widget>[
+                                    const Divider(height: AppTokens.spaceSm),
+                                    Text(
+                                      'Synchronized Provenance Spans (hover/tap to highlight canvas)',
+                                      style: text.labelSmall?.copyWith(
+                                        color: colors.onSurfaceVariant,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Wrap(
+                                      spacing: 4,
+                                      runSpacing: 4,
+                                      children: <Widget>[
+                                        for (final FfiReconstructHighlightSpan span
+                                            in report.highlightedSpans)
+                                          MouseRegion(
+                                            onEnter: (_) =>
+                                                widget.onHoverDiffHighlight(
+                                              span.readingOrder,
+                                            ),
+                                            onExit: (_) =>
+                                                widget.onHoverDiffHighlight(
+                                              null,
+                                            ),
+                                            child: ActionChip(
+                                              key: Key(
+                                                'reconstruct-md-sync-span-${span.readingOrder}',
+                                              ),
+                                              backgroundColor:
+                                                  (viewState.highlightedDiffOrder ==
+                                                              span.readingOrder ||
+                                                          viewState.hoveredDiffOrder ==
+                                                              span.readingOrder)
+                                                      ? colors.primaryContainer
+                                                      : null,
+                                              label: Text(
+                                                '#${span.readingOrder + 1} P.${span.pageIndex + 1}',
+                                              ),
+                                              visualDensity:
+                                                  VisualDensity.compact,
+                                              onPressed: () async {
+                                                if (viewState.currentPageIndex !=
+                                                    span.pageIndex) {
+                                                  await widget.onJumpToPage(
+                                                    span.pageIndex,
+                                                  );
+                                                }
+                                                widget.onSelectDiffHighlight(
+                                                  span.readingOrder,
+                                                );
+                                              },
+                                            ),
+                                          ),
+                                      ],
+                                    ),
+                                  ],
+                                ],
                               ),
                             ),
                           ] else ...<Widget>[
@@ -4588,6 +4760,273 @@ class _LocalAiAndSplitPanelState extends State<_LocalAiAndSplitPanel> {
                 ],
               ),
             ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+const List<(ViewerInspectorTab, String, IconData, String)> _kDrawerTabSpecs =
+    <(ViewerInspectorTab, String, IconData, String)>[
+  (
+    ViewerInspectorTab.inspector,
+    'Inspector & OCR',
+    Icons.analytics_outlined,
+    'inspector',
+  ),
+  (
+    ViewerInspectorTab.reconstruct,
+    'Reconstruct & Diff',
+    Icons.compare_outlined,
+    'reconstruct',
+  ),
+  (
+    ViewerInspectorTab.localAi,
+    'Local AI & Split',
+    Icons.auto_awesome_outlined,
+    'local-ai',
+  ),
+  (
+    ViewerInspectorTab.annotations,
+    'Annotate & Redact',
+    Icons.edit_note_outlined,
+    'annotations',
+  ),
+  (
+    ViewerInspectorTab.outline,
+    'Outline & Metadata',
+    Icons.toc_outlined,
+    'outline',
+  ),
+];
+
+class _ViewerRightIconRail extends StatelessWidget {
+  const _ViewerRightIconRail({
+    required this.activeTab,
+    required this.isImageDocument,
+    required this.onSelectTab,
+  });
+
+  final ViewerInspectorTab? activeTab;
+  final bool isImageDocument;
+  final ValueChanged<ViewerInspectorTab> onSelectTab;
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    return Container(
+      key: const Key('viewer-right-icon-rail'),
+      width: 52,
+      color: colors.surfaceContainer,
+      padding: const EdgeInsets.symmetric(vertical: AppTokens.spaceXs),
+      child: Column(
+        children: <Widget>[
+          for (final (ViewerInspectorTab tab, String tooltip, IconData icon, String slug)
+              in _kDrawerTabSpecs)
+            if (!isImageDocument ||
+                tab == ViewerInspectorTab.inspector ||
+                tab == ViewerInspectorTab.localAi)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 2),
+                child: IconButton(
+                  key: Key('viewer-rail-tab-$slug'),
+                  tooltip: tooltip,
+                  isSelected: activeTab == tab,
+                  style: IconButton.styleFrom(
+                    backgroundColor:
+                        activeTab == tab ? colors.primaryContainer : null,
+                    foregroundColor: activeTab == tab
+                        ? colors.onPrimaryContainer
+                        : colors.onSurfaceVariant,
+                  ),
+                  onPressed: () => onSelectTab(tab),
+                  icon: Icon(icon),
+                ),
+              ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CompactDrawerTabStrip extends StatelessWidget {
+  const _CompactDrawerTabStrip({
+    required this.activeTab,
+    required this.isImageDocument,
+    required this.onSelectTab,
+  });
+
+  final ViewerInspectorTab? activeTab;
+  final bool isImageDocument;
+  final ValueChanged<ViewerInspectorTab> onSelectTab;
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    return Container(
+      key: const Key('viewer-compact-drawer-strip'),
+      color: colors.surfaceContainer,
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: <Widget>[
+            for (final (ViewerInspectorTab tab, String tooltip, IconData icon, String slug)
+                in _kDrawerTabSpecs)
+              if (!isImageDocument ||
+                  tab == ViewerInspectorTab.inspector ||
+                  tab == ViewerInspectorTab.localAi)
+                IconButton(
+                  key: Key('viewer-compact-tab-$slug'),
+                  tooltip: tooltip,
+                  isSelected: activeTab == tab,
+                  style: IconButton.styleFrom(
+                    backgroundColor:
+                        activeTab == tab ? colors.primaryContainer : null,
+                    foregroundColor: activeTab == tab
+                        ? colors.onPrimaryContainer
+                        : colors.onSurfaceVariant,
+                  ),
+                  onPressed: () => onSelectTab(tab),
+                  icon: Icon(icon, size: 18),
+                ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SplitDiffComparisonPane extends StatelessWidget {
+  const _SplitDiffComparisonPane({
+    required this.viewState,
+    required this.mode,
+    required this.splitPosition,
+    required this.syncZoom,
+    required this.onModeChanged,
+    required this.onSplitChanged,
+    required this.onSyncZoomChanged,
+    required this.onHoverDiffHighlight,
+    required this.onSelectDiffHighlight,
+    required this.onClose,
+  });
+
+  final DocumentViewerState viewState;
+  final ComparisonViewMode mode;
+  final double splitPosition;
+  final bool syncZoom;
+  final ValueChanged<ComparisonViewMode> onModeChanged;
+  final ValueChanged<double> onSplitChanged;
+  final ValueChanged<bool> onSyncZoomChanged;
+  final ValueChanged<int?> onHoverDiffHighlight;
+  final ValueChanged<int?> onSelectDiffHighlight;
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    final TextTheme text = Theme.of(context).textTheme;
+    final FfiReconstructionReport? report = viewState.reconstructReport;
+    final List<FfiReconstructHighlightSpan> pageSpans = report == null
+        ? const <FfiReconstructHighlightSpan>[]
+        : report.highlightedSpans
+            .where((FfiReconstructHighlightSpan s) =>
+                s.pageIndex == viewState.currentPageIndex)
+            .toList(growable: false);
+
+    return SingleChildScrollView(
+      key: const Key('viewer-split-diff-canvas'),
+      padding: const EdgeInsets.all(AppTokens.spaceSm),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Wrap(
+            spacing: AppTokens.spaceXs,
+            runSpacing: AppTokens.spaceXs,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: <Widget>[
+              Text(
+                'Split-Screen Reconstruct Diff (Page ${viewState.currentPageIndex + 1})',
+                style: text.titleSmall,
+              ),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: <Widget>[
+                  ChoiceChip(
+                    key: const Key('split-diff-mode-side-by-side'),
+                    label: const Text('Side-by-Side'),
+                    selected: mode == ComparisonViewMode.sideBySide,
+                    onSelected: (_) =>
+                        onModeChanged(ComparisonViewMode.sideBySide),
+                  ),
+                  ChoiceChip(
+                    key: const Key('split-diff-mode-split'),
+                    label: const Text('Split Slider'),
+                    selected: mode == ComparisonViewMode.split,
+                    onSelected: (_) => onModeChanged(ComparisonViewMode.split),
+                  ),
+                  ChoiceChip(
+                    key: const Key('split-diff-mode-overlay'),
+                    label: const Text('Overlay'),
+                    selected: mode == ComparisonViewMode.overlay,
+                    onSelected: (_) => onModeChanged(ComparisonViewMode.overlay),
+                  ),
+                  OutlinedButton.icon(
+                    key: const Key('viewer-close-split-diff-btn'),
+                    onPressed: onClose,
+                    icon: const Icon(Icons.close, size: 16),
+                    label: const Text('Close Split'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+          if (pageSpans.isNotEmpty) ...<Widget>[
+            const SizedBox(height: AppTokens.spaceXs),
+            Wrap(
+              key: const Key('viewer-split-diff-hover-chips'),
+              spacing: 6,
+              runSpacing: 6,
+              children: <Widget>[
+                for (final FfiReconstructHighlightSpan span in pageSpans)
+                  MouseRegion(
+                    onEnter: (_) => onHoverDiffHighlight(span.readingOrder),
+                    onExit: (_) => onHoverDiffHighlight(null),
+                    child: ActionChip(
+                      key: Key('split-diff-span-chip-${span.readingOrder}'),
+                      backgroundColor:
+                          (viewState.highlightedDiffOrder == span.readingOrder ||
+                                  viewState.hoveredDiffOrder ==
+                                      span.readingOrder)
+                              ? colors.primaryContainer
+                              : null,
+                      label: Text(
+                        '#${span.readingOrder + 1} · ${(span.confidence * 100).round()}% · ${span.provenance}',
+                      ),
+                      onPressed: () =>
+                          onSelectDiffHighlight(span.readingOrder),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+          const SizedBox(height: AppTokens.spaceSm),
+          SynchronizedComparisonView(
+            beforeImage: viewState.previewImage!,
+            afterImage: viewState.splitDiffAfterImage!,
+            mode: mode,
+            splitPosition: splitPosition,
+            onSplitChanged: onSplitChanged,
+            beforeLabel: 'Original PDF (P.${viewState.currentPageIndex + 1})',
+            afterLabel: report?.meanVisualSsim != null
+                ? 'Reconstructed (SSIM ${report!.meanVisualSsim!.toStringAsFixed(3)})'
+                : 'Reconstructed Preview',
+            syncZoomEnabled: syncZoom,
+            onSyncZoomChanged: onSyncZoomChanged,
           ),
         ],
       ),
