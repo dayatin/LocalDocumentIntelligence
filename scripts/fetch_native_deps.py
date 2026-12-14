@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""Downloads and SHA-256 verifies pinned native PDFium and ONNX Runtime binaries for CI & local builds."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import io
+import json
+import pathlib
+import platform
+import sys
+import tarfile
+import urllib.request
+import zipfile
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+LOCK_PATH = REPO_ROOT / "native_deps.lock.json"
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest().lower()
+
+
+def resolve_host_platform() -> str:
+    sys_name = platform.system().lower()
+    machine = platform.machine().lower()
+    if sys_name == "windows":
+        return "windows-x86_64"
+    if sys_name == "linux":
+        return "linux-x86_64"
+    if sys_name == "darwin":
+        return "macos-arm64" if machine in ("arm64", "aarch64") else "macos-x86_64"
+    raise RuntimeError(f"Unsupported host platform: {sys_name} / {machine}")
+
+
+def download_and_verify(url: str, expected_sha256: str) -> bytes:
+    if not url.startswith("https://"):
+        raise ValueError(f"Refusing non-HTTPS URL: {url}")
+    req = urllib.request.Request(url, headers={"User-Agent": "docintel-ci-fetcher/1.0"})
+    with urllib.request.urlopen(req, timeout=120) as resp:
+        data = resp.read()
+    actual = sha256_bytes(data)
+    if actual != expected_sha256.lower():
+        raise RuntimeError(f"SHA-256 mismatch for {url}: expected {expected_sha256}, got {actual}")
+    return data
+
+
+def install_pdfium(lock: dict, plat: str, out_root: pathlib.Path) -> None:
+    pdfium_key = "macos-universal" if plat.startswith("macos-") else plat
+    spec = lock["artifacts"]["pdfium"]["targets"][pdfium_key]
+    out_dir = out_root / pdfium_key
+    out_dir.mkdir(parents=True, exist_ok=True)
+    dest = out_dir / spec["filename"]
+    if dest.is_file():
+        print(f"[native_deps] Using cached {dest}")
+        return
+
+    tgz_bytes = download_and_verify(spec["url"], spec["sha256"])
+    target_member = spec["archive_path"].lstrip("./")
+    with tarfile.open(fileobj=io.BytesIO(tgz_bytes), mode="r:gz") as tf:
+        for member in tf.getmembers():
+            if not member.isfile():
+                continue
+            norm = member.name.lstrip("./")
+            if norm == target_member or norm.endswith("/" + target_member):
+                extracted = tf.extractfile(member)
+                if extracted is None:
+                    raise RuntimeError(f"Failed reading {member.name} from PDFium archive")
+                dest.write_bytes(extracted.read())
+                print(f"[native_deps] Installed verified {dest} ({dest.stat().st_size} bytes)")
+                return
+    raise RuntimeError(f"Member '{target_member}' not found in {spec['url']}")
+
+
+def install_onnxruntime(lock: dict, plat: str, out_root: pathlib.Path) -> None:
+    spec = lock["artifacts"]["onnxruntime"]["targets"][plat]
+    out_dir = out_root / spec.get("output_subdir", plat)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    dest = out_dir / spec["filename"]
+
+    if dest.is_file():
+        pinned_file_sha = spec.get("sha256")
+        if pinned_file_sha and sha256_bytes(dest.read_bytes()) != pinned_file_sha.lower():
+            raise RuntimeError(f"SHA-256 mismatch on existing {dest}")
+        print(f"[native_deps] Using verified {dest}")
+        return
+
+    whl_bytes = download_and_verify(spec["url"], spec["archive_sha256"])
+    installed_main = False
+    with zipfile.ZipFile(io.BytesIO(whl_bytes), "r") as zf:
+        for info in zf.infolist():
+            if info.is_dir():
+                continue
+            name = info.filename.replace("\\", "/")
+            if not name.startswith("onnxruntime/capi/"):
+                continue
+            base = name.rsplit("/", 1)[-1]
+            # Extract main ORT shared library under canonical cross-platform filename plus providers_shared.
+            if (
+                base == spec["filename"]
+                or base.startswith("libonnxruntime.so.")
+                or (base.startswith("libonnxruntime.") and base.endswith(".dylib"))
+            ):
+                payload = zf.read(info)
+                pinned_file_sha = spec.get("sha256")
+                if pinned_file_sha and sha256_bytes(payload) != pinned_file_sha.lower():
+                    raise RuntimeError(f"Extracted SHA-256 mismatch for {dest}")
+                dest.write_bytes(payload)
+                installed_main = True
+                print(f"[native_deps] Installed verified {dest} ({len(payload)} bytes)")
+            elif base.startswith("onnxruntime_providers_shared") or base.startswith(
+                "libonnxruntime_providers_shared"
+            ):
+                sidecar = out_dir / base
+                sidecar.write_bytes(zf.read(info))
+                print(f"[native_deps] Installed sidecar {sidecar}")
+
+    if not installed_main:
+        raise RuntimeError(f"Could not locate {spec['filename']} inside {spec['url']}")
+
+
+def validate_lockfile(lock: dict) -> None:
+    for pkg in ("pdfium", "onnxruntime"):
+        targets = lock["artifacts"][pkg]["targets"]
+        for name, spec in targets.items():
+            if spec.get("status") == "PINNED_VERIFIED":
+                has_digest = bool(spec.get("sha256") or spec.get("archive_sha256"))
+                if not spec.get("url") or not has_digest:
+                    raise RuntimeError(f"{pkg}.{name} marked PINNED_VERIFIED without url+sha256")
+    print(f"[native_deps] Lockfile schema & digests valid ({LOCK_PATH})")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--platform",
+        default="auto",
+        choices=["auto", "windows-x86_64", "linux-x86_64", "macos-arm64", "macos-x86_64"],
+        help="Target desktop platform subdir to populate under native_libs/",
+    )
+    parser.add_argument(
+        "--check-lock",
+        action="store_true",
+        help="Validate native_deps.lock.json without downloading missing archives",
+    )
+    args = parser.parse_args()
+
+    lock = json.loads(LOCK_PATH.read_text(encoding="utf-8"))
+    validate_lockfile(lock)
+    if args.check_lock:
+        return 0
+
+    plat = resolve_host_platform() if args.platform == "auto" else args.platform
+    out_root = REPO_ROOT / "native_libs"
+    install_pdfium(lock, plat, out_root)
+    install_onnxruntime(lock, plat, out_root)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

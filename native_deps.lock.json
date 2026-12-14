@@ -49,16 +49,52 @@
       "integration_subphase": "6.1.1",
       "version": "1.23.2",
       "targets": {
-        "android-arm64-v8a": { "filename": "libonnxruntime.so", "url": null, "sha256": null, "status": "PENDING_STAGE_9_2" },
-        "ios-arm64": { "filename": "onnxruntime.xcframework.zip", "url": null, "sha256": null, "status": "PENDING_STAGE_9_2" },
+        "android-arm64-v8a": {
+          "filename": "libonnxruntime.so",
+          "url": null,
+          "sha256": null,
+          "status": "PENDING_STAGE_9_2"
+        },
+        "ios-arm64": {
+          "filename": "onnxruntime.xcframework.zip",
+          "url": null,
+          "sha256": null,
+          "status": "PENDING_STAGE_9_2"
+        },
         "windows-x86_64": {
           "filename": "onnxruntime.dll",
           "source": "pypi:onnxruntime==1.23.2",
+          "url": "https://files.pythonhosted.org/packages/c0/b4/569d298f9fc4d286c11c45e85d9ffa9e877af12ace98af8cab52396e8f46/onnxruntime-1.23.2-cp312-cp312-win_amd64.whl",
+          "archive_sha256": "25de5214923ce941a3523739d34a520aac30f21e631de53bba9174dc9c004435",
           "sha256": "93457c4f17904d0ab98f3e9ac27ed153993f4b5b769337cbfd6f4c528fb0a509",
-          "status": "LOCAL_PINNED_VERIFIED"
+          "status": "PINNED_VERIFIED"
         },
-        "linux-x86_64": { "filename": "libonnxruntime.so", "url": null, "sha256": null, "status": "PENDING_STAGE_9_2" },
-        "macos-universal": { "filename": "libonnxruntime.dylib", "url": null, "sha256": null, "status": "PENDING_STAGE_9_2" }
+        "linux-x86_64": {
+          "filename": "libonnxruntime.so",
+          "source": "pypi:onnxruntime==1.23.2",
+          "url": "https://files.pythonhosted.org/packages/ef/88/9cc25d2bafe6bc0d4d3c1db3ade98196d5b355c0b273e6a5dc09c5d5d0d5/onnxruntime-1.23.2-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+          "archive_sha256": "0f9b4ae77f8e3c9bee50c27bc1beede83f786fe1d52e99ac85aa8d65a01e9b77",
+          "sha256": null,
+          "status": "PINNED_VERIFIED"
+        },
+        "macos-arm64": {
+          "filename": "libonnxruntime.dylib",
+          "output_subdir": "macos-universal",
+          "source": "pypi:onnxruntime==1.23.2",
+          "url": "https://files.pythonhosted.org/packages/1b/9e/f748cd64161213adeef83d0cb16cb8ace1e62fa501033acdd9f9341fff57/onnxruntime-1.23.2-cp312-cp312-macosx_13_0_arm64.whl",
+          "archive_sha256": "b8f029a6b98d3cf5be564d52802bb50a8489ab73409fa9db0bf583eabb7c2321",
+          "sha256": null,
+          "status": "PINNED_VERIFIED"
+        },
+        "macos-x86_64": {
+          "filename": "libonnxruntime.dylib",
+          "output_subdir": "macos-universal",
+          "source": "pypi:onnxruntime==1.23.2",
+          "url": "https://files.pythonhosted.org/packages/91/9d/a81aafd899b900101988ead7fb14974c8a58695338ab6a0f3d6b0100f30b/onnxruntime-1.23.2-cp312-cp312-macosx_13_0_x86_64.whl",
+          "archive_sha256": "218295a8acae83905f6f1aed8cacb8e3eb3bd7513a13fe4ba3b2664a19fc4a6b",
+          "sha256": null,
+          "status": "PINNED_VERIFIED"
+        }
       }
     }
   }
