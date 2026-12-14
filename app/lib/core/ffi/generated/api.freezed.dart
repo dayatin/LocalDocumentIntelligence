@@ -1334,4 +1334,547 @@ String toString() {
 
 
 
+/// @nodoc
+mixin _$FfiOcrStreamEvent {
+
+
+
+
+
+@override
+bool operator ==(Object other) {
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is FfiOcrStreamEvent);
+}
+
+
+@override
+int get hashCode => runtimeType.hashCode;
+
+@override
+String toString() {
+  return 'FfiOcrStreamEvent()';
+}
+
+
+}
+
+/// @nodoc
+class $FfiOcrStreamEventCopyWith<$Res>  {
+$FfiOcrStreamEventCopyWith(FfiOcrStreamEvent _, $Res Function(FfiOcrStreamEvent) __);
+}
+
+
+/// Adds pattern-matching-related methods to [FfiOcrStreamEvent].
+extension FfiOcrStreamEventPatterns on FfiOcrStreamEvent {
+/// A variant of `map` that fallback to returning `orElse`.
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case final Subclass value:
+///     return ...;
+///   case _:
+///     return orElse();
+/// }
+/// ```
+
+@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( FfiOcrStreamEvent_Started value)?  started,TResult Function( FfiOcrStreamEvent_PageCompleted value)?  pageCompleted,TResult Function( FfiOcrStreamEvent_Paused value)?  paused,TResult Function( FfiOcrStreamEvent_Resumed value)?  resumed,TResult Function( FfiOcrStreamEvent_Finished value)?  finished,required TResult orElse(),}){
+final _that = this;
+switch (_that) {
+case FfiOcrStreamEvent_Started() when started != null:
+return started(_that);case FfiOcrStreamEvent_PageCompleted() when pageCompleted != null:
+return pageCompleted(_that);case FfiOcrStreamEvent_Paused() when paused != null:
+return paused(_that);case FfiOcrStreamEvent_Resumed() when resumed != null:
+return resumed(_that);case FfiOcrStreamEvent_Finished() when finished != null:
+return finished(_that);case _:
+  return orElse();
+
+}
+}
+/// A `switch`-like method, using callbacks.
+///
+/// Callbacks receives the raw object, upcasted.
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case final Subclass value:
+///     return ...;
+///   case final Subclass2 value:
+///     return ...;
+/// }
+/// ```
+
+@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( FfiOcrStreamEvent_Started value)  started,required TResult Function( FfiOcrStreamEvent_PageCompleted value)  pageCompleted,required TResult Function( FfiOcrStreamEvent_Paused value)  paused,required TResult Function( FfiOcrStreamEvent_Resumed value)  resumed,required TResult Function( FfiOcrStreamEvent_Finished value)  finished,}){
+final _that = this;
+switch (_that) {
+case FfiOcrStreamEvent_Started():
+return started(_that);case FfiOcrStreamEvent_PageCompleted():
+return pageCompleted(_that);case FfiOcrStreamEvent_Paused():
+return paused(_that);case FfiOcrStreamEvent_Resumed():
+return resumed(_that);case FfiOcrStreamEvent_Finished():
+return finished(_that);}
+}
+/// A variant of `map` that fallback to returning `null`.
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case final Subclass value:
+///     return ...;
+///   case _:
+///     return null;
+/// }
+/// ```
+
+@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( FfiOcrStreamEvent_Started value)?  started,TResult? Function( FfiOcrStreamEvent_PageCompleted value)?  pageCompleted,TResult? Function( FfiOcrStreamEvent_Paused value)?  paused,TResult? Function( FfiOcrStreamEvent_Resumed value)?  resumed,TResult? Function( FfiOcrStreamEvent_Finished value)?  finished,}){
+final _that = this;
+switch (_that) {
+case FfiOcrStreamEvent_Started() when started != null:
+return started(_that);case FfiOcrStreamEvent_PageCompleted() when pageCompleted != null:
+return pageCompleted(_that);case FfiOcrStreamEvent_Paused() when paused != null:
+return paused(_that);case FfiOcrStreamEvent_Resumed() when resumed != null:
+return resumed(_that);case FfiOcrStreamEvent_Finished() when finished != null:
+return finished(_that);case _:
+  return null;
+
+}
+}
+/// A variant of `when` that fallback to an `orElse` callback.
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case Subclass(:final field):
+///     return ...;
+///   case _:
+///     return orElse();
+/// }
+/// ```
+
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( String jobId,  String docId,  int totalPages,  String engineId)?  started,TResult Function( String jobId,  int completed,  int totalPages,  FfiOcrPageProgress page)?  pageCompleted,TResult Function( String jobId,  int completed,  int totalPages)?  paused,TResult Function( String jobId,  int completed,  int totalPages)?  resumed,TResult Function( FfiOcrDocumentSummary summary)?  finished,required TResult orElse(),}) {final _that = this;
+switch (_that) {
+case FfiOcrStreamEvent_Started() when started != null:
+return started(_that.jobId,_that.docId,_that.totalPages,_that.engineId);case FfiOcrStreamEvent_PageCompleted() when pageCompleted != null:
+return pageCompleted(_that.jobId,_that.completed,_that.totalPages,_that.page);case FfiOcrStreamEvent_Paused() when paused != null:
+return paused(_that.jobId,_that.completed,_that.totalPages);case FfiOcrStreamEvent_Resumed() when resumed != null:
+return resumed(_that.jobId,_that.completed,_that.totalPages);case FfiOcrStreamEvent_Finished() when finished != null:
+return finished(_that.summary);case _:
+  return orElse();
+
+}
+}
+/// A `switch`-like method, using callbacks.
+///
+/// As opposed to `map`, this offers destructuring.
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case Subclass(:final field):
+///     return ...;
+///   case Subclass2(:final field2):
+///     return ...;
+/// }
+/// ```
+
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( String jobId,  String docId,  int totalPages,  String engineId)  started,required TResult Function( String jobId,  int completed,  int totalPages,  FfiOcrPageProgress page)  pageCompleted,required TResult Function( String jobId,  int completed,  int totalPages)  paused,required TResult Function( String jobId,  int completed,  int totalPages)  resumed,required TResult Function( FfiOcrDocumentSummary summary)  finished,}) {final _that = this;
+switch (_that) {
+case FfiOcrStreamEvent_Started():
+return started(_that.jobId,_that.docId,_that.totalPages,_that.engineId);case FfiOcrStreamEvent_PageCompleted():
+return pageCompleted(_that.jobId,_that.completed,_that.totalPages,_that.page);case FfiOcrStreamEvent_Paused():
+return paused(_that.jobId,_that.completed,_that.totalPages);case FfiOcrStreamEvent_Resumed():
+return resumed(_that.jobId,_that.completed,_that.totalPages);case FfiOcrStreamEvent_Finished():
+return finished(_that.summary);}
+}
+/// A variant of `when` that fallback to returning `null`
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case Subclass(:final field):
+///     return ...;
+///   case _:
+///     return null;
+/// }
+/// ```
+
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( String jobId,  String docId,  int totalPages,  String engineId)?  started,TResult? Function( String jobId,  int completed,  int totalPages,  FfiOcrPageProgress page)?  pageCompleted,TResult? Function( String jobId,  int completed,  int totalPages)?  paused,TResult? Function( String jobId,  int completed,  int totalPages)?  resumed,TResult? Function( FfiOcrDocumentSummary summary)?  finished,}) {final _that = this;
+switch (_that) {
+case FfiOcrStreamEvent_Started() when started != null:
+return started(_that.jobId,_that.docId,_that.totalPages,_that.engineId);case FfiOcrStreamEvent_PageCompleted() when pageCompleted != null:
+return pageCompleted(_that.jobId,_that.completed,_that.totalPages,_that.page);case FfiOcrStreamEvent_Paused() when paused != null:
+return paused(_that.jobId,_that.completed,_that.totalPages);case FfiOcrStreamEvent_Resumed() when resumed != null:
+return resumed(_that.jobId,_that.completed,_that.totalPages);case FfiOcrStreamEvent_Finished() when finished != null:
+return finished(_that.summary);case _:
+  return null;
+
+}
+}
+
+}
+
+/// @nodoc
+
+
+class FfiOcrStreamEvent_Started extends FfiOcrStreamEvent {
+  const FfiOcrStreamEvent_Started({required this.jobId, required this.docId, required this.totalPages, required this.engineId}): super._();
+  
+
+/// Active job identifier.
+ final  String jobId;
+/// Target document identifier.
+ final  String docId;
+/// Total page count.
+ final  int totalPages;
+/// Bound OCR engine identifier.
+ final  String engineId;
+
+/// Create a copy of FfiOcrStreamEvent
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$FfiOcrStreamEvent_StartedCopyWith<FfiOcrStreamEvent_Started> get copyWith => _$FfiOcrStreamEvent_StartedCopyWithImpl<FfiOcrStreamEvent_Started>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is FfiOcrStreamEvent_Started&&(identical(other.jobId, jobId) || other.jobId == jobId)&&(identical(other.docId, docId) || other.docId == docId)&&(identical(other.totalPages, totalPages) || other.totalPages == totalPages)&&(identical(other.engineId, engineId) || other.engineId == engineId));
+}
+
+
+@override
+int get hashCode => Object.hash(runtimeType,jobId,docId,totalPages,engineId);
+
+@override
+String toString() {
+  return 'FfiOcrStreamEvent.started(jobId: $jobId, docId: $docId, totalPages: $totalPages, engineId: $engineId)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $FfiOcrStreamEvent_StartedCopyWith<$Res> implements $FfiOcrStreamEventCopyWith<$Res> {
+  factory $FfiOcrStreamEvent_StartedCopyWith(FfiOcrStreamEvent_Started value, $Res Function(FfiOcrStreamEvent_Started) _then) = _$FfiOcrStreamEvent_StartedCopyWithImpl;
+@useResult
+$Res call({
+ String jobId, String docId, int totalPages, String engineId
+});
+
+
+
+
+}
+/// @nodoc
+class _$FfiOcrStreamEvent_StartedCopyWithImpl<$Res>
+    implements $FfiOcrStreamEvent_StartedCopyWith<$Res> {
+  _$FfiOcrStreamEvent_StartedCopyWithImpl(this._self, this._then);
+
+  final FfiOcrStreamEvent_Started _self;
+  final $Res Function(FfiOcrStreamEvent_Started) _then;
+
+/// Create a copy of FfiOcrStreamEvent
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? jobId = null,Object? docId = null,Object? totalPages = null,Object? engineId = null,}) {
+  return _then(FfiOcrStreamEvent_Started(
+jobId: null == jobId ? _self.jobId : jobId // ignore: cast_nullable_to_non_nullable
+as String,docId: null == docId ? _self.docId : docId // ignore: cast_nullable_to_non_nullable
+as String,totalPages: null == totalPages ? _self.totalPages : totalPages // ignore: cast_nullable_to_non_nullable
+as int,engineId: null == engineId ? _self.engineId : engineId // ignore: cast_nullable_to_non_nullable
+as String,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class FfiOcrStreamEvent_PageCompleted extends FfiOcrStreamEvent {
+  const FfiOcrStreamEvent_PageCompleted({required this.jobId, required this.completed, required this.totalPages, required this.page}): super._();
+  
+
+/// Active job identifier.
+ final  String jobId;
+/// Completed pages so far.
+ final  int completed;
+/// Total page count.
+ final  int totalPages;
+/// Per-page outcome details.
+ final  FfiOcrPageProgress page;
+
+/// Create a copy of FfiOcrStreamEvent
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$FfiOcrStreamEvent_PageCompletedCopyWith<FfiOcrStreamEvent_PageCompleted> get copyWith => _$FfiOcrStreamEvent_PageCompletedCopyWithImpl<FfiOcrStreamEvent_PageCompleted>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is FfiOcrStreamEvent_PageCompleted&&(identical(other.jobId, jobId) || other.jobId == jobId)&&(identical(other.completed, completed) || other.completed == completed)&&(identical(other.totalPages, totalPages) || other.totalPages == totalPages)&&(identical(other.page, page) || other.page == page));
+}
+
+
+@override
+int get hashCode => Object.hash(runtimeType,jobId,completed,totalPages,page);
+
+@override
+String toString() {
+  return 'FfiOcrStreamEvent.pageCompleted(jobId: $jobId, completed: $completed, totalPages: $totalPages, page: $page)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $FfiOcrStreamEvent_PageCompletedCopyWith<$Res> implements $FfiOcrStreamEventCopyWith<$Res> {
+  factory $FfiOcrStreamEvent_PageCompletedCopyWith(FfiOcrStreamEvent_PageCompleted value, $Res Function(FfiOcrStreamEvent_PageCompleted) _then) = _$FfiOcrStreamEvent_PageCompletedCopyWithImpl;
+@useResult
+$Res call({
+ String jobId, int completed, int totalPages, FfiOcrPageProgress page
+});
+
+
+
+
+}
+/// @nodoc
+class _$FfiOcrStreamEvent_PageCompletedCopyWithImpl<$Res>
+    implements $FfiOcrStreamEvent_PageCompletedCopyWith<$Res> {
+  _$FfiOcrStreamEvent_PageCompletedCopyWithImpl(this._self, this._then);
+
+  final FfiOcrStreamEvent_PageCompleted _self;
+  final $Res Function(FfiOcrStreamEvent_PageCompleted) _then;
+
+/// Create a copy of FfiOcrStreamEvent
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? jobId = null,Object? completed = null,Object? totalPages = null,Object? page = null,}) {
+  return _then(FfiOcrStreamEvent_PageCompleted(
+jobId: null == jobId ? _self.jobId : jobId // ignore: cast_nullable_to_non_nullable
+as String,completed: null == completed ? _self.completed : completed // ignore: cast_nullable_to_non_nullable
+as int,totalPages: null == totalPages ? _self.totalPages : totalPages // ignore: cast_nullable_to_non_nullable
+as int,page: null == page ? _self.page : page // ignore: cast_nullable_to_non_nullable
+as FfiOcrPageProgress,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class FfiOcrStreamEvent_Paused extends FfiOcrStreamEvent {
+  const FfiOcrStreamEvent_Paused({required this.jobId, required this.completed, required this.totalPages}): super._();
+  
+
+/// Active job identifier.
+ final  String jobId;
+/// Completed pages when paused.
+ final  int completed;
+/// Total page count.
+ final  int totalPages;
+
+/// Create a copy of FfiOcrStreamEvent
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$FfiOcrStreamEvent_PausedCopyWith<FfiOcrStreamEvent_Paused> get copyWith => _$FfiOcrStreamEvent_PausedCopyWithImpl<FfiOcrStreamEvent_Paused>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is FfiOcrStreamEvent_Paused&&(identical(other.jobId, jobId) || other.jobId == jobId)&&(identical(other.completed, completed) || other.completed == completed)&&(identical(other.totalPages, totalPages) || other.totalPages == totalPages));
+}
+
+
+@override
+int get hashCode => Object.hash(runtimeType,jobId,completed,totalPages);
+
+@override
+String toString() {
+  return 'FfiOcrStreamEvent.paused(jobId: $jobId, completed: $completed, totalPages: $totalPages)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $FfiOcrStreamEvent_PausedCopyWith<$Res> implements $FfiOcrStreamEventCopyWith<$Res> {
+  factory $FfiOcrStreamEvent_PausedCopyWith(FfiOcrStreamEvent_Paused value, $Res Function(FfiOcrStreamEvent_Paused) _then) = _$FfiOcrStreamEvent_PausedCopyWithImpl;
+@useResult
+$Res call({
+ String jobId, int completed, int totalPages
+});
+
+
+
+
+}
+/// @nodoc
+class _$FfiOcrStreamEvent_PausedCopyWithImpl<$Res>
+    implements $FfiOcrStreamEvent_PausedCopyWith<$Res> {
+  _$FfiOcrStreamEvent_PausedCopyWithImpl(this._self, this._then);
+
+  final FfiOcrStreamEvent_Paused _self;
+  final $Res Function(FfiOcrStreamEvent_Paused) _then;
+
+/// Create a copy of FfiOcrStreamEvent
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? jobId = null,Object? completed = null,Object? totalPages = null,}) {
+  return _then(FfiOcrStreamEvent_Paused(
+jobId: null == jobId ? _self.jobId : jobId // ignore: cast_nullable_to_non_nullable
+as String,completed: null == completed ? _self.completed : completed // ignore: cast_nullable_to_non_nullable
+as int,totalPages: null == totalPages ? _self.totalPages : totalPages // ignore: cast_nullable_to_non_nullable
+as int,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class FfiOcrStreamEvent_Resumed extends FfiOcrStreamEvent {
+  const FfiOcrStreamEvent_Resumed({required this.jobId, required this.completed, required this.totalPages}): super._();
+  
+
+/// Active job identifier.
+ final  String jobId;
+/// Completed pages upon resume.
+ final  int completed;
+/// Total page count.
+ final  int totalPages;
+
+/// Create a copy of FfiOcrStreamEvent
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$FfiOcrStreamEvent_ResumedCopyWith<FfiOcrStreamEvent_Resumed> get copyWith => _$FfiOcrStreamEvent_ResumedCopyWithImpl<FfiOcrStreamEvent_Resumed>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is FfiOcrStreamEvent_Resumed&&(identical(other.jobId, jobId) || other.jobId == jobId)&&(identical(other.completed, completed) || other.completed == completed)&&(identical(other.totalPages, totalPages) || other.totalPages == totalPages));
+}
+
+
+@override
+int get hashCode => Object.hash(runtimeType,jobId,completed,totalPages);
+
+@override
+String toString() {
+  return 'FfiOcrStreamEvent.resumed(jobId: $jobId, completed: $completed, totalPages: $totalPages)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $FfiOcrStreamEvent_ResumedCopyWith<$Res> implements $FfiOcrStreamEventCopyWith<$Res> {
+  factory $FfiOcrStreamEvent_ResumedCopyWith(FfiOcrStreamEvent_Resumed value, $Res Function(FfiOcrStreamEvent_Resumed) _then) = _$FfiOcrStreamEvent_ResumedCopyWithImpl;
+@useResult
+$Res call({
+ String jobId, int completed, int totalPages
+});
+
+
+
+
+}
+/// @nodoc
+class _$FfiOcrStreamEvent_ResumedCopyWithImpl<$Res>
+    implements $FfiOcrStreamEvent_ResumedCopyWith<$Res> {
+  _$FfiOcrStreamEvent_ResumedCopyWithImpl(this._self, this._then);
+
+  final FfiOcrStreamEvent_Resumed _self;
+  final $Res Function(FfiOcrStreamEvent_Resumed) _then;
+
+/// Create a copy of FfiOcrStreamEvent
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? jobId = null,Object? completed = null,Object? totalPages = null,}) {
+  return _then(FfiOcrStreamEvent_Resumed(
+jobId: null == jobId ? _self.jobId : jobId // ignore: cast_nullable_to_non_nullable
+as String,completed: null == completed ? _self.completed : completed // ignore: cast_nullable_to_non_nullable
+as int,totalPages: null == totalPages ? _self.totalPages : totalPages // ignore: cast_nullable_to_non_nullable
+as int,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class FfiOcrStreamEvent_Finished extends FfiOcrStreamEvent {
+  const FfiOcrStreamEvent_Finished({required this.summary}): super._();
+  
+
+/// Aggregate document OCR summary.
+ final  FfiOcrDocumentSummary summary;
+
+/// Create a copy of FfiOcrStreamEvent
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$FfiOcrStreamEvent_FinishedCopyWith<FfiOcrStreamEvent_Finished> get copyWith => _$FfiOcrStreamEvent_FinishedCopyWithImpl<FfiOcrStreamEvent_Finished>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is FfiOcrStreamEvent_Finished&&(identical(other.summary, summary) || other.summary == summary));
+}
+
+
+@override
+int get hashCode => Object.hash(runtimeType,summary);
+
+@override
+String toString() {
+  return 'FfiOcrStreamEvent.finished(summary: $summary)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $FfiOcrStreamEvent_FinishedCopyWith<$Res> implements $FfiOcrStreamEventCopyWith<$Res> {
+  factory $FfiOcrStreamEvent_FinishedCopyWith(FfiOcrStreamEvent_Finished value, $Res Function(FfiOcrStreamEvent_Finished) _then) = _$FfiOcrStreamEvent_FinishedCopyWithImpl;
+@useResult
+$Res call({
+ FfiOcrDocumentSummary summary
+});
+
+
+
+
+}
+/// @nodoc
+class _$FfiOcrStreamEvent_FinishedCopyWithImpl<$Res>
+    implements $FfiOcrStreamEvent_FinishedCopyWith<$Res> {
+  _$FfiOcrStreamEvent_FinishedCopyWithImpl(this._self, this._then);
+
+  final FfiOcrStreamEvent_Finished _self;
+  final $Res Function(FfiOcrStreamEvent_Finished) _then;
+
+/// Create a copy of FfiOcrStreamEvent
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? summary = null,}) {
+  return _then(FfiOcrStreamEvent_Finished(
+summary: null == summary ? _self.summary : summary // ignore: cast_nullable_to_non_nullable
+as FfiOcrDocumentSummary,
+  ));
+}
+
+
+}
+
 // dart format on

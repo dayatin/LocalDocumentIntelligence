@@ -961,4 +961,433 @@ void main() {
     expect(stats.maxBytes.toInt(), expectedMb * 1024 * 1024);
     expect(await service.closePdfDocument(doc.docId), isTrue);
   });
+
+  test('OCR bridge status, single-page OCR, streaming full-doc OCR + FTS5, and searchable PDF work live via FFI (v2-2.1.1)',
+      () async {
+    final Directory tmp =
+        Directory.systemTemp.createTempSync('docintel_ffi_ocr_e2e_');
+    addTearDown(() {
+      if (tmp.existsSync()) {
+        tmp.deleteSync(recursive: true);
+      }
+    });
+    final String sep = Platform.pathSeparator;
+    final String wsDir = '${tmp.path}${sep}ws';
+    final String modelsDir = '${tmp.path}${sep}models';
+    final String bundleSrc = '${tmp.path}${sep}bundle_src';
+    Directory(wsDir).createSync(recursive: true);
+    Directory(modelsDir).createSync(recursive: true);
+    Directory(bundleSrc).createSync(recursive: true);
+
+    // 1. Empty models catalog cleanly returns unavailable diagnostic with ORT status.
+    final FfiOcrEngineStatus emptyStatus =
+        await service.getOcrEngineStatus(modelsDir: modelsDir);
+    expect(emptyStatus.readyPackIds, isEmpty);
+    expect(emptyStatus.ortAvailable, isTrue);
+
+    // 2. Build valid verified opset-17 ONNX detector & recognizer + dict offline bundle.
+    final Uint8List detBytes = _buildDartTestDetOnnx();
+    final Uint8List recBytes = _buildDartTestRecOnnx();
+    final Uint8List dictBytes = Uint8List.fromList('O\nK\n'.codeUnits);
+    File('$bundleSrc${sep}det.onnx').writeAsBytesSync(detBytes, flush: true);
+    File('$bundleSrc${sep}rec.onnx').writeAsBytesSync(recBytes, flush: true);
+    File('$bundleSrc${sep}dict.txt').writeAsBytesSync(dictBytes, flush: true);
+    final String manifestJson =
+        '{"schema_version":1,"package_id":"ppocr-dart-en","version":"4.0.0",'
+        '"kind":"ocr_bundle","tier":"tiny","license":"Apache-2.0","languages":["en"],'
+        '"files":['
+        '{"relative_path":"det.onnx","sha256":"${_sha256Hex(detBytes)}","size_bytes":${detBytes.length}},'
+        '{"relative_path":"rec.onnx","sha256":"${_sha256Hex(recBytes)}","size_bytes":${recBytes.length}},'
+        '{"relative_path":"dict.txt","sha256":"${_sha256Hex(dictBytes)}","size_bytes":${dictBytes.length}}'
+        ']}';
+    File('$bundleSrc${sep}manifest.json')
+        .writeAsStringSync(manifestJson, flush: true);
+
+    await service.importOfflineModelBundle(
+      modelsDir: modelsDir,
+      bundleDir: bundleSrc,
+    );
+
+    final FfiOcrEngineStatus readyStatus =
+        await service.getOcrEngineStatus(modelsDir: modelsDir);
+    expect(readyStatus.ready, isTrue);
+    expect(readyStatus.ortAvailable, isTrue);
+    expect(readyStatus.activeBackend, 'paddle_ort_v1');
+    expect(readyStatus.readyPackIds, contains('ppocr-dart-en'));
+    expect(readyStatus.supportedLanguages, contains('en'));
+
+    // 3. Import a 1-page scanned raster-only PDF (0 native embedded chars) into Library.
+    final String scannedPdfPath = '${tmp.path}${sep}scanned_1p.pdf';
+    File(scannedPdfPath)
+        .writeAsBytesSync(_buildDartScannedOnePagePdf(), flush: true);
+    final FfiLibraryDocument importedDoc = await service.importLibraryDocument(
+      workspaceDir: wsDir,
+      srcPath: scannedPdfPath,
+      title: 'Dart Scanned Receipt',
+      tags: const <String>['receipt'],
+    );
+    expect(importedDoc.pageCount, 1);
+
+    // 4. Run single-page OCR directly -> updates FTS5 & returns live ONNX blocks.
+    final FfiOcrPageResult singleRes = await service.ocrPdfPage(
+      path: scannedPdfPath,
+      workspaceDir: wsDir,
+      docId: importedDoc.id,
+      modelsDir: modelsDir,
+      pageIndex: 0,
+      languages: const <String>['en'],
+      dpi: 150,
+    );
+    expect(singleRes.pageIndex, 0);
+    expect(singleRes.engineId, 'paddle_ort_v1');
+    expect(singleRes.indexedInFts, isTrue);
+    expect(singleRes.fullText.trim(), isNotEmpty);
+
+    // 5. Run streaming full-document OCR over StreamSink and verify FTS5 search hit.
+    final List<FfiOcrStreamEvent> events = await service
+        .streamOcrLibraryDocument(
+          jobId: 'dart-ocr-stream-1',
+          workspaceDir: wsDir,
+          modelsDir: modelsDir,
+          docId: importedDoc.id,
+          languages: const <String>['en'],
+          dpi: 150,
+          skipPagesWithEmbeddedText: false,
+        )
+        .toList();
+    expect(events.first, isA<FfiOcrStreamEvent_Started>());
+    expect(events.whereType<FfiOcrStreamEvent_PageCompleted>(), hasLength(1));
+    expect(events.last, isA<FfiOcrStreamEvent_Finished>());
+    final FfiOcrStreamEvent_Finished fin =
+        events.last as FfiOcrStreamEvent_Finished;
+    expect(fin.summary.processedPages, 1);
+    expect(fin.summary.failedPages, 0);
+    expect(fin.summary.indexedPageCount, 1);
+
+    final String queryToken = singleRes.fullText.trim().split(RegExp(r'\s+')).first;
+    final List<FfiLibrarySearchHit> ftsHits = await service.searchLibraryFts(
+      workspaceDir: wsDir,
+      query: queryToken,
+    );
+    expect(
+      ftsHits.any((FfiLibrarySearchHit h) => h.docId == importedDoc.id),
+      isTrue,
+    );
+
+    // 6. Export searchable PDF (3 Tr overlay) and confirm inspectPdfPageProcessing sees text.
+    final String searchablePdf = '${tmp.path}${sep}searchable_dart.pdf';
+    final FfiSearchablePdfExportResult exportRes =
+        await service.exportSearchablePdf(
+      srcPath: scannedPdfPath,
+      dstPath: searchablePdf,
+      modelsDir: modelsDir,
+      languages: const <String>['en'],
+      dpi: 150,
+    );
+    expect(exportRes.pageCount, 1);
+    expect(exportRes.ocrPagesApplied, 1);
+    expect(exportRes.outputBytes.toInt(), greaterThan(0));
+    expect(File(searchablePdf).existsSync(), isTrue);
+
+    final FfiPageProcessingInspection inspected =
+        await service.inspectPdfPageProcessing(
+      path: searchablePdf,
+      pageIndex: 0,
+    );
+    expect(inspected.recoveredDirectCount, greaterThanOrEqualTo(1));
+  });
+}
+
+void _pbVarint(int n, List<int> out) {
+  int val = n;
+  while (true) {
+    final int byte = val & 0x7f;
+    val = val >>> 7;
+    if (val == 0) {
+      out.add(byte);
+      break;
+    } else {
+      out.add(byte | 0x80);
+    }
+  }
+}
+
+void _pbBytes(List<int> out, int field, List<int> data) {
+  _pbVarint((field << 3) | 2, out);
+  _pbVarint(data.length, out);
+  out.addAll(data);
+}
+
+void _pbVarintField(List<int> out, int field, int val) {
+  _pbVarint(field << 3, out);
+  _pbVarint(val, out);
+}
+
+List<int> _pbNode(List<String> inputs, List<String> outputs, String opType) {
+  final List<int> node = <int>[];
+  for (final String i in inputs) {
+    _pbBytes(node, 1, i.codeUnits);
+  }
+  for (final String o in outputs) {
+    _pbBytes(node, 2, o.codeUnits);
+  }
+  _pbBytes(node, 4, opType.codeUnits);
+  return node;
+}
+
+List<int> _pbIntsAttr(String name, List<int> vals) {
+  final List<int> attr = <int>[];
+  _pbBytes(attr, 1, name.codeUnits);
+  for (final int v in vals) {
+    _pbVarintField(attr, 8, v);
+  }
+  _pbVarintField(attr, 20, 7);
+  return attr;
+}
+
+List<int> _pbIntAttr(String name, int val) {
+  final List<int> attr = <int>[];
+  _pbBytes(attr, 1, name.codeUnits);
+  _pbVarintField(attr, 3, val);
+  _pbVarintField(attr, 20, 2);
+  return attr;
+}
+
+List<int> _pbF32Tensor(String name, List<int> dims, List<double> data) {
+  final List<int> t = <int>[];
+  for (final int d in dims) {
+    _pbVarintField(t, 1, d);
+  }
+  _pbVarintField(t, 2, 1);
+  _pbBytes(t, 8, name.codeUnits);
+  final ByteData bd = ByteData(data.length * 4);
+  for (int i = 0; i < data.length; i++) {
+    bd.setFloat32(i * 4, data[i], Endian.little);
+  }
+  _pbBytes(t, 9, bd.buffer.asUint8List());
+  return t;
+}
+
+List<int> _pbSymShapeF32(String name, List<int?> dims) {
+  final List<int> shape = <int>[];
+  for (int idx = 0; idx < dims.length; idx++) {
+    final List<int> dimMsg = <int>[];
+    final int? d = dims[idx];
+    if (d != null) {
+      _pbVarintField(dimMsg, 1, d);
+    } else {
+      _pbBytes(dimMsg, 2, 'd$idx'.codeUnits);
+    }
+    _pbBytes(shape, 1, dimMsg);
+  }
+  final List<int> tt = <int>[];
+  _pbVarintField(tt, 1, 1);
+  _pbBytes(tt, 2, shape);
+  final List<int> tp = <int>[];
+  _pbBytes(tp, 1, tt);
+  final List<int> vi = <int>[];
+  _pbBytes(vi, 1, name.codeUnits);
+  _pbBytes(vi, 2, tp);
+  return vi;
+}
+
+Uint8List _buildDartTestDetOnnx() {
+  final List<int> rmean = _pbNode(<String>['x'], <String>['gray'], 'ReduceMean');
+  _pbBytes(rmean, 5, _pbIntsAttr('axes', <int>[1]));
+  _pbBytes(rmean, 5, _pbIntAttr('keepdims', 1));
+  final List<int> mul = _pbNode(<String>['gray', 'W_det'], <String>['scaled'], 'Mul');
+  final List<int> add = _pbNode(<String>['scaled', 'B_det'], <String>['prob'], 'Add');
+
+  final List<int> wInit = _pbF32Tensor('W_det', <int>[1, 1, 1, 1], <double>[-0.45]);
+  final List<int> bInit = _pbF32Tensor('B_det', <int>[1, 1, 1, 1], <double>[0.35]);
+  final List<int> xVi = _pbSymShapeF32('x', <int?>[null, 3, null, null]);
+  final List<int> yVi = _pbSymShapeF32('prob', <int?>[null, 1, null, null]);
+
+  final List<int> graph = <int>[];
+  _pbBytes(graph, 1, rmean);
+  _pbBytes(graph, 1, mul);
+  _pbBytes(graph, 1, add);
+  _pbBytes(graph, 2, 'dart_dbnet_det'.codeUnits);
+  _pbBytes(graph, 5, wInit);
+  _pbBytes(graph, 5, bInit);
+  _pbBytes(graph, 11, xVi);
+  _pbBytes(graph, 12, yVi);
+
+  final List<int> opset = <int>[];
+  _pbBytes(opset, 1, <int>[]);
+  _pbVarintField(opset, 2, 17);
+  final List<int> model = <int>[];
+  _pbVarintField(model, 1, 8);
+  _pbBytes(model, 8, opset);
+  _pbBytes(model, 7, graph);
+  return Uint8List.fromList(model);
+}
+
+Uint8List _buildDartTestRecOnnx() {
+  const int classes = 3;
+  const int h = 48;
+  const int kw = 8;
+  final List<double> weights = List<double>.filled(classes * 3 * h * kw, 0.0);
+  const List<double> biases = <double>[0.5, -1.2, -1.2];
+  for (int y = 16; y < 32; y++) {
+    for (int x = 1; x < 7; x++) {
+      const double wO = -0.025;
+      final double wK = y < 24 ? -0.025 : 0.010;
+      for (int ch = 0; ch < 3; ch++) {
+        weights[((1 * 3 + ch) * h + y) * kw + x] = wO;
+        weights[((2 * 3 + ch) * h + y) * kw + x] = wK;
+      }
+    }
+  }
+  final List<int> conv = _pbNode(<String>['x', 'W_rec', 'B_rec'], <String>['logits'], 'Conv');
+  _pbBytes(conv, 5, _pbIntsAttr('kernel_shape', <int>[48, 8]));
+  _pbBytes(conv, 5, _pbIntsAttr('strides', <int>[48, 8]));
+
+  final List<int> wInit = _pbF32Tensor('W_rec', <int>[3, 3, 48, 8], weights);
+  final List<int> bInit = _pbF32Tensor('B_rec', <int>[3], biases);
+  final List<int> xVi = _pbSymShapeF32('x', <int?>[null, 3, 48, null]);
+  final List<int> yVi = _pbSymShapeF32('logits', <int?>[null, 3, 1, null]);
+
+  final List<int> graph = <int>[];
+  _pbBytes(graph, 1, conv);
+  _pbBytes(graph, 2, 'dart_ctc_rec'.codeUnits);
+  _pbBytes(graph, 5, wInit);
+  _pbBytes(graph, 5, bInit);
+  _pbBytes(graph, 11, xVi);
+  _pbBytes(graph, 12, yVi);
+
+  final List<int> opset = <int>[];
+  _pbBytes(opset, 1, <int>[]);
+  _pbVarintField(opset, 2, 17);
+  final List<int> model = <int>[];
+  _pbVarintField(model, 1, 8);
+  _pbBytes(model, 8, opset);
+  _pbBytes(model, 7, graph);
+  return Uint8List.fromList(model);
+}
+
+Uint8List _buildDartScannedOnePagePdf() {
+  const int w = 240;
+  const int h = 120;
+  final Uint8List rgb = Uint8List.fromList(List<int>.filled(w * h * 3, 248));
+  for (int y = 44; y < 72; y++) {
+    for (int x = 60; x < 140; x++) {
+      final int off = (y * w + x) * 3;
+      rgb[off] = 8;
+      rgb[off + 1] = 8;
+      rgb[off + 2] = 8;
+    }
+  }
+  final List<int> pdf = <int>[];
+  pdf.addAll('%PDF-1.4\n'.codeUnits);
+  final List<int> offsets = <int>[];
+  void pushObj(int id, List<int> body) {
+    offsets.add(pdf.length);
+    pdf.addAll('$id 0 obj\n'.codeUnits);
+    pdf.addAll(body);
+    pdf.addAll('\nendobj\n'.codeUnits);
+  }
+
+  pushObj(1, '<< /Type /Catalog /Pages 2 0 R >>'.codeUnits);
+  pushObj(2, '<< /Type /Pages /Count 1 /Kids [3 0 R] >>'.codeUnits);
+  pushObj(
+    3,
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 240 120] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>'
+        .codeUnits,
+  );
+  final List<int> imgObj = <int>[
+    ...'<< /Type /XObject /Subtype /Image /Width $w /Height $h /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length ${rgb.length} >>\nstream\n'
+        .codeUnits,
+    ...rgb,
+    ...'\nendstream'.codeUnits,
+  ];
+  pushObj(4, imgObj);
+  const String content = 'q\n240 0 0 120 0 0 cm\n/Im0 Do\nQ\n';
+  pushObj(
+    5,
+    '<< /Length ${content.length} >>\nstream\n$content\nendstream'.codeUnits,
+  );
+
+  final int xrefPos = pdf.length;
+  pdf.addAll('xref\n0 ${offsets.length + 1}\n0000000000 65535 f \n'.codeUnits);
+  for (final int off in offsets) {
+    pdf.addAll('${off.toString().padLeft(10, '0')} 00000 n \n'.codeUnits);
+  }
+  pdf.addAll(
+    'trailer\n<< /Size ${offsets.length + 1} /Root 1 0 R >>\nstartxref\n$xrefPos\n%%EOF\n'
+        .codeUnits,
+  );
+  return Uint8List.fromList(pdf);
+}
+
+String _sha256Hex(List<int> input) {
+  const List<int> k = <int>[
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+  ];
+  int rotr(int x, int n) => ((x & 0xffffffff) >>> n) | ((x << (32 - n)) & 0xffffffff);
+
+  final int bitLen = input.length * 8;
+  final List<int> msg = List<int>.from(input)..add(0x80);
+  while ((msg.length % 64) != 56) {
+    msg.add(0);
+  }
+  for (int shift = 56; shift >= 0; shift -= 8) {
+    msg.add((bitLen >>> shift) & 0xff);
+  }
+
+  final List<int> h = <int>[
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+    0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+  ];
+
+  final List<int> w = List<int>.filled(64, 0);
+  for (int off = 0; off < msg.length; off += 64) {
+    for (int i = 0; i < 16; i++) {
+      w[i] = (msg[off + i * 4] << 24) |
+          (msg[off + i * 4 + 1] << 16) |
+          (msg[off + i * 4 + 2] << 8) |
+          msg[off + i * 4 + 3];
+    }
+    for (int i = 16; i < 64; i++) {
+      final int s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3);
+      final int s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) & 0xffffffff;
+    }
+    int a = h[0], b = h[1], c = h[2], d = h[3];
+    int e = h[4], f = h[5], g = h[6], hh = h[7];
+    for (int i = 0; i < 64; i++) {
+      final int sum1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+      final int ch = (e & f) ^ ((~e) & g);
+      final int temp1 = (hh + sum1 + ch + k[i] + w[i]) & 0xffffffff;
+      final int sum0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+      final int maj = (a & b) ^ (a & c) ^ (b & c);
+      final int temp2 = (sum0 + maj) & 0xffffffff;
+      hh = g;
+      g = f;
+      f = e;
+      e = (d + temp1) & 0xffffffff;
+      d = c;
+      c = b;
+      b = a;
+      a = (temp1 + temp2) & 0xffffffff;
+    }
+    h[0] = (h[0] + a) & 0xffffffff;
+    h[1] = (h[1] + b) & 0xffffffff;
+    h[2] = (h[2] + c) & 0xffffffff;
+    h[3] = (h[3] + d) & 0xffffffff;
+    h[4] = (h[4] + e) & 0xffffffff;
+    h[5] = (h[5] + f) & 0xffffffff;
+    h[6] = (h[6] + g) & 0xffffffff;
+    h[7] = (h[7] + hh) & 0xffffffff;
+  }
+  return h
+      .map((int v) => v.toRadixString(16).padLeft(8, '0'))
+      .join();
 }

@@ -14,7 +14,8 @@ use docintel_core::image::{
     StageTimingsReport,
 };
 use docintel_core::ocr::{
-    inspect_image_handwriting_regions, HandwritingConfig, UncertaintyReason, UncertaintyReport,
+    inspect_image_handwriting_regions, HandwritingConfig, OcrBackendKind, OcrBlockKind, OcrOptions,
+    UncertaintyReason, UncertaintyReport,
 };
 use docintel_core::pdf::{
     delete_pdf_annotation_atomic, delete_pdf_pages_file, export_pdf_to_path, extract_document_text,
@@ -34,6 +35,7 @@ use docintel_core::storage::{
     encode_tags_json, normalize_tags, parse_tags_json, BlobStore, DocumentRecord, LocalDatabase,
     PageRecord,
 };
+use docintel_core::{add_ocr_text_layer_to_existing_pdf, index_ocr_pages_into_fts5};
 use docintel_models::{
     DownloadPolicy, InstallSource, InstalledModelRecord, LocalModelCatalog, ModelPackageKind,
     ModelPackageTier, OfflineSingleFileSpec, OptInHttpsDownloader,
@@ -45,6 +47,7 @@ use docintel_types::{
 
 use crate::frb_generated::StreamSink;
 use crate::guard::ffi_boundary;
+use crate::ocr_bridge;
 
 static ACTIVE_JOBS: LazyLock<Mutex<HashMap<String, CancelToken>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -3510,6 +3513,825 @@ pub fn save_app_settings(
     })
 }
 
+/// FFI-safe availability snapshot for local offline OCR engines (`v2-2.1.1`, `REQ-OCR-001`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FfiOcrEngineStatus {
+    /// True when at least one local OCR engine (PaddleOCR ONNX + ORT or Tesseract CLI) is ready.
+    pub ready: bool,
+    /// True when ONNX Runtime shared library was found and initialized locally.
+    pub ort_available: bool,
+    /// Resolved path to the ONNX Runtime shared library, if present.
+    pub ort_library_path: Option<String>,
+    /// True when a local Tesseract CLI executable was discovered without network calls.
+    pub tesseract_available: bool,
+    /// Resolved path to the local Tesseract binary, if present.
+    pub tesseract_binary_path: Option<String>,
+    /// Verified local PaddleOCR bundle/language-pack identifiers ready in `models_dir`.
+    pub ready_pack_ids: Vec<String>,
+    /// Supported BCP-47/ISO-639 language tags across ready bundles.
+    pub supported_languages: Vec<String>,
+    /// Active engine identifier (`"paddle_ort_v1"`, `"tesseract_cli_v1"`, or `"unavailable"`).
+    pub active_backend: String,
+    /// Actionable offline diagnostic message when OCR prerequisites are missing.
+    pub diagnostic_message: Option<String>,
+}
+
+/// FFI-safe recognized atomic OCR word token with normalized box and uncertainty metadata.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FfiOcrWord {
+    /// Recognized UTF-8 token text.
+    pub text: String,
+    /// Normalized page box (`0.0..=1.0`).
+    pub bbox: FfiNormalizedBox,
+    /// Calibrated confidence score (`0.0..=1.0`).
+    pub confidence: f32,
+    /// True when confidence is below the uncertainty threshold.
+    pub uncertain: bool,
+    /// True when stroke morphology or low rec confidence suggests handwriting.
+    pub handwriting_suspected: bool,
+}
+
+/// FFI-safe logical OCR text block with normalized coordinates and reading order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FfiOcrBlock {
+    /// Deterministic block identifier.
+    pub block_id: String,
+    /// Semantic block category (`"Text"`, `"Heading"`, `"ListItem"`, `"TableCell"`, `"Formula"`, `"Caption"`).
+    pub kind: String,
+    /// Concatenated block text in reading order.
+    pub text: String,
+    /// Normalized page coordinates (`0.0..=1.0`).
+    pub bbox: FfiNormalizedBox,
+    /// Mean confidence across constituent lines (`0.0..=1.0`).
+    pub confidence: f32,
+    /// Sequential reading-order index on the page.
+    pub reading_order: u32,
+    /// Zero-based column index.
+    pub column_index: u32,
+    /// Constituent recognized words in reading order.
+    pub words: Vec<FfiOcrWord>,
+}
+
+/// FFI-safe complete single-page OCR recognition result (`v2-2.1.1`, `REQ-OCR-001`..`007`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FfiOcrPageResult {
+    /// Zero-based page index.
+    pub page_index: u32,
+    /// Executed engine identifier (`"paddle_ort_v1"` or `"tesseract_cli_v1"`).
+    pub engine_id: String,
+    /// Language pack tags applied.
+    pub languages_applied: Vec<String>,
+    /// Assembled full page text in reading order.
+    pub full_text: String,
+    /// Structured page blocks in reading order.
+    pub blocks: Vec<FfiOcrBlock>,
+    /// Mean confidence across recognized words (`1.0` when blank).
+    pub mean_confidence: f32,
+    /// Count of words flagged uncertain.
+    pub uncertain_word_count: u32,
+    /// Count of words flagged as suspected handwriting.
+    pub handwritten_word_count: u32,
+    /// Count of structured tables extracted.
+    pub table_count: u32,
+    /// Count of mathematical formulas extracted.
+    pub formula_count: u32,
+    /// Calibrated uncertainty & anti-fabrication summary.
+    pub uncertainty_report: FfiUncertaintyReport,
+    /// Recognition elapsed time (ms).
+    pub elapsed_ms: f64,
+    /// True when this page's OCR text and confidence were persisted to SQLite FTS5 (`ocr_fts`).
+    pub indexed_in_fts: bool,
+}
+
+/// Per-page progress record emitted during `stream_ocr_library_document` (`v2-2.1.1`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FfiOcrPageProgress {
+    /// Zero-based page index.
+    pub page_index: u32,
+    /// True when the page succeeded or was cleanly skipped.
+    pub succeeded: bool,
+    /// True when skipped because existing embedded digital text was preserved.
+    pub skipped: bool,
+    /// Optional redacted error message if recognition failed on this page.
+    pub error_message: Option<String>,
+    /// Recovered character count on this page.
+    pub char_count: u32,
+    /// Mean confidence (`0.0..=1.0`).
+    pub mean_confidence: f32,
+    /// Count of uncertain words on this page.
+    pub uncertain_word_count: u32,
+    /// Count of handwriting-suspected words on this page.
+    pub handwritten_word_count: u32,
+    /// Elapsed milliseconds for this page.
+    pub elapsed_ms: f64,
+}
+
+/// Terminal summary emitted when streaming full-document OCR finishes (`v2-2.1.1`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FfiOcrDocumentSummary {
+    /// Job identifier passed to `stream_ocr_library_document`.
+    pub job_id: String,
+    /// Target workspace document ID.
+    pub doc_id: String,
+    /// Total pages in the document.
+    pub total_pages: u32,
+    /// Pages OCR'd and persisted to FTS5.
+    pub processed_pages: u32,
+    /// Pages skipped due to existing embedded digital text.
+    pub skipped_pages: u32,
+    /// Pages that encountered an OCR error.
+    pub failed_pages: u32,
+    /// True if cooperative `cancel_job` stopped execution early.
+    pub cancelled: bool,
+    /// Cumulative recovered character count.
+    pub total_chars: u32,
+    /// Mean confidence across processed OCR pages.
+    pub mean_confidence: f32,
+    /// Total FTS5-indexed pages currently stored in workspace after completion.
+    pub indexed_page_count: u32,
+    /// Total wall-clock duration (ms).
+    pub total_elapsed_ms: f64,
+}
+
+/// Real-time progress events emitted over `StreamSink` during full-document OCR (`v2-2.1.1`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum FfiOcrStreamEvent {
+    /// Emitted once OCR begins after opening the document and binding the local engine.
+    Started {
+        /// Active job identifier.
+        job_id: String,
+        /// Target document identifier.
+        doc_id: String,
+        /// Total page count.
+        total_pages: u32,
+        /// Bound OCR engine identifier.
+        engine_id: String,
+    },
+    /// Emitted after each page finishes or is skipped.
+    PageCompleted {
+        /// Active job identifier.
+        job_id: String,
+        /// Completed pages so far.
+        completed: u32,
+        /// Total page count.
+        total_pages: u32,
+        /// Per-page outcome details.
+        page: FfiOcrPageProgress,
+    },
+    /// Emitted when cooperative `pause_job` or thermal safety pauses page execution.
+    Paused {
+        /// Active job identifier.
+        job_id: String,
+        /// Completed pages when paused.
+        completed: u32,
+        /// Total page count.
+        total_pages: u32,
+    },
+    /// Emitted when `resume_job` resumes paused OCR execution.
+    Resumed {
+        /// Active job identifier.
+        job_id: String,
+        /// Completed pages upon resume.
+        completed: u32,
+        /// Total page count.
+        total_pages: u32,
+    },
+    /// Terminal event delivering cumulative document OCR & FTS5 indexing counts.
+    Finished {
+        /// Aggregate document OCR summary.
+        summary: FfiOcrDocumentSummary,
+    },
+}
+
+/// Result returned when exporting a scanned PDF with an aligned invisible `3 Tr` searchable text layer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FfiSearchablePdfExportResult {
+    /// Destination path written atomically.
+    pub output_path: String,
+    /// Total page count of the exported PDF.
+    pub page_count: u32,
+    /// Number of pages augmented with a hidden OCR text layer (`3 Tr`).
+    pub ocr_pages_applied: u32,
+    /// Written output byte size.
+    pub output_bytes: u64,
+    /// OCR engine identifier used.
+    pub engine_id: String,
+    /// Total elapsed duration (ms).
+    pub elapsed_ms: f64,
+}
+
+fn ocr_block_kind_label(kind: OcrBlockKind) -> String {
+    match kind {
+        OcrBlockKind::Text => "Text",
+        OcrBlockKind::Heading => "Heading",
+        OcrBlockKind::ListItem => "ListItem",
+        OcrBlockKind::TableCell => "TableCell",
+        OcrBlockKind::Formula => "Formula",
+        OcrBlockKind::Caption => "Caption",
+    }
+    .to_string()
+}
+
+fn page_ocr_to_ffi(
+    res: docintel_core::ocr::PageOcrResult,
+    indexed_in_fts: bool,
+) -> FfiOcrPageResult {
+    let table_count = u32::try_from(res.tables.len()).unwrap_or(u32::MAX);
+    let formula_count = u32::try_from(res.formulas.len()).unwrap_or(u32::MAX);
+    let blocks = res
+        .blocks
+        .into_iter()
+        .map(|blk| {
+            let text = blk
+                .lines
+                .iter()
+                .map(|l| l.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            let words = blk
+                .lines
+                .into_iter()
+                .flat_map(|l| l.words.into_iter())
+                .map(|w| FfiOcrWord {
+                    text: w.text,
+                    bbox: FfiNormalizedBox {
+                        x0: w.bbox.x0,
+                        y0: w.bbox.y0,
+                        x1: w.bbox.x1,
+                        y1: w.bbox.y1,
+                    },
+                    confidence: w.confidence.value(),
+                    uncertain: w.uncertain,
+                    handwriting_suspected: w.handwriting_suspected,
+                })
+                .collect();
+            FfiOcrBlock {
+                block_id: blk.block_id,
+                kind: ocr_block_kind_label(blk.kind),
+                text,
+                bbox: FfiNormalizedBox {
+                    x0: blk.bbox.x0,
+                    y0: blk.bbox.y0,
+                    x1: blk.bbox.x1,
+                    y1: blk.bbox.y1,
+                },
+                confidence: blk.confidence.value(),
+                reading_order: blk.reading_order,
+                column_index: blk.column_index,
+                words,
+            }
+        })
+        .collect();
+
+    FfiOcrPageResult {
+        page_index: res.page_index.0,
+        engine_id: res.engine_id,
+        languages_applied: res.languages_applied,
+        full_text: res.full_text,
+        blocks,
+        mean_confidence: res.mean_confidence.value(),
+        uncertain_word_count: res.uncertain_word_count,
+        handwritten_word_count: res.handwritten_word_count,
+        table_count,
+        formula_count,
+        uncertainty_report: res.uncertainty_report.into(),
+        elapsed_ms: res.elapsed_ms,
+        indexed_in_fts,
+    }
+}
+
+fn open_or_reuse_pdf_for_path(
+    src_path: &Path,
+    limits: &ResourceLimits,
+) -> Result<(Arc<PdfiumEngine>, Arc<PdfHandle>), DocIntelError> {
+    let canon = canonicalize_best_effort(src_path);
+    let (engine, cached_handle) = with_pdf_runtime(|rt| {
+        let reusable = rt
+            .path_sessions
+            .get(&canon)
+            .and_then(|doc_id| rt.sessions.get(doc_id))
+            .filter(|entry| {
+                entry.handle.limits().max_pdf_pages_per_batch >= limits.max_pdf_pages_per_batch
+                    && entry.handle.limits().max_pdf_file_bytes >= limits.max_pdf_file_bytes
+            })
+            .map(|entry| Arc::clone(&entry.handle));
+        Ok((Arc::clone(&rt.engine), reusable))
+    })?;
+    let handle = match cached_handle {
+        Some(existing) => existing,
+        None => Arc::new(engine.open(src_path, limits)?),
+    };
+    Ok((engine, handle))
+}
+
+/// Checks local OCR readiness by bridging `models_dir` into `LocalOcrModelRegistry` and probing
+/// local ONNX Runtime and optional Tesseract CLI binaries (`v2-2.1.1`, `REQ-OCR-001`).
+pub fn get_ocr_engine_status(models_dir: String) -> Result<FfiOcrEngineStatus, String> {
+    ffi_boundary("ocr", || {
+        let snap = ocr_bridge::probe_ocr_engine_status(&models_dir)?;
+        Ok(FfiOcrEngineStatus {
+            ready: snap.ready,
+            ort_available: snap.ort_available,
+            ort_library_path: snap.ort_library_path,
+            tesseract_available: snap.tesseract_available,
+            tesseract_binary_path: snap.tesseract_binary_path,
+            ready_pack_ids: snap.ready_pack_ids,
+            supported_languages: snap.supported_languages,
+            active_backend: snap.active_backend,
+            diagnostic_message: snap.diagnostic_message,
+        })
+    })
+}
+
+/// Runs local offline OCR on a single page of `path` (PDF or standalone raster scan), optionally
+/// persisting the recovered text & confidence directly into SQLite `ocr_fts` + `pages` (`v2-2.1.1`).
+#[allow(clippy::too_many_arguments)]
+pub fn ocr_pdf_page(
+    path: String,
+    workspace_dir: Option<String>,
+    doc_id: Option<String>,
+    models_dir: String,
+    page_index: u32,
+    languages: Vec<String>,
+    dpi: u32,
+    tier: FfiDeviceTier,
+) -> Result<FfiOcrPageResult, String> {
+    ffi_boundary("ocr", || {
+        let trimmed_path = path.trim();
+        if trimmed_path.is_empty() {
+            return Err(DocIntelError::invalid_input(
+                "EMPTY_OCR_PATH",
+                "target path for OCR must not be empty",
+            ));
+        }
+        let src_path = Path::new(trimmed_path);
+        let device_tier: DeviceTier = tier.into();
+        let limits = ResourceLimits::for_tier(device_tier);
+        let cancel = CancelToken::new();
+        let langs = ocr_bridge::normalize_ocr_languages(&languages);
+
+        let ocr_engine = ocr_bridge::build_local_ocr_engine(&models_dir, &langs, device_tier)?;
+        let is_pdf = ocr_bridge::path_looks_like_pdf(src_path)?;
+        let (img, w_pt, h_pt) = if is_pdf {
+            let (pdf_engine, handle) = open_or_reuse_pdf_for_path(src_path, &limits)?;
+            let total_pages = pdf_engine.page_count(&handle)?;
+            if page_index >= total_pages {
+                return Err(DocIntelError::invalid_input(
+                    "PAGE_INDEX_OUT_OF_RANGE",
+                    format!("page_index {page_index} exceeds page count {total_pages}"),
+                ));
+            }
+            ocr_bridge::render_pdf_page_for_ocr(
+                &pdf_engine,
+                &handle,
+                page_index,
+                dpi,
+                &limits,
+                &cancel,
+            )?
+        } else {
+            if page_index != 0 {
+                return Err(DocIntelError::invalid_input(
+                    "PAGE_INDEX_OUT_OF_RANGE",
+                    "raster image documents only contain page 0",
+                ));
+            }
+            ocr_bridge::decode_image_page_for_ocr(src_path, &limits, &cancel)?
+        };
+
+        let opts = OcrOptions {
+            languages: langs,
+            backend: OcrBackendKind::Auto,
+            ep_pref: docintel_core::ai::ExecutionProviderPref::Auto,
+            ..OcrOptions::default()
+        };
+        let mut page_res = ocr_engine.recognize_page(&img, &opts, &cancel)?;
+        page_res.page_index = PageIndex(page_index);
+
+        let mut indexed_in_fts = false;
+        if let (Some(ws), Some(did)) = (
+            workspace_dir
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+            doc_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        ) {
+            let (mut db, _blobs, _blobs_root) = open_library_stores(ws)?;
+            let doc_key = DocumentId(did.to_string());
+            if db.get_document(&doc_key)?.is_some() {
+                index_ocr_pages_into_fts5(
+                    &mut db,
+                    &doc_key,
+                    std::slice::from_ref(&page_res),
+                    &[(w_pt, h_pt)],
+                )?;
+                indexed_in_fts = true;
+            }
+        }
+
+        Ok(page_ocr_to_ffi(page_res, indexed_in_fts))
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_streaming_ocr_core(
+    job_id: &str,
+    workspace_dir: &str,
+    models_dir: &str,
+    doc_id: &str,
+    languages: Vec<String>,
+    dpi: u32,
+    skip_pages_with_embedded_text: bool,
+    tier: FfiDeviceTier,
+    cancel: &CancelToken,
+    pause_signal: &JobPauseSignal,
+    emit: &(dyn Fn(FfiOcrStreamEvent) -> Result<(), DocIntelError> + Sync),
+) -> Result<FfiOcrDocumentSummary, DocIntelError> {
+    let device_tier: DeviceTier = tier.into();
+    let limits = ResourceLimits::for_tier(device_tier);
+    let langs = ocr_bridge::normalize_ocr_languages(&languages);
+    let ocr_engine = ocr_bridge::build_local_ocr_engine(models_dir, &langs, device_tier)?;
+    let engine_id = ocr_engine.engine_id().to_string();
+
+    let (mut db, _blobs, blobs_root) = open_library_stores(workspace_dir)?;
+    let doc_key = DocumentId(doc_id.to_string());
+    let doc = db.get_document(&doc_key)?.ok_or_else(|| {
+        DocIntelError::invalid_input(
+            "DOC_NOT_FOUND",
+            format!("document '{doc_id}' was not found in workspace"),
+        )
+    })?;
+    let existing_pages = db.get_pages(&doc_key)?;
+    let blob_abs = blobs_root.join(&doc.blob_path);
+    let is_pdf = doc.mime_type.eq_ignore_ascii_case("application/pdf")
+        || ocr_bridge::path_looks_like_pdf(&blob_abs)?;
+
+    let pdf_session = if is_pdf {
+        Some(open_or_reuse_pdf_for_path(&blob_abs, &limits)?)
+    } else {
+        None
+    };
+    let total_pages = match pdf_session {
+        Some((ref pdf_engine, ref handle)) => pdf_engine.page_count(handle)?,
+        None => 1,
+    };
+
+    let overall_start = Instant::now();
+    emit(FfiOcrStreamEvent::Started {
+        job_id: job_id.to_string(),
+        doc_id: doc_id.to_string(),
+        total_pages,
+        engine_id,
+    })?;
+
+    let logical_cores = std::thread::available_parallelism()
+        .map(|n| n.get() as u32)
+        .unwrap_or(2);
+    let ocr_opts = OcrOptions {
+        languages: langs,
+        backend: OcrBackendKind::Auto,
+        ep_pref: docintel_core::ai::ExecutionProviderPref::Auto,
+        ..OcrOptions::default()
+    };
+
+    let mut processed_pages = 0u32;
+    let mut skipped_pages = 0u32;
+    let mut failed_pages = 0u32;
+    let mut total_chars = 0u32;
+    let mut conf_sum = 0.0f32;
+    let mut conf_count = 0u32;
+    let mut completed_pages = 0u32;
+
+    for pidx in 0..total_pages {
+        let power = docintel_core::evaluate_power_thermal_policy(
+            &docintel_core::probe_device_power_snapshot(),
+            device_tier,
+            logical_cores,
+            None,
+        );
+        if power.should_pause_for_critical_thermal {
+            pause_signal.set_paused(true);
+        } else if power.inter_page_cooldown > Duration::ZERO && pidx > 0 && !cancel.is_cancelled() {
+            std::thread::sleep(power.inter_page_cooldown);
+        }
+
+        if pause_signal.is_paused() && !cancel.is_cancelled() {
+            emit(FfiOcrStreamEvent::Paused {
+                job_id: job_id.to_string(),
+                completed: completed_pages,
+                total_pages,
+            })?;
+            pause_signal.wait_while_paused(cancel);
+            if !cancel.is_cancelled() {
+                emit(FfiOcrStreamEvent::Resumed {
+                    job_id: job_id.to_string(),
+                    completed: completed_pages,
+                    total_pages,
+                })?;
+            }
+        }
+
+        if cancel.is_cancelled() {
+            break;
+        }
+
+        let should_skip = skip_pages_with_embedded_text
+            && existing_pages
+                .iter()
+                .find(|p| p.page_index.0 == pidx)
+                .is_some_and(|p| p.ocr_status == "embedded_text");
+        if should_skip {
+            skipped_pages += 1;
+            completed_pages += 1;
+            emit(FfiOcrStreamEvent::PageCompleted {
+                job_id: job_id.to_string(),
+                completed: completed_pages,
+                total_pages,
+                page: FfiOcrPageProgress {
+                    page_index: pidx,
+                    succeeded: true,
+                    skipped: true,
+                    error_message: None,
+                    char_count: 0,
+                    mean_confidence: 1.0,
+                    uncertain_word_count: 0,
+                    handwritten_word_count: 0,
+                    elapsed_ms: 0.0,
+                },
+            })?;
+            continue;
+        }
+
+        let page_start = Instant::now();
+        let page_step_res = (|| -> Result<docintel_core::ocr::PageOcrResult, DocIntelError> {
+            let (img, w_pt, h_pt) = match pdf_session {
+                Some((ref pdf_engine, ref handle)) => ocr_bridge::render_pdf_page_for_ocr(
+                    pdf_engine, handle, pidx, dpi, &limits, cancel,
+                )?,
+                None => ocr_bridge::decode_image_page_for_ocr(&blob_abs, &limits, cancel)?,
+            };
+            let mut res = ocr_engine.recognize_page(&img, &ocr_opts, cancel)?;
+            res.page_index = PageIndex(pidx);
+            index_ocr_pages_into_fts5(
+                &mut db,
+                &doc_key,
+                std::slice::from_ref(&res),
+                &[(w_pt, h_pt)],
+            )?;
+            Ok(res)
+        })();
+
+        match page_step_res {
+            Ok(res) => {
+                let chars = u32::try_from(res.full_text.chars().count()).unwrap_or(u32::MAX);
+                let conf = res.mean_confidence.value();
+                processed_pages += 1;
+                total_chars = total_chars.saturating_add(chars);
+                conf_sum += conf;
+                conf_count += 1;
+                completed_pages += 1;
+                emit(FfiOcrStreamEvent::PageCompleted {
+                    job_id: job_id.to_string(),
+                    completed: completed_pages,
+                    total_pages,
+                    page: FfiOcrPageProgress {
+                        page_index: pidx,
+                        succeeded: true,
+                        skipped: false,
+                        error_message: None,
+                        char_count: chars,
+                        mean_confidence: conf,
+                        uncertain_word_count: res.uncertain_word_count,
+                        handwritten_word_count: res.handwritten_word_count,
+                        elapsed_ms: res.elapsed_ms,
+                    },
+                })?;
+            }
+            Err(DocIntelError::Cancelled { .. }) => {
+                break;
+            }
+            Err(err) => {
+                failed_pages += 1;
+                completed_pages += 1;
+                emit(FfiOcrStreamEvent::PageCompleted {
+                    job_id: job_id.to_string(),
+                    completed: completed_pages,
+                    total_pages,
+                    page: FfiOcrPageProgress {
+                        page_index: pidx,
+                        succeeded: false,
+                        skipped: false,
+                        error_message: Some(err.to_string()),
+                        char_count: 0,
+                        mean_confidence: 0.0,
+                        uncertain_word_count: 0,
+                        handwritten_word_count: 0,
+                        elapsed_ms: page_start.elapsed().as_secs_f64() * 1000.0,
+                    },
+                })?;
+            }
+        }
+    }
+
+    let indexed_page_count = db.count_indexed_pages()?;
+    let mean_confidence = if conf_count == 0 {
+        1.0
+    } else {
+        conf_sum / (conf_count as f32)
+    };
+    let summary = FfiOcrDocumentSummary {
+        job_id: job_id.to_string(),
+        doc_id: doc_id.to_string(),
+        total_pages,
+        processed_pages,
+        skipped_pages,
+        failed_pages,
+        cancelled: cancel.is_cancelled(),
+        total_chars,
+        mean_confidence,
+        indexed_page_count,
+        total_elapsed_ms: overall_start.elapsed().as_secs_f64() * 1000.0,
+    };
+    emit(FfiOcrStreamEvent::Finished {
+        summary: summary.clone(),
+    })?;
+    Ok(summary)
+}
+
+/// Streams full-document local OCR with cooperative pause/cancel and incremental per-page SQLite
+/// `ocr_fts` / `pages` updates (`v2-2.1.1`, `REQ-OCR-001`, `REQ-UX-001`).
+#[allow(clippy::too_many_arguments)]
+pub fn stream_ocr_library_document(
+    job_id: String,
+    workspace_dir: String,
+    models_dir: String,
+    doc_id: String,
+    languages: Vec<String>,
+    dpi: u32,
+    skip_pages_with_embedded_text: bool,
+    tier: FfiDeviceTier,
+    sink: StreamSink<FfiOcrStreamEvent>,
+) -> Result<(), String> {
+    ffi_boundary("ocr", || {
+        let jid = job_id.trim().to_string();
+        if jid.is_empty() {
+            return Err(DocIntelError::invalid_input(
+                "EMPTY_JOB_ID",
+                "job_id must not be empty",
+            ));
+        }
+        let did = doc_id.trim().to_string();
+        if did.is_empty() {
+            return Err(DocIntelError::invalid_input(
+                "EMPTY_DOC_ID",
+                "doc_id must not be empty",
+            ));
+        }
+
+        let (_reg_guard, cancel) = JobRegistrationGuard::register(&jid)?;
+        let pause_signal = PAUSE_SIGNALS
+            .lock()
+            .ok()
+            .and_then(|g| g.get(&jid).cloned())
+            .unwrap_or_else(|| Arc::new(JobPauseSignal::new()));
+
+        let _summary = run_streaming_ocr_core(
+            &jid,
+            &workspace_dir,
+            &models_dir,
+            &did,
+            languages,
+            dpi,
+            skip_pages_with_embedded_text,
+            tier,
+            &cancel,
+            &pause_signal,
+            &|ev| {
+                sink.add(ev).map_err(|_| DocIntelError::EngineFailure {
+                    subsystem: "ffi".to_string(),
+                    code: "STREAM_CLOSED".to_string(),
+                    detail: "Dart stream listener closed before OCR completion".to_string(),
+                })
+            },
+        )?;
+        Ok(())
+    })
+}
+
+/// Runs local OCR across raster/scanned PDF pages and writes a standalone searchable PDF with
+/// aligned hidden `3 Tr` text layers atomically to `dst_path` (`v2-2.1.1`, `REQ-OCR-001`, `REQ-PDF-004`).
+#[allow(clippy::too_many_arguments)]
+pub fn export_searchable_pdf(
+    src_path: String,
+    dst_path: String,
+    models_dir: String,
+    languages: Vec<String>,
+    dpi: u32,
+    page_indices: Option<Vec<u32>>,
+    tier: FfiDeviceTier,
+) -> Result<FfiSearchablePdfExportResult, String> {
+    ffi_boundary("ocr", || {
+        let start = Instant::now();
+        let src = Path::new(src_path.trim());
+        let dst = Path::new(dst_path.trim());
+        if !src.is_file() {
+            return Err(DocIntelError::invalid_input(
+                "EXPORT_SOURCE_NOT_FOUND",
+                "source PDF file does not exist",
+            ));
+        }
+        if dst_path.trim().is_empty() {
+            return Err(DocIntelError::invalid_input(
+                "EMPTY_OUTPUT_PATH",
+                "destination searchable PDF path must not be empty",
+            ));
+        }
+        let device_tier: DeviceTier = tier.into();
+        let limits = ResourceLimits::for_tier(device_tier);
+        let meta = std::fs::metadata(src).map_err(|err| DocIntelError::IoFailure {
+            code: format!("EXPORT_STAT_{:?}", err.kind()),
+        })?;
+        if meta.len() > limits.max_pdf_file_bytes {
+            return Err(DocIntelError::limit_exceeded(
+                "max_pdf_file_bytes",
+                meta.len(),
+                limits.max_pdf_file_bytes,
+            ));
+        }
+        let src_bytes = std::fs::read(src).map_err(|err| DocIntelError::IoFailure {
+            code: format!("EXPORT_READ_{:?}", err.kind()),
+        })?;
+        let cancel = CancelToken::new();
+        let langs = ocr_bridge::normalize_ocr_languages(&languages);
+        let ocr_engine = ocr_bridge::build_local_ocr_engine(&models_dir, &langs, device_tier)?;
+        let engine_id = ocr_engine.engine_id().to_string();
+
+        let (pdf_engine, handle) = open_or_reuse_pdf_for_path(src, &limits)?;
+        let total_pages = pdf_engine.page_count(&handle)?;
+
+        let target_pages: Vec<u32> = match page_indices {
+            Some(list) => {
+                let mut seen = std::collections::BTreeSet::new();
+                for p in list {
+                    if p >= total_pages {
+                        return Err(DocIntelError::invalid_input(
+                            "PAGE_INDEX_OUT_OF_RANGE",
+                            format!("page_index {p} exceeds page count {total_pages}"),
+                        ));
+                    }
+                    seen.insert(p);
+                }
+                seen.into_iter().collect()
+            }
+            None => {
+                let mut missing_text_pages = Vec::new();
+                for p in 0..total_pages {
+                    let extracted = extract_page_text(&pdf_engine, &handle, PageIndex(p), &cancel)?;
+                    if extracted.total_chars == 0 {
+                        missing_text_pages.push(p);
+                    }
+                }
+                missing_text_pages
+            }
+        };
+
+        let ocr_opts = OcrOptions {
+            languages: langs,
+            backend: OcrBackendKind::Auto,
+            ep_pref: docintel_core::ai::ExecutionProviderPref::Auto,
+            ..OcrOptions::default()
+        };
+        let mut ocr_pages = Vec::with_capacity(target_pages.len());
+        for pidx in target_pages {
+            let (img, _w_pt, _h_pt) = ocr_bridge::render_pdf_page_for_ocr(
+                &pdf_engine,
+                &handle,
+                pidx,
+                dpi,
+                &limits,
+                &cancel,
+            )?;
+            let mut page_res = ocr_engine.recognize_page(&img, &ocr_opts, &cancel)?;
+            page_res.page_index = PageIndex(pidx);
+            ocr_pages.push(page_res);
+        }
+
+        let ocr_pages_applied = u32::try_from(ocr_pages.len()).unwrap_or(u32::MAX);
+        let out_pdf = add_ocr_text_layer_to_existing_pdf(&src_bytes, &ocr_pages, &limits, &cancel)?;
+        let output_bytes = ocr_bridge::write_bytes_atomic(dst, &out_pdf)?;
+        invalidate_cached_pdf_path(dst);
+
+        Ok(FfiSearchablePdfExportResult {
+            output_path: dst.to_string_lossy().to_string(),
+            page_count: total_pages,
+            ocr_pages_applied,
+            output_bytes,
+            engine_id,
+            elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4782,6 +5604,669 @@ mod tests {
         }
 
         assert_eq!(close_pdf_document(doc.doc_id), Ok(true));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn pb_varint(mut n: u64, out: &mut Vec<u8>) {
+        loop {
+            let byte = (n & 0x7f) as u8;
+            n >>= 7;
+            if n == 0 {
+                out.push(byte);
+                break;
+            } else {
+                out.push(byte | 0x80);
+            }
+        }
+    }
+
+    fn pb_bytes(out: &mut Vec<u8>, field: u32, data: &[u8]) {
+        pb_varint(u64::from((field << 3) | 2), out);
+        pb_varint(data.len() as u64, out);
+        out.extend_from_slice(data);
+    }
+
+    fn pb_varint_field(out: &mut Vec<u8>, field: u32, val: u64) {
+        pb_varint(u64::from(field << 3), out);
+        pb_varint(val, out);
+    }
+
+    fn pb_node(inputs: &[&str], outputs: &[&str], op_type: &str) -> Vec<u8> {
+        let mut node = Vec::new();
+        for i in inputs {
+            pb_bytes(&mut node, 1, i.as_bytes());
+        }
+        for o in outputs {
+            pb_bytes(&mut node, 2, o.as_bytes());
+        }
+        pb_bytes(&mut node, 4, op_type.as_bytes());
+        node
+    }
+
+    fn pb_ints_attr(name: &str, vals: &[i64]) -> Vec<u8> {
+        let mut attr = Vec::new();
+        pb_bytes(&mut attr, 1, name.as_bytes());
+        for &v in vals {
+            pb_varint_field(&mut attr, 8, v as u64);
+        }
+        pb_varint_field(&mut attr, 20, 7);
+        attr
+    }
+
+    fn pb_int_attr(name: &str, val: i64) -> Vec<u8> {
+        let mut attr = Vec::new();
+        pb_bytes(&mut attr, 1, name.as_bytes());
+        pb_varint_field(&mut attr, 3, val as u64);
+        pb_varint_field(&mut attr, 20, 2);
+        attr
+    }
+
+    fn pb_f32_tensor(name: &str, dims: &[i64], data: &[f32]) -> Vec<u8> {
+        let mut t = Vec::new();
+        for &d in dims {
+            pb_varint_field(&mut t, 1, d as u64);
+        }
+        pb_varint_field(&mut t, 2, 1);
+        pb_bytes(&mut t, 8, name.as_bytes());
+        let mut raw = Vec::with_capacity(data.len() * 4);
+        for &f in data {
+            raw.extend_from_slice(&f.to_le_bytes());
+        }
+        pb_bytes(&mut t, 9, &raw);
+        t
+    }
+
+    fn pb_sym_shape_f32(name: &str, dims: &[Option<u64>]) -> Vec<u8> {
+        let mut shape = Vec::new();
+        for (idx, d) in dims.iter().enumerate() {
+            let mut dim_msg = Vec::new();
+            match d {
+                Some(v) => pb_varint_field(&mut dim_msg, 1, *v),
+                None => pb_bytes(&mut dim_msg, 2, format!("d{idx}").as_bytes()),
+            }
+            pb_bytes(&mut shape, 1, &dim_msg);
+        }
+        let mut tt = Vec::new();
+        pb_varint_field(&mut tt, 1, 1);
+        pb_bytes(&mut tt, 2, &shape);
+        let mut tp = Vec::new();
+        pb_bytes(&mut tp, 1, &tt);
+        let mut vi = Vec::new();
+        pb_bytes(&mut vi, 1, name.as_bytes());
+        pb_bytes(&mut vi, 2, &tp);
+        vi
+    }
+
+    fn build_test_det_onnx() -> Vec<u8> {
+        let mut rmean = pb_node(&["x"], &["gray"], "ReduceMean");
+        pb_bytes(&mut rmean, 5, &pb_ints_attr("axes", &[1]));
+        pb_bytes(&mut rmean, 5, &pb_int_attr("keepdims", 1));
+        let mul = pb_node(&["gray", "W_det"], &["scaled"], "Mul");
+        let add = pb_node(&["scaled", "B_det"], &["prob"], "Add");
+
+        let w_init = pb_f32_tensor("W_det", &[1, 1, 1, 1], &[-0.45]);
+        let b_init = pb_f32_tensor("B_det", &[1, 1, 1, 1], &[0.35]);
+        let x_vi = pb_sym_shape_f32("x", &[None, Some(3), None, None]);
+        let y_vi = pb_sym_shape_f32("prob", &[None, Some(1), None, None]);
+
+        let mut graph = Vec::new();
+        pb_bytes(&mut graph, 1, &rmean);
+        pb_bytes(&mut graph, 1, &mul);
+        pb_bytes(&mut graph, 1, &add);
+        pb_bytes(&mut graph, 2, b"test_dbnet_det");
+        pb_bytes(&mut graph, 5, &w_init);
+        pb_bytes(&mut graph, 5, &b_init);
+        pb_bytes(&mut graph, 11, &x_vi);
+        pb_bytes(&mut graph, 12, &y_vi);
+
+        let mut opset = Vec::new();
+        pb_bytes(&mut opset, 1, b"");
+        pb_varint_field(&mut opset, 2, 17);
+        let mut model = Vec::new();
+        pb_varint_field(&mut model, 1, 8);
+        pb_bytes(&mut model, 8, &opset);
+        pb_bytes(&mut model, 7, &graph);
+        model
+    }
+
+    fn build_test_rec_onnx() -> Vec<u8> {
+        // Class 0 = blank (+0.5 baseline), Class 1 = 'O' (dark top + bright bottom),
+        // Class 2 = 'K' (dark across full height).
+        let classes = 3usize;
+        let h = 48usize;
+        let kw = 8usize;
+        let mut weights = vec![0.0f32; classes * 3 * h * kw];
+        let biases = vec![0.5f32, -1.2f32, -1.2f32];
+        for y in 16..32 {
+            for x in 1..7 {
+                // Dark pixels have normalized value ~ -0.94, bright white paper ~ +0.94.
+                // Weight only the center rows (16..32) so DBNet unclip expansion borders
+                // on top/bottom don't cancel out the dark glyph ink core.
+                let w_o = -0.025f32;
+                let w_k = if y < 24 { -0.025f32 } else { 0.010f32 };
+                for ch in 0..3 {
+                    weights[((3 + ch) * h + y) * kw + x] = w_o;
+                    weights[((2 * 3 + ch) * h + y) * kw + x] = w_k;
+                }
+            }
+        }
+        let mut conv = pb_node(&["x", "W_rec", "B_rec"], &["logits"], "Conv");
+        pb_bytes(&mut conv, 5, &pb_ints_attr("kernel_shape", &[48, 8]));
+        pb_bytes(&mut conv, 5, &pb_ints_attr("strides", &[48, 8]));
+
+        let w_init = pb_f32_tensor("W_rec", &[3, 3, 48, 8], &weights);
+        let b_init = pb_f32_tensor("B_rec", &[3], &biases);
+        let x_vi = pb_sym_shape_f32("x", &[None, Some(3), Some(48), None]);
+        let y_vi = pb_sym_shape_f32("logits", &[None, Some(3), Some(1), None]);
+
+        let mut graph = Vec::new();
+        pb_bytes(&mut graph, 1, &conv);
+        pb_bytes(&mut graph, 2, b"test_ctc_rec");
+        pb_bytes(&mut graph, 5, &w_init);
+        pb_bytes(&mut graph, 5, &b_init);
+        pb_bytes(&mut graph, 11, &x_vi);
+        pb_bytes(&mut graph, 12, &y_vi);
+
+        let mut opset = Vec::new();
+        pb_bytes(&mut opset, 1, b"");
+        pb_varint_field(&mut opset, 2, 17);
+        let mut model = Vec::new();
+        pb_varint_field(&mut model, 1, 8);
+        pb_bytes(&mut model, 8, &opset);
+        pb_bytes(&mut model, 7, &graph);
+        model
+    }
+
+    fn build_two_page_scanned_image_pdf() -> Vec<u8> {
+        let w = 240usize;
+        let h = 120usize;
+        let mut rgb = vec![248u8; w * h * 3];
+        for y in 44..72 {
+            for x in 60..140 {
+                let off = (y * w + x) * 3;
+                rgb[off] = 8;
+                rgb[off + 1] = 8;
+                rgb[off + 2] = 8;
+            }
+        }
+
+        let mut pdf = Vec::new();
+        pdf.extend_from_slice(b"%PDF-1.4\n");
+        let mut offsets = Vec::new();
+        let mut push_obj = |id: usize, body: &[u8]| {
+            offsets.push((id, pdf.len()));
+            pdf.extend_from_slice(format!("{id} 0 obj\n").as_bytes());
+            pdf.extend_from_slice(body);
+            pdf.extend_from_slice(b"\nendobj\n");
+        };
+
+        push_obj(1, b"<< /Type /Catalog /Pages 2 0 R >>");
+        push_obj(2, b"<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>");
+        push_obj(
+            3,
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 240 120] /Resources << /XObject << /Im0 5 0 R >> >> /Contents 6 0 R >>",
+        );
+        push_obj(
+            4,
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 240 120] /Resources << /XObject << /Im0 5 0 R >> >> /Contents 6 0 R >>",
+        );
+
+        let mut img_obj = format!(
+            "<< /Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length {} >>\nstream\n",
+            rgb.len()
+        )
+        .into_bytes();
+        img_obj.extend_from_slice(&rgb);
+        img_obj.extend_from_slice(b"\nendstream");
+        push_obj(5, &img_obj);
+
+        let content = b"q\n240 0 0 120 0 0 cm\n/Im0 Do\nQ\n";
+        let mut content_obj = format!("<< /Length {} >>\nstream\n", content.len()).into_bytes();
+        content_obj.extend_from_slice(content);
+        content_obj.extend_from_slice(b"\nendstream");
+        push_obj(6, &content_obj);
+
+        let xref_pos = pdf.len();
+        pdf.extend_from_slice(
+            format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len() + 1).as_bytes(),
+        );
+        for (_, off) in &offsets {
+            pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n",
+                offsets.len() + 1
+            )
+            .as_bytes(),
+        );
+        pdf
+    }
+
+    #[test]
+    fn ocr_bridge_status_single_page_streaming_fts5_and_searchable_pdf_work_end_to_end() {
+        let dir = std::env::temp_dir().join(format!("docintel_v2_211_ocr_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ws = dir.join("workspace");
+        let models = dir.join("models");
+        let bundle_src = dir.join("bundle_src");
+        assert!(std::fs::create_dir_all(&ws).is_ok());
+        assert!(std::fs::create_dir_all(&models).is_ok());
+        assert!(std::fs::create_dir_all(&bundle_src).is_ok());
+
+        let models_str = models.to_string_lossy().to_string();
+        let ws_str = ws.to_string_lossy().to_string();
+
+        // 1. Empty catalog cleanly reports unavailable / missing packs without crashing.
+        let empty_status = get_ocr_engine_status(models_str.clone());
+        assert!(
+            empty_status.is_ok(),
+            "empty status failed: {empty_status:?}"
+        );
+        if let Ok(st) = empty_status {
+            assert!(st.ready_pack_ids.is_empty());
+            assert!(
+                st.ort_available,
+                "onnxruntime.dll should be present locally"
+            );
+        }
+
+        // 2. Import verified OcrBundle into docintel-models LocalModelCatalog -> bridge picks it up!
+        let det_bytes = build_test_det_onnx();
+        let rec_bytes = build_test_rec_onnx();
+        let dict_bytes = b"O\nK\n";
+        assert!(std::fs::write(bundle_src.join("det.onnx"), &det_bytes).is_ok());
+        assert!(std::fs::write(bundle_src.join("rec.onnx"), &rec_bytes).is_ok());
+        assert!(std::fs::write(bundle_src.join("dict.txt"), dict_bytes).is_ok());
+        let manifest_json = format!(
+            r#"{{
+  "schema_version": 1,
+  "package_id": "ppocr-test-en",
+  "version": "4.0.0",
+  "kind": "ocr_bundle",
+  "tier": "tiny",
+  "license": "Apache-2.0",
+  "languages": ["en"],
+  "files": [
+    {{ "relative_path": "det.onnx", "sha256": "{}", "size_bytes": {} }},
+    {{ "relative_path": "rec.onnx", "sha256": "{}", "size_bytes": {} }},
+    {{ "relative_path": "dict.txt", "sha256": "{}", "size_bytes": {} }}
+  ]
+}}"#,
+            docintel_core::ocr::sha256_hex(&det_bytes),
+            det_bytes.len(),
+            docintel_core::ocr::sha256_hex(&rec_bytes),
+            rec_bytes.len(),
+            docintel_core::ocr::sha256_hex(dict_bytes),
+            dict_bytes.len(),
+        );
+        assert!(std::fs::write(bundle_src.join("manifest.json"), manifest_json).is_ok());
+        let imported_bundle = import_offline_model_bundle(
+            models_str.clone(),
+            bundle_src.to_string_lossy().to_string(),
+        );
+        assert!(
+            imported_bundle.is_ok(),
+            "bundle import failed: {imported_bundle:?}"
+        );
+
+        let status = get_ocr_engine_status(models_str.clone());
+        assert!(status.is_ok(), "status check failed: {status:?}");
+        if let Ok(st) = status {
+            assert!(st.ready);
+            assert!(st.ort_available);
+            assert_eq!(st.active_backend, "paddle_ort_v1");
+            assert!(st.ready_pack_ids.contains(&"ppocr-test-en".to_string()));
+            assert!(st.supported_languages.contains(&"en".to_string()));
+        }
+
+        // 3. Import 2-page scanned-only PDF (0 native embedded chars!) into Library workspace.
+        let scanned_pdf_path = dir.join("scanned_2p.pdf");
+        let pdf_bytes = build_two_page_scanned_image_pdf();
+        assert!(std::fs::write(&scanned_pdf_path, &pdf_bytes).is_ok());
+
+        let doc = import_library_document(
+            ws_str.clone(),
+            scanned_pdf_path.to_string_lossy().to_string(),
+            Some("Scanned Ledger".to_string()),
+            vec!["scanned".to_string()],
+        );
+        assert!(doc.is_ok(), "scanned PDF import failed: {doc:?}");
+        let Ok(doc_rec) = doc else {
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        };
+        assert_eq!(doc_rec.page_count, 2);
+
+        // Before OCR, page 1 (0-based) has zero indexed text.
+        let pre_hits = search_library_fts(ws_str.clone(), "\"O\"".to_string(), None, 10);
+        assert!(pre_hits.is_ok());
+        if let Ok(hits) = pre_hits {
+            assert!(
+                hits.is_empty(),
+                "expected 0 pre-OCR hits on scanned PDF, got {hits:?}"
+            );
+        }
+
+        // 4. Single-page OCR updates SQLite ocr_fts & pages cleanly.
+        let single_res = ocr_pdf_page(
+            doc_rec.absolute_blob_path.clone(),
+            Some(ws_str.clone()),
+            Some(doc_rec.id.clone()),
+            models_str.clone(),
+            0,
+            vec!["en".to_string()],
+            150,
+            FfiDeviceTier::StandardMobileOrLaptop,
+        );
+        assert!(single_res.is_ok(), "ocr_pdf_page failed: {single_res:?}");
+        if let Ok(ref ocr_page) = single_res {
+            assert_eq!(ocr_page.page_index, 0);
+            assert_eq!(ocr_page.engine_id, "paddle_ort_v1");
+            assert!(ocr_page.indexed_in_fts);
+            assert!(
+                !ocr_page.full_text.trim().is_empty(),
+                "expected recovered OCR text, got {:?}",
+                ocr_page.full_text
+            );
+        }
+
+        // Verify SQLite FTS5 now matches the OCR'd page 0!
+        if let Ok(ref ocr_page) = single_res {
+            let token = ocr_page
+                .full_text
+                .split_whitespace()
+                .next()
+                .unwrap_or("O")
+                .to_string();
+            let post_hits = search_library_fts(ws_str.clone(), token, None, 10);
+            assert!(post_hits.is_ok());
+            if let Ok(hits) = post_hits {
+                assert!(
+                    hits.iter()
+                        .any(|h| h.doc_id == doc_rec.id && h.page_index == 0),
+                    "expected FTS5 hit for single-page OCR on page 0, got {hits:?}"
+                );
+            }
+        }
+
+        // 5. Streaming full-doc OCR across all 2 pages emits Started -> 2x PageCompleted -> Finished
+        // and updates SQLite FTS5 for page 1 too!
+        let events = std::sync::Mutex::new(Vec::<FfiOcrStreamEvent>::new());
+        let stream_res = run_streaming_ocr_core(
+            "ocr-job-1",
+            &ws_str,
+            &models_str,
+            &doc_rec.id,
+            vec!["en".to_string()],
+            150,
+            false,
+            FfiDeviceTier::StandardMobileOrLaptop,
+            &CancelToken::new(),
+            &JobPauseSignal::new(),
+            &|ev| {
+                if let Ok(mut guard) = events.lock() {
+                    guard.push(ev);
+                }
+                Ok(())
+            },
+        );
+        assert!(
+            stream_res.is_ok(),
+            "run_streaming_ocr_core failed: {stream_res:?}"
+        );
+        if let Ok(summary) = stream_res {
+            assert_eq!(summary.total_pages, 2);
+            assert_eq!(summary.processed_pages, 2);
+            assert_eq!(summary.failed_pages, 0);
+            assert!(!summary.cancelled);
+            assert!(summary.total_chars >= 2);
+            assert!(summary.indexed_page_count >= 2);
+        }
+        if let Ok(ev_list) = events.lock() {
+            assert!(matches!(
+                ev_list.first(),
+                Some(FfiOcrStreamEvent::Started { .. })
+            ));
+            assert!(matches!(
+                ev_list.last(),
+                Some(FfiOcrStreamEvent::Finished { .. })
+            ));
+            assert_eq!(
+                ev_list
+                    .iter()
+                    .filter(|e| matches!(e, FfiOcrStreamEvent::PageCompleted { .. }))
+                    .count(),
+                2
+            );
+        }
+
+        // 6. Export searchable PDF (overlays aligned invisible 3 Tr text layers) and verify
+        // PdfiumEngine now extracts real searchable text from both pages!
+        let searchable_out = dir.join("searchable_out.pdf");
+        let export_res = export_searchable_pdf(
+            scanned_pdf_path.to_string_lossy().to_string(),
+            searchable_out.to_string_lossy().to_string(),
+            models_str,
+            vec!["en".to_string()],
+            150,
+            None,
+            FfiDeviceTier::StandardMobileOrLaptop,
+        );
+        assert!(
+            export_res.is_ok(),
+            "export_searchable_pdf failed: {export_res:?}"
+        );
+        if let Ok(exp) = export_res {
+            assert_eq!(exp.page_count, 2);
+            assert_eq!(exp.ocr_pages_applied, 2);
+            assert!(exp.output_bytes > 0);
+        }
+
+        let pdf_rt = PdfiumEngine::discover();
+        assert!(pdf_rt.is_ok());
+        if let Ok(engine) = pdf_rt {
+            let opened = engine.open(&searchable_out, &ResourceLimits::default());
+            assert!(opened.is_ok());
+            if let Ok(handle) = opened {
+                let c = CancelToken::new();
+                let p0 = extract_page_text(&engine, &handle, PageIndex(0), &c);
+                let p1 = extract_page_text(&engine, &handle, PageIndex(1), &c);
+                assert!(p0.is_ok() && p1.is_ok());
+                if let (Ok(t0), Ok(t1)) = (p0, p1) {
+                    assert!(
+                        t0.total_chars > 0 && t1.total_chars > 0,
+                        "exported searchable PDF pages must expose extracted 3 Tr text (p0={}, p1={})",
+                        t0.total_chars,
+                        t1.total_chars
+                    );
+                }
+            }
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ocr_bridge_pairs_modular_det_and_rec_packages_and_rejects_tampered_sha() {
+        let dir = std::env::temp_dir().join(format!("docintel_v2_211_mod_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let models = dir.join("models");
+        let rec_src = dir.join("rec_src");
+        let det_file = dir.join("shared_det.onnx");
+        assert!(std::fs::create_dir_all(&models).is_ok());
+        assert!(std::fs::create_dir_all(&rec_src).is_ok());
+
+        let models_str = models.to_string_lossy().to_string();
+        let det_bytes = build_test_det_onnx();
+        let rec_bytes = build_test_rec_onnx();
+        let dict_bytes = b"O\nK\n";
+        assert!(std::fs::write(&det_file, &det_bytes).is_ok());
+        assert!(std::fs::write(rec_src.join("rec.onnx"), &rec_bytes).is_ok());
+        assert!(std::fs::write(rec_src.join("dict.txt"), dict_bytes).is_ok());
+
+        // Import standalone detector as single file + language pack bundle with rec + dict.
+        let det_rec = import_offline_model_file(
+            models_str.clone(),
+            "ppocr-v4-det-shared".to_string(),
+            "4.0.0".to_string(),
+            "Apache-2.0".to_string(),
+            FfiModelPackageKind::OcrBundle,
+            FfiModelPackageTier::Tiny,
+            det_file.to_string_lossy().to_string(),
+            docintel_core::ocr::sha256_hex(&det_bytes),
+        );
+        assert!(det_rec.is_ok(), "det import failed: {det_rec:?}");
+
+        let rec_manifest = format!(
+            r#"{{
+  "schema_version": 1,
+  "package_id": "lang-pack-en",
+  "version": "4.0.0",
+  "kind": "language_pack",
+  "tier": "tiny",
+  "license": "Apache-2.0",
+  "languages": ["en"],
+  "files": [
+    {{ "relative_path": "rec.onnx", "sha256": "{}", "size_bytes": {} }},
+    {{ "relative_path": "dict.txt", "sha256": "{}", "size_bytes": {} }}
+  ]
+}}"#,
+            docintel_core::ocr::sha256_hex(&rec_bytes),
+            rec_bytes.len(),
+            docintel_core::ocr::sha256_hex(dict_bytes),
+            dict_bytes.len(),
+        );
+        assert!(std::fs::write(rec_src.join("manifest.json"), rec_manifest).is_ok());
+        let rec_pkg =
+            import_offline_model_bundle(models_str.clone(), rec_src.to_string_lossy().to_string());
+        assert!(rec_pkg.is_ok(), "lang pack import failed: {rec_pkg:?}");
+
+        let st = get_ocr_engine_status(models_str.clone());
+        assert!(st.is_ok(), "modular bridge status failed: {st:?}");
+        if let Ok(s) = st {
+            assert!(s.ready);
+            assert!(s.ready_pack_ids.contains(&"lang-pack-en".to_string()));
+        }
+
+        // Tamper installed recognizer bytes -> bridge SHA-256 check refuses it cleanly!
+        let installed_rec = models
+            .join("packages")
+            .join("lang-pack-en")
+            .join("4.0.0")
+            .join("rec.onnx");
+        assert!(installed_rec.is_file());
+        assert!(std::fs::write(&installed_rec, b"CORRUPTED_ONNX").is_ok());
+
+        let tampered_st = get_ocr_engine_status(models_str);
+        assert!(tampered_st.is_ok());
+        if let Ok(s) = tampered_st {
+            assert!(
+                !s.ready_pack_ids.contains(&"lang-pack-en".to_string()),
+                "tampered recognizer pack must be rejected by SHA-256 verification"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ocr_bridge_streaming_ocr_supports_cooperative_cancel_and_preserves_completed_pages() {
+        let dir =
+            std::env::temp_dir().join(format!("docintel_v2_211_cancel_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ws = dir.join("workspace");
+        let models = dir.join("models");
+        let bundle_src = dir.join("bundle_src");
+        assert!(std::fs::create_dir_all(&ws).is_ok());
+        assert!(std::fs::create_dir_all(&models).is_ok());
+        assert!(std::fs::create_dir_all(&bundle_src).is_ok());
+
+        let models_str = models.to_string_lossy().to_string();
+        let ws_str = ws.to_string_lossy().to_string();
+
+        let det_bytes = build_test_det_onnx();
+        let rec_bytes = build_test_rec_onnx();
+        let dict_bytes = b"O\nK\n";
+        assert!(std::fs::write(bundle_src.join("det.onnx"), &det_bytes).is_ok());
+        assert!(std::fs::write(bundle_src.join("rec.onnx"), &rec_bytes).is_ok());
+        assert!(std::fs::write(bundle_src.join("dict.txt"), dict_bytes).is_ok());
+        let manifest_json = format!(
+            r#"{{
+  "schema_version": 1,
+  "package_id": "ppocr-test-cancel",
+  "version": "4.0.0",
+  "kind": "ocr_bundle",
+  "tier": "tiny",
+  "license": "Apache-2.0",
+  "languages": ["en"],
+  "files": [
+    {{ "relative_path": "det.onnx", "sha256": "{}", "size_bytes": {} }},
+    {{ "relative_path": "rec.onnx", "sha256": "{}", "size_bytes": {} }},
+    {{ "relative_path": "dict.txt", "sha256": "{}", "size_bytes": {} }}
+  ]
+}}"#,
+            docintel_core::ocr::sha256_hex(&det_bytes),
+            det_bytes.len(),
+            docintel_core::ocr::sha256_hex(&rec_bytes),
+            rec_bytes.len(),
+            docintel_core::ocr::sha256_hex(dict_bytes),
+            dict_bytes.len(),
+        );
+        assert!(std::fs::write(bundle_src.join("manifest.json"), manifest_json).is_ok());
+        assert!(import_offline_model_bundle(
+            models_str.clone(),
+            bundle_src.to_string_lossy().to_string()
+        )
+        .is_ok());
+
+        let scanned_pdf_path = dir.join("scanned_2p.pdf");
+        assert!(std::fs::write(&scanned_pdf_path, build_two_page_scanned_image_pdf()).is_ok());
+        let doc = import_library_document(
+            ws_str.clone(),
+            scanned_pdf_path.to_string_lossy().to_string(),
+            None,
+            Vec::new(),
+        );
+        assert!(doc.is_ok());
+        let Ok(doc_rec) = doc else {
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        };
+
+        let cancel = CancelToken::new();
+        let pause = JobPauseSignal::new();
+        let cancel_clone = cancel.clone();
+        let res = run_streaming_ocr_core(
+            "ocr-cancel-1",
+            &ws_str,
+            &models_str,
+            &doc_rec.id,
+            vec!["en".to_string()],
+            150,
+            false,
+            FfiDeviceTier::StandardMobileOrLaptop,
+            &cancel,
+            &pause,
+            &move |ev| {
+                if matches!(ev, FfiOcrStreamEvent::PageCompleted { completed: 1, .. }) {
+                    cancel_clone.cancel();
+                }
+                Ok(())
+            },
+        );
+        assert!(
+            res.is_ok(),
+            "cancelled stream should still finalize cleanly: {res:?}"
+        );
+        if let Ok(summary) = res {
+            assert!(summary.cancelled);
+            assert_eq!(summary.total_pages, 2);
+            assert_eq!(summary.processed_pages, 1);
+            assert_eq!(summary.failed_pages, 0);
+            assert_eq!(summary.indexed_page_count, 1);
+        }
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

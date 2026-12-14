@@ -45,6 +45,18 @@ export 'generated/api.dart'
         FfiNewPdfAnnotation,
         FfiNormalizedBox,
         FfiNormalizedPoint,
+        FfiOcrBlock,
+        FfiOcrDocumentSummary,
+        FfiOcrEngineStatus,
+        FfiOcrPageProgress,
+        FfiOcrPageResult,
+        FfiOcrStreamEvent,
+        FfiOcrStreamEvent_Finished,
+        FfiOcrStreamEvent_PageCompleted,
+        FfiOcrStreamEvent_Paused,
+        FfiOcrStreamEvent_Resumed,
+        FfiOcrStreamEvent_Started,
+        FfiOcrWord,
         FfiOpenedPdfDocument,
         FfiPageProcessingInspection,
         FfiPdfAnnotation,
@@ -63,6 +75,7 @@ export 'generated/api.dart'
         FfiResourceLimits,
         FfiRestorationConfig,
         FfiRestorationPreset,
+        FfiSearchablePdfExportResult,
         FfiStageTimingsReport,
         FfiSubsystemInfo,
         FfiTileCacheStats,
@@ -705,6 +718,80 @@ class DocIntelFfiService {
     return ffi_api.saveAppSettings(
       workspaceDir: workspaceDir,
       settings: settings,
+    );
+  }
+
+  Future<ffi_api.FfiOcrEngineStatus> getOcrEngineStatus({
+    required String modelsDir,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.getOcrEngineStatus(modelsDir: modelsDir);
+  }
+
+  Future<ffi_api.FfiOcrPageResult> ocrPdfPage({
+    required String path,
+    String? workspaceDir,
+    String? docId,
+    required String modelsDir,
+    required int pageIndex,
+    List<String> languages = const <String>['en'],
+    int dpi = 150,
+    ffi_api.FfiDeviceTier? tier,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.ocrPdfPage(
+      path: path,
+      workspaceDir: workspaceDir,
+      docId: docId,
+      modelsDir: modelsDir,
+      pageIndex: pageIndex,
+      languages: languages,
+      dpi: dpi,
+      tier: tier ?? effectiveDeviceTier,
+    );
+  }
+
+  Stream<ffi_api.FfiOcrStreamEvent> streamOcrLibraryDocument({
+    required String jobId,
+    required String workspaceDir,
+    required String modelsDir,
+    required String docId,
+    List<String> languages = const <String>['en'],
+    int dpi = 150,
+    bool skipPagesWithEmbeddedText = true,
+    ffi_api.FfiDeviceTier? tier,
+  }) async* {
+    await ensureInitialized();
+    yield* ffi_api.streamOcrLibraryDocument(
+      jobId: jobId,
+      workspaceDir: workspaceDir,
+      modelsDir: modelsDir,
+      docId: docId,
+      languages: languages,
+      dpi: dpi,
+      skipPagesWithEmbeddedText: skipPagesWithEmbeddedText,
+      tier: tier ?? effectiveDeviceTier,
+    );
+  }
+
+  Future<ffi_api.FfiSearchablePdfExportResult> exportSearchablePdf({
+    required String srcPath,
+    required String dstPath,
+    required String modelsDir,
+    List<String> languages = const <String>['en'],
+    int dpi = 150,
+    List<int>? pageIndices,
+    ffi_api.FfiDeviceTier? tier,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.exportSearchablePdf(
+      srcPath: srcPath,
+      dstPath: dstPath,
+      modelsDir: modelsDir,
+      languages: languages,
+      dpi: dpi,
+      pageIndices: pageIndices == null ? null : Uint32List.fromList(pageIndices),
+      tier: tier ?? effectiveDeviceTier,
     );
   }
 }

@@ -66,7 +66,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.12.0';
 
   @override
-  int get rustContentHash => -574444222;
+  int get rustContentHash => -1260266425;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -126,6 +126,16 @@ abstract class RustLibApi extends BaseApi {
     required FfiDeviceTier tier,
   });
 
+  Future<FfiSearchablePdfExportResult> crateApiExportSearchablePdf({
+    required String srcPath,
+    required String dstPath,
+    required String modelsDir,
+    required List<String> languages,
+    required int dpi,
+    Uint32List? pageIndices,
+    required FfiDeviceTier tier,
+  });
+
   Future<int> crateApiExtractPdfPagesFfi({
     required String srcPath,
     required String dstPath,
@@ -145,6 +155,10 @@ abstract class RustLibApi extends BaseApi {
   Future<FfiLibraryWorkspaceOverview> crateApiGetLibraryWorkspace({
     required String workspaceDir,
     String? tagFilter,
+  });
+
+  Future<FfiOcrEngineStatus> crateApiGetOcrEngineStatus({
+    required String modelsDir,
   });
 
   Future<FfiTileCacheStats> crateApiGetPdfTileCacheStats();
@@ -202,6 +216,17 @@ abstract class RustLibApi extends BaseApi {
   Future<List<FfiPdfAnnotation>> crateApiListPdfAnnotations({
     required String path,
     int? pageIndex,
+    required FfiDeviceTier tier,
+  });
+
+  Future<FfiOcrPageResult> crateApiOcrPdfPage({
+    required String path,
+    String? workspaceDir,
+    String? docId,
+    required String modelsDir,
+    required int pageIndex,
+    required List<String> languages,
+    required int dpi,
     required FfiDeviceTier tier,
   });
 
@@ -303,6 +328,17 @@ abstract class RustLibApi extends BaseApi {
     required String jobId,
     required List<FfiBatchImageSpec> items,
     required FfiRestorationConfig config,
+    required FfiDeviceTier tier,
+  });
+
+  Stream<FfiOcrStreamEvent> crateApiStreamOcrLibraryDocument({
+    required String jobId,
+    required String workspaceDir,
+    required String modelsDir,
+    required String docId,
+    required List<String> languages,
+    required int dpi,
+    required bool skipPagesWithEmbeddedText,
     required FfiDeviceTier tier,
   });
 
@@ -675,6 +711,67 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
+  Future<FfiSearchablePdfExportResult> crateApiExportSearchablePdf({
+    required String srcPath,
+    required String dstPath,
+    required String modelsDir,
+    required List<String> languages,
+    required int dpi,
+    Uint32List? pageIndices,
+    required FfiDeviceTier tier,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(srcPath, serializer);
+          sse_encode_String(dstPath, serializer);
+          sse_encode_String(modelsDir, serializer);
+          sse_encode_list_String(languages, serializer);
+          sse_encode_u_32(dpi, serializer);
+          sse_encode_opt_list_prim_u_32_strict(pageIndices, serializer);
+          sse_encode_ffi_device_tier(tier, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 10,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_ffi_searchable_pdf_export_result,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiExportSearchablePdfConstMeta,
+        argValues: [
+          srcPath,
+          dstPath,
+          modelsDir,
+          languages,
+          dpi,
+          pageIndices,
+          tier,
+        ],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiExportSearchablePdfConstMeta =>
+      const TaskConstMeta(
+        debugName: "export_searchable_pdf",
+        argNames: [
+          "srcPath",
+          "dstPath",
+          "modelsDir",
+          "languages",
+          "dpi",
+          "pageIndices",
+          "tier",
+        ],
+      );
+
+  @override
   Future<int> crateApiExtractPdfPagesFfi({
     required String srcPath,
     required String dstPath,
@@ -694,7 +791,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 10,
+            funcId: 11,
             port: port_,
           );
         },
@@ -723,7 +820,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 11,
+            funcId: 12,
             port: port_,
           );
         },
@@ -753,7 +850,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 12,
+            funcId: 13,
             port: port_,
           );
         },
@@ -785,7 +882,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 13,
+            funcId: 14,
             port: port_,
           );
         },
@@ -820,7 +917,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 14,
+            funcId: 15,
             port: port_,
           );
         },
@@ -842,6 +939,38 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<FfiOcrEngineStatus> crateApiGetOcrEngineStatus({
+    required String modelsDir,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(modelsDir, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 16,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_ffi_ocr_engine_status,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiGetOcrEngineStatusConstMeta,
+        argValues: [modelsDir],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiGetOcrEngineStatusConstMeta => const TaskConstMeta(
+    debugName: "get_ocr_engine_status",
+    argNames: ["modelsDir"],
+  );
+
+  @override
   Future<FfiTileCacheStats> crateApiGetPdfTileCacheStats() {
     return handler.executeNormal(
       NormalTask(
@@ -850,7 +979,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 15,
+            funcId: 17,
             port: port_,
           );
         },
@@ -877,7 +1006,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 16,
+            funcId: 18,
             port: port_,
           );
         },
@@ -904,7 +1033,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 17,
+            funcId: 19,
             port: port_,
           );
         },
@@ -940,7 +1069,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 18,
+            funcId: 20,
             port: port_,
           );
         },
@@ -975,7 +1104,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 19,
+            funcId: 21,
             port: port_,
           );
         },
@@ -1022,7 +1151,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 20,
+            funcId: 22,
             port: port_,
           );
         },
@@ -1070,7 +1199,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 21,
+            funcId: 23,
             port: port_,
           );
         },
@@ -1104,7 +1233,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 22,
+            funcId: 24,
             port: port_,
           );
         },
@@ -1141,7 +1270,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 23,
+            funcId: 25,
             port: port_,
           );
         },
@@ -1174,7 +1303,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 24,
+            funcId: 26,
             port: port_,
           );
         },
@@ -1209,7 +1338,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 25,
+            funcId: 27,
             port: port_,
           );
         },
@@ -1245,7 +1374,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 26,
+            funcId: 28,
             port: port_,
           );
         },
@@ -1266,6 +1395,70 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
+  Future<FfiOcrPageResult> crateApiOcrPdfPage({
+    required String path,
+    String? workspaceDir,
+    String? docId,
+    required String modelsDir,
+    required int pageIndex,
+    required List<String> languages,
+    required int dpi,
+    required FfiDeviceTier tier,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(path, serializer);
+          sse_encode_opt_String(workspaceDir, serializer);
+          sse_encode_opt_String(docId, serializer);
+          sse_encode_String(modelsDir, serializer);
+          sse_encode_u_32(pageIndex, serializer);
+          sse_encode_list_String(languages, serializer);
+          sse_encode_u_32(dpi, serializer);
+          sse_encode_ffi_device_tier(tier, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 29,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_ffi_ocr_page_result,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiOcrPdfPageConstMeta,
+        argValues: [
+          path,
+          workspaceDir,
+          docId,
+          modelsDir,
+          pageIndex,
+          languages,
+          dpi,
+          tier,
+        ],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiOcrPdfPageConstMeta => const TaskConstMeta(
+    debugName: "ocr_pdf_page",
+    argNames: [
+      "path",
+      "workspaceDir",
+      "docId",
+      "modelsDir",
+      "pageIndex",
+      "languages",
+      "dpi",
+      "tier",
+    ],
+  );
+
+  @override
   Future<FfiOpenedPdfDocument> crateApiOpenPdfDocument({
     required String path,
     required FfiDeviceTier tier,
@@ -1279,7 +1472,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 27,
+            funcId: 30,
             port: port_,
           );
         },
@@ -1309,7 +1502,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 28,
+            funcId: 31,
             port: port_,
           );
         },
@@ -1345,7 +1538,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 29,
+            funcId: 32,
             port: port_,
           );
         },
@@ -1380,7 +1573,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 30,
+            funcId: 33,
             port: port_,
           );
         },
@@ -1421,7 +1614,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 31,
+            funcId: 34,
             port: port_,
           );
         },
@@ -1468,7 +1661,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 32,
+            funcId: 35,
             port: port_,
           );
         },
@@ -1525,7 +1718,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 33,
+            funcId: 36,
             port: port_,
           );
         },
@@ -1565,7 +1758,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 34,
+            funcId: 37,
             port: port_,
           );
         },
@@ -1596,7 +1789,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 35,
+            funcId: 38,
             port: port_,
           );
         },
@@ -1630,7 +1823,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 36,
+            funcId: 39,
             port: port_,
           );
         },
@@ -1671,7 +1864,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 37,
+            funcId: 40,
             port: port_,
           );
         },
@@ -1710,7 +1903,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             pdeCallFfi(
               generalizedFrbRustBinding,
               serializer,
-              funcId: 38,
+              funcId: 41,
               port: port_,
             );
           },
@@ -1751,7 +1944,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 39,
+            funcId: 42,
             port: port_,
           );
         },
@@ -1786,7 +1979,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 40,
+            funcId: 43,
             port: port_,
           );
         },
@@ -1824,7 +2017,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 41,
+            funcId: 44,
             port: port_,
           );
         },
@@ -1865,7 +2058,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             pdeCallFfi(
               generalizedFrbRustBinding,
               serializer,
-              funcId: 42,
+              funcId: 45,
               port: port_,
             );
           },
@@ -1889,6 +2082,78 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Stream<FfiOcrStreamEvent> crateApiStreamOcrLibraryDocument({
+    required String jobId,
+    required String workspaceDir,
+    required String modelsDir,
+    required String docId,
+    required List<String> languages,
+    required int dpi,
+    required bool skipPagesWithEmbeddedText,
+    required FfiDeviceTier tier,
+  }) {
+    final sink = RustStreamSink<FfiOcrStreamEvent>();
+    unawaited(
+      handler.executeNormal(
+        NormalTask(
+          callFfi: (port_) {
+            final serializer = SseSerializer(generalizedFrbRustBinding);
+            sse_encode_String(jobId, serializer);
+            sse_encode_String(workspaceDir, serializer);
+            sse_encode_String(modelsDir, serializer);
+            sse_encode_String(docId, serializer);
+            sse_encode_list_String(languages, serializer);
+            sse_encode_u_32(dpi, serializer);
+            sse_encode_bool(skipPagesWithEmbeddedText, serializer);
+            sse_encode_ffi_device_tier(tier, serializer);
+            sse_encode_StreamSink_ffi_ocr_stream_event_Sse(sink, serializer);
+            pdeCallFfi(
+              generalizedFrbRustBinding,
+              serializer,
+              funcId: 46,
+              port: port_,
+            );
+          },
+          codec: SseCodec(
+            decodeSuccessData: sse_decode_unit,
+            decodeErrorData: sse_decode_String,
+          ),
+          constMeta: kCrateApiStreamOcrLibraryDocumentConstMeta,
+          argValues: [
+            jobId,
+            workspaceDir,
+            modelsDir,
+            docId,
+            languages,
+            dpi,
+            skipPagesWithEmbeddedText,
+            tier,
+            sink,
+          ],
+          apiImpl: this,
+        ),
+      ),
+    );
+    return sink.stream;
+  }
+
+  TaskConstMeta get kCrateApiStreamOcrLibraryDocumentConstMeta =>
+      const TaskConstMeta(
+        debugName: "stream_ocr_library_document",
+        argNames: [
+          "jobId",
+          "workspaceDir",
+          "modelsDir",
+          "docId",
+          "languages",
+          "dpi",
+          "skipPagesWithEmbeddedText",
+          "tier",
+          "sink",
+        ],
+      );
+
+  @override
   Future<FfiPdfMetadata> crateApiStripPdfMetadata({
     required String srcPath,
     required String dstPath,
@@ -1904,7 +2169,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 43,
+            funcId: 47,
             port: port_,
           );
         },
@@ -1940,7 +2205,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 44,
+            funcId: 48,
             port: port_,
           );
         },
@@ -1979,7 +2244,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 45,
+            funcId: 49,
             port: port_,
           );
         },
@@ -2015,7 +2280,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 46,
+            funcId: 50,
             port: port_,
           );
         },
@@ -2046,7 +2311,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 47,
+            funcId: 51,
             port: port_,
           );
         },
@@ -2081,7 +2346,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 48,
+            funcId: 52,
             port: port_,
           );
         },
@@ -2124,6 +2389,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  RustStreamSink<FfiOcrStreamEvent>
+  dco_decode_StreamSink_ffi_ocr_stream_event_Sse(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    throw UnimplementedError();
+  }
+
+  @protected
   String dco_decode_String(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw as String;
@@ -2161,6 +2433,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   dco_decode_box_autoadd_ffi_comparison_quality_metrics(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_ffi_comparison_quality_metrics(raw);
+  }
+
+  @protected
+  FfiOcrDocumentSummary dco_decode_box_autoadd_ffi_ocr_document_summary(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_ffi_ocr_document_summary(raw);
+  }
+
+  @protected
+  FfiOcrPageProgress dco_decode_box_autoadd_ffi_ocr_page_progress(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_ffi_ocr_page_progress(raw);
   }
 
   @protected
@@ -2600,6 +2886,160 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  FfiOcrBlock dco_decode_ffi_ocr_block(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 8)
+      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
+    return FfiOcrBlock(
+      blockId: dco_decode_String(arr[0]),
+      kind: dco_decode_String(arr[1]),
+      text: dco_decode_String(arr[2]),
+      bbox: dco_decode_ffi_normalized_box(arr[3]),
+      confidence: dco_decode_f_32(arr[4]),
+      readingOrder: dco_decode_u_32(arr[5]),
+      columnIndex: dco_decode_u_32(arr[6]),
+      words: dco_decode_list_ffi_ocr_word(arr[7]),
+    );
+  }
+
+  @protected
+  FfiOcrDocumentSummary dco_decode_ffi_ocr_document_summary(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 11)
+      throw Exception('unexpected arr length: expect 11 but see ${arr.length}');
+    return FfiOcrDocumentSummary(
+      jobId: dco_decode_String(arr[0]),
+      docId: dco_decode_String(arr[1]),
+      totalPages: dco_decode_u_32(arr[2]),
+      processedPages: dco_decode_u_32(arr[3]),
+      skippedPages: dco_decode_u_32(arr[4]),
+      failedPages: dco_decode_u_32(arr[5]),
+      cancelled: dco_decode_bool(arr[6]),
+      totalChars: dco_decode_u_32(arr[7]),
+      meanConfidence: dco_decode_f_32(arr[8]),
+      indexedPageCount: dco_decode_u_32(arr[9]),
+      totalElapsedMs: dco_decode_f_64(arr[10]),
+    );
+  }
+
+  @protected
+  FfiOcrEngineStatus dco_decode_ffi_ocr_engine_status(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 9)
+      throw Exception('unexpected arr length: expect 9 but see ${arr.length}');
+    return FfiOcrEngineStatus(
+      ready: dco_decode_bool(arr[0]),
+      ortAvailable: dco_decode_bool(arr[1]),
+      ortLibraryPath: dco_decode_opt_String(arr[2]),
+      tesseractAvailable: dco_decode_bool(arr[3]),
+      tesseractBinaryPath: dco_decode_opt_String(arr[4]),
+      readyPackIds: dco_decode_list_String(arr[5]),
+      supportedLanguages: dco_decode_list_String(arr[6]),
+      activeBackend: dco_decode_String(arr[7]),
+      diagnosticMessage: dco_decode_opt_String(arr[8]),
+    );
+  }
+
+  @protected
+  FfiOcrPageProgress dco_decode_ffi_ocr_page_progress(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 9)
+      throw Exception('unexpected arr length: expect 9 but see ${arr.length}');
+    return FfiOcrPageProgress(
+      pageIndex: dco_decode_u_32(arr[0]),
+      succeeded: dco_decode_bool(arr[1]),
+      skipped: dco_decode_bool(arr[2]),
+      errorMessage: dco_decode_opt_String(arr[3]),
+      charCount: dco_decode_u_32(arr[4]),
+      meanConfidence: dco_decode_f_32(arr[5]),
+      uncertainWordCount: dco_decode_u_32(arr[6]),
+      handwrittenWordCount: dco_decode_u_32(arr[7]),
+      elapsedMs: dco_decode_f_64(arr[8]),
+    );
+  }
+
+  @protected
+  FfiOcrPageResult dco_decode_ffi_ocr_page_result(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 13)
+      throw Exception('unexpected arr length: expect 13 but see ${arr.length}');
+    return FfiOcrPageResult(
+      pageIndex: dco_decode_u_32(arr[0]),
+      engineId: dco_decode_String(arr[1]),
+      languagesApplied: dco_decode_list_String(arr[2]),
+      fullText: dco_decode_String(arr[3]),
+      blocks: dco_decode_list_ffi_ocr_block(arr[4]),
+      meanConfidence: dco_decode_f_32(arr[5]),
+      uncertainWordCount: dco_decode_u_32(arr[6]),
+      handwrittenWordCount: dco_decode_u_32(arr[7]),
+      tableCount: dco_decode_u_32(arr[8]),
+      formulaCount: dco_decode_u_32(arr[9]),
+      uncertaintyReport: dco_decode_ffi_uncertainty_report(arr[10]),
+      elapsedMs: dco_decode_f_64(arr[11]),
+      indexedInFts: dco_decode_bool(arr[12]),
+    );
+  }
+
+  @protected
+  FfiOcrStreamEvent dco_decode_ffi_ocr_stream_event(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    switch (raw[0]) {
+      case 0:
+        return FfiOcrStreamEvent_Started(
+          jobId: dco_decode_String(raw[1]),
+          docId: dco_decode_String(raw[2]),
+          totalPages: dco_decode_u_32(raw[3]),
+          engineId: dco_decode_String(raw[4]),
+        );
+      case 1:
+        return FfiOcrStreamEvent_PageCompleted(
+          jobId: dco_decode_String(raw[1]),
+          completed: dco_decode_u_32(raw[2]),
+          totalPages: dco_decode_u_32(raw[3]),
+          page: dco_decode_box_autoadd_ffi_ocr_page_progress(raw[4]),
+        );
+      case 2:
+        return FfiOcrStreamEvent_Paused(
+          jobId: dco_decode_String(raw[1]),
+          completed: dco_decode_u_32(raw[2]),
+          totalPages: dco_decode_u_32(raw[3]),
+        );
+      case 3:
+        return FfiOcrStreamEvent_Resumed(
+          jobId: dco_decode_String(raw[1]),
+          completed: dco_decode_u_32(raw[2]),
+          totalPages: dco_decode_u_32(raw[3]),
+        );
+      case 4:
+        return FfiOcrStreamEvent_Finished(
+          summary: dco_decode_box_autoadd_ffi_ocr_document_summary(raw[1]),
+        );
+      default:
+        throw Exception("unreachable");
+    }
+  }
+
+  @protected
+  FfiOcrWord dco_decode_ffi_ocr_word(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 5)
+      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
+    return FfiOcrWord(
+      text: dco_decode_String(arr[0]),
+      bbox: dco_decode_ffi_normalized_box(arr[1]),
+      confidence: dco_decode_f_32(arr[2]),
+      uncertain: dco_decode_bool(arr[3]),
+      handwritingSuspected: dco_decode_bool(arr[4]),
+    );
+  }
+
+  @protected
   FfiOpenedPdfDocument dco_decode_ffi_opened_pdf_document(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
@@ -2859,6 +3299,24 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  FfiSearchablePdfExportResult dco_decode_ffi_searchable_pdf_export_result(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 6)
+      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
+    return FfiSearchablePdfExportResult(
+      outputPath: dco_decode_String(arr[0]),
+      pageCount: dco_decode_u_32(arr[1]),
+      ocrPagesApplied: dco_decode_u_32(arr[2]),
+      outputBytes: dco_decode_u_64(arr[3]),
+      engineId: dco_decode_String(arr[4]),
+      elapsedMs: dco_decode_f_64(arr[5]),
+    );
+  }
+
+  @protected
   FfiStageTimingsReport dco_decode_ffi_stage_timings_report(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
@@ -3056,6 +3514,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<FfiOcrBlock> dco_decode_list_ffi_ocr_block(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_ffi_ocr_block).toList();
+  }
+
+  @protected
+  List<FfiOcrWord> dco_decode_list_ffi_ocr_word(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_ffi_ocr_word).toList();
+  }
+
+  @protected
   List<FfiPdfAnnotation> dco_decode_list_ffi_pdf_annotation(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_ffi_pdf_annotation).toList();
@@ -3209,6 +3679,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  RustStreamSink<FfiOcrStreamEvent>
+  sse_decode_StreamSink_ffi_ocr_stream_event_Sse(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    throw UnimplementedError('Unreachable ()');
+  }
+
+  @protected
   String sse_decode_String(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var inner = sse_decode_list_prim_u_8_strict(deserializer);
@@ -3253,6 +3730,22 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_ffi_comparison_quality_metrics(deserializer));
+  }
+
+  @protected
+  FfiOcrDocumentSummary sse_decode_box_autoadd_ffi_ocr_document_summary(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_ffi_ocr_document_summary(deserializer));
+  }
+
+  @protected
+  FfiOcrPageProgress sse_decode_box_autoadd_ffi_ocr_page_progress(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_ffi_ocr_page_progress(deserializer));
   }
 
   @protected
@@ -3815,6 +4308,226 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  FfiOcrBlock sse_decode_ffi_ocr_block(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_blockId = sse_decode_String(deserializer);
+    var var_kind = sse_decode_String(deserializer);
+    var var_text = sse_decode_String(deserializer);
+    var var_bbox = sse_decode_ffi_normalized_box(deserializer);
+    var var_confidence = sse_decode_f_32(deserializer);
+    var var_readingOrder = sse_decode_u_32(deserializer);
+    var var_columnIndex = sse_decode_u_32(deserializer);
+    var var_words = sse_decode_list_ffi_ocr_word(deserializer);
+    return FfiOcrBlock(
+      blockId: var_blockId,
+      kind: var_kind,
+      text: var_text,
+      bbox: var_bbox,
+      confidence: var_confidence,
+      readingOrder: var_readingOrder,
+      columnIndex: var_columnIndex,
+      words: var_words,
+    );
+  }
+
+  @protected
+  FfiOcrDocumentSummary sse_decode_ffi_ocr_document_summary(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_jobId = sse_decode_String(deserializer);
+    var var_docId = sse_decode_String(deserializer);
+    var var_totalPages = sse_decode_u_32(deserializer);
+    var var_processedPages = sse_decode_u_32(deserializer);
+    var var_skippedPages = sse_decode_u_32(deserializer);
+    var var_failedPages = sse_decode_u_32(deserializer);
+    var var_cancelled = sse_decode_bool(deserializer);
+    var var_totalChars = sse_decode_u_32(deserializer);
+    var var_meanConfidence = sse_decode_f_32(deserializer);
+    var var_indexedPageCount = sse_decode_u_32(deserializer);
+    var var_totalElapsedMs = sse_decode_f_64(deserializer);
+    return FfiOcrDocumentSummary(
+      jobId: var_jobId,
+      docId: var_docId,
+      totalPages: var_totalPages,
+      processedPages: var_processedPages,
+      skippedPages: var_skippedPages,
+      failedPages: var_failedPages,
+      cancelled: var_cancelled,
+      totalChars: var_totalChars,
+      meanConfidence: var_meanConfidence,
+      indexedPageCount: var_indexedPageCount,
+      totalElapsedMs: var_totalElapsedMs,
+    );
+  }
+
+  @protected
+  FfiOcrEngineStatus sse_decode_ffi_ocr_engine_status(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_ready = sse_decode_bool(deserializer);
+    var var_ortAvailable = sse_decode_bool(deserializer);
+    var var_ortLibraryPath = sse_decode_opt_String(deserializer);
+    var var_tesseractAvailable = sse_decode_bool(deserializer);
+    var var_tesseractBinaryPath = sse_decode_opt_String(deserializer);
+    var var_readyPackIds = sse_decode_list_String(deserializer);
+    var var_supportedLanguages = sse_decode_list_String(deserializer);
+    var var_activeBackend = sse_decode_String(deserializer);
+    var var_diagnosticMessage = sse_decode_opt_String(deserializer);
+    return FfiOcrEngineStatus(
+      ready: var_ready,
+      ortAvailable: var_ortAvailable,
+      ortLibraryPath: var_ortLibraryPath,
+      tesseractAvailable: var_tesseractAvailable,
+      tesseractBinaryPath: var_tesseractBinaryPath,
+      readyPackIds: var_readyPackIds,
+      supportedLanguages: var_supportedLanguages,
+      activeBackend: var_activeBackend,
+      diagnosticMessage: var_diagnosticMessage,
+    );
+  }
+
+  @protected
+  FfiOcrPageProgress sse_decode_ffi_ocr_page_progress(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_pageIndex = sse_decode_u_32(deserializer);
+    var var_succeeded = sse_decode_bool(deserializer);
+    var var_skipped = sse_decode_bool(deserializer);
+    var var_errorMessage = sse_decode_opt_String(deserializer);
+    var var_charCount = sse_decode_u_32(deserializer);
+    var var_meanConfidence = sse_decode_f_32(deserializer);
+    var var_uncertainWordCount = sse_decode_u_32(deserializer);
+    var var_handwrittenWordCount = sse_decode_u_32(deserializer);
+    var var_elapsedMs = sse_decode_f_64(deserializer);
+    return FfiOcrPageProgress(
+      pageIndex: var_pageIndex,
+      succeeded: var_succeeded,
+      skipped: var_skipped,
+      errorMessage: var_errorMessage,
+      charCount: var_charCount,
+      meanConfidence: var_meanConfidence,
+      uncertainWordCount: var_uncertainWordCount,
+      handwrittenWordCount: var_handwrittenWordCount,
+      elapsedMs: var_elapsedMs,
+    );
+  }
+
+  @protected
+  FfiOcrPageResult sse_decode_ffi_ocr_page_result(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_pageIndex = sse_decode_u_32(deserializer);
+    var var_engineId = sse_decode_String(deserializer);
+    var var_languagesApplied = sse_decode_list_String(deserializer);
+    var var_fullText = sse_decode_String(deserializer);
+    var var_blocks = sse_decode_list_ffi_ocr_block(deserializer);
+    var var_meanConfidence = sse_decode_f_32(deserializer);
+    var var_uncertainWordCount = sse_decode_u_32(deserializer);
+    var var_handwrittenWordCount = sse_decode_u_32(deserializer);
+    var var_tableCount = sse_decode_u_32(deserializer);
+    var var_formulaCount = sse_decode_u_32(deserializer);
+    var var_uncertaintyReport = sse_decode_ffi_uncertainty_report(deserializer);
+    var var_elapsedMs = sse_decode_f_64(deserializer);
+    var var_indexedInFts = sse_decode_bool(deserializer);
+    return FfiOcrPageResult(
+      pageIndex: var_pageIndex,
+      engineId: var_engineId,
+      languagesApplied: var_languagesApplied,
+      fullText: var_fullText,
+      blocks: var_blocks,
+      meanConfidence: var_meanConfidence,
+      uncertainWordCount: var_uncertainWordCount,
+      handwrittenWordCount: var_handwrittenWordCount,
+      tableCount: var_tableCount,
+      formulaCount: var_formulaCount,
+      uncertaintyReport: var_uncertaintyReport,
+      elapsedMs: var_elapsedMs,
+      indexedInFts: var_indexedInFts,
+    );
+  }
+
+  @protected
+  FfiOcrStreamEvent sse_decode_ffi_ocr_stream_event(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var tag_ = sse_decode_i_32(deserializer);
+    switch (tag_) {
+      case 0:
+        var var_jobId = sse_decode_String(deserializer);
+        var var_docId = sse_decode_String(deserializer);
+        var var_totalPages = sse_decode_u_32(deserializer);
+        var var_engineId = sse_decode_String(deserializer);
+        return FfiOcrStreamEvent_Started(
+          jobId: var_jobId,
+          docId: var_docId,
+          totalPages: var_totalPages,
+          engineId: var_engineId,
+        );
+      case 1:
+        var var_jobId = sse_decode_String(deserializer);
+        var var_completed = sse_decode_u_32(deserializer);
+        var var_totalPages = sse_decode_u_32(deserializer);
+        var var_page = sse_decode_box_autoadd_ffi_ocr_page_progress(
+          deserializer,
+        );
+        return FfiOcrStreamEvent_PageCompleted(
+          jobId: var_jobId,
+          completed: var_completed,
+          totalPages: var_totalPages,
+          page: var_page,
+        );
+      case 2:
+        var var_jobId = sse_decode_String(deserializer);
+        var var_completed = sse_decode_u_32(deserializer);
+        var var_totalPages = sse_decode_u_32(deserializer);
+        return FfiOcrStreamEvent_Paused(
+          jobId: var_jobId,
+          completed: var_completed,
+          totalPages: var_totalPages,
+        );
+      case 3:
+        var var_jobId = sse_decode_String(deserializer);
+        var var_completed = sse_decode_u_32(deserializer);
+        var var_totalPages = sse_decode_u_32(deserializer);
+        return FfiOcrStreamEvent_Resumed(
+          jobId: var_jobId,
+          completed: var_completed,
+          totalPages: var_totalPages,
+        );
+      case 4:
+        var var_summary = sse_decode_box_autoadd_ffi_ocr_document_summary(
+          deserializer,
+        );
+        return FfiOcrStreamEvent_Finished(summary: var_summary);
+      default:
+        throw UnimplementedError('');
+    }
+  }
+
+  @protected
+  FfiOcrWord sse_decode_ffi_ocr_word(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_text = sse_decode_String(deserializer);
+    var var_bbox = sse_decode_ffi_normalized_box(deserializer);
+    var var_confidence = sse_decode_f_32(deserializer);
+    var var_uncertain = sse_decode_bool(deserializer);
+    var var_handwritingSuspected = sse_decode_bool(deserializer);
+    return FfiOcrWord(
+      text: var_text,
+      bbox: var_bbox,
+      confidence: var_confidence,
+      uncertain: var_uncertain,
+      handwritingSuspected: var_handwritingSuspected,
+    );
+  }
+
+  @protected
   FfiOpenedPdfDocument sse_decode_ffi_opened_pdf_document(
     SseDeserializer deserializer,
   ) {
@@ -4137,6 +4850,27 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  FfiSearchablePdfExportResult sse_decode_ffi_searchable_pdf_export_result(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_outputPath = sse_decode_String(deserializer);
+    var var_pageCount = sse_decode_u_32(deserializer);
+    var var_ocrPagesApplied = sse_decode_u_32(deserializer);
+    var var_outputBytes = sse_decode_u_64(deserializer);
+    var var_engineId = sse_decode_String(deserializer);
+    var var_elapsedMs = sse_decode_f_64(deserializer);
+    return FfiSearchablePdfExportResult(
+      outputPath: var_outputPath,
+      pageCount: var_pageCount,
+      ocrPagesApplied: var_ocrPagesApplied,
+      outputBytes: var_outputBytes,
+      engineId: var_engineId,
+      elapsedMs: var_elapsedMs,
+    );
+  }
+
+  @protected
   FfiStageTimingsReport sse_decode_ffi_stage_timings_report(
     SseDeserializer deserializer,
   ) {
@@ -4427,6 +5161,32 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<FfiOcrBlock> sse_decode_list_ffi_ocr_block(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <FfiOcrBlock>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_ffi_ocr_block(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<FfiOcrWord> sse_decode_list_ffi_ocr_word(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <FfiOcrWord>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_ffi_ocr_word(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
   List<FfiPdfAnnotation> sse_decode_list_ffi_pdf_annotation(
     SseDeserializer deserializer,
   ) {
@@ -4676,6 +5436,23 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_StreamSink_ffi_ocr_stream_event_Sse(
+    RustStreamSink<FfiOcrStreamEvent> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(
+      self.setupAndSerialize(
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_ffi_ocr_stream_event,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+      ),
+      serializer,
+    );
+  }
+
+  @protected
   void sse_encode_String(String self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_list_prim_u_8_strict(utf8.encoder.convert(self), serializer);
@@ -4721,6 +5498,24 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_ffi_comparison_quality_metrics(self, serializer);
+  }
+
+  @protected
+  void sse_encode_box_autoadd_ffi_ocr_document_summary(
+    FfiOcrDocumentSummary self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_ffi_ocr_document_summary(self, serializer);
+  }
+
+  @protected
+  void sse_encode_box_autoadd_ffi_ocr_page_progress(
+    FfiOcrPageProgress self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_ffi_ocr_page_progress(self, serializer);
   }
 
   @protected
@@ -5169,6 +5964,156 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_ffi_ocr_block(FfiOcrBlock self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.blockId, serializer);
+    sse_encode_String(self.kind, serializer);
+    sse_encode_String(self.text, serializer);
+    sse_encode_ffi_normalized_box(self.bbox, serializer);
+    sse_encode_f_32(self.confidence, serializer);
+    sse_encode_u_32(self.readingOrder, serializer);
+    sse_encode_u_32(self.columnIndex, serializer);
+    sse_encode_list_ffi_ocr_word(self.words, serializer);
+  }
+
+  @protected
+  void sse_encode_ffi_ocr_document_summary(
+    FfiOcrDocumentSummary self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.jobId, serializer);
+    sse_encode_String(self.docId, serializer);
+    sse_encode_u_32(self.totalPages, serializer);
+    sse_encode_u_32(self.processedPages, serializer);
+    sse_encode_u_32(self.skippedPages, serializer);
+    sse_encode_u_32(self.failedPages, serializer);
+    sse_encode_bool(self.cancelled, serializer);
+    sse_encode_u_32(self.totalChars, serializer);
+    sse_encode_f_32(self.meanConfidence, serializer);
+    sse_encode_u_32(self.indexedPageCount, serializer);
+    sse_encode_f_64(self.totalElapsedMs, serializer);
+  }
+
+  @protected
+  void sse_encode_ffi_ocr_engine_status(
+    FfiOcrEngineStatus self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_bool(self.ready, serializer);
+    sse_encode_bool(self.ortAvailable, serializer);
+    sse_encode_opt_String(self.ortLibraryPath, serializer);
+    sse_encode_bool(self.tesseractAvailable, serializer);
+    sse_encode_opt_String(self.tesseractBinaryPath, serializer);
+    sse_encode_list_String(self.readyPackIds, serializer);
+    sse_encode_list_String(self.supportedLanguages, serializer);
+    sse_encode_String(self.activeBackend, serializer);
+    sse_encode_opt_String(self.diagnosticMessage, serializer);
+  }
+
+  @protected
+  void sse_encode_ffi_ocr_page_progress(
+    FfiOcrPageProgress self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_u_32(self.pageIndex, serializer);
+    sse_encode_bool(self.succeeded, serializer);
+    sse_encode_bool(self.skipped, serializer);
+    sse_encode_opt_String(self.errorMessage, serializer);
+    sse_encode_u_32(self.charCount, serializer);
+    sse_encode_f_32(self.meanConfidence, serializer);
+    sse_encode_u_32(self.uncertainWordCount, serializer);
+    sse_encode_u_32(self.handwrittenWordCount, serializer);
+    sse_encode_f_64(self.elapsedMs, serializer);
+  }
+
+  @protected
+  void sse_encode_ffi_ocr_page_result(
+    FfiOcrPageResult self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_u_32(self.pageIndex, serializer);
+    sse_encode_String(self.engineId, serializer);
+    sse_encode_list_String(self.languagesApplied, serializer);
+    sse_encode_String(self.fullText, serializer);
+    sse_encode_list_ffi_ocr_block(self.blocks, serializer);
+    sse_encode_f_32(self.meanConfidence, serializer);
+    sse_encode_u_32(self.uncertainWordCount, serializer);
+    sse_encode_u_32(self.handwrittenWordCount, serializer);
+    sse_encode_u_32(self.tableCount, serializer);
+    sse_encode_u_32(self.formulaCount, serializer);
+    sse_encode_ffi_uncertainty_report(self.uncertaintyReport, serializer);
+    sse_encode_f_64(self.elapsedMs, serializer);
+    sse_encode_bool(self.indexedInFts, serializer);
+  }
+
+  @protected
+  void sse_encode_ffi_ocr_stream_event(
+    FfiOcrStreamEvent self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    switch (self) {
+      case FfiOcrStreamEvent_Started(
+        jobId: final jobId,
+        docId: final docId,
+        totalPages: final totalPages,
+        engineId: final engineId,
+      ):
+        sse_encode_i_32(0, serializer);
+        sse_encode_String(jobId, serializer);
+        sse_encode_String(docId, serializer);
+        sse_encode_u_32(totalPages, serializer);
+        sse_encode_String(engineId, serializer);
+      case FfiOcrStreamEvent_PageCompleted(
+        jobId: final jobId,
+        completed: final completed,
+        totalPages: final totalPages,
+        page: final page,
+      ):
+        sse_encode_i_32(1, serializer);
+        sse_encode_String(jobId, serializer);
+        sse_encode_u_32(completed, serializer);
+        sse_encode_u_32(totalPages, serializer);
+        sse_encode_box_autoadd_ffi_ocr_page_progress(page, serializer);
+      case FfiOcrStreamEvent_Paused(
+        jobId: final jobId,
+        completed: final completed,
+        totalPages: final totalPages,
+      ):
+        sse_encode_i_32(2, serializer);
+        sse_encode_String(jobId, serializer);
+        sse_encode_u_32(completed, serializer);
+        sse_encode_u_32(totalPages, serializer);
+      case FfiOcrStreamEvent_Resumed(
+        jobId: final jobId,
+        completed: final completed,
+        totalPages: final totalPages,
+      ):
+        sse_encode_i_32(3, serializer);
+        sse_encode_String(jobId, serializer);
+        sse_encode_u_32(completed, serializer);
+        sse_encode_u_32(totalPages, serializer);
+      case FfiOcrStreamEvent_Finished(summary: final summary):
+        sse_encode_i_32(4, serializer);
+        sse_encode_box_autoadd_ffi_ocr_document_summary(summary, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_ffi_ocr_word(FfiOcrWord self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.text, serializer);
+    sse_encode_ffi_normalized_box(self.bbox, serializer);
+    sse_encode_f_32(self.confidence, serializer);
+    sse_encode_bool(self.uncertain, serializer);
+    sse_encode_bool(self.handwritingSuspected, serializer);
+  }
+
+  @protected
   void sse_encode_ffi_opened_pdf_document(
     FfiOpenedPdfDocument self,
     SseSerializer serializer,
@@ -5405,6 +6350,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_ffi_searchable_pdf_export_result(
+    FfiSearchablePdfExportResult self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.outputPath, serializer);
+    sse_encode_u_32(self.pageCount, serializer);
+    sse_encode_u_32(self.ocrPagesApplied, serializer);
+    sse_encode_u_64(self.outputBytes, serializer);
+    sse_encode_String(self.engineId, serializer);
+    sse_encode_f_64(self.elapsedMs, serializer);
+  }
+
+  @protected
   void sse_encode_ffi_stage_timings_report(
     FfiStageTimingsReport self,
     SseSerializer serializer,
@@ -5632,6 +6591,30 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_i_32(self.length, serializer);
     for (final item in self) {
       sse_encode_ffi_normalized_point(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_ffi_ocr_block(
+    List<FfiOcrBlock> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_ffi_ocr_block(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_ffi_ocr_word(
+    List<FfiOcrWord> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_ffi_ocr_word(item, serializer);
     }
   }
 

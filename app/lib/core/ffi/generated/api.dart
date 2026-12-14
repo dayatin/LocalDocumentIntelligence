@@ -8,9 +8,9 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'api.freezed.dart';
 
-// These functions are ignored because they are not marked as `pub`: `boxes_overlap`, `canonicalize_best_effort`, `clone_pdf_session`, `emit_event`, `fnv1a_hash`, `invalidate_cached_pdf_path`, `is_paused`, `new`, `normalize_theme_mode`, `now_epoch_secs_i64`, `open_library_stores`, `probed_host_device_tier`, `register`, `run_streaming_batch_core`, `set_paused`, `to_ffi_library_doc`, `wait_while_paused`, `wake`, `with_pdf_runtime`
+// These functions are ignored because they are not marked as `pub`: `boxes_overlap`, `canonicalize_best_effort`, `clone_pdf_session`, `emit_event`, `fnv1a_hash`, `invalidate_cached_pdf_path`, `is_paused`, `new`, `normalize_theme_mode`, `now_epoch_secs_i64`, `ocr_block_kind_label`, `open_library_stores`, `open_or_reuse_pdf_for_path`, `page_ocr_to_ffi`, `probed_host_device_tier`, `register`, `run_streaming_batch_core`, `set_paused`, `to_ffi_library_doc`, `wait_while_paused`, `wake`, `with_pdf_runtime`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `JobPauseSignal`, `JobRegistrationGuard`, `PdfSessionEntry`, `PdfSessionRuntime`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`
 
 /// Returns workspace runtime topology confirming offline isolation outside `docintel-models`.
 Future<List<FfiSubsystemInfo>> getRuntimeTopology() =>
@@ -491,6 +491,75 @@ Future<FfiAppSettings> saveAppSettings({
 }) => RustLib.instance.api.crateApiSaveAppSettings(
   workspaceDir: workspaceDir,
   settings: settings,
+);
+
+/// Checks local OCR readiness by bridging `models_dir` into `LocalOcrModelRegistry` and probing
+/// local ONNX Runtime and optional Tesseract CLI binaries (`v2-2.1.1`, `REQ-OCR-001`).
+Future<FfiOcrEngineStatus> getOcrEngineStatus({required String modelsDir}) =>
+    RustLib.instance.api.crateApiGetOcrEngineStatus(modelsDir: modelsDir);
+
+/// Runs local offline OCR on a single page of `path` (PDF or standalone raster scan), optionally
+/// persisting the recovered text & confidence directly into SQLite `ocr_fts` + `pages` (`v2-2.1.1`).
+Future<FfiOcrPageResult> ocrPdfPage({
+  required String path,
+  String? workspaceDir,
+  String? docId,
+  required String modelsDir,
+  required int pageIndex,
+  required List<String> languages,
+  required int dpi,
+  required FfiDeviceTier tier,
+}) => RustLib.instance.api.crateApiOcrPdfPage(
+  path: path,
+  workspaceDir: workspaceDir,
+  docId: docId,
+  modelsDir: modelsDir,
+  pageIndex: pageIndex,
+  languages: languages,
+  dpi: dpi,
+  tier: tier,
+);
+
+/// Streams full-document local OCR with cooperative pause/cancel and incremental per-page SQLite
+/// `ocr_fts` / `pages` updates (`v2-2.1.1`, `REQ-OCR-001`, `REQ-UX-001`).
+Stream<FfiOcrStreamEvent> streamOcrLibraryDocument({
+  required String jobId,
+  required String workspaceDir,
+  required String modelsDir,
+  required String docId,
+  required List<String> languages,
+  required int dpi,
+  required bool skipPagesWithEmbeddedText,
+  required FfiDeviceTier tier,
+}) => RustLib.instance.api.crateApiStreamOcrLibraryDocument(
+  jobId: jobId,
+  workspaceDir: workspaceDir,
+  modelsDir: modelsDir,
+  docId: docId,
+  languages: languages,
+  dpi: dpi,
+  skipPagesWithEmbeddedText: skipPagesWithEmbeddedText,
+  tier: tier,
+);
+
+/// Runs local OCR across raster/scanned PDF pages and writes a standalone searchable PDF with
+/// aligned hidden `3 Tr` text layers atomically to `dst_path` (`v2-2.1.1`, `REQ-OCR-001`, `REQ-PDF-004`).
+Future<FfiSearchablePdfExportResult> exportSearchablePdf({
+  required String srcPath,
+  required String dstPath,
+  required String modelsDir,
+  required List<String> languages,
+  required int dpi,
+  Uint32List? pageIndices,
+  required FfiDeviceTier tier,
+}) => RustLib.instance.api.crateApiExportSearchablePdf(
+  srcPath: srcPath,
+  dstPath: dstPath,
+  modelsDir: modelsDir,
+  languages: languages,
+  dpi: dpi,
+  pageIndices: pageIndices,
+  tier: tier,
 );
 
 /// Persistent local application preferences stored in SQLite (`REQ-UX-008`, `REQ-SEC-003`).
@@ -1582,6 +1651,491 @@ class FfiNormalizedPoint {
           y == other.y;
 }
 
+/// FFI-safe logical OCR text block with normalized coordinates and reading order.
+class FfiOcrBlock {
+  /// Deterministic block identifier.
+  final String blockId;
+
+  /// Semantic block category (`"Text"`, `"Heading"`, `"ListItem"`, `"TableCell"`, `"Formula"`, `"Caption"`).
+  final String kind;
+
+  /// Concatenated block text in reading order.
+  final String text;
+
+  /// Normalized page coordinates (`0.0..=1.0`).
+  final FfiNormalizedBox bbox;
+
+  /// Mean confidence across constituent lines (`0.0..=1.0`).
+  final double confidence;
+
+  /// Sequential reading-order index on the page.
+  final int readingOrder;
+
+  /// Zero-based column index.
+  final int columnIndex;
+
+  /// Constituent recognized words in reading order.
+  final List<FfiOcrWord> words;
+
+  const FfiOcrBlock({
+    required this.blockId,
+    required this.kind,
+    required this.text,
+    required this.bbox,
+    required this.confidence,
+    required this.readingOrder,
+    required this.columnIndex,
+    required this.words,
+  });
+
+  @override
+  int get hashCode =>
+      blockId.hashCode ^
+      kind.hashCode ^
+      text.hashCode ^
+      bbox.hashCode ^
+      confidence.hashCode ^
+      readingOrder.hashCode ^
+      columnIndex.hashCode ^
+      words.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiOcrBlock &&
+          runtimeType == other.runtimeType &&
+          blockId == other.blockId &&
+          kind == other.kind &&
+          text == other.text &&
+          bbox == other.bbox &&
+          confidence == other.confidence &&
+          readingOrder == other.readingOrder &&
+          columnIndex == other.columnIndex &&
+          words == other.words;
+}
+
+/// Terminal summary emitted when streaming full-document OCR finishes (`v2-2.1.1`).
+class FfiOcrDocumentSummary {
+  /// Job identifier passed to `stream_ocr_library_document`.
+  final String jobId;
+
+  /// Target workspace document ID.
+  final String docId;
+
+  /// Total pages in the document.
+  final int totalPages;
+
+  /// Pages OCR'd and persisted to FTS5.
+  final int processedPages;
+
+  /// Pages skipped due to existing embedded digital text.
+  final int skippedPages;
+
+  /// Pages that encountered an OCR error.
+  final int failedPages;
+
+  /// True if cooperative `cancel_job` stopped execution early.
+  final bool cancelled;
+
+  /// Cumulative recovered character count.
+  final int totalChars;
+
+  /// Mean confidence across processed OCR pages.
+  final double meanConfidence;
+
+  /// Total FTS5-indexed pages currently stored in workspace after completion.
+  final int indexedPageCount;
+
+  /// Total wall-clock duration (ms).
+  final double totalElapsedMs;
+
+  const FfiOcrDocumentSummary({
+    required this.jobId,
+    required this.docId,
+    required this.totalPages,
+    required this.processedPages,
+    required this.skippedPages,
+    required this.failedPages,
+    required this.cancelled,
+    required this.totalChars,
+    required this.meanConfidence,
+    required this.indexedPageCount,
+    required this.totalElapsedMs,
+  });
+
+  @override
+  int get hashCode =>
+      jobId.hashCode ^
+      docId.hashCode ^
+      totalPages.hashCode ^
+      processedPages.hashCode ^
+      skippedPages.hashCode ^
+      failedPages.hashCode ^
+      cancelled.hashCode ^
+      totalChars.hashCode ^
+      meanConfidence.hashCode ^
+      indexedPageCount.hashCode ^
+      totalElapsedMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiOcrDocumentSummary &&
+          runtimeType == other.runtimeType &&
+          jobId == other.jobId &&
+          docId == other.docId &&
+          totalPages == other.totalPages &&
+          processedPages == other.processedPages &&
+          skippedPages == other.skippedPages &&
+          failedPages == other.failedPages &&
+          cancelled == other.cancelled &&
+          totalChars == other.totalChars &&
+          meanConfidence == other.meanConfidence &&
+          indexedPageCount == other.indexedPageCount &&
+          totalElapsedMs == other.totalElapsedMs;
+}
+
+/// FFI-safe availability snapshot for local offline OCR engines (`v2-2.1.1`, `REQ-OCR-001`).
+class FfiOcrEngineStatus {
+  /// True when at least one local OCR engine (PaddleOCR ONNX + ORT or Tesseract CLI) is ready.
+  final bool ready;
+
+  /// True when ONNX Runtime shared library was found and initialized locally.
+  final bool ortAvailable;
+
+  /// Resolved path to the ONNX Runtime shared library, if present.
+  final String? ortLibraryPath;
+
+  /// True when a local Tesseract CLI executable was discovered without network calls.
+  final bool tesseractAvailable;
+
+  /// Resolved path to the local Tesseract binary, if present.
+  final String? tesseractBinaryPath;
+
+  /// Verified local PaddleOCR bundle/language-pack identifiers ready in `models_dir`.
+  final List<String> readyPackIds;
+
+  /// Supported BCP-47/ISO-639 language tags across ready bundles.
+  final List<String> supportedLanguages;
+
+  /// Active engine identifier (`"paddle_ort_v1"`, `"tesseract_cli_v1"`, or `"unavailable"`).
+  final String activeBackend;
+
+  /// Actionable offline diagnostic message when OCR prerequisites are missing.
+  final String? diagnosticMessage;
+
+  const FfiOcrEngineStatus({
+    required this.ready,
+    required this.ortAvailable,
+    this.ortLibraryPath,
+    required this.tesseractAvailable,
+    this.tesseractBinaryPath,
+    required this.readyPackIds,
+    required this.supportedLanguages,
+    required this.activeBackend,
+    this.diagnosticMessage,
+  });
+
+  @override
+  int get hashCode =>
+      ready.hashCode ^
+      ortAvailable.hashCode ^
+      ortLibraryPath.hashCode ^
+      tesseractAvailable.hashCode ^
+      tesseractBinaryPath.hashCode ^
+      readyPackIds.hashCode ^
+      supportedLanguages.hashCode ^
+      activeBackend.hashCode ^
+      diagnosticMessage.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiOcrEngineStatus &&
+          runtimeType == other.runtimeType &&
+          ready == other.ready &&
+          ortAvailable == other.ortAvailable &&
+          ortLibraryPath == other.ortLibraryPath &&
+          tesseractAvailable == other.tesseractAvailable &&
+          tesseractBinaryPath == other.tesseractBinaryPath &&
+          readyPackIds == other.readyPackIds &&
+          supportedLanguages == other.supportedLanguages &&
+          activeBackend == other.activeBackend &&
+          diagnosticMessage == other.diagnosticMessage;
+}
+
+/// Per-page progress record emitted during `stream_ocr_library_document` (`v2-2.1.1`).
+class FfiOcrPageProgress {
+  /// Zero-based page index.
+  final int pageIndex;
+
+  /// True when the page succeeded or was cleanly skipped.
+  final bool succeeded;
+
+  /// True when skipped because existing embedded digital text was preserved.
+  final bool skipped;
+
+  /// Optional redacted error message if recognition failed on this page.
+  final String? errorMessage;
+
+  /// Recovered character count on this page.
+  final int charCount;
+
+  /// Mean confidence (`0.0..=1.0`).
+  final double meanConfidence;
+
+  /// Count of uncertain words on this page.
+  final int uncertainWordCount;
+
+  /// Count of handwriting-suspected words on this page.
+  final int handwrittenWordCount;
+
+  /// Elapsed milliseconds for this page.
+  final double elapsedMs;
+
+  const FfiOcrPageProgress({
+    required this.pageIndex,
+    required this.succeeded,
+    required this.skipped,
+    this.errorMessage,
+    required this.charCount,
+    required this.meanConfidence,
+    required this.uncertainWordCount,
+    required this.handwrittenWordCount,
+    required this.elapsedMs,
+  });
+
+  @override
+  int get hashCode =>
+      pageIndex.hashCode ^
+      succeeded.hashCode ^
+      skipped.hashCode ^
+      errorMessage.hashCode ^
+      charCount.hashCode ^
+      meanConfidence.hashCode ^
+      uncertainWordCount.hashCode ^
+      handwrittenWordCount.hashCode ^
+      elapsedMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiOcrPageProgress &&
+          runtimeType == other.runtimeType &&
+          pageIndex == other.pageIndex &&
+          succeeded == other.succeeded &&
+          skipped == other.skipped &&
+          errorMessage == other.errorMessage &&
+          charCount == other.charCount &&
+          meanConfidence == other.meanConfidence &&
+          uncertainWordCount == other.uncertainWordCount &&
+          handwrittenWordCount == other.handwrittenWordCount &&
+          elapsedMs == other.elapsedMs;
+}
+
+/// FFI-safe complete single-page OCR recognition result (`v2-2.1.1`, `REQ-OCR-001`..`007`).
+class FfiOcrPageResult {
+  /// Zero-based page index.
+  final int pageIndex;
+
+  /// Executed engine identifier (`"paddle_ort_v1"` or `"tesseract_cli_v1"`).
+  final String engineId;
+
+  /// Language pack tags applied.
+  final List<String> languagesApplied;
+
+  /// Assembled full page text in reading order.
+  final String fullText;
+
+  /// Structured page blocks in reading order.
+  final List<FfiOcrBlock> blocks;
+
+  /// Mean confidence across recognized words (`1.0` when blank).
+  final double meanConfidence;
+
+  /// Count of words flagged uncertain.
+  final int uncertainWordCount;
+
+  /// Count of words flagged as suspected handwriting.
+  final int handwrittenWordCount;
+
+  /// Count of structured tables extracted.
+  final int tableCount;
+
+  /// Count of mathematical formulas extracted.
+  final int formulaCount;
+
+  /// Calibrated uncertainty & anti-fabrication summary.
+  final FfiUncertaintyReport uncertaintyReport;
+
+  /// Recognition elapsed time (ms).
+  final double elapsedMs;
+
+  /// True when this page's OCR text and confidence were persisted to SQLite FTS5 (`ocr_fts`).
+  final bool indexedInFts;
+
+  const FfiOcrPageResult({
+    required this.pageIndex,
+    required this.engineId,
+    required this.languagesApplied,
+    required this.fullText,
+    required this.blocks,
+    required this.meanConfidence,
+    required this.uncertainWordCount,
+    required this.handwrittenWordCount,
+    required this.tableCount,
+    required this.formulaCount,
+    required this.uncertaintyReport,
+    required this.elapsedMs,
+    required this.indexedInFts,
+  });
+
+  @override
+  int get hashCode =>
+      pageIndex.hashCode ^
+      engineId.hashCode ^
+      languagesApplied.hashCode ^
+      fullText.hashCode ^
+      blocks.hashCode ^
+      meanConfidence.hashCode ^
+      uncertainWordCount.hashCode ^
+      handwrittenWordCount.hashCode ^
+      tableCount.hashCode ^
+      formulaCount.hashCode ^
+      uncertaintyReport.hashCode ^
+      elapsedMs.hashCode ^
+      indexedInFts.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiOcrPageResult &&
+          runtimeType == other.runtimeType &&
+          pageIndex == other.pageIndex &&
+          engineId == other.engineId &&
+          languagesApplied == other.languagesApplied &&
+          fullText == other.fullText &&
+          blocks == other.blocks &&
+          meanConfidence == other.meanConfidence &&
+          uncertainWordCount == other.uncertainWordCount &&
+          handwrittenWordCount == other.handwrittenWordCount &&
+          tableCount == other.tableCount &&
+          formulaCount == other.formulaCount &&
+          uncertaintyReport == other.uncertaintyReport &&
+          elapsedMs == other.elapsedMs &&
+          indexedInFts == other.indexedInFts;
+}
+
+@freezed
+sealed class FfiOcrStreamEvent with _$FfiOcrStreamEvent {
+  const FfiOcrStreamEvent._();
+
+  /// Emitted once OCR begins after opening the document and binding the local engine.
+  const factory FfiOcrStreamEvent.started({
+    /// Active job identifier.
+    required String jobId,
+
+    /// Target document identifier.
+    required String docId,
+
+    /// Total page count.
+    required int totalPages,
+
+    /// Bound OCR engine identifier.
+    required String engineId,
+  }) = FfiOcrStreamEvent_Started;
+
+  /// Emitted after each page finishes or is skipped.
+  const factory FfiOcrStreamEvent.pageCompleted({
+    /// Active job identifier.
+    required String jobId,
+
+    /// Completed pages so far.
+    required int completed,
+
+    /// Total page count.
+    required int totalPages,
+
+    /// Per-page outcome details.
+    required FfiOcrPageProgress page,
+  }) = FfiOcrStreamEvent_PageCompleted;
+
+  /// Emitted when cooperative `pause_job` or thermal safety pauses page execution.
+  const factory FfiOcrStreamEvent.paused({
+    /// Active job identifier.
+    required String jobId,
+
+    /// Completed pages when paused.
+    required int completed,
+
+    /// Total page count.
+    required int totalPages,
+  }) = FfiOcrStreamEvent_Paused;
+
+  /// Emitted when `resume_job` resumes paused OCR execution.
+  const factory FfiOcrStreamEvent.resumed({
+    /// Active job identifier.
+    required String jobId,
+
+    /// Completed pages upon resume.
+    required int completed,
+
+    /// Total page count.
+    required int totalPages,
+  }) = FfiOcrStreamEvent_Resumed;
+
+  /// Terminal event delivering cumulative document OCR & FTS5 indexing counts.
+  const factory FfiOcrStreamEvent.finished({
+    /// Aggregate document OCR summary.
+    required FfiOcrDocumentSummary summary,
+  }) = FfiOcrStreamEvent_Finished;
+}
+
+/// FFI-safe recognized atomic OCR word token with normalized box and uncertainty metadata.
+class FfiOcrWord {
+  /// Recognized UTF-8 token text.
+  final String text;
+
+  /// Normalized page box (`0.0..=1.0`).
+  final FfiNormalizedBox bbox;
+
+  /// Calibrated confidence score (`0.0..=1.0`).
+  final double confidence;
+
+  /// True when confidence is below the uncertainty threshold.
+  final bool uncertain;
+
+  /// True when stroke morphology or low rec confidence suggests handwriting.
+  final bool handwritingSuspected;
+
+  const FfiOcrWord({
+    required this.text,
+    required this.bbox,
+    required this.confidence,
+    required this.uncertain,
+    required this.handwritingSuspected,
+  });
+
+  @override
+  int get hashCode =>
+      text.hashCode ^
+      bbox.hashCode ^
+      confidence.hashCode ^
+      uncertain.hashCode ^
+      handwritingSuspected.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiOcrWord &&
+          runtimeType == other.runtimeType &&
+          text == other.text &&
+          bbox == other.bbox &&
+          confidence == other.confidence &&
+          uncertain == other.uncertain &&
+          handwritingSuspected == other.handwritingSuspected;
+}
+
 /// FFI-safe handle and structural summary returned by `open_pdf_document`.
 class FfiOpenedPdfDocument {
   /// Opaque session identifier for subsequent render/close calls.
@@ -2378,6 +2932,57 @@ enum FfiRestorationPreset {
 
   /// Low-latency white balance, contrast stretch, and sharpening.
   fastEnhanceOnly,
+}
+
+/// Result returned when exporting a scanned PDF with an aligned invisible `3 Tr` searchable text layer.
+class FfiSearchablePdfExportResult {
+  /// Destination path written atomically.
+  final String outputPath;
+
+  /// Total page count of the exported PDF.
+  final int pageCount;
+
+  /// Number of pages augmented with a hidden OCR text layer (`3 Tr`).
+  final int ocrPagesApplied;
+
+  /// Written output byte size.
+  final BigInt outputBytes;
+
+  /// OCR engine identifier used.
+  final String engineId;
+
+  /// Total elapsed duration (ms).
+  final double elapsedMs;
+
+  const FfiSearchablePdfExportResult({
+    required this.outputPath,
+    required this.pageCount,
+    required this.ocrPagesApplied,
+    required this.outputBytes,
+    required this.engineId,
+    required this.elapsedMs,
+  });
+
+  @override
+  int get hashCode =>
+      outputPath.hashCode ^
+      pageCount.hashCode ^
+      ocrPagesApplied.hashCode ^
+      outputBytes.hashCode ^
+      engineId.hashCode ^
+      elapsedMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiSearchablePdfExportResult &&
+          runtimeType == other.runtimeType &&
+          outputPath == other.outputPath &&
+          pageCount == other.pageCount &&
+          ocrPagesApplied == other.ocrPagesApplied &&
+          outputBytes == other.outputBytes &&
+          engineId == other.engineId &&
+          elapsedMs == other.elapsedMs;
 }
 
 /// FFI-safe per-stage execution timings in milliseconds.

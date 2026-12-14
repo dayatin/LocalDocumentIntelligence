@@ -31,6 +31,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  RustStreamSink<FfiOcrStreamEvent>
+  dco_decode_StreamSink_ffi_ocr_stream_event_Sse(dynamic raw);
+
+  @protected
   String dco_decode_String(dynamic raw);
 
   @protected
@@ -51,6 +55,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   FfiComparisonQualityMetrics
   dco_decode_box_autoadd_ffi_comparison_quality_metrics(dynamic raw);
+
+  @protected
+  FfiOcrDocumentSummary dco_decode_box_autoadd_ffi_ocr_document_summary(
+    dynamic raw,
+  );
+
+  @protected
+  FfiOcrPageProgress dco_decode_box_autoadd_ffi_ocr_page_progress(dynamic raw);
 
   @protected
   FfiPdfExportOptions dco_decode_box_autoadd_ffi_pdf_export_options(
@@ -158,6 +170,27 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FfiNormalizedPoint dco_decode_ffi_normalized_point(dynamic raw);
 
   @protected
+  FfiOcrBlock dco_decode_ffi_ocr_block(dynamic raw);
+
+  @protected
+  FfiOcrDocumentSummary dco_decode_ffi_ocr_document_summary(dynamic raw);
+
+  @protected
+  FfiOcrEngineStatus dco_decode_ffi_ocr_engine_status(dynamic raw);
+
+  @protected
+  FfiOcrPageProgress dco_decode_ffi_ocr_page_progress(dynamic raw);
+
+  @protected
+  FfiOcrPageResult dco_decode_ffi_ocr_page_result(dynamic raw);
+
+  @protected
+  FfiOcrStreamEvent dco_decode_ffi_ocr_stream_event(dynamic raw);
+
+  @protected
+  FfiOcrWord dco_decode_ffi_ocr_word(dynamic raw);
+
+  @protected
   FfiOpenedPdfDocument dco_decode_ffi_opened_pdf_document(dynamic raw);
 
   @protected
@@ -212,6 +245,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FfiRestorationPreset dco_decode_ffi_restoration_preset(dynamic raw);
+
+  @protected
+  FfiSearchablePdfExportResult dco_decode_ffi_searchable_pdf_export_result(
+    dynamic raw,
+  );
 
   @protected
   FfiStageTimingsReport dco_decode_ffi_stage_timings_report(dynamic raw);
@@ -278,6 +316,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<FfiNormalizedPoint> dco_decode_list_ffi_normalized_point(dynamic raw);
+
+  @protected
+  List<FfiOcrBlock> dco_decode_list_ffi_ocr_block(dynamic raw);
+
+  @protected
+  List<FfiOcrWord> dco_decode_list_ffi_ocr_word(dynamic raw);
 
   @protected
   List<FfiPdfAnnotation> dco_decode_list_ffi_pdf_annotation(dynamic raw);
@@ -357,6 +401,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  RustStreamSink<FfiOcrStreamEvent>
+  sse_decode_StreamSink_ffi_ocr_stream_event_Sse(SseDeserializer deserializer);
+
+  @protected
   String sse_decode_String(SseDeserializer deserializer);
 
   @protected
@@ -381,6 +429,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   FfiComparisonQualityMetrics
   sse_decode_box_autoadd_ffi_comparison_quality_metrics(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiOcrDocumentSummary sse_decode_box_autoadd_ffi_ocr_document_summary(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiOcrPageProgress sse_decode_box_autoadd_ffi_ocr_page_progress(
     SseDeserializer deserializer,
   );
 
@@ -522,6 +580,35 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  FfiOcrBlock sse_decode_ffi_ocr_block(SseDeserializer deserializer);
+
+  @protected
+  FfiOcrDocumentSummary sse_decode_ffi_ocr_document_summary(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiOcrEngineStatus sse_decode_ffi_ocr_engine_status(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiOcrPageProgress sse_decode_ffi_ocr_page_progress(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiOcrPageResult sse_decode_ffi_ocr_page_result(SseDeserializer deserializer);
+
+  @protected
+  FfiOcrStreamEvent sse_decode_ffi_ocr_stream_event(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiOcrWord sse_decode_ffi_ocr_word(SseDeserializer deserializer);
+
+  @protected
   FfiOpenedPdfDocument sse_decode_ffi_opened_pdf_document(
     SseDeserializer deserializer,
   );
@@ -598,6 +685,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FfiRestorationPreset sse_decode_ffi_restoration_preset(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiSearchablePdfExportResult sse_decode_ffi_searchable_pdf_export_result(
     SseDeserializer deserializer,
   );
 
@@ -692,6 +784,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<FfiNormalizedPoint> sse_decode_list_ffi_normalized_point(
     SseDeserializer deserializer,
   );
+
+  @protected
+  List<FfiOcrBlock> sse_decode_list_ffi_ocr_block(SseDeserializer deserializer);
+
+  @protected
+  List<FfiOcrWord> sse_decode_list_ffi_ocr_word(SseDeserializer deserializer);
 
   @protected
   List<FfiPdfAnnotation> sse_decode_list_ffi_pdf_annotation(
@@ -791,6 +889,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_StreamSink_ffi_ocr_stream_event_Sse(
+    RustStreamSink<FfiOcrStreamEvent> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_String(String self, SseSerializer serializer);
 
   @protected
@@ -817,6 +921,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_ffi_comparison_quality_metrics(
     FfiComparisonQualityMetrics self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_ffi_ocr_document_summary(
+    FfiOcrDocumentSummary self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_ffi_ocr_page_progress(
+    FfiOcrPageProgress self,
     SseSerializer serializer,
   );
 
@@ -989,6 +1105,42 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_ffi_ocr_block(FfiOcrBlock self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ffi_ocr_document_summary(
+    FfiOcrDocumentSummary self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_ocr_engine_status(
+    FfiOcrEngineStatus self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_ocr_page_progress(
+    FfiOcrPageProgress self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_ocr_page_result(
+    FfiOcrPageResult self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_ocr_stream_event(
+    FfiOcrStreamEvent self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_ocr_word(FfiOcrWord self, SseSerializer serializer);
+
+  @protected
   void sse_encode_ffi_opened_pdf_document(
     FfiOpenedPdfDocument self,
     SseSerializer serializer,
@@ -1093,6 +1245,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_ffi_restoration_preset(
     FfiRestorationPreset self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_searchable_pdf_export_result(
+    FfiSearchablePdfExportResult self,
     SseSerializer serializer,
   );
 
@@ -1204,6 +1362,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_ffi_normalized_point(
     List<FfiNormalizedPoint> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_ffi_ocr_block(
+    List<FfiOcrBlock> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_ffi_ocr_word(
+    List<FfiOcrWord> self,
     SseSerializer serializer,
   );
 
