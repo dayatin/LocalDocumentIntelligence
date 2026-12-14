@@ -21,7 +21,11 @@ use crate::languages::{
 };
 use crate::layout::{analyze_page_layout, LayoutConfig};
 use crate::registry::{LocalOcrModelRegistry, ResolvedOcrModelPair};
-use crate::types::{OcrLine, OcrOptions, PageOcrResult};
+use crate::table::{
+    detect_ruled_table_grids, extract_tables_from_page, suppress_ruled_lines_for_detection,
+    TableConfig,
+};
+use crate::types::{OcrBlockKind, OcrLine, OcrOptions, PageOcrResult};
 
 /// Unified local OCR engine interface implemented across PaddleOCR ONNX (`4.1+`) and optional Tesseract (`4.2+`).
 pub trait OcrEngine: Send + Sync {
@@ -166,6 +170,7 @@ pub struct PaddleOcrEngine {
     dbnet: DbNetConfig,
     ctc: CtcConfig,
     layout: LayoutConfig,
+    table: TableConfig,
 }
 
 impl PaddleOcrEngine {
@@ -213,6 +218,7 @@ impl PaddleOcrEngine {
             dbnet,
             ctc,
             layout: LayoutConfig::default(),
+            table: TableConfig::default(),
         })
     }
 
@@ -220,6 +226,13 @@ impl PaddleOcrEngine {
     pub fn with_layout_config(mut self, layout: LayoutConfig) -> DocIntelResult<Self> {
         layout.validate()?;
         self.layout = layout;
+        Ok(self)
+    }
+
+    /// Overrides the default [`TableConfig`] used for ruled & borderless table detection.
+    pub fn with_table_config(mut self, table: TableConfig) -> DocIntelResult<Self> {
+        table.validate()?;
+        self.table = table;
         Ok(self)
     }
 
@@ -252,17 +265,29 @@ impl OcrEngine for PaddleOcrEngine {
         self.limits
             .validate_image_dimensions(img.width, img.height)?;
 
-        let (det_w, det_h) = align_det_dimensions(img.width, img.height, opts.max_det_side_px);
-        let det_resized = if img.width != det_w || img.height != det_h {
+        let ruled_grids = detect_ruled_table_grids(img, &self.table, cancel)?;
+        let det_source = if ruled_grids.is_empty() {
+            None
+        } else {
+            Some(suppress_ruled_lines_for_detection(img, &ruled_grids)?)
+        };
+        let det_input_img = det_source.as_ref().unwrap_or(img);
+
+        let (det_w, det_h) = align_det_dimensions(
+            det_input_img.width,
+            det_input_img.height,
+            opts.max_det_side_px,
+        );
+        let det_resized = if det_input_img.width != det_w || det_input_img.height != det_h {
             scale_document_image(
-                img,
+                det_input_img,
                 &ScalingConfig::lanczos3(det_w, det_h),
                 &self.limits,
                 cancel,
             )?
             .image
         } else {
-            img.clone()
+            det_input_img.clone()
         };
 
         let det_tensor = image_to_imagenet_nchw(&det_resized)?;
@@ -350,9 +375,24 @@ impl OcrEngine for PaddleOcrEngine {
             }
         }
 
+        let rtl = layout_cfg_rtl(&self.layout, script.is_rtl());
+        let table_res =
+            extract_tables_from_page(&ocr_lines, &ruled_grids, rtl, &self.table, cancel)?;
+
         let mut layout_cfg = self.layout;
-        layout_cfg.rtl_column_order = layout_cfg.rtl_column_order || script.is_rtl();
-        let layout_res = analyze_page_layout(ocr_lines, &layout_cfg)?;
+        layout_cfg.rtl_column_order = rtl;
+        let mut layout_res = analyze_page_layout(ocr_lines, &layout_cfg)?;
+        if !table_res.tables.is_empty() {
+            for blk in &mut layout_res.blocks {
+                let cx = (blk.bbox.x0 + blk.bbox.x1) * 0.5;
+                let cy = (blk.bbox.y0 + blk.bbox.y1) * 0.5;
+                if table_res.tables.iter().any(|t| {
+                    cx >= t.bbox.x0 && cx <= t.bbox.x1 && cy >= t.bbox.y0 && cy <= t.bbox.y1
+                }) {
+                    blk.kind = OcrBlockKind::TableCell;
+                }
+            }
+        }
 
         let mean_conf = if conf_count == 0 {
             Confidence::new(1.0)?
@@ -366,12 +406,17 @@ impl OcrEngine for PaddleOcrEngine {
             languages_applied: opts.languages.clone(),
             full_text: layout_res.full_text,
             blocks: layout_res.blocks,
+            tables: table_res.tables,
             mean_confidence: mean_conf,
             uncertain_word_count: uncertain_words,
             elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
             provenance: Provenance::RecoveredOcr,
         })
     }
+}
+
+const fn layout_cfg_rtl(cfg: &LayoutConfig, script_rtl: bool) -> bool {
+    cfg.rtl_column_order || script_rtl
 }
 
 /// Multilingual [`OcrEngine`] router resolving verified offline script packs from
@@ -1529,6 +1574,156 @@ mod tests {
         assert_eq!(res.blocks[0].reading_order, 0);
         assert_eq!(res.blocks[1].column_index, 1);
         assert_eq!(res.blocks[1].reading_order, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn end_to_end_ruled_table_scan_through_live_onnx_extracts_cells_csv_and_json(
+    ) -> DocIntelResult<()> {
+        let dir = tempdir().map_err(|_| DocIntelError::IoFailure {
+            code: "TEST_IO".into(),
+        })?;
+        let det_bytes = build_dbnet_reducemean_detector_onnx();
+        let rec_bytes = build_conv_ctc_recognizer_onnx();
+        let dict_bytes = b"D\no\nc\n2\n0\n6\n";
+
+        fs::write(dir.path().join("det.onnx"), &det_bytes).map_err(|_| {
+            DocIntelError::IoFailure {
+                code: "TEST_IO".into(),
+            }
+        })?;
+        fs::write(dir.path().join("rec.onnx"), &rec_bytes).map_err(|_| {
+            DocIntelError::IoFailure {
+                code: "TEST_IO".into(),
+            }
+        })?;
+        fs::write(dir.path().join("dict.txt"), dict_bytes).map_err(|_| {
+            DocIntelError::IoFailure {
+                code: "TEST_IO".into(),
+            }
+        })?;
+
+        let manifest = OcrModelManifest {
+            schema_version: 1,
+            pack_id: "ppocr-v4-table".to_string(),
+            artifacts: vec![
+                OcrModelArtifact {
+                    role: OcrModelRole::TextDetection,
+                    model_id: "det-cnn".to_string(),
+                    version: "4.0.0".to_string(),
+                    license: "Apache-2.0".to_string(),
+                    onnx_sha256: sha256_hex(&det_bytes),
+                    onnx_rel_path: "det.onnx".to_string(),
+                    charset_rel_path: None,
+                    charset_sha256: None,
+                    languages: vec!["en".to_string()],
+                    model_tier: Some("tiny".to_string()),
+                },
+                OcrModelArtifact {
+                    role: OcrModelRole::TextRecognition,
+                    model_id: "rec-cnn".to_string(),
+                    version: "4.0.0".to_string(),
+                    license: "Apache-2.0".to_string(),
+                    onnx_sha256: sha256_hex(&rec_bytes),
+                    onnx_rel_path: "rec.onnx".to_string(),
+                    charset_rel_path: Some("dict.txt".to_string()),
+                    charset_sha256: Some(sha256_hex(dict_bytes)),
+                    languages: vec!["en".to_string()],
+                    model_tier: Some("tiny".to_string()),
+                },
+            ],
+        };
+
+        let registry = LocalOcrModelRegistry::new();
+        registry.register_manifest(dir.path(), manifest)?;
+        let runtime: Arc<dyn InferenceRuntime> = Arc::new(OrtRuntime::discover()?);
+        let link = Arc::new(PaddleOrtRuntimeLink::from_registry(
+            runtime,
+            &registry,
+            "ppocr-v4-table",
+            &["en".to_string()],
+            ExecutionProviderPref::Auto,
+        )?);
+
+        let engine = PaddleOcrEngine::with_configs(
+            link,
+            "x",
+            "x",
+            ResourceLimits::default(),
+            DbNetConfig {
+                unclip_ratio: 1.0,
+                box_thresh: 0.35,
+                ..DbNetConfig::default()
+            },
+            CtcConfig::default(),
+        )?;
+
+        // Render 256x160 2x2 ruled table:
+        // Horizontal rules at y = 10..=11, 78..=79, 146..=147 across x = 10..=210
+        // Vertical rules at x = 10..=11, 108..=109, 208..=209 across y = 10..=147
+        // Cell inner text (48px tall):
+        // (0,0) "Doc" at (24, 20), (0,1) "2026" at (124, 20)
+        // (1,0) "206" at (24, 88), (1,1) "620"  at (124, 88)
+        let w = 256u32;
+        let h = 160u32;
+        let mut data = vec![248u8; (w * h * 3) as usize];
+        let ink = 8u8;
+
+        for &ry in &[10usize, 78, 146] {
+            for y in ry..=(ry + 1) {
+                for x in 10..=209 {
+                    let off = (y * (w as usize) + x) * 3;
+                    data[off] = ink;
+                    data[off + 1] = ink;
+                    data[off + 2] = ink;
+                }
+            }
+        }
+        for &rx in &[10usize, 108, 208] {
+            for y in 10..=147 {
+                for x in rx..=(rx + 1) {
+                    let off = (y * (w as usize) + x) * 3;
+                    data[off] = ink;
+                    data[off + 1] = ink;
+                    data[off + 2] = ink;
+                }
+            }
+        }
+
+        let draw_cell = |buf: &mut [u8], x0: usize, y0: usize, glyphs: &[usize]| {
+            let end_x = x0 + glyphs.len() * 8;
+            for x in x0..end_x {
+                let off = ((y0 + 47) * (w as usize) + x) * 3;
+                buf[off] = ink;
+                buf[off + 1] = ink;
+                buf[off + 2] = ink;
+            }
+            for (i, &g) in glyphs.iter().enumerate() {
+                draw_glyph_token(buf, w as usize, x0 + i * 8, y0, Some(g), ink);
+            }
+        };
+        draw_cell(&mut data, 24, 20, &[0, 1, 2]); // "Doc"
+        draw_cell(&mut data, 124, 20, &[3, 4, 3, 5]); // "2026"
+        draw_cell(&mut data, 24, 88, &[3, 4, 5]); // "206"
+        draw_cell(&mut data, 124, 88, &[5, 3, 4]); // "620"
+
+        let img = ImageBuffer::new(w, h, PixelFormat::Rgb8, data, None)?;
+        let res = engine.recognize_page(&img, &OcrOptions::default(), &CancelToken::new())?;
+
+        assert_eq!(res.tables.len(), 1);
+        let tbl = &res.tables[0];
+        assert!(tbl.has_borders);
+        assert_eq!(tbl.rows, 2);
+        assert_eq!(tbl.cols, 2);
+        assert_eq!(tbl.to_csv(), "Doc,2026\n206,620\n");
+
+        let json_str = tbl.to_json_pretty()?;
+        let parsed: serde_json::Value = serde_json::from_str(&json_str).map_err(|e| {
+            DocIntelError::invalid_input("JSON", format!("table JSON parse failed: {e}"))
+        })?;
+        assert_eq!(parsed["records"][0]["Doc"], "206");
+        assert_eq!(parsed["records"][0]["2026"], "620");
+        assert!(res.blocks.iter().any(|b| b.kind == OcrBlockKind::TableCell));
         Ok(())
     }
 }

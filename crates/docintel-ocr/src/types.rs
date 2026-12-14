@@ -1,5 +1,6 @@
 //! Canonical OCR output types, execution options, and calibrated uncertainty models (`REQ-OCR-001`, `ADR-005`).
 
+use crate::table::ExtractedTable;
 use docintel_ai::ExecutionProviderPref;
 use docintel_types::{
     Confidence, DocIntelError, DocIntelResult, NormalizedBBox, PageIndex, Provenance,
@@ -175,6 +176,9 @@ pub struct PageOcrResult {
     pub full_text: String,
     /// Structured page blocks in reading order.
     pub blocks: Vec<OcrBlock>,
+    /// Extracted structured tables (`REQ-OCR-005`).
+    #[serde(default)]
+    pub tables: Vec<ExtractedTable>,
     /// Mean word-level confidence across recognized words (`1.0` if blank page).
     pub mean_confidence: Confidence,
     /// Count of words marked uncertain (`uncertain == true`).

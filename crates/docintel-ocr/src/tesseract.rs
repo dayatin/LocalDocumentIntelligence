@@ -19,7 +19,8 @@ use docintel_types::{
 use crate::engine::OcrEngine;
 use crate::languages::{primary_script_for_languages, resolve_tesseract_lang_arg};
 use crate::layout::{analyze_page_layout, LayoutConfig};
-use crate::types::{OcrLine, OcrOptions, OcrWord, PageOcrResult};
+use crate::table::{detect_ruled_table_grids, extract_tables_from_page, TableConfig};
+use crate::types::{OcrBlockKind, OcrLine, OcrOptions, OcrWord, PageOcrResult};
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -158,14 +159,32 @@ impl OcrEngine for TesseractOcrEngine {
         }
 
         let tsv_text = String::from_utf8_lossy(&output.stdout);
-        parse_tesseract_tsv(
+        let mut res = parse_tesseract_tsv(
             &tsv_text,
             img.width,
             img.height,
             self.engine_id(),
             opts,
             start.elapsed().as_secs_f64() * 1000.0,
-        )
+        )?;
+        let ruled = detect_ruled_table_grids(img, &TableConfig::default(), cancel)?;
+        if !ruled.is_empty() {
+            let all_lines: Vec<OcrLine> = res.blocks.iter().flat_map(|b| b.lines.clone()).collect();
+            let rtl = primary_script_for_languages(&opts.languages).is_rtl();
+            let extracted =
+                extract_tables_from_page(&all_lines, &ruled, rtl, &TableConfig::default(), cancel)?;
+            res.tables = extracted.tables;
+            for blk in &mut res.blocks {
+                let cx = (blk.bbox.x0 + blk.bbox.x1) * 0.5;
+                let cy = (blk.bbox.y0 + blk.bbox.y1) * 0.5;
+                if res.tables.iter().any(|t| {
+                    cx >= t.bbox.x0 && cx <= t.bbox.x1 && cy >= t.bbox.y0 && cy <= t.bbox.y1
+                }) {
+                    blk.kind = OcrBlockKind::TableCell;
+                }
+            }
+        }
+        Ok(res)
     }
 }
 
@@ -288,11 +307,32 @@ pub fn parse_tesseract_tsv(
         reading_order += 1;
     }
 
+    let rtl = primary_script_for_languages(&opts.languages).is_rtl();
+    let table_res = extract_tables_from_page(
+        &ocr_lines,
+        &[],
+        rtl,
+        &TableConfig::default(),
+        &CancelToken::new(),
+    )?;
     let layout_cfg = LayoutConfig {
-        rtl_column_order: primary_script_for_languages(&opts.languages).is_rtl(),
+        rtl_column_order: rtl,
         ..LayoutConfig::default()
     };
-    let layout = analyze_page_layout(ocr_lines, &layout_cfg)?;
+    let mut layout = analyze_page_layout(ocr_lines, &layout_cfg)?;
+    if !table_res.tables.is_empty() {
+        for blk in &mut layout.blocks {
+            let cx = (blk.bbox.x0 + blk.bbox.x1) * 0.5;
+            let cy = (blk.bbox.y0 + blk.bbox.y1) * 0.5;
+            if table_res
+                .tables
+                .iter()
+                .any(|t| cx >= t.bbox.x0 && cx <= t.bbox.x1 && cy >= t.bbox.y0 && cy <= t.bbox.y1)
+            {
+                blk.kind = OcrBlockKind::TableCell;
+            }
+        }
+    }
 
     let mean_conf = if word_count == 0 {
         Confidence::new(1.0)?
@@ -306,6 +346,7 @@ pub fn parse_tesseract_tsv(
         languages_applied: opts.languages.clone(),
         full_text: layout.full_text,
         blocks: layout.blocks,
+        tables: table_res.tables,
         mean_confidence: mean_conf,
         uncertain_word_count,
         elapsed_ms,

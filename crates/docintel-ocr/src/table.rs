@@ -1,0 +1,1515 @@
+//! Table detection, grid/cell structure recovery, and RFC-4180 CSV / JSON extraction (`REQ-OCR-005`).
+//!
+//! Supports both:
+//! 1. **Ruled / bordered tables:** Morphological horizontal & vertical ruling-line detection on
+//!    pixel luminance maps (`detect_ruled_table_grids`), including merged-cell (`row_span`/`col_span`)
+//!    inference from absent internal dividers.
+//! 2. **Borderless / whitespace-aligned tables:** Multi-column tabular row alignment detection across
+//!    OCR lines and spaced intra-line word clusters (`extract_tables_from_page`).
+
+use std::collections::BTreeSet;
+
+use docintel_image::ImageBuffer;
+use docintel_types::ir::{BlockIr, BlockKind, TableCell as IrTableCell, TextSpan};
+use docintel_types::{
+    CancelToken, Confidence, DocIntelError, DocIntelResult, NormalizedBBox, Provenance,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::types::{OcrBlockKind, OcrLine, OcrWord};
+
+/// Configuration controlling ruled-line table detection and borderless column clustering.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TableConfig {
+    /// Minimum normalized width fraction for a horizontal table border (`default 0.12`).
+    pub min_hline_width_frac: f32,
+    /// Minimum normalized height fraction for a vertical table border (`default 0.08`).
+    pub min_vline_height_frac: f32,
+    /// Maximum ruling-line stroke thickness in pixels when merging adjacent dark rows/cols (`default 6`).
+    pub max_rule_thickness_px: u32,
+    /// Dark ink contrast offset below paper luminance (`0..=255`, default `45`).
+    pub dark_luma_margin: u8,
+    /// Minimum normalized inter-cell horizontal whitespace gap for borderless tables (`default 0.03`).
+    pub min_cell_gap_frac: f32,
+    /// Minimum consecutive aligned rows required for borderless table detection (`default 2`).
+    pub min_borderless_rows: usize,
+    /// Minimum column count required when detecting borderless tables across separate `OcrLine`s (`default 3`).
+    pub min_borderless_cols_separate_lines: usize,
+    /// Maximum tables extracted per page (`default 64`).
+    pub max_tables_per_page: usize,
+}
+
+impl Default for TableConfig {
+    fn default() -> Self {
+        Self {
+            min_hline_width_frac: 0.12,
+            min_vline_height_frac: 0.08,
+            max_rule_thickness_px: 6,
+            dark_luma_margin: 45,
+            min_cell_gap_frac: 0.03,
+            min_borderless_rows: 2,
+            min_borderless_cols_separate_lines: 3,
+            max_tables_per_page: 64,
+        }
+    }
+}
+
+impl TableConfig {
+    /// Validates table detection configuration bounds.
+    pub fn validate(&self) -> DocIntelResult<()> {
+        if !self.min_hline_width_frac.is_finite()
+            || !(0.02..=0.95).contains(&self.min_hline_width_frac)
+        {
+            return Err(DocIntelError::invalid_input(
+                "INVALID_TABLE_HLINE_FRAC",
+                "min_hline_width_frac must be within 0.02..=0.95",
+            ));
+        }
+        if !self.min_vline_height_frac.is_finite()
+            || !(0.02..=0.95).contains(&self.min_vline_height_frac)
+        {
+            return Err(DocIntelError::invalid_input(
+                "INVALID_TABLE_VLINE_FRAC",
+                "min_vline_height_frac must be within 0.02..=0.95",
+            ));
+        }
+        if self.max_rule_thickness_px == 0 || self.max_rule_thickness_px > 24 {
+            return Err(DocIntelError::invalid_input(
+                "INVALID_TABLE_RULE_THICKNESS",
+                "max_rule_thickness_px must be within 1..=24",
+            ));
+        }
+        if !self.min_cell_gap_frac.is_finite() || !(0.005..=0.40).contains(&self.min_cell_gap_frac)
+        {
+            return Err(DocIntelError::invalid_input(
+                "INVALID_TABLE_CELL_GAP",
+                "min_cell_gap_frac must be within 0.005..=0.40",
+            ));
+        }
+        if self.min_borderless_rows < 2 || self.min_borderless_cols_separate_lines < 2 {
+            return Err(DocIntelError::invalid_input(
+                "INVALID_TABLE_MINS",
+                "min_borderless_rows and min_borderless_cols_separate_lines must be >= 2",
+            ));
+        }
+        if self.max_tables_per_page == 0 || self.max_tables_per_page > 512 {
+            return Err(DocIntelError::invalid_input(
+                "INVALID_MAX_TABLES",
+                "max_tables_per_page must be within 1..=512",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Detected geometric ruling-line grid returned by [`detect_ruled_table_grids`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct DetectedTableGrid {
+    /// Outer normalized table bounding box (`0.0..=1.0`).
+    pub bbox: NormalizedBBox,
+    /// Ordered normalized Y coordinates of horizontal grid boundaries (`rows + 1`).
+    pub row_edges: Vec<f32>,
+    /// Ordered normalized X coordinates of vertical grid boundaries (`cols + 1`).
+    pub col_edges: Vec<f32>,
+    /// Presence matrix `[rows][cols - 1]` indicating internal vertical ruling segments between col `c` and `c + 1`.
+    pub internal_v_dividers: Vec<Vec<bool>>,
+    /// Presence matrix `[rows - 1][cols]` indicating internal horizontal ruling segments between row `r` and `r + 1`.
+    pub internal_h_dividers: Vec<Vec<bool>>,
+    /// Ruling line stroke bands `(y0, y1, x0, x1)` in pixel coordinates for optional det-mask cleanup.
+    pub h_rule_rects_px: Vec<(u32, u32, u32, u32)>,
+    /// Vertical ruling line stroke bands `(x0, x1, y0, y1)` in pixel coordinates for optional det-mask cleanup.
+    pub v_rule_rects_px: Vec<(u32, u32, u32, u32)>,
+}
+
+/// Single extracted table cell containing ordered words and calibrated confidence.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExtractedTableCell {
+    /// Zero-based grid row index.
+    pub row: u32,
+    /// Zero-based grid column index.
+    pub col: u32,
+    /// Vertical span count (`>= 1`).
+    pub row_span: u32,
+    /// Horizontal span count (`>= 1`).
+    pub col_span: u32,
+    /// True when this cell belongs to the detected header row.
+    pub is_header: bool,
+    /// Normalized page coordinates (`0.0..=1.0`).
+    pub bbox: NormalizedBBox,
+    /// Joined UTF-8 cell text.
+    pub text: String,
+    /// Constituent recognized OCR words inside this cell.
+    pub words: Vec<OcrWord>,
+    /// Aggregate calibrated confidence (`0.0..=1.0`; `1.0` for empty cells).
+    pub confidence: Confidence,
+    /// True if any word inside the cell is marked uncertain.
+    pub uncertain: bool,
+}
+
+/// Structured table recovered from ruled pixel grids or tabular OCR lines (`REQ-OCR-005`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExtractedTable {
+    /// Deterministic page-local table identifier (`"tbl_0"`).
+    pub table_id: String,
+    /// Normalized bounding box covering the table (`0.0..=1.0`).
+    pub bbox: NormalizedBBox,
+    /// Logical grid row count.
+    pub rows: u32,
+    /// Logical grid column count.
+    pub cols: u32,
+    /// True when grid lines were recovered from ruled borders on the image.
+    pub has_borders: bool,
+    /// True when row 0 represents a detected column header row.
+    pub has_header_row: bool,
+    /// Extracted cells sorted in row-major `(row, col)` reading order.
+    pub cells: Vec<ExtractedTableCell>,
+    /// Mean cell confidence across populated cells (`0.0..=1.0`).
+    pub confidence: Confidence,
+    /// Recovery provenance (`Provenance::RecoveredOcr`).
+    pub provenance: Provenance,
+}
+
+impl ExtractedTable {
+    /// Renders this table into a full `rows x cols` grid of cell strings (`row_span`/`col_span` resolved).
+    pub fn to_matrix(&self) -> Vec<Vec<String>> {
+        let r_cnt = self.rows as usize;
+        let c_cnt = self.cols as usize;
+        let mut grid = vec![vec![String::new(); c_cnt]; r_cnt];
+        for cell in &self.cells {
+            let r = cell.row as usize;
+            let c = cell.col as usize;
+            if r < r_cnt && c < c_cnt {
+                grid[r][c] = cell.text.clone();
+            }
+        }
+        grid
+    }
+
+    /// Exports this table as RFC-4180 compliant UTF-8 CSV.
+    pub fn to_csv(&self) -> String {
+        let matrix = self.to_matrix();
+        let mut out = String::new();
+        for row in matrix {
+            for (c_idx, val) in row.iter().enumerate() {
+                if c_idx > 0 {
+                    out.push(',');
+                }
+                push_csv_field(&mut out, val);
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    /// Serializes this table plus structured header-keyed row records into pretty JSON.
+    pub fn to_json_pretty(&self) -> DocIntelResult<String> {
+        let payload = TableJsonExport::from_table(self);
+        serde_json::to_string_pretty(&payload).map_err(|err| DocIntelError::EngineFailure {
+            subsystem: "ocr".to_string(),
+            code: "TABLE_JSON_SERIALIZE".to_string(),
+            detail: format!("failed serializing table JSON: {err}"),
+        })
+    }
+
+    /// Converts this [`ExtractedTable`] into canonical [`BlockIr`] (`BlockKind::Table`) for Stage 5.
+    pub fn to_ir_block(&self, reading_order: u32) -> BlockIr {
+        let ir_cells = self
+            .cells
+            .iter()
+            .map(|c| {
+                let spans = if c.words.is_empty() && !c.text.is_empty() {
+                    vec![TextSpan {
+                        text: c.text.clone(),
+                        bbox: c.bbox,
+                        confidence: c.confidence,
+                        provenance: self.provenance,
+                        is_handwritten: false,
+                    }]
+                } else {
+                    c.words
+                        .iter()
+                        .map(|w| TextSpan {
+                            text: w.text.clone(),
+                            bbox: w.bbox,
+                            confidence: w.confidence,
+                            provenance: w.provenance,
+                            is_handwritten: w.handwriting_suspected,
+                        })
+                        .collect()
+                };
+                IrTableCell {
+                    row: c.row,
+                    col: c.col,
+                    row_span: c.row_span.max(1),
+                    col_span: c.col_span.max(1),
+                    spans,
+                }
+            })
+            .collect();
+
+        BlockIr {
+            reading_order,
+            bbox: self.bbox,
+            confidence: self.confidence,
+            provenance: self.provenance,
+            kind: BlockKind::Table {
+                rows: self.rows,
+                cols: self.cols,
+                cells: ir_cells,
+            },
+        }
+    }
+}
+
+/// Serializes all extracted page tables into a schema-valid JSON array document.
+pub fn tables_to_json_pretty(tables: &[ExtractedTable]) -> DocIntelResult<String> {
+    let payload: Vec<TableJsonExport<'_>> =
+        tables.iter().map(TableJsonExport::from_table).collect();
+    serde_json::to_string_pretty(&payload).map_err(|err| DocIntelError::EngineFailure {
+        subsystem: "ocr".to_string(),
+        code: "TABLES_JSON_SERIALIZE".to_string(),
+        detail: format!("failed serializing tables JSON: {err}"),
+    })
+}
+
+#[derive(Serialize)]
+struct TableJsonExport<'a> {
+    table_id: &'a str,
+    rows: u32,
+    cols: u32,
+    has_borders: bool,
+    has_header_row: bool,
+    bbox: NormalizedBBox,
+    confidence: Confidence,
+    provenance: Provenance,
+    headers: Vec<String>,
+    records: Vec<serde_json::Value>,
+    cells: &'a [ExtractedTableCell],
+}
+
+impl<'a> TableJsonExport<'a> {
+    fn from_table(table: &'a ExtractedTable) -> Self {
+        let matrix = table.to_matrix();
+        let headers: Vec<String> = if table.has_header_row && !matrix.is_empty() {
+            matrix[0]
+                .iter()
+                .enumerate()
+                .map(|(i, h)| {
+                    let trimmed = h.trim();
+                    if trimmed.is_empty() {
+                        format!("col_{i}")
+                    } else {
+                        trimmed.to_string()
+                    }
+                })
+                .collect()
+        } else {
+            (0..table.cols).map(|i| format!("col_{i}")).collect()
+        };
+
+        let start_row = usize::from(table.has_header_row && !matrix.is_empty());
+        let mut records = Vec::new();
+        for row in matrix.iter().skip(start_row) {
+            let mut obj = serde_json::Map::new();
+            for (c_idx, val) in row.iter().enumerate() {
+                let key = headers
+                    .get(c_idx)
+                    .cloned()
+                    .unwrap_or_else(|| format!("col_{c_idx}"));
+                obj.insert(key, serde_json::Value::String(val.clone()));
+            }
+            records.push(serde_json::Value::Object(obj));
+        }
+
+        Self {
+            table_id: &table.table_id,
+            rows: table.rows,
+            cols: table.cols,
+            has_borders: table.has_borders,
+            has_header_row: table.has_header_row,
+            bbox: table.bbox,
+            confidence: table.confidence,
+            provenance: table.provenance,
+            headers,
+            records,
+            cells: &table.cells,
+        }
+    }
+}
+
+/// Output produced by [`extract_tables_from_page`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct TableExtractionResult {
+    /// Structured tables detected on the page.
+    pub tables: Vec<ExtractedTable>,
+    /// Indices of input `OcrLine`s that belong to recovered table cells (`OcrBlockKind::TableCell`).
+    pub consumed_line_indices: BTreeSet<usize>,
+    /// Classification overrides aligned with [`TableExtractionResult::consumed_line_indices`].
+    pub block_kind_hint: OcrBlockKind,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct RuleRun {
+    band_start: u32,
+    band_end: u32,
+    span_start: u32,
+    span_end: u32,
+    too_thick: bool,
+}
+
+/// Detects horizontal & vertical ruled table grids directly from image luminance pixels.
+pub fn detect_ruled_table_grids(
+    img: &ImageBuffer,
+    config: &TableConfig,
+    cancel: &CancelToken,
+) -> DocIntelResult<Vec<DetectedTableGrid>> {
+    cancel.check("table_ruled_start")?;
+    config.validate()?;
+    let w = img.width as usize;
+    let h = img.height as usize;
+    if w < 24 || h < 24 {
+        return Ok(Vec::new());
+    }
+
+    let bpp = img.format.channels();
+    let expected_len = w * h * bpp;
+    if img.data.len() < expected_len {
+        return Ok(Vec::new());
+    }
+
+    let mut luma = vec![255u8; w * h];
+    let mut sum_luma = 0u64;
+    for y in 0..h {
+        for x in 0..w {
+            let p = (y * w + x) * bpp;
+            let y_val = if bpp >= 3 {
+                ((u32::from(img.data[p]) * 77
+                    + u32::from(img.data[p + 1]) * 150
+                    + u32::from(img.data[p + 2]) * 29)
+                    >> 8) as u8
+            } else {
+                img.data[p]
+            };
+            luma[y * w + x] = y_val;
+            sum_luma += u64::from(y_val);
+        }
+    }
+    let mean_luma = (sum_luma / ((w * h) as u64)) as u8;
+    let dark_thresh = mean_luma.saturating_sub(config.dark_luma_margin).max(16);
+
+    let min_hlen_px = ((w as f32) * config.min_hline_width_frac).round().max(20.0) as usize;
+    let min_vlen_px = ((h as f32) * config.min_vline_height_frac)
+        .round()
+        .max(16.0) as usize;
+
+    let mut h_segments: Vec<(u32, u32, u32)> = Vec::new();
+    for y in 0..h {
+        if y % 64 == 0 {
+            cancel.check("table_h_rules")?;
+        }
+        let row_slice = &luma[y * w..(y + 1) * w];
+        collect_runs(
+            row_slice.iter().copied(),
+            dark_thresh,
+            min_hlen_px,
+            &mut |x0, x1| {
+                h_segments.push((y as u32, x0 as u32, x1 as u32));
+            },
+        );
+    }
+
+    let mut v_segments: Vec<(u32, u32, u32)> = Vec::new();
+    for x in 0..w {
+        if x % 64 == 0 {
+            cancel.check("table_v_rules")?;
+        }
+        collect_runs(
+            (0..h).map(|y| luma[y * w + x]),
+            dark_thresh,
+            min_vlen_px,
+            &mut |y0, y1| {
+                v_segments.push((x as u32, y0 as u32, y1 as u32));
+            },
+        );
+    }
+
+    let h_bands = cluster_rule_runs(&h_segments, config.max_rule_thickness_px);
+    let v_bands = cluster_rule_runs(&v_segments, config.max_rule_thickness_px);
+    if h_bands.len() < 3 || v_bands.len() < 3 {
+        return Ok(Vec::new());
+    }
+
+    assemble_ruled_grids(
+        &h_bands,
+        &v_bands,
+        img.width,
+        img.height,
+        config.max_tables_per_page,
+    )
+}
+
+fn collect_runs(
+    iter: impl Iterator<Item = u8>,
+    dark_thresh: u8,
+    min_len: usize,
+    on_run: &mut impl FnMut(usize, usize),
+) {
+    let mut run_start: Option<usize> = None;
+    let mut gap_allow = 0usize;
+    let mut last_dark = 0usize;
+
+    for (pos, px) in iter.enumerate() {
+        if px <= dark_thresh {
+            if run_start.is_none() {
+                run_start = Some(pos);
+            }
+            last_dark = pos + 1;
+            gap_allow = 2; // Bridge <=2px anti-aliasing or scanline pinholes cleanly.
+        } else if gap_allow > 0 && run_start.is_some() {
+            gap_allow -= 1;
+        } else if let Some(s) = run_start.take() {
+            if last_dark > s && (last_dark - s) >= min_len {
+                on_run(s, last_dark);
+            }
+        }
+    }
+    if let Some(s) = run_start {
+        if last_dark > s && (last_dark - s) >= min_len {
+            on_run(s, last_dark);
+        }
+    }
+}
+
+fn cluster_rule_runs(raw: &[(u32, u32, u32)], max_thick: u32) -> Vec<RuleRun> {
+    if raw.is_empty() {
+        return Vec::new();
+    }
+    let mut sorted = raw.to_vec();
+    sorted.sort_by_key(|&(axis, s, _)| (axis, s));
+
+    let mut out: Vec<RuleRun> = Vec::new();
+    for (axis, span_s, span_e) in sorted {
+        let mut merged = false;
+        for existing in out.iter_mut().rev() {
+            if axis > existing.band_end + 2 {
+                break;
+            }
+            let overlap =
+                existing.span_end.min(span_e) as i64 - existing.span_start.max(span_s) as i64;
+            if overlap >= 4 {
+                existing.band_end = existing.band_end.max(axis);
+                existing.span_start = existing.span_start.min(span_s);
+                existing.span_end = existing.span_end.max(span_e);
+                let new_thick = existing.band_end.saturating_sub(existing.band_start) + 1;
+                if new_thick > max_thick {
+                    existing.too_thick = true;
+                }
+                merged = true;
+                break;
+            }
+        }
+        if !merged {
+            out.push(RuleRun {
+                band_start: axis,
+                band_end: axis,
+                span_start: span_s,
+                span_end: span_e,
+                too_thick: false,
+            });
+        }
+    }
+    out.into_iter().filter(|r| !r.too_thick).collect()
+}
+
+fn assemble_ruled_grids(
+    h_bands: &[RuleRun],
+    v_bands: &[RuleRun],
+    img_w: u32,
+    img_h: u32,
+    max_tables: usize,
+) -> DocIntelResult<Vec<DetectedTableGrid>> {
+    // Partition ruling lines that physically intersect into per-table grid clusters.
+    let mut v_used = vec![false; v_bands.len()];
+    let mut h_used = vec![false; h_bands.len()];
+    let mut grids = Vec::new();
+    let wf = img_w as f32;
+    let hf = img_h as f32;
+    let tol = 4u32;
+
+    for start_h in 0..h_bands.len() {
+        if h_used[start_h] || grids.len() >= max_tables {
+            continue;
+        }
+        let mut comp_h = vec![start_h];
+        let mut comp_v = Vec::new();
+        h_used[start_h] = true;
+
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for &hi in &comp_h {
+                let hr = h_bands[hi];
+                for (vi, vr) in v_bands.iter().enumerate() {
+                    if v_used[vi] {
+                        continue;
+                    }
+                    let vx_mid = (vr.band_start + vr.band_end) / 2;
+                    let hy_mid = (hr.band_start + hr.band_end) / 2;
+                    let x_hit = vx_mid + tol >= hr.span_start && vx_mid <= hr.span_end + tol;
+                    let y_hit = hy_mid + tol >= vr.span_start && hy_mid <= vr.span_end + tol;
+                    if x_hit && y_hit {
+                        v_used[vi] = true;
+                        comp_v.push(vi);
+                        changed = true;
+                    }
+                }
+            }
+            for &vi in &comp_v {
+                let vr = v_bands[vi];
+                for (hi, hr) in h_bands.iter().enumerate() {
+                    if h_used[hi] {
+                        continue;
+                    }
+                    let vx_mid = (vr.band_start + vr.band_end) / 2;
+                    let hy_mid = (hr.band_start + hr.band_end) / 2;
+                    let x_hit = vx_mid + tol >= hr.span_start && vx_mid <= hr.span_end + tol;
+                    let y_hit = hy_mid + tol >= vr.span_start && hy_mid <= vr.span_end + tol;
+                    if x_hit && y_hit {
+                        h_used[hi] = true;
+                        comp_h.push(hi);
+                        changed = true;
+                    }
+                }
+            }
+        }
+
+        if comp_h.len() < 3 || comp_v.len() < 3 {
+            continue;
+        }
+
+        let mut h_runs: Vec<RuleRun> = comp_h.iter().map(|&i| h_bands[i]).collect();
+        let mut v_runs: Vec<RuleRun> = comp_v.iter().map(|&i| v_bands[i]).collect();
+
+        let y_coords = unique_sorted_band_centers(&mut h_runs);
+        let x_coords = unique_sorted_band_centers(&mut v_runs);
+        if y_coords.len() < 3 || x_coords.len() < 3 {
+            continue;
+        }
+
+        let rows = y_coords.len() - 1;
+        let cols = x_coords.len() - 1;
+
+        let mut internal_v_dividers = vec![vec![false; cols.saturating_sub(1)]; rows];
+        for (r, row_flags) in internal_v_dividers.iter_mut().enumerate() {
+            let cy0 = y_coords[r];
+            let cy1 = y_coords[r + 1];
+            let cell_h = cy1 - cy0;
+            for (c, flag) in row_flags.iter_mut().enumerate() {
+                let x_edge = x_coords[c + 1];
+                *flag = v_runs.iter().any(|vr| {
+                    let mid = ((vr.band_start + vr.band_end) as f32) * 0.5;
+                    (mid - x_edge).abs() <= 4.0
+                        && (vr.span_start as f32) <= cy0 + cell_h * 0.35
+                        && (vr.span_end as f32) >= cy1 - cell_h * 0.35
+                });
+            }
+        }
+
+        let mut internal_h_dividers = vec![vec![false; cols]; rows.saturating_sub(1)];
+        for (r, row_flags) in internal_h_dividers.iter_mut().enumerate() {
+            let y_edge = y_coords[r + 1];
+            for (c, flag) in row_flags.iter_mut().enumerate() {
+                let cx0 = x_coords[c];
+                let cx1 = x_coords[c + 1];
+                let cell_w = cx1 - cx0;
+                *flag = h_runs.iter().any(|hr| {
+                    let mid = ((hr.band_start + hr.band_end) as f32) * 0.5;
+                    (mid - y_edge).abs() <= 4.0
+                        && (hr.span_start as f32) <= cx0 + cell_w * 0.35
+                        && (hr.span_end as f32) >= cx1 - cell_w * 0.35
+                });
+            }
+        }
+
+        let row_edges: Vec<f32> = y_coords.iter().map(|&y| (y / hf).clamp(0.0, 1.0)).collect();
+        let col_edges: Vec<f32> = x_coords.iter().map(|&x| (x / wf).clamp(0.0, 1.0)).collect();
+        let bbox =
+            NormalizedBBox::new(col_edges[0], row_edges[0], col_edges[cols], row_edges[rows])?;
+
+        let h_rule_rects_px = h_runs
+            .iter()
+            .map(|r| (r.band_start, r.band_end, r.span_start, r.span_end))
+            .collect();
+        let v_rule_rects_px = v_runs
+            .iter()
+            .map(|r| (r.band_start, r.band_end, r.span_start, r.span_end))
+            .collect();
+
+        grids.push(DetectedTableGrid {
+            bbox,
+            row_edges,
+            col_edges,
+            internal_v_dividers,
+            internal_h_dividers,
+            h_rule_rects_px,
+            v_rule_rects_px,
+        });
+    }
+
+    grids.sort_by(|a, b| a.bbox.y0.total_cmp(&b.bbox.y0));
+    Ok(grids)
+}
+
+fn unique_sorted_band_centers(runs: &mut [RuleRun]) -> Vec<f32> {
+    runs.sort_by_key(|r| r.band_start);
+    let mut centers: Vec<f32> = Vec::new();
+    for r in runs.iter() {
+        let mid = ((r.band_start + r.band_end) as f32) * 0.5;
+        if let Some(&prev) = centers.last() {
+            if (mid - prev).abs() <= 4.5 {
+                continue;
+            }
+        }
+        centers.push(mid);
+    }
+    centers
+}
+
+/// Masks straight continuous ruling-line strokes from a copy of `img` so OCR detectors
+/// segment interior cell text cleanly without merging adjacent border lines into glyph strokes.
+pub fn suppress_ruled_lines_for_detection(
+    img: &ImageBuffer,
+    grids: &[DetectedTableGrid],
+) -> DocIntelResult<ImageBuffer> {
+    if grids.is_empty() {
+        return Ok(img.clone());
+    }
+    let mut cleaned = img.clone();
+    let w = cleaned.width;
+    let h = cleaned.height;
+    let bpp = cleaned.format.channels();
+
+    // Paint straight rule segments using adjacent paper background luminance (bright fill).
+    for grid in grids {
+        for &(y0, y1, x0, x1) in &grid.h_rule_rects_px {
+            let sample_y = y0.saturating_sub(2).min(h.saturating_sub(1));
+            for y in y0.saturating_sub(1)..=(y1 + 1).min(h.saturating_sub(1)) {
+                for x in x0..x1.min(w) {
+                    let src_off = (sample_y as usize * w as usize + x as usize) * bpp;
+                    let dst_off = (y as usize * w as usize + x as usize) * bpp;
+                    if dst_off + bpp <= cleaned.data.len() && src_off + bpp <= img.data.len() {
+                        for c in 0..bpp {
+                            let bg = img.data[src_off + c].max(230);
+                            cleaned.data[dst_off + c] = bg;
+                        }
+                    }
+                }
+            }
+        }
+        for &(x0, x1, y0, y1) in &grid.v_rule_rects_px {
+            let sample_x = x0.saturating_sub(2).min(w.saturating_sub(1));
+            for y in y0..y1.min(h) {
+                for x in x0.saturating_sub(1)..=(x1 + 1).min(w.saturating_sub(1)) {
+                    let src_off = (y as usize * w as usize + sample_x as usize) * bpp;
+                    let dst_off = (y as usize * w as usize + x as usize) * bpp;
+                    if dst_off + bpp <= cleaned.data.len() && src_off + bpp <= img.data.len() {
+                        for c in 0..bpp {
+                            let bg = img.data[src_off + c].max(230);
+                            cleaned.data[dst_off + c] = bg;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(cleaned)
+}
+
+/// Extracts structured tables from `ruled_grids` and remaining borderless tabular `OcrLine`s.
+pub fn extract_tables_from_page(
+    lines: &[OcrLine],
+    ruled_grids: &[DetectedTableGrid],
+    rtl: bool,
+    config: &TableConfig,
+    cancel: &CancelToken,
+) -> DocIntelResult<TableExtractionResult> {
+    cancel.check("table_extract_start")?;
+    config.validate()?;
+
+    let mut tables = Vec::new();
+    let mut consumed = BTreeSet::new();
+    let mut tbl_seq = 0usize;
+
+    // 1. Populate ruled pixel-grid tables with resolved merged cell spans.
+    for grid in ruled_grids {
+        if tables.len() >= config.max_tables_per_page {
+            break;
+        }
+        let table = populate_ruled_grid(grid, lines, rtl, tbl_seq, &mut consumed)?;
+        tbl_seq += 1;
+        tables.push(table);
+    }
+
+    // 2. Detect borderless whitespace-aligned tables from non-consumed OCR lines.
+    if tables.len() < config.max_tables_per_page {
+        let remaining: Vec<(usize, &OcrLine)> = lines
+            .iter()
+            .enumerate()
+            .filter(|(idx, _)| !consumed.contains(idx))
+            .collect();
+        let borderless = detect_borderless_tables(&remaining, rtl, config, tbl_seq, &mut consumed)?;
+        for t in borderless {
+            if tables.len() >= config.max_tables_per_page {
+                break;
+            }
+            tables.push(t);
+        }
+    }
+
+    Ok(TableExtractionResult {
+        tables,
+        consumed_line_indices: consumed,
+        block_kind_hint: OcrBlockKind::TableCell,
+    })
+}
+
+fn populate_ruled_grid(
+    grid: &DetectedTableGrid,
+    lines: &[OcrLine],
+    rtl: bool,
+    tbl_idx: usize,
+    consumed: &mut BTreeSet<usize>,
+) -> DocIntelResult<ExtractedTable> {
+    let rows = grid.row_edges.len() - 1;
+    let cols = grid.col_edges.len() - 1;
+    let mut visited = vec![vec![false; cols]; rows];
+    let mut cells = Vec::new();
+    let mut conf_sum = 0.0f64;
+    let mut conf_count = 0u32;
+
+    for r in 0..rows {
+        for c in 0..cols {
+            if visited[r][c] {
+                continue;
+            }
+
+            // Compute col_span from missing internal vertical dividers on row `r`.
+            let mut col_span = 1usize;
+            while c + col_span < cols && !grid.internal_v_dividers[r][c + col_span - 1] {
+                col_span += 1;
+            }
+
+            // Compute row_span from missing internal horizontal dividers across the col range.
+            let mut row_span = 1usize;
+            while r + row_span < rows {
+                let h_absent_across_span =
+                    (c..c + col_span).all(|cc| !grid.internal_h_dividers[r + row_span - 1][cc]);
+                if h_absent_across_span {
+                    row_span += 1;
+                } else {
+                    break;
+                }
+            }
+
+            for rr in visited.iter_mut().skip(r).take(row_span) {
+                for flag in rr.iter_mut().skip(c).take(col_span) {
+                    *flag = true;
+                }
+            }
+
+            let cell_bbox = NormalizedBBox::new(
+                grid.col_edges[c],
+                grid.row_edges[r],
+                grid.col_edges[c + col_span],
+                grid.row_edges[r + row_span],
+            )?;
+
+            let mut cell_words: Vec<OcrWord> = Vec::new();
+            for (line_idx, line) in lines.iter().enumerate() {
+                if line.words.is_empty() {
+                    let cx = (line.bbox.x0 + line.bbox.x1) * 0.5;
+                    let cy = (line.bbox.y0 + line.bbox.y1) * 0.5;
+                    if cx >= cell_bbox.x0
+                        && cx <= cell_bbox.x1
+                        && cy >= cell_bbox.y0
+                        && cy <= cell_bbox.y1
+                    {
+                        consumed.insert(line_idx);
+                    }
+                    continue;
+                }
+                let mut hit_any = false;
+                for w in &line.words {
+                    let wx = (w.bbox.x0 + w.bbox.x1) * 0.5;
+                    let wy = (w.bbox.y0 + w.bbox.y1) * 0.5;
+                    if wx >= cell_bbox.x0
+                        && wx <= cell_bbox.x1
+                        && wy >= cell_bbox.y0
+                        && wy <= cell_bbox.y1
+                    {
+                        cell_words.push(w.clone());
+                        hit_any = true;
+                    }
+                }
+                if hit_any {
+                    consumed.insert(line_idx);
+                }
+            }
+
+            cell_words.sort_by(|a, b| {
+                let ay = (a.bbox.y0 + a.bbox.y1) * 0.5;
+                let by = (b.bbox.y0 + b.bbox.y1) * 0.5;
+                let tol = ((a.bbox.height() + b.bbox.height()) * 0.25).max(0.005);
+                if (ay - by).abs() <= tol {
+                    if rtl {
+                        b.bbox.x1.total_cmp(&a.bbox.x1)
+                    } else {
+                        a.bbox.x0.total_cmp(&b.bbox.x0)
+                    }
+                } else {
+                    ay.total_cmp(&by)
+                }
+            });
+
+            let cell_text = cell_words
+                .iter()
+                .map(|w| w.text.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let (cell_conf, cell_uncertain) = if cell_words.is_empty() {
+                (Confidence::new(1.0)?, false)
+            } else {
+                let sum = cell_words
+                    .iter()
+                    .map(|w| f64::from(w.confidence.value()))
+                    .sum::<f64>();
+                let avg = sum / (cell_words.len() as f64);
+                conf_sum += avg;
+                conf_count += 1;
+                (
+                    Confidence::new(avg.clamp(0.0, 1.0) as f32)?,
+                    cell_words.iter().any(|w| w.uncertain),
+                )
+            };
+
+            cells.push(ExtractedTableCell {
+                row: u32::try_from(r).unwrap_or(u32::MAX),
+                col: u32::try_from(c).unwrap_or(u32::MAX),
+                row_span: u32::try_from(row_span).unwrap_or(1),
+                col_span: u32::try_from(col_span).unwrap_or(1),
+                is_header: r == 0,
+                bbox: cell_bbox,
+                text: cell_text,
+                words: cell_words,
+                confidence: cell_conf,
+                uncertain: cell_uncertain,
+            });
+        }
+    }
+
+    let tbl_conf = if conf_count == 0 {
+        Confidence::new(1.0)?
+    } else {
+        Confidence::new((conf_sum / f64::from(conf_count)).clamp(0.0, 1.0) as f32)?
+    };
+
+    Ok(ExtractedTable {
+        table_id: format!("tbl_{tbl_idx}"),
+        bbox: grid.bbox,
+        rows: u32::try_from(rows).unwrap_or(u32::MAX),
+        cols: u32::try_from(cols).unwrap_or(u32::MAX),
+        has_borders: true,
+        has_header_row: rows >= 2,
+        cells,
+        confidence: tbl_conf,
+        provenance: Provenance::RecoveredOcr,
+    })
+}
+
+#[derive(Debug, Clone)]
+struct CellCluster {
+    bbox: NormalizedBBox,
+    words: Vec<OcrWord>,
+    text: String,
+    source_line_indices: Vec<usize>,
+}
+
+#[derive(Debug, Clone)]
+struct TabularRow {
+    y0: f32,
+    y1: f32,
+    clusters: Vec<CellCluster>,
+    was_single_line_multi_cluster: bool,
+}
+
+fn detect_borderless_tables(
+    lines: &[(usize, &OcrLine)],
+    rtl: bool,
+    config: &TableConfig,
+    start_tbl_idx: usize,
+    consumed: &mut BTreeSet<usize>,
+) -> DocIntelResult<Vec<ExtractedTable>> {
+    if lines.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut sorted_lines = lines.to_vec();
+    sorted_lines.sort_by(|(_, a), (_, b)| {
+        let ay = (a.bbox.y0 + a.bbox.y1) * 0.5;
+        let by = (b.bbox.y0 + b.bbox.y1) * 0.5;
+        ay.total_cmp(&by)
+            .then_with(|| a.bbox.x0.total_cmp(&b.bbox.x0))
+    });
+
+    // Group co-planar lines into visual horizontal bands, splitting wide inline gaps cleanly.
+    let mut rows: Vec<TabularRow> = Vec::new();
+    let mut i = 0usize;
+    while i < sorted_lines.len() {
+        let (_, anchor) = sorted_lines[i];
+        let ay = (anchor.bbox.y0 + anchor.bbox.y1) * 0.5;
+        let tol = (anchor.bbox.height() * 0.45).max(0.008);
+
+        let mut band_clusters: Vec<CellCluster> = Vec::new();
+        let mut band_y0 = anchor.bbox.y0;
+        let mut band_y1 = anchor.bbox.y1;
+        let mut inline_multi = false;
+        let mut coplanar_line_count = 0usize;
+
+        while i < sorted_lines.len() {
+            let (orig_idx, l) = sorted_lines[i];
+            let ly = (l.bbox.y0 + l.bbox.y1) * 0.5;
+            if (ly - ay).abs() > tol {
+                break;
+            }
+            coplanar_line_count += 1;
+            band_y0 = band_y0.min(l.bbox.y0);
+            band_y1 = band_y1.max(l.bbox.y1);
+
+            let line_clusters =
+                split_line_into_spaced_clusters(orig_idx, l, config.min_cell_gap_frac)?;
+            if coplanar_line_count == 1 && line_clusters.len() >= 2 {
+                inline_multi = true;
+            }
+            band_clusters.extend(line_clusters);
+            i += 1;
+        }
+
+        band_clusters.sort_by(|a, b| a.bbox.x0.total_cmp(&b.bbox.x0));
+        rows.push(TabularRow {
+            y0: band_y0,
+            y1: band_y1,
+            clusters: band_clusters,
+            was_single_line_multi_cluster: inline_multi,
+        });
+    }
+
+    let mut out = Vec::new();
+    let mut r_idx = 0usize;
+    let mut tbl_seq = start_tbl_idx;
+
+    while r_idx < rows.len() {
+        let row = &rows[r_idx];
+        let qualifies_start = (row.was_single_line_multi_cluster && row.clusters.len() >= 2)
+            || row.clusters.len() >= config.min_borderless_cols_separate_lines;
+        if !qualifies_start {
+            r_idx += 1;
+            continue;
+        }
+
+        let mut end = r_idx + 1;
+        while end < rows.len() {
+            let prev = &rows[end - 1];
+            let curr = &rows[end];
+            let row_h = (prev.y1 - prev.y0).max(0.01);
+            let gap = curr.y0 - prev.y1;
+            let same_table_band = curr.clusters.len() >= 2
+                && gap <= row_h * 1.4
+                && clusters_share_columns(&rows[r_idx].clusters, &curr.clusters);
+            if same_table_band {
+                end += 1;
+            } else {
+                break;
+            }
+        }
+
+        if end - r_idx >= config.min_borderless_rows {
+            if let Some(tbl) = build_borderless_table(&rows[r_idx..end], rtl, tbl_seq, consumed)? {
+                tbl_seq += 1;
+                out.push(tbl);
+            }
+            r_idx = end;
+        } else {
+            r_idx += 1;
+        }
+    }
+
+    Ok(out)
+}
+
+fn split_line_into_spaced_clusters(
+    orig_line_idx: usize,
+    line: &OcrLine,
+    min_gap: f32,
+) -> DocIntelResult<Vec<CellCluster>> {
+    if line.words.is_empty() {
+        return Ok(vec![CellCluster {
+            bbox: line.bbox,
+            words: Vec::new(),
+            text: line.text.clone(),
+            source_line_indices: vec![orig_line_idx],
+        }]);
+    }
+
+    let mut words = line.words.clone();
+    words.sort_by(|a, b| a.bbox.x0.total_cmp(&b.bbox.x0));
+
+    let mut groups: Vec<Vec<OcrWord>> = vec![vec![words[0].clone()]];
+    for w in words.into_iter().skip(1) {
+        let last_grp = &groups[groups.len() - 1];
+        let prev_x1 = last_grp.iter().map(|pw| pw.bbox.x1).fold(0.0f32, f32::max);
+        if w.bbox.x0 - prev_x1 >= min_gap {
+            groups.push(vec![w]);
+        } else if let Some(last_mut) = groups.last_mut() {
+            last_mut.push(w);
+        }
+    }
+
+    let mut clusters = Vec::with_capacity(groups.len());
+    for grp in groups {
+        let mut x0 = 1.0f32;
+        let mut y0 = 1.0f32;
+        let mut x1 = 0.0f32;
+        let mut y1 = 0.0f32;
+        let mut parts = Vec::with_capacity(grp.len());
+        for w in &grp {
+            x0 = x0.min(w.bbox.x0);
+            y0 = y0.min(w.bbox.y0);
+            x1 = x1.max(w.bbox.x1);
+            y1 = y1.max(w.bbox.y1);
+            parts.push(w.text.as_str());
+        }
+        let text = parts.join(" ");
+        clusters.push(CellCluster {
+            bbox: NormalizedBBox::new(x0, y0, x1, y1)?,
+            words: grp,
+            text,
+            source_line_indices: vec![orig_line_idx],
+        });
+    }
+    Ok(clusters)
+}
+
+fn clusters_share_columns(ref_clusters: &[CellCluster], cand: &[CellCluster]) -> bool {
+    let mut hits = 0usize;
+    for c in cand {
+        let cx = (c.bbox.x0 + c.bbox.x1) * 0.5;
+        let aligned = ref_clusters.iter().any(|rc| {
+            (cx >= rc.bbox.x0 - 0.04 && cx <= rc.bbox.x1 + 0.04)
+                || rc.bbox.x0.min(c.bbox.x1) < rc.bbox.x1.max(c.bbox.x0)
+                    && ((rc.bbox.x0 + rc.bbox.x1) * 0.5 - cx).abs() <= 0.08
+        });
+        if aligned {
+            hits += 1;
+        }
+    }
+    hits >= cand.len().min(ref_clusters.len()).max(2)
+}
+
+fn build_borderless_table(
+    rows: &[TabularRow],
+    rtl: bool,
+    tbl_idx: usize,
+    consumed: &mut BTreeSet<usize>,
+) -> DocIntelResult<Option<ExtractedTable>> {
+    // Derive canonical horizontal column lanes `[x0, x1]` from cluster X intervals across rows.
+    let mut col_lanes: Vec<(f32, f32)> = Vec::new();
+    for row in rows {
+        for cl in &row.clusters {
+            let mut matched = None;
+            let cl_mid = (cl.bbox.x0 + cl.bbox.x1) * 0.5;
+            for (idx, lane) in col_lanes.iter_mut().enumerate() {
+                let overlap = lane.1.min(cl.bbox.x1) - lane.0.max(cl.bbox.x0);
+                let lane_mid = (lane.0 + lane.1) * 0.5;
+                if overlap > 0.0 || (cl_mid - lane_mid).abs() <= 0.05 {
+                    lane.0 = lane.0.min(cl.bbox.x0);
+                    lane.1 = lane.1.max(cl.bbox.x1);
+                    matched = Some(idx);
+                    break;
+                }
+            }
+            if matched.is_none() {
+                col_lanes.push((cl.bbox.x0, cl.bbox.x1));
+            }
+        }
+    }
+
+    if col_lanes.len() < 2 {
+        return Ok(None);
+    }
+    col_lanes.sort_by(|a, b| {
+        if rtl {
+            b.1.total_cmp(&a.1)
+        } else {
+            a.0.total_cmp(&b.0)
+        }
+    });
+
+    let num_rows = rows.len();
+    let num_cols = col_lanes.len();
+    let mut cells = Vec::with_capacity(num_rows * num_cols);
+    let mut tbl_x0 = 1.0f32;
+    let mut tbl_y0 = 1.0f32;
+    let mut tbl_x1 = 0.0f32;
+    let mut tbl_y1 = 0.0f32;
+    let mut conf_sum = 0.0f64;
+    let mut conf_cnt = 0u32;
+
+    for (r_idx, row) in rows.iter().enumerate() {
+        tbl_y0 = tbl_y0.min(row.y0);
+        tbl_y1 = tbl_y1.max(row.y1);
+        for (c_idx, &(lx0, lx1)) in col_lanes.iter().enumerate() {
+            tbl_x0 = tbl_x0.min(lx0);
+            tbl_x1 = tbl_x1.max(lx1);
+
+            let mut matched_clusters: Vec<&CellCluster> = row
+                .clusters
+                .iter()
+                .filter(|cl| {
+                    let mid = (cl.bbox.x0 + cl.bbox.x1) * 0.5;
+                    mid >= lx0 - 0.01 && mid <= lx1 + 0.01
+                })
+                .collect();
+            matched_clusters.sort_by(|a, b| {
+                if rtl {
+                    b.bbox.x1.total_cmp(&a.bbox.x1)
+                } else {
+                    a.bbox.x0.total_cmp(&b.bbox.x0)
+                }
+            });
+
+            let mut cell_words = Vec::new();
+            let mut text_parts = Vec::new();
+            for cl in matched_clusters {
+                for &li in &cl.source_line_indices {
+                    consumed.insert(li);
+                }
+                cell_words.extend(cl.words.iter().cloned());
+                if !cl.text.trim().is_empty() {
+                    text_parts.push(cl.text.as_str());
+                }
+            }
+
+            let cell_bbox = NormalizedBBox::new(
+                lx0,
+                row.y0,
+                lx1.max(lx0 + 0.002),
+                row.y1.max(row.y0 + 0.002),
+            )?;
+            let (cell_conf, uncertain) = if cell_words.is_empty() {
+                (Confidence::new(1.0)?, false)
+            } else {
+                let avg = cell_words
+                    .iter()
+                    .map(|w| f64::from(w.confidence.value()))
+                    .sum::<f64>()
+                    / (cell_words.len() as f64);
+                conf_sum += avg;
+                conf_cnt += 1;
+                (
+                    Confidence::new(avg.clamp(0.0, 1.0) as f32)?,
+                    cell_words.iter().any(|w| w.uncertain),
+                )
+            };
+
+            cells.push(ExtractedTableCell {
+                row: u32::try_from(r_idx).unwrap_or(u32::MAX),
+                col: u32::try_from(c_idx).unwrap_or(u32::MAX),
+                row_span: 1,
+                col_span: 1,
+                is_header: r_idx == 0,
+                bbox: cell_bbox,
+                text: text_parts.join(" "),
+                words: cell_words,
+                confidence: cell_conf,
+                uncertain,
+            });
+        }
+    }
+
+    let tbl_bbox = NormalizedBBox::new(tbl_x0, tbl_y0, tbl_x1, tbl_y1)?;
+    let tbl_conf = if conf_cnt == 0 {
+        Confidence::new(1.0)?
+    } else {
+        Confidence::new((conf_sum / f64::from(conf_cnt)).clamp(0.0, 1.0) as f32)?
+    };
+
+    Ok(Some(ExtractedTable {
+        table_id: format!("tbl_{tbl_idx}"),
+        bbox: tbl_bbox,
+        rows: u32::try_from(num_rows).unwrap_or(u32::MAX),
+        cols: u32::try_from(num_cols).unwrap_or(u32::MAX),
+        has_borders: false,
+        has_header_row: num_rows >= 2,
+        cells,
+        confidence: tbl_conf,
+        provenance: Provenance::RecoveredOcr,
+    }))
+}
+
+fn push_csv_field(out: &mut String, field: &str) {
+    let needs_quote =
+        field.contains(',') || field.contains('"') || field.contains('\n') || field.contains('\r');
+    if !needs_quote {
+        out.push_str(field);
+        return;
+    }
+    out.push('"');
+    for ch in field.chars() {
+        if ch == '"' {
+            out.push('"');
+        }
+        out.push(ch);
+    }
+    out.push('"');
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use docintel_image::PixelFormat;
+
+    fn mk_word(
+        text: &str,
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        conf: f32,
+    ) -> DocIntelResult<OcrWord> {
+        Ok(OcrWord {
+            text: text.to_string(),
+            bbox: NormalizedBBox::new(x0, y0, x1, y1)?,
+            confidence: Confidence::new(conf)?,
+            uncertain: conf < 0.70,
+            handwriting_suspected: false,
+            provenance: Provenance::RecoveredOcr,
+        })
+    }
+
+    fn mk_line_words(words: Vec<OcrWord>) -> DocIntelResult<OcrLine> {
+        let mut x0 = 1.0f32;
+        let mut y0 = 1.0f32;
+        let mut x1 = 0.0f32;
+        let mut y1 = 0.0f32;
+        let mut parts = Vec::new();
+        for w in &words {
+            x0 = x0.min(w.bbox.x0);
+            y0 = y0.min(w.bbox.y0);
+            x1 = x1.max(w.bbox.x1);
+            y1 = y1.max(w.bbox.y1);
+            parts.push(w.text.as_str());
+        }
+        Ok(OcrLine {
+            text: parts.join(" "),
+            words,
+            bbox: NormalizedBBox::new(x0, y0, x1, y1)?,
+            confidence: Confidence::new(0.95)?,
+            reading_order: 0,
+            uncertain: false,
+        })
+    }
+
+    fn draw_rect_line(buf: &mut [u8], w: usize, x0: usize, y0: usize, x1: usize, y1: usize) {
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                let off = (y * w + x) * 3;
+                buf[off] = 10;
+                buf[off + 1] = 10;
+                buf[off + 2] = 10;
+            }
+        }
+    }
+
+    #[test]
+    fn ruled_table_with_merged_header_exports_exact_grid_csv_json_and_ir() -> DocIntelResult<()> {
+        // Render 240x180 page with 3 rows x 3 cols ruled grid where row 0 cols 1..=2 merge (`col_span=2`):
+        // x lines at: 20, 90, 155, 220; y lines at: 20, 60, 105, 150.
+        // Internal divider at x=155 starts at y=60 (absent in row 0 -> merged col_span=2!).
+        let w = 240u32;
+        let h = 180u32;
+        let mut rgb = vec![248u8; (w * h * 3) as usize];
+        for &y in &[20usize, 60, 105, 150] {
+            draw_rect_line(&mut rgb, w as usize, 20, y, 220, y + 1);
+        }
+        draw_rect_line(&mut rgb, w as usize, 20, 20, 21, 151);
+        draw_rect_line(&mut rgb, w as usize, 90, 20, 91, 151);
+        draw_rect_line(&mut rgb, w as usize, 155, 60, 156, 151); // spans rows 1..=2 only!
+        draw_rect_line(&mut rgb, w as usize, 220, 20, 221, 151);
+
+        let img = ImageBuffer::new(w, h, PixelFormat::Rgb8, rgb, None)?;
+        let cancel = CancelToken::new();
+        let grids = detect_ruled_table_grids(&img, &TableConfig::default(), &cancel)?;
+        assert_eq!(grids.len(), 1);
+        assert_eq!(grids[0].row_edges.len(), 4);
+        assert_eq!(grids[0].col_edges.len(), 4);
+
+        let ocr_lines = vec![
+            mk_line_words(vec![mk_word(
+                "Metric",
+                30.0 / 240.0,
+                32.0 / 180.0,
+                75.0 / 240.0,
+                48.0 / 180.0,
+                0.96,
+            )?])?,
+            mk_line_words(vec![mk_word(
+                "Totals",
+                130.0 / 240.0,
+                32.0 / 180.0,
+                195.0 / 240.0,
+                48.0 / 180.0,
+                0.94,
+            )?])?,
+            mk_line_words(vec![mk_word(
+                "Alpha, v1",
+                30.0 / 240.0,
+                74.0 / 180.0,
+                82.0 / 240.0,
+                90.0 / 180.0,
+                0.95,
+            )?])?,
+            mk_line_words(vec![mk_word(
+                "10",
+                110.0 / 240.0,
+                74.0 / 180.0,
+                130.0 / 240.0,
+                90.0 / 180.0,
+                0.97,
+            )?])?,
+            mk_line_words(vec![mk_word(
+                "20",
+                175.0 / 240.0,
+                74.0 / 180.0,
+                195.0 / 240.0,
+                90.0 / 180.0,
+                0.92,
+            )?])?,
+            mk_line_words(vec![mk_word(
+                "Note \"B\"",
+                30.0 / 240.0,
+                118.0 / 180.0,
+                82.0 / 240.0,
+                134.0 / 180.0,
+                0.91,
+            )?])?,
+            mk_line_words(vec![mk_word(
+                "30",
+                175.0 / 240.0,
+                118.0 / 180.0,
+                195.0 / 240.0,
+                134.0 / 180.0,
+                0.62,
+            )?])?,
+        ];
+
+        let extracted =
+            extract_tables_from_page(&ocr_lines, &grids, false, &TableConfig::default(), &cancel)?;
+        assert_eq!(extracted.tables.len(), 1);
+        assert_eq!(extracted.consumed_line_indices.len(), 7);
+        let tbl = &extracted.tables[0];
+        assert!(tbl.has_borders);
+        assert_eq!(tbl.rows, 3);
+        assert_eq!(tbl.cols, 3);
+
+        // Merged cell at (0, 1) spans col_span = 2.
+        let hdr_merged = tbl
+            .cells
+            .iter()
+            .find(|c| c.row == 0 && c.col == 1)
+            .ok_or_else(|| DocIntelError::invalid_input("TEST", "missing merged header cell"))?;
+        assert_eq!(hdr_merged.col_span, 2);
+        assert_eq!(hdr_merged.text, "Totals");
+
+        // RFC-4180 CSV escaping for comma and quotes + empty cell (2, 1).
+        let csv = tbl.to_csv();
+        assert_eq!(
+            csv,
+            "Metric,Totals,\n\"Alpha, v1\",10,20\n\"Note \"\"B\"\"\",,30\n"
+        );
+
+        let json_str = tables_to_json_pretty(&extracted.tables)?;
+        let parsed: serde_json::Value = serde_json::from_str(&json_str).map_err(|e| {
+            DocIntelError::invalid_input("JSON", format!("invalid table JSON: {e}"))
+        })?;
+        assert_eq!(parsed[0]["rows"], 3);
+        assert_eq!(parsed[0]["cols"], 3);
+        assert_eq!(parsed[0]["records"][0]["Metric"], "Alpha, v1");
+        assert_eq!(parsed[0]["records"][1]["Metric"], "Note \"B\"");
+
+        // Bridges into canonical Stage 5 DocumentIr BlockKind::Table cleanly.
+        let ir_block = tbl.to_ir_block(0);
+        assert!(matches!(
+            ir_block.kind,
+            BlockKind::Table {
+                rows: 3,
+                cols: 3,
+                ..
+            }
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn borderless_tabular_rows_extract_without_false_positiving_two_column_prose(
+    ) -> DocIntelResult<()> {
+        let cancel = CancelToken::new();
+        // 3-column borderless invoice table
+        let table_lines = vec![
+            mk_line_words(vec![
+                mk_word("Item", 0.08, 0.10, 0.16, 0.13, 0.96)?,
+                mk_word("Qty", 0.44, 0.10, 0.50, 0.13, 0.95)?,
+                mk_word("Total", 0.78, 0.10, 0.88, 0.13, 0.94)?,
+            ])?,
+            mk_line_words(vec![
+                mk_word("Scanner", 0.08, 0.15, 0.22, 0.18, 0.93)?,
+                mk_word("2", 0.45, 0.15, 0.48, 0.18, 0.97)?,
+                mk_word("$400", 0.78, 0.15, 0.87, 0.18, 0.92)?,
+            ])?,
+        ];
+
+        let res =
+            extract_tables_from_page(&table_lines, &[], false, &TableConfig::default(), &cancel)?;
+        assert_eq!(res.tables.len(), 1);
+        assert!(!res.tables[0].has_borders);
+        assert_eq!(res.tables[0].rows, 2);
+        assert_eq!(res.tables[0].cols, 3);
+        assert_eq!(res.tables[0].to_csv(), "Item,Qty,Total\nScanner,2,$400\n");
+
+        // Two-column prose lines (`Doc`, `206` in col 0 and `2026`, `620` in col 1) must NOT trigger
+        // false-positive borderless table extraction.
+        let two_col_prose = vec![
+            mk_line_words(vec![mk_word("Doc", 0.06, 0.15, 0.16, 0.45, 0.95)?])?,
+            mk_line_words(vec![mk_word("2026", 0.56, 0.15, 0.69, 0.45, 0.95)?])?,
+            mk_line_words(vec![mk_word("206", 0.06, 0.57, 0.16, 0.87, 0.95)?])?,
+            mk_line_words(vec![mk_word("620", 0.56, 0.57, 0.69, 0.87, 0.95)?])?,
+        ];
+        let prose_res =
+            extract_tables_from_page(&two_col_prose, &[], false, &TableConfig::default(), &cancel)?;
+        assert!(prose_res.tables.is_empty());
+
+        // Guards: invalid config & cancelled token.
+        let invalid = TableConfig {
+            min_hline_width_frac: 1.5,
+            ..TableConfig::default()
+        };
+        assert!(extract_tables_from_page(&[], &[], false, &invalid, &cancel).is_err());
+
+        let cancel_now = CancelToken::new();
+        cancel_now.cancel();
+        assert!(
+            extract_tables_from_page(&[], &[], false, &TableConfig::default(), &cancel_now)
+                .is_err()
+        );
+        Ok(())
+    }
+}

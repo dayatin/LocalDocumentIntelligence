@@ -8,6 +8,7 @@ pub mod engine;
 pub mod languages;
 pub mod layout;
 pub mod registry;
+pub mod table;
 pub mod tesseract;
 pub mod types;
 
@@ -28,6 +29,11 @@ pub use layout::{analyze_page_layout, LayoutAnalysisResult, LayoutConfig};
 pub use registry::{
     sha256_hex, validate_ocr_license, verify_file_sha256, LocalOcrModelRegistry, OcrModelArtifact,
     OcrModelManifest, OcrModelRole, ResolvedOcrModelPair,
+};
+pub use table::{
+    detect_ruled_table_grids, extract_tables_from_page, suppress_ruled_lines_for_detection,
+    tables_to_json_pretty, DetectedTableGrid, ExtractedTable, ExtractedTableCell, TableConfig,
+    TableExtractionResult,
 };
 pub use tesseract::{parse_tesseract_tsv, TesseractOcrEngine};
 pub use types::{
