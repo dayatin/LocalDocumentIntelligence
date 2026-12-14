@@ -3,6 +3,7 @@
 //! Zero network dependencies permitted (`REQ-AI-001`, `REQ-SEC-001`).
 
 pub mod ep;
+pub mod extensions;
 pub mod hardware;
 pub mod intelligence;
 pub mod model_selector;
@@ -13,6 +14,14 @@ pub use ep::{
     compare_tensor_maps, evaluate_parity_and_speed_gate, plan_ep_candidates,
     probe_loaded_ort_providers, EpAttemptRecord, EpCandidatePlan, EpFallbackReason, EpLoadOutcome,
     EpParityReport, EpWarmupSpec, RuntimeProviderSupport,
+};
+pub use extensions::{
+    validate_extension_descriptor, ExtensionCapabilityKind, ExtensionDescriptor, ExtractedField,
+    ExtractionValueKind, IntelligenceExtensionRegistry, KeyValueExtractionRequest,
+    KeyValueExtractionResult, KeyValueExtractorExtension, OfflineGlossaryTranslator,
+    OfflineTranslatorExtension, OnnxKeyValueSalienceExtractor, OnnxTokenTranslatorExtension,
+    OnnxTranslatorModelConfig, StructuredKeyValueExtractor, TranslatedSegment,
+    TranslationInputSegment, TranslationRequest, TranslationResult,
 };
 pub use hardware::{
     classify_hardware_snapshot, probe_accelerator_capabilities, probe_cpu_capabilities,

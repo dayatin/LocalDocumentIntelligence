@@ -6,12 +6,15 @@ use std::path::Path;
 
 use docintel_ai::{
     analyze_document_ir, analyze_document_with_runtime, DocumentInput, DocumentIntelligenceConfig,
-    DocumentIntelligenceReport, InferenceRuntime, OnnxDocumentModelsSpec,
+    DocumentIntelligenceReport, InferenceRuntime, IntelligenceExtensionRegistry,
+    KeyValueExtractionRequest, KeyValueExtractionResult, OnnxDocumentModelsSpec,
+    TranslationInputSegment, TranslationRequest, TranslationResult,
 };
 use docintel_pdf::{extract_document_text, PdfEngine, PdfiumEngine};
 use docintel_reconstruct::{DocumentIrBuilder, IrBuildConfig, PageIrSource};
 use docintel_types::{
-    CancelToken, DocIntelError, DocIntelResult, DocumentId, DocumentMetadata, ResourceLimits,
+    BlockKind, CancelToken, DocIntelError, DocIntelResult, DocumentId, DocumentIr,
+    DocumentMetadata, ResourceLimits,
 };
 
 /// Result bundle combining the constructed provenance-aware [`docintel_types::DocumentIr`]
@@ -28,27 +31,42 @@ pub struct PdfIntelligencePipelineResult {
     pub report: DocumentIntelligenceReport,
 }
 
-/// Runs 100% offline local classification and extractive summarization on an arbitrary PDF file:
-///
-/// 1. Opens and validates `pdf_path` locally under `limits` via [`PdfiumEngine`].
-/// 2. Extracts embedded page text streams (`docintel_pdf::extract_document_text`) and document metadata.
-/// 3. Assembles a canonical provenance-tagged [`docintel_types::DocumentIr`] via [`DocumentIrBuilder`].
-/// 4. Executes either deterministic TextRank + domain classification or optional local ONNX
-///    sessions provided via `(runtime, models)` inside [`docintel_ai`], without any network egress.
-#[allow(clippy::too_many_arguments)]
-pub fn summarize_and_classify_pdf_offline(
+/// Optional configuration for [`extract_pdf_key_values_and_translate_offline`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PdfExtensionOptions {
+    /// Optional extractor extension identifier (defaults to registry default extractor).
+    pub extractor_id: Option<String>,
+    /// Optional translator extension identifier (defaults to auto-matched language pair).
+    pub translator_id: Option<String>,
+    /// Optional canonical key allowlist passed to key-value extraction.
+    pub target_keys: Vec<String>,
+    /// Optional `(source_lang, target_lang)` pair for offline document translation.
+    pub translate_pair: Option<(String, String)>,
+}
+
+/// Output bundle returned by [`extract_pdf_key_values_and_translate_offline`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct PdfExtensionPipelineResult {
+    /// Source document identifier assigned during IR assembly.
+    pub doc_id: DocumentId,
+    /// Number of PDF pages processed locally.
+    pub page_count: u32,
+    /// Extracted total character count across all PDF pages.
+    pub extracted_chars: usize,
+    /// Structured key-value fields recovered locally with page bounds and provenance.
+    pub kv_result: KeyValueExtractionResult,
+    /// Optional offline translation output when `translate_pair` was specified.
+    pub translation: Option<TranslationResult>,
+}
+
+fn build_pdf_document_ir(
     pdf_path: &Path,
-    doc_id: DocumentId,
+    doc_id: &DocumentId,
     pdf_engine: &PdfiumEngine,
-    cfg: &DocumentIntelligenceConfig,
-    runtime_opt: Option<&dyn InferenceRuntime>,
-    models_opt: Option<&OnnxDocumentModelsSpec>,
     limits: &ResourceLimits,
     cancel: &CancelToken,
-) -> DocIntelResult<PdfIntelligencePipelineResult> {
-    cfg.validate()?;
+) -> DocIntelResult<(DocumentIr, u32, usize)> {
     cancel.check("core_intelligence_open_pdf")?;
-
     let handle = pdf_engine.open(pdf_path, limits)?;
     let pdf_meta = pdf_engine.extract_metadata(&handle)?;
     let extracted_pages = extract_document_text(pdf_engine, &handle, cancel)?;
@@ -85,6 +103,31 @@ pub fn summarize_and_classify_pdf_offline(
 
     let page_count = sizes_pt.len().try_into().unwrap_or(pdf_meta.page_count);
     let ir = builder.build(cancel)?;
+    let final_pages = page_count.max(u32::try_from(ir.pages.len()).unwrap_or(0));
+    Ok((ir, final_pages, extracted_chars))
+}
+
+/// Runs 100% offline local classification and extractive summarization on an arbitrary PDF file:
+///
+/// 1. Opens and validates `pdf_path` locally under `limits` via [`PdfiumEngine`].
+/// 2. Extracts embedded page text streams (`docintel_pdf::extract_document_text`) and document metadata.
+/// 3. Assembles a canonical provenance-tagged [`docintel_types::DocumentIr`] via [`DocumentIrBuilder`].
+/// 4. Executes either deterministic TextRank + domain classification or optional local ONNX
+///    sessions provided via `(runtime, models)` inside [`docintel_ai`], without any network egress.
+#[allow(clippy::too_many_arguments)]
+pub fn summarize_and_classify_pdf_offline(
+    pdf_path: &Path,
+    doc_id: DocumentId,
+    pdf_engine: &PdfiumEngine,
+    cfg: &DocumentIntelligenceConfig,
+    runtime_opt: Option<&dyn InferenceRuntime>,
+    models_opt: Option<&OnnxDocumentModelsSpec>,
+    limits: &ResourceLimits,
+    cancel: &CancelToken,
+) -> DocIntelResult<PdfIntelligencePipelineResult> {
+    cfg.validate()?;
+    let (ir, page_count, extracted_chars) =
+        build_pdf_document_ir(pdf_path, &doc_id, pdf_engine, limits, cancel)?;
 
     let report = match (runtime_opt, models_opt) {
         (Some(runtime), Some(models)) => {
@@ -102,9 +145,84 @@ pub fn summarize_and_classify_pdf_offline(
 
     Ok(PdfIntelligencePipelineResult {
         doc_id,
-        page_count: page_count.max(u32::try_from(ir.pages.len()).unwrap_or(0)),
+        page_count,
         extracted_chars,
         report,
+    })
+}
+
+/// Runs registered offline key-value extraction and optional offline translation extensions on a
+/// PDF file via [`IntelligenceExtensionRegistry`] (`REQ-AI-008`, zero network egress).
+pub fn extract_pdf_key_values_and_translate_offline(
+    pdf_path: &Path,
+    doc_id: DocumentId,
+    pdf_engine: &PdfiumEngine,
+    registry: &IntelligenceExtensionRegistry,
+    options: &PdfExtensionOptions,
+    limits: &ResourceLimits,
+    cancel: &CancelToken,
+) -> DocIntelResult<PdfExtensionPipelineResult> {
+    let (ir, page_count, extracted_chars) =
+        build_pdf_document_ir(pdf_path, &doc_id, pdf_engine, limits, cancel)?;
+
+    let mut kv_req = KeyValueExtractionRequest::new(DocumentInput::Ir(&ir));
+    kv_req.target_keys = options.target_keys.clone();
+    let kv_result =
+        registry.extract_key_values(options.extractor_id.as_deref(), &kv_req, cancel)?;
+
+    let translation = if let Some((src_lang, dst_lang)) = &options.translate_pair {
+        let mut segments = Vec::new();
+        for page in &ir.pages {
+            for blk in &page.blocks {
+                let text_opt = match &blk.kind {
+                    BlockKind::Paragraph { spans }
+                    | BlockKind::Heading { spans, .. }
+                    | BlockKind::ListItem { spans, .. } => {
+                        let joined: String = spans
+                            .iter()
+                            .map(|s| s.text.trim())
+                            .filter(|s| !s.is_empty())
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        if joined.is_empty() {
+                            None
+                        } else {
+                            Some(joined)
+                        }
+                    }
+                    BlockKind::HeaderFooter { .. }
+                    | BlockKind::Table { .. }
+                    | BlockKind::Formula { .. }
+                    | BlockKind::Figure { .. } => None,
+                };
+                if let Some(txt) = text_opt {
+                    segments.push(TranslationInputSegment {
+                        segment_id: format!("p{}_b{}", page.index.0, blk.reading_order),
+                        page_index: page.index.0,
+                        text: txt,
+                        provenance: blk.provenance,
+                    });
+                }
+            }
+        }
+        if segments.is_empty() {
+            return Err(DocIntelError::invalid_input(
+                "EMPTY_TRANSLATION_PDF",
+                "PDF contains no translatable text blocks",
+            ));
+        }
+        let tr_req = TranslationRequest::new(src_lang, dst_lang, segments);
+        Some(registry.translate_offline(options.translator_id.as_deref(), &tr_req, cancel)?)
+    } else {
+        None
+    };
+
+    Ok(PdfExtensionPipelineResult {
+        doc_id,
+        page_count,
+        extracted_chars,
+        kv_result,
+        translation,
     })
 }
 
@@ -379,6 +497,83 @@ mod tests {
             DocumentCategory::ContractOrLegal
         );
         assert!(!legal_res.report.summary.sentences.is_empty());
+
+        // 5. Validate Spanish invoice PDF key-value extraction + offline es->en translation
+        let es_invoice_ir = DocumentIr {
+            schema_version: 1,
+            doc_id: DocumentId("es-inv-502".to_string()),
+            metadata: DocumentMetadata {
+                title: Some("Factura INV-502".to_string()),
+                author: None,
+                language: Some("es".to_string()),
+            },
+            pages: vec![PageIr {
+                index: PageIndex(0),
+                width_pt: 595.0,
+                height_pt: 842.0,
+                rotation_deg: 0,
+                blocks: vec![BlockIr {
+                    reading_order: 0,
+                    bbox: bbox1,
+                    confidence: conf,
+                    provenance: Provenance::RecoveredDirect,
+                    kind: BlockKind::Paragraph {
+                        spans: vec![
+                            TextSpan {
+                                text: "Numero de factura: INV-502 ".to_string(),
+                                bbox: bbox1,
+                                confidence: conf,
+                                provenance: Provenance::RecoveredDirect,
+                                is_handwritten: false,
+                            },
+                            TextSpan {
+                                text: "Importe total: $780.00 Condiciones de pago: Neto 30 dias"
+                                    .to_string(),
+                                bbox: bbox2,
+                                confidence: conf,
+                                provenance: Provenance::RecoveredDirect,
+                                is_handwritten: false,
+                            },
+                        ],
+                    },
+                }],
+            }],
+        };
+        let es_pdf = ir_to_pdf_bytes(&es_invoice_ir, &catalog, &limits, &cancel)?;
+        let es_path = scratch_dir.join("factura_es.pdf");
+        write_bytes_checked(&es_path, &es_pdf)?;
+
+        let reg = IntelligenceExtensionRegistry::with_builtin_defaults()?;
+        let ext_res = extract_pdf_key_values_and_translate_offline(
+            &es_path,
+            DocumentId("es-inv-502".to_string()),
+            &pdf_engine,
+            &reg,
+            &PdfExtensionOptions {
+                translate_pair: Some(("es".to_string(), "en".to_string())),
+                ..PdfExtensionOptions::default()
+            },
+            &limits,
+            &cancel,
+        )?;
+        assert!(ext_res
+            .kv_result
+            .fields
+            .iter()
+            .any(|f| f.key == "invoice_number" && f.value.contains("INV-502")));
+        let tr = ext_res
+            .translation
+            .as_ref()
+            .ok_or_else(|| DocIntelError::invalid_input("MISSING_TR", "missing translation"))?;
+        let translated_all: String = tr
+            .segments
+            .iter()
+            .map(|s| s.translated_text.to_ascii_lowercase())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(translated_all.contains("invoice number"));
+        assert!(translated_all.contains("$780.00"));
+        assert!(translated_all.contains("payment terms"));
 
         let _ = std::fs::remove_dir_all(&scratch_dir);
         Ok(())

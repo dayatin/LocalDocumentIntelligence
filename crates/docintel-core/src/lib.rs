@@ -11,7 +11,8 @@ pub use docintel_image as image;
 pub use docintel_ocr as ocr;
 pub use docintel_pdf as pdf;
 pub use intelligence_pipeline::{
-    summarize_and_classify_pdf_offline, PdfIntelligencePipelineResult,
+    extract_pdf_key_values_and_translate_offline, summarize_and_classify_pdf_offline,
+    PdfExtensionOptions, PdfExtensionPipelineResult, PdfIntelligencePipelineResult,
 };
 pub use logging::{
     sanitize_log_message, RedactedLogBuffer, RedactedLogEntry, RedactedPath, RedactedText,
