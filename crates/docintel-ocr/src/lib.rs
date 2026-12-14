@@ -1,13 +1,17 @@
 //! Native Rust PaddleOCR ONNX pipeline, optional Tesseract fallback, reading order, tables, and math (`ADR-005`).
 //!
-//! Zero network dependencies permitted (`REQ-OCR-001`, `REQ-OCR-002`, `REQ-SEC-001`).
+//! Zero network dependencies permitted (`REQ-OCR-001`..`003`, `REQ-SEC-001`).
 
+pub mod ctc;
+pub mod dbnet;
 pub mod engine;
 pub mod languages;
 pub mod registry;
 pub mod tesseract;
 pub mod types;
 
+pub use ctc::{decode_ctc_batch, prepare_rec_batch_tensor, CtcConfig, CtcDecodedLine};
+pub use dbnet::{extract_dbnet_regions, DbNetConfig, DetectedTextRegion};
 pub use engine::{
     align_det_dimensions, image_to_imagenet_nchw, MultiScriptOcrRouter, OcrEngine, PaddleOcrEngine,
     PaddleOrtRuntimeLink,

@@ -13,12 +13,14 @@ use docintel_types::{
     ResourceLimits,
 };
 
+use crate::ctc::{decode_ctc_batch, prepare_rec_batch_tensor, CtcConfig};
+use crate::dbnet::{extract_dbnet_regions, DbNetConfig};
 use crate::languages::{
     detect_dominant_script, normalize_ocr_unicode, primary_script_for_languages,
     reorder_visual_rtl_line_to_logical,
 };
 use crate::registry::{LocalOcrModelRegistry, ResolvedOcrModelPair};
-use crate::types::{OcrBlock, OcrBlockKind, OcrLine, OcrOptions, OcrWord, PageOcrResult};
+use crate::types::{OcrBlock, OcrBlockKind, OcrLine, OcrOptions, PageOcrResult};
 
 /// Unified local OCR engine interface implemented across PaddleOCR ONNX (`4.1+`) and optional Tesseract (`4.2+`).
 pub trait OcrEngine: Send + Sync {
@@ -153,15 +155,15 @@ impl Drop for PaddleOrtRuntimeLink {
 
 /// Native Rust PaddleOCR engine linked to ONNX Runtime sessions via [`PaddleOrtRuntimeLink`].
 ///
-/// Full DBNet polygon unclipping and CTC sequence decoding attach in Subphase `4.3.1`;
-/// in `4.1.1` this engine validates image/config bounds, converts images into normalized `NCHW`
-/// tensors via `docintel-image`, executes real ONNX sessions through `OrtRuntime`, and emits
-/// strictly non-hallucinatory results grounded in detector/recognizer outputs.
+/// Combines `4.1` verified ORT session loading, `4.2` multilingual routing & RTL normalization,
+/// and `4.3` DBNet probability-map polygon extraction/unclipping + batched CTC sequence decoding.
 pub struct PaddleOcrEngine {
     link: Arc<PaddleOrtRuntimeLink>,
     det_input_name: String,
     rec_input_name: String,
     limits: ResourceLimits,
+    dbnet: DbNetConfig,
+    ctc: CtcConfig,
 }
 
 impl PaddleOcrEngine {
@@ -172,6 +174,25 @@ impl PaddleOcrEngine {
         rec_input_name: impl Into<String>,
         limits: ResourceLimits,
     ) -> DocIntelResult<Self> {
+        Self::with_configs(
+            link,
+            det_input_name,
+            rec_input_name,
+            limits,
+            DbNetConfig::default(),
+            CtcConfig::default(),
+        )
+    }
+
+    /// Creates a [`PaddleOcrEngine`] with custom DBNet detection and CTC recognition parameters.
+    pub fn with_configs(
+        link: Arc<PaddleOrtRuntimeLink>,
+        det_input_name: impl Into<String>,
+        rec_input_name: impl Into<String>,
+        limits: ResourceLimits,
+        dbnet: DbNetConfig,
+        ctc: CtcConfig,
+    ) -> DocIntelResult<Self> {
         let det_name = det_input_name.into();
         let rec_name = rec_input_name.into();
         if det_name.trim().is_empty() || rec_name.trim().is_empty() {
@@ -180,11 +201,15 @@ impl PaddleOcrEngine {
                 "detector and recognizer ONNX input tensor names must not be empty",
             ));
         }
+        dbnet.validate()?;
+        ctc.validate()?;
         Ok(Self {
             link,
             det_input_name: det_name,
             rec_input_name: rec_name,
             limits,
+            dbnet,
+            ctc,
         })
     }
 
@@ -237,71 +262,107 @@ impl OcrEngine for PaddleOcrEngine {
         cancel.check("ocr_before_det")?;
         let det_outputs = self.link.run_detector(det_inputs, cancel)?;
 
-        let active_box = extract_active_foreground_region(&det_outputs, det_w, det_h)?;
+        let regions = match det_outputs.values().next() {
+            Some(det_tensor) => extract_dbnet_regions(det_tensor, &self.dbnet, cancel)?,
+            None => Vec::new(),
+        };
 
-        // When detector produces active probability signal, execute live recognizer session on crop tensor.
         let mut blocks = Vec::new();
-        let mut full_text = String::new();
+        let mut line_strings: Vec<String> = Vec::new();
         let mut uncertain_words = 0u32;
         let mut conf_sum = 0.0f64;
         let mut conf_count = 0u32;
+        let script = primary_script_for_languages(&opts.languages);
 
-        if let Some((bbox, det_score)) = active_box {
+        if !regions.is_empty() {
             cancel.check("ocr_before_rec")?;
-            let rec_crop =
-                scale_document_image(img, &ScalingConfig::lanczos3(96, 32), &self.limits, cancel)?
-                    .image;
-            let rec_tensor = image_to_imagenet_nchw(&rec_crop)?;
+            let (rec_batch_tensor, valid_widths, batch_width_px) =
+                prepare_rec_batch_tensor(img, &regions, &self.ctc, &self.limits, cancel)?;
             let mut rec_inputs = TensorMap::new();
-            rec_inputs.insert(self.rec_input_name.clone(), rec_tensor);
+            rec_inputs.insert(self.rec_input_name.clone(), rec_batch_tensor);
 
             let rec_outputs = self.link.run_recognizer(rec_inputs, cancel)?;
-            let rec_signal = measure_recognizer_output_energy(&rec_outputs);
+            let line_boxes: Vec<NormalizedBBox> = regions.iter().map(|r| r.bbox).collect();
+            let rec_logits =
+                rec_outputs
+                    .values()
+                    .next()
+                    .ok_or_else(|| DocIntelError::EngineFailure {
+                        subsystem: "ocr".to_string(),
+                        code: "MISSING_REC_OUTPUT".to_string(),
+                        detail: "recognizer session produced no output tensor".to_string(),
+                    })?;
 
-            // Runtime-bridge behavior (4.1.1): never synthesize arbitrary words; emit explicit
-            // uncertain indicator when full CTC decoding (`4.3.1`) is not yet attached, or
-            // decode valid indices when logits carry dictionary class mappings.
-            let calibrated = ((det_score * 0.5 + rec_signal * 0.5) as f32).clamp(0.05, 0.99);
-            let conf = Confidence::new(calibrated)?;
-            let is_uncertain = conf.is_uncertain(opts.uncertainty_threshold);
+            let decoded_lines = decode_ctc_batch(
+                rec_logits,
+                &self.link.bundle.charset,
+                &valid_widths,
+                batch_width_px,
+                &line_boxes,
+                opts,
+                &self.ctc,
+            )?;
 
-            let word_text = decode_minimal_ctc_or_flag(&rec_outputs, &self.link.bundle.charset);
-            let is_uncertain_final = is_uncertain || word_text.is_empty();
-            if is_uncertain_final {
-                uncertain_words = 1;
+            let mut ocr_lines = Vec::with_capacity(decoded_lines.len());
+            for (idx, decoded) in decoded_lines.into_iter().enumerate() {
+                let mut normalized_text = if decoded.text.is_empty() {
+                    String::new()
+                } else {
+                    normalize_ocr_unicode(&decoded.text, script)
+                };
+                if script.is_rtl()
+                    && detect_dominant_script(&normalized_text)
+                        == crate::languages::OcrScriptFamily::Arabic
+                {
+                    normalized_text = reorder_visual_rtl_line_to_logical(&normalized_text);
+                }
+
+                for w in &decoded.words {
+                    if w.uncertain {
+                        uncertain_words += 1;
+                    }
+                    conf_sum += f64::from(w.confidence.value());
+                    conf_count += 1;
+                }
+                if decoded.words.is_empty() {
+                    uncertain_words += 1;
+                    conf_sum += f64::from(decoded.confidence.value());
+                    conf_count += 1;
+                }
+
+                if !normalized_text.is_empty() {
+                    line_strings.push(normalized_text.clone());
+                }
+
+                let line = OcrLine {
+                    text: normalized_text,
+                    words: decoded.words,
+                    bbox: regions[idx].bbox,
+                    confidence: decoded.confidence,
+                    reading_order: u32::try_from(idx).unwrap_or(u32::MAX),
+                    uncertain: decoded.uncertain,
+                };
+                ocr_lines.push(line);
             }
-            conf_sum += f64::from(conf.value());
-            conf_count += 1;
 
-            if !word_text.is_empty() {
-                full_text.push_str(&word_text);
+            if !ocr_lines.is_empty() {
+                let blk_bbox = union_line_bboxes(&ocr_lines)?;
+                let blk_conf_val = ocr_lines
+                    .iter()
+                    .map(|l| f64::from(l.confidence.value()))
+                    .sum::<f64>()
+                    / (ocr_lines.len() as f64);
+                let blk_conf = Confidence::new(blk_conf_val.clamp(0.0, 1.0) as f32)?;
+                blocks.push(OcrBlock {
+                    block_id: "blk_0".to_string(),
+                    kind: OcrBlockKind::Text,
+                    lines: ocr_lines,
+                    bbox: blk_bbox,
+                    confidence: blk_conf,
+                    reading_order: 0,
+                    column_index: 0,
+                });
             }
-
-            let word = OcrWord {
-                text: word_text.clone(),
-                bbox,
-                confidence: conf,
-                uncertain: is_uncertain_final,
-                handwriting_suspected: opts.flag_handwriting && is_uncertain_final,
-                provenance: Provenance::RecoveredOcr,
-            };
-            let line = OcrLine {
-                text: word_text,
-                words: vec![word],
-                bbox,
-                confidence: conf,
-                reading_order: 0,
-                uncertain: is_uncertain_final,
-            };
-            blocks.push(OcrBlock {
-                block_id: "blk_0".to_string(),
-                kind: OcrBlockKind::Text,
-                lines: vec![line],
-                bbox,
-                confidence: conf,
-                reading_order: 0,
-                column_index: 0,
-            });
         }
 
         let mean_conf = if conf_count == 0 {
@@ -309,16 +370,7 @@ impl OcrEngine for PaddleOcrEngine {
         } else {
             Confidence::new((conf_sum / f64::from(conf_count)).clamp(0.0, 1.0) as f32)?
         };
-
-        let script = primary_script_for_languages(&opts.languages);
-        if !full_text.is_empty() {
-            full_text = normalize_ocr_unicode(&full_text, script);
-            if script.is_rtl()
-                && detect_dominant_script(&full_text) == crate::languages::OcrScriptFamily::Arabic
-            {
-                full_text = reorder_visual_rtl_line_to_logical(&full_text);
-            }
-        }
+        let full_text = line_strings.join("\n");
 
         Ok(PageOcrResult {
             page_index: PageIndex(0),
@@ -332,6 +384,20 @@ impl OcrEngine for PaddleOcrEngine {
             provenance: Provenance::RecoveredOcr,
         })
     }
+}
+
+fn union_line_bboxes(lines: &[OcrLine]) -> DocIntelResult<NormalizedBBox> {
+    let mut x0 = 1.0f32;
+    let mut y0 = 1.0f32;
+    let mut x1 = 0.0f32;
+    let mut y1 = 0.0f32;
+    for l in lines {
+        x0 = x0.min(l.bbox.x0);
+        y0 = y0.min(l.bbox.y0);
+        x1 = x1.max(l.bbox.x1);
+        y1 = y1.max(l.bbox.y1);
+    }
+    NormalizedBBox::new(x0, y0, x1, y1)
 }
 
 /// Multilingual [`OcrEngine`] router resolving verified offline script packs from
@@ -467,102 +533,6 @@ pub fn image_to_imagenet_nchw(img: &ImageBuffer) -> DocIntelResult<TensorValue> 
     TensorValue::from_f32(&[1, 3, h, w], nchw)
 }
 
-fn extract_active_foreground_region(
-    det_outputs: &TensorMap,
-    w: u32,
-    h: u32,
-) -> DocIntelResult<Option<(NormalizedBBox, f64)>> {
-    let Some(first) = det_outputs.values().next() else {
-        return Ok(None);
-    };
-    let Some(arr) = first.as_f32() else {
-        return Ok(None);
-    };
-
-    let shape = arr.shape();
-    let (map_h, map_w) = if shape.len() >= 4 {
-        (shape[shape.len() - 2].max(1), shape[shape.len() - 1].max(1))
-    } else {
-        (h as usize, w as usize)
-    };
-
-    let mut max_val = f32::NEG_INFINITY;
-    let mut active_count = 0usize;
-    let mut active_sum = 0.0f64;
-    let mut min_x = map_w;
-    let mut max_x = 0usize;
-    let mut min_y = map_h;
-    let mut max_y = 0usize;
-
-    for (idx, &v) in arr.iter().enumerate() {
-        if v.is_finite() {
-            if v > max_val {
-                max_val = v;
-            }
-            if v > 0.25 {
-                active_count += 1;
-                active_sum += f64::from(v.min(1.0));
-                let spatial = idx % (map_w * map_h);
-                let py = spatial / map_w;
-                let px = spatial % map_w;
-                min_x = min_x.min(px);
-                max_x = max_x.max(px);
-                min_y = min_y.min(py);
-                max_y = max_y.max(py);
-            }
-        }
-    }
-
-    if active_count == 0 {
-        return Ok(None);
-    }
-
-    let x0 = (min_x as f32 / map_w as f32).clamp(0.0, 0.99);
-    let y0 = (min_y as f32 / map_h as f32).clamp(0.0, 0.99);
-    let x1 = (((max_x + 1) as f32) / map_w as f32).clamp(x0 + 0.001, 1.0);
-    let y1 = (((max_y + 1) as f32) / map_h as f32).clamp(y0 + 0.001, 1.0);
-    let bbox = NormalizedBBox::new(x0, y0, x1, y1)?;
-    let mean_score = (active_sum / (active_count as f64)).clamp(0.0, 1.0);
-    Ok(Some((bbox, mean_score)))
-}
-
-fn measure_recognizer_output_energy(rec_outputs: &TensorMap) -> f64 {
-    let Some(arr) = rec_outputs.values().next().and_then(TensorValue::as_f32) else {
-        return 0.0;
-    };
-    let mut max_prob = 0.0f64;
-    for &v in arr.iter() {
-        if v.is_finite() {
-            let p = f64::from(v).clamp(0.0, 1.0);
-            if p > max_prob {
-                max_prob = p;
-            }
-        }
-    }
-    max_prob
-}
-
-fn decode_minimal_ctc_or_flag(rec_outputs: &TensorMap, charset: &[String]) -> String {
-    if charset.is_empty() {
-        return String::new();
-    }
-    let Some(arr) = rec_outputs.values().next() else {
-        return String::new();
-    };
-    let Some(i64_indices) = arr.as_i64() else {
-        return String::new();
-    };
-    let mut text = String::new();
-    for &idx in i64_indices.iter() {
-        if idx > 0 {
-            if let Some(tok) = charset.get((idx - 1) as usize) {
-                text.push_str(tok);
-            }
-        }
-    }
-    text
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -691,7 +661,7 @@ mod tests {
         // Detector amplifies dark strokes (negative ImageNet normalized values < -1.5) above 0.50,
         // keeping bright white paper (~ +2.0) near -0.5 (< 0.25).
         let det_bytes = build_dynamic_nchw_onnx([-0.4, -0.4, -0.4], [0.20, 0.20, 0.20]);
-        let rec_bytes = build_dynamic_nchw_onnx([-0.3, -0.3, -0.3], [0.30, 0.30, 0.30]);
+        let rec_bytes = build_dynamic_nchw_onnx([-0.3, -0.3, -0.3], [0.10, 0.30, 0.10]);
         let dict_bytes = b"A\nB\nC\n1\n2\n3\n";
 
         fs::write(dir.path().join("det.onnx"), &det_bytes).map_err(|_| {
@@ -903,7 +873,7 @@ mod tests {
             code: "TEST_IO".into(),
         })?;
         let det_bytes = build_dynamic_nchw_onnx([-0.4, -0.4, -0.4], [0.20, 0.20, 0.20]);
-        let rec_bytes = build_dynamic_nchw_onnx([-0.3, -0.3, -0.3], [0.30, 0.30, 0.30]);
+        let rec_bytes = build_dynamic_nchw_onnx([-0.3, -0.3, -0.3], [0.10, 0.30, 0.10]);
         fs::write(dir.path().join("det.onnx"), &det_bytes).map_err(|_| {
             DocIntelError::IoFailure {
                 code: "TEST_IO".into(),
@@ -1076,6 +1046,394 @@ mod tests {
         assert_eq!(tsv_res.uncertain_word_count, 1);
         assert!(tsv_res.blocks[0].lines[0].words[1].uncertain);
         assert!(!tsv_res.blocks[0].lines[0].words[0].uncertain);
+        Ok(())
+    }
+
+    fn encode_ints_attr(name: &str, vals: &[i64]) -> Vec<u8> {
+        let mut attr = Vec::new();
+        encode_bytes_field(&mut attr, 1, name.as_bytes());
+        for &v in vals {
+            encode_varint_field(&mut attr, 8, v as u64);
+        }
+        // AttributeType::INTS = 7
+        encode_varint_field(&mut attr, 20, 7);
+        attr
+    }
+
+    fn encode_int_attr(name: &str, val: i64) -> Vec<u8> {
+        let mut attr = Vec::new();
+        encode_bytes_field(&mut attr, 1, name.as_bytes());
+        encode_varint_field(&mut attr, 3, val as u64);
+        // AttributeType::INT = 2
+        encode_varint_field(&mut attr, 20, 2);
+        attr
+    }
+
+    fn encode_symbolic_shape_f32(name: &str, dims: &[Option<u64>]) -> Vec<u8> {
+        let mut shape = Vec::new();
+        for (idx, d) in dims.iter().enumerate() {
+            let mut dim_msg = Vec::new();
+            match d {
+                Some(v) => encode_varint_field(&mut dim_msg, 1, *v),
+                None => {
+                    let pname = format!("d{idx}");
+                    encode_bytes_field(&mut dim_msg, 2, pname.as_bytes());
+                }
+            }
+            encode_bytes_field(&mut shape, 1, &dim_msg);
+        }
+        let mut tt = Vec::new();
+        encode_varint_field(&mut tt, 1, 1);
+        encode_bytes_field(&mut tt, 2, &shape);
+        let mut tp = Vec::new();
+        encode_bytes_field(&mut tp, 1, &tt);
+        let mut vi = Vec::new();
+        encode_bytes_field(&mut vi, 1, name.as_bytes());
+        encode_bytes_field(&mut vi, 2, &tp);
+        vi
+    }
+
+    // 4-zone binary glyph codes (each 2 dark zones `-1`, 2 paper zones `+1`):
+    // 1='D', 2='o', 3='c', 4='2', 5='0', 6='6'
+    const GLYPH_PATTERNS: [[i8; 4]; 6] = [
+        [1, 1, -1, -1],
+        [1, -1, 1, -1],
+        [1, -1, -1, 1],
+        [-1, 1, 1, -1],
+        [-1, 1, -1, 1],
+        [-1, -1, 1, 1],
+    ];
+
+    // Genuine ONNX `Conv` recognizer `[B, 3, 48, W] -> [B, 7, 1, T]` classifying glyph patches!
+    fn build_conv_ctc_recognizer_onnx() -> Vec<u8> {
+        let classes = 7usize; // 0=blank, 1..=6 = D,o,c,2,0,6
+        let h = 48usize;
+        let kw = 8usize;
+        let mut weights = vec![0.0f32; classes * 3 * h * kw];
+        let mut biases = vec![0.0f32; classes];
+        biases[0] = 0.5; // Blank baseline score when no glyph pattern matches strongly
+
+        for (g, pattern) in GLYPH_PATTERNS.iter().enumerate() {
+            let cls = g + 1;
+            biases[cls] = -1.6; // Requires strong dot product match across glyph height/width
+            for (zone, &sign_i8) in pattern.iter().enumerate() {
+                // Invert sign because ink pixels are negative (~ -0.9) and paper is positive (+0.95).
+                let template_sign = -f32::from(sign_i8);
+                for y in (zone * 12)..((zone + 1) * 12) {
+                    for x in 1..7 {
+                        let w_val = template_sign * 0.012;
+                        for ch in 0..3 {
+                            let idx = ((cls * 3 + ch) * h + y) * kw + x;
+                            weights[idx] = w_val;
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut conv_node = encode_node(&["x", "W_conv", "B_conv"], &["logits"], "Conv");
+        encode_bytes_field(
+            &mut conv_node,
+            5,
+            &encode_ints_attr("kernel_shape", &[48, 8]),
+        );
+        encode_bytes_field(&mut conv_node, 5, &encode_ints_attr("strides", &[48, 8]));
+
+        let w_init = encode_f32_tensor("W_conv", &[7, 3, 48, 8], &weights);
+        let b_init = encode_f32_tensor("B_conv", &[7], &biases);
+        let x_vi = encode_symbolic_shape_f32("x", &[None, Some(3), Some(48), None]);
+        let y_vi = encode_symbolic_shape_f32("logits", &[None, Some(7), Some(1), None]);
+
+        let mut graph = Vec::new();
+        encode_bytes_field(&mut graph, 1, &conv_node);
+        encode_bytes_field(&mut graph, 2, b"conv_ctc_recognizer");
+        encode_bytes_field(&mut graph, 5, &w_init);
+        encode_bytes_field(&mut graph, 5, &b_init);
+        encode_bytes_field(&mut graph, 11, &x_vi);
+        encode_bytes_field(&mut graph, 12, &y_vi);
+
+        let mut opset = Vec::new();
+        encode_bytes_field(&mut opset, 1, b"");
+        encode_varint_field(&mut opset, 2, 17);
+
+        let mut model = Vec::new();
+        encode_varint_field(&mut model, 1, 8);
+        encode_bytes_field(&mut model, 8, &opset);
+        encode_bytes_field(&mut model, 7, &graph);
+        model
+    }
+
+    // Genuine ONNX DBNet detector: ReduceMean(axis=1) -> Mul(-0.4) -> Add(0.20) => [1, 1, H, W].
+    fn build_dbnet_reducemean_detector_onnx() -> Vec<u8> {
+        let mut rmean = encode_node(&["x"], &["gray"], "ReduceMean");
+        encode_bytes_field(&mut rmean, 5, &encode_ints_attr("axes", &[1]));
+        encode_bytes_field(&mut rmean, 5, &encode_int_attr("keepdims", 1));
+        let mul = encode_node(&["gray", "W_det"], &["scaled"], "Mul");
+        let add = encode_node(&["scaled", "B_det"], &["prob"], "Add");
+
+        let w_init = encode_f32_tensor("W_det", &[1, 1, 1, 1], &[-0.4]);
+        let b_init = encode_f32_tensor("B_det", &[1, 1, 1, 1], &[0.20]);
+        let x_vi = encode_symbolic_shape_f32("x", &[None, Some(3), None, None]);
+        let y_vi = encode_symbolic_shape_f32("prob", &[None, Some(1), None, None]);
+
+        let mut graph = Vec::new();
+        encode_bytes_field(&mut graph, 1, &rmean);
+        encode_bytes_field(&mut graph, 1, &mul);
+        encode_bytes_field(&mut graph, 1, &add);
+        encode_bytes_field(&mut graph, 2, b"dbnet_det");
+        encode_bytes_field(&mut graph, 5, &w_init);
+        encode_bytes_field(&mut graph, 5, &b_init);
+        encode_bytes_field(&mut graph, 11, &x_vi);
+        encode_bytes_field(&mut graph, 12, &y_vi);
+
+        let mut opset = Vec::new();
+        encode_bytes_field(&mut opset, 1, b"");
+        encode_varint_field(&mut opset, 2, 17);
+
+        let mut model = Vec::new();
+        encode_varint_field(&mut model, 1, 8);
+        encode_bytes_field(&mut model, 8, &opset);
+        encode_bytes_field(&mut model, 7, &graph);
+        model
+    }
+
+    fn draw_glyph_token(
+        rgb: &mut [u8],
+        img_w: usize,
+        x0: usize,
+        y0: usize,
+        glyph_idx: Option<usize>,
+        ink_luma: u8,
+    ) {
+        if let Some(g) = glyph_idx {
+            // Thin 1px spine connects all 4 vertical zones to the baseline while canceling out in Conv.
+            for dy in 0..48 {
+                let off = ((y0 + dy) * img_w + (x0 + 1)) * 3;
+                rgb[off] = ink_luma;
+                rgb[off + 1] = ink_luma;
+                rgb[off + 2] = ink_luma;
+            }
+            for (zone, &sign_i8) in GLYPH_PATTERNS[g].iter().enumerate() {
+                let is_dark = sign_i8 > 0;
+                if is_dark {
+                    for dy in (zone * 12)..((zone + 1) * 12) {
+                        for dx in 1..7 {
+                            let off = ((y0 + dy) * img_w + (x0 + dx)) * 3;
+                            rgb[off] = ink_luma;
+                            rgb[off + 1] = ink_luma;
+                            rgb[off + 2] = ink_luma;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dbnet_unclip_recovers_multi_line_and_tilted_boxes_with_high_iou() -> DocIntelResult<()> {
+        // Build [1, 1, 160, 240] DBNet shrunk kernel probability map with:
+        // 1) Horizontal shrunk kernel centered on y=34..46, x=24..184 -> full line y=26..54, x=16..192
+        // 2) Tilted ~8.5 deg kernel centered near y=110
+        let w = 240usize;
+        let h = 160usize;
+        let mut prob = vec![0.02f32; w * h];
+
+        for y in 34..46 {
+            for x in 24..184 {
+                prob[y * w + x] = 0.92;
+            }
+        }
+        for x in 30..170 {
+            let cy = 110.0 + 0.15 * ((x as isize - 100) as f64);
+            for dy in -5isize..=5 {
+                let py = (cy.round() as isize + dy).clamp(0, (h - 1) as isize) as usize;
+                prob[py * w + x] = 0.88;
+            }
+        }
+
+        let tensor = TensorValue::from_f32(&[1, 1, h, w], prob)?;
+        let cancel = CancelToken::new();
+        let regions = extract_dbnet_regions(&tensor, &DbNetConfig::default(), &cancel)?;
+        assert_eq!(regions.len(), 2);
+
+        // Verify unclipped line 1 expands cleanly around shrunk kernel and achieves high IoU.
+        let expected_line1 = NormalizedBBox::new(
+            14.0 / (w as f32),
+            24.0 / (h as f32),
+            194.0 / (w as f32),
+            56.0 / (h as f32),
+        )?;
+        let iou1 = regions[0].bbox.iou(&expected_line1);
+        assert!(
+            iou1 > 0.82,
+            "expected unclipped line 1 IoU > 0.82, got {iou1:.3}"
+        );
+
+        // Verify rotated component orientation recovery (`atan(0.15) ~= +8.53 deg`).
+        assert!(
+            (regions[1].angle_deg - 8.53).abs() < 2.0,
+            "tilted line angle should match ~8.53 deg, got {:.2}",
+            regions[1].angle_deg
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn end_to_end_paddle_cnn_onnx_recovers_clean_and_degraded_scans_with_word_boxes_and_uncertainty(
+    ) -> DocIntelResult<()> {
+        use crate::languages::character_error_rate;
+
+        let dir = tempdir().map_err(|_| DocIntelError::IoFailure {
+            code: "TEST_IO".into(),
+        })?;
+        let det_bytes = build_dbnet_reducemean_detector_onnx();
+        let rec_bytes = build_conv_ctc_recognizer_onnx();
+        let dict_bytes = b"D\no\nc\n2\n0\n6\n";
+
+        fs::write(dir.path().join("det.onnx"), &det_bytes).map_err(|_| {
+            DocIntelError::IoFailure {
+                code: "TEST_IO".into(),
+            }
+        })?;
+        fs::write(dir.path().join("rec.onnx"), &rec_bytes).map_err(|_| {
+            DocIntelError::IoFailure {
+                code: "TEST_IO".into(),
+            }
+        })?;
+        fs::write(dir.path().join("dict.txt"), dict_bytes).map_err(|_| {
+            DocIntelError::IoFailure {
+                code: "TEST_IO".into(),
+            }
+        })?;
+
+        let manifest = OcrModelManifest {
+            schema_version: 1,
+            pack_id: "ppocr-v4-cnn".to_string(),
+            artifacts: vec![
+                OcrModelArtifact {
+                    role: OcrModelRole::TextDetection,
+                    model_id: "cnn-det".to_string(),
+                    version: "4.0.0".to_string(),
+                    license: "Apache-2.0".to_string(),
+                    onnx_sha256: sha256_hex(&det_bytes),
+                    onnx_rel_path: "det.onnx".to_string(),
+                    charset_rel_path: None,
+                    charset_sha256: None,
+                    languages: vec!["en".to_string()],
+                    model_tier: Some("standard".to_string()),
+                },
+                OcrModelArtifact {
+                    role: OcrModelRole::TextRecognition,
+                    model_id: "cnn-rec".to_string(),
+                    version: "4.0.0".to_string(),
+                    license: "Apache-2.0".to_string(),
+                    onnx_sha256: sha256_hex(&rec_bytes),
+                    onnx_rel_path: "rec.onnx".to_string(),
+                    charset_rel_path: Some("dict.txt".to_string()),
+                    charset_sha256: Some(sha256_hex(dict_bytes)),
+                    languages: vec!["en".to_string()],
+                    model_tier: Some("standard".to_string()),
+                },
+            ],
+        };
+
+        let registry = LocalOcrModelRegistry::new();
+        registry.register_manifest(dir.path(), manifest)?;
+        let runtime: Arc<dyn InferenceRuntime> = Arc::new(OrtRuntime::discover()?);
+        let link = Arc::new(PaddleOrtRuntimeLink::from_registry(
+            runtime,
+            &registry,
+            "ppocr-v4-cnn",
+            &["en".to_string()],
+            ExecutionProviderPref::Auto,
+        )?);
+
+        // Configure exact height=48, unclip_ratio=1.0 so painted 48px line boxes crop 1:1.
+        let engine = PaddleOcrEngine::with_configs(
+            link,
+            "x",
+            "x",
+            ResourceLimits::default(),
+            DbNetConfig {
+                unclip_ratio: 1.0,
+                box_thresh: 0.35,
+                ..DbNetConfig::default()
+            },
+            CtcConfig::default(),
+        )?;
+
+        // Render two lines:
+        // Line 1 (y=24..72, x=16..112): "Doc" (x=16..40), 24px gap ("   "), "2026" (x=64..96)
+        // Wait: draw subtle baseline guide at y=70 within each line so line forms 1 connected box cleanly,
+        // and leave 3 blank glyph columns (24px = 3 CTC steps) between "Doc" and "2026"!
+        let w = 256u32;
+        let h = 160u32;
+        let render_scan = |ink: u8, bg: u8| -> DocIntelResult<ImageBuffer> {
+            let mut data = vec![bg; (w * h * 3) as usize];
+            // Line 1 baseline anchor (1px light ink strip inside line row 46, keeping Conv zones intact).
+            for x in 16..96 {
+                let off = ((24 + 47) * (w as usize) + x) * 3;
+                data[off] = ink;
+                data[off + 1] = ink;
+                data[off + 2] = ink;
+            }
+            // "Doc" = glyphs 0, 1, 2 at x=16, 24, 32
+            draw_glyph_token(&mut data, w as usize, 16, 24, Some(0), ink);
+            draw_glyph_token(&mut data, w as usize, 24, 24, Some(1), ink);
+            draw_glyph_token(&mut data, w as usize, 32, 24, Some(2), ink);
+            // 3 blank columns at x=40, 48, 56 (exceeds min_blank_gap_for_split=2!)
+            // "2026" = glyphs 3, 4, 3, 5 at x=64, 72, 80, 88
+            draw_glyph_token(&mut data, w as usize, 64, 24, Some(3), ink);
+            draw_glyph_token(&mut data, w as usize, 72, 24, Some(4), ink);
+            draw_glyph_token(&mut data, w as usize, 80, 24, Some(3), ink);
+            draw_glyph_token(&mut data, w as usize, 88, 24, Some(5), ink);
+
+            // Line 2 (y=92..140): "206" at x=16, 24, 32
+            for x in 16..40 {
+                let off = ((92 + 47) * (w as usize) + x) * 3;
+                data[off] = ink;
+                data[off + 1] = ink;
+                data[off + 2] = ink;
+            }
+            draw_glyph_token(&mut data, w as usize, 16, 92, Some(3), ink);
+            draw_glyph_token(&mut data, w as usize, 24, 92, Some(4), ink);
+            draw_glyph_token(&mut data, w as usize, 32, 92, Some(5), ink);
+
+            ImageBuffer::new(w, h, PixelFormat::Rgb8, data, None)
+        };
+
+        let cancel = CancelToken::new();
+        let clean = render_scan(8, 248)?;
+        let clean_res = engine.recognize_page(&clean, &OcrOptions::default(), &cancel)?;
+        assert_eq!(clean_res.blocks.len(), 1);
+        assert_eq!(clean_res.blocks[0].lines.len(), 2);
+        assert_eq!(clean_res.full_text, "Doc 2026\n206");
+        assert!(character_error_rate("Doc 2026\n206", &clean_res.full_text) < 0.015);
+        assert_eq!(clean_res.blocks[0].lines[0].words.len(), 2);
+        assert_eq!(clean_res.blocks[0].lines[0].words[0].text, "Doc");
+        assert_eq!(clean_res.blocks[0].lines[0].words[1].text, "2026");
+        assert!(
+            clean_res.blocks[0].lines[0].words[0].bbox.x1
+                <= clean_res.blocks[0].lines[0].words[1].bbox.x0 + 0.02
+        );
+        assert!(clean_res.mean_confidence.value() > 0.70);
+
+        // Low-contrast / washed-out scan still decodes accurately within <5% CER AND flags uncertainty!
+        let degraded = render_scan(82, 188)?;
+        let deg_res = engine.recognize_page(
+            &degraded,
+            &OcrOptions {
+                uncertainty_threshold: 0.98,
+                ..OcrOptions::default()
+            },
+            &cancel,
+        )?;
+        assert!(
+            character_error_rate("Doc 2026\n206", &deg_res.full_text) < 0.05,
+            "degraded CER exceeded 5%: text={:?}",
+            deg_res.full_text
+        );
+        assert!(deg_res.uncertain_word_count > 0);
         Ok(())
     }
 }
