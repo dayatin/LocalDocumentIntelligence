@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, LazyLock, Mutex};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use docintel_core::image::{
@@ -93,11 +93,31 @@ impl JobPauseSignal {
 static PAUSE_SIGNALS: LazyLock<Mutex<HashMap<String, Arc<JobPauseSignal>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+static PROBED_HOST_TIER: OnceLock<DeviceTier> = OnceLock::new();
+
+fn probed_host_device_tier() -> DeviceTier {
+    *PROBED_HOST_TIER.get_or_init(|| {
+        docintel_core::ai::probe_hardware(&CancelToken::new())
+            .map(|profile| profile.device_tier)
+            .unwrap_or(DeviceTier::StandardMobileOrLaptop)
+    })
+}
+
+fn canonicalize_best_effort(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+struct PdfSessionEntry {
+    handle: Arc<PdfHandle>,
+    canonical_path: Option<PathBuf>,
+}
+
 struct PdfSessionRuntime {
     engine: Arc<PdfiumEngine>,
     cache: Arc<TileCache>,
     renderer: TiledPdfRenderer,
-    sessions: HashMap<String, Arc<PdfHandle>>,
+    sessions: HashMap<String, PdfSessionEntry>,
+    path_sessions: HashMap<PathBuf, String>,
     next_id: u64,
 }
 
@@ -116,13 +136,14 @@ fn with_pdf_runtime<T>(
         })?;
     if guard.is_none() {
         let engine = Arc::new(PdfiumEngine::discover()?);
-        let cache = Arc::new(TileCache::for_tier(DeviceTier::StandardMobileOrLaptop));
+        let cache = Arc::new(TileCache::for_tier(probed_host_device_tier()));
         let renderer = TiledPdfRenderer::new(Arc::clone(&engine), Arc::clone(&cache));
         *guard = Some(PdfSessionRuntime {
             engine,
             cache,
             renderer,
             sessions: HashMap::new(),
+            path_sessions: HashMap::new(),
             next_id: 1,
         });
     }
@@ -140,11 +161,30 @@ fn clone_pdf_session(
     doc_id: &str,
 ) -> Result<(Arc<PdfiumEngine>, TiledPdfRenderer, Arc<PdfHandle>), DocIntelError> {
     with_pdf_runtime(|rt| {
-        let handle = rt.sessions.get(doc_id).cloned().ok_or_else(|| {
+        let entry = rt.sessions.get(doc_id).ok_or_else(|| {
             DocIntelError::invalid_input("PDF_SESSION_NOT_FOUND", "document handle is not open")
         })?;
-        Ok((Arc::clone(&rt.engine), rt.renderer.clone(), handle))
+        Ok((
+            Arc::clone(&rt.engine),
+            rt.renderer.clone(),
+            Arc::clone(&entry.handle),
+        ))
     })
+}
+
+fn invalidate_cached_pdf_path(path: &Path) {
+    let canon = canonicalize_best_effort(path);
+    if let Ok(mut guard) = PDF_SESSIONS.lock() {
+        if let Some(rt) = guard.as_mut() {
+            if let Some(doc_id) = rt.path_sessions.remove(&canon) {
+                if let Some(entry) = rt.sessions.get(&doc_id) {
+                    let key = entry.handle.document_key();
+                    rt.cache.invalidate_document(key);
+                    let _ = rt.engine.evict_document(key);
+                }
+            }
+        }
+    }
 }
 
 struct JobRegistrationGuard {
@@ -222,6 +262,16 @@ impl From<FfiDeviceTier> for DeviceTier {
             FfiDeviceTier::LowResourceMobile => Self::LowResourceMobile,
             FfiDeviceTier::StandardMobileOrLaptop => Self::StandardMobileOrLaptop,
             FfiDeviceTier::HighSpecDesktop => Self::HighSpecDesktop,
+        }
+    }
+}
+
+impl From<DeviceTier> for FfiDeviceTier {
+    fn from(value: DeviceTier) -> Self {
+        match value {
+            DeviceTier::LowResourceMobile => Self::LowResourceMobile,
+            DeviceTier::StandardMobileOrLaptop => Self::StandardMobileOrLaptop,
+            DeviceTier::HighSpecDesktop => Self::HighSpecDesktop,
         }
     }
 }
@@ -843,6 +893,11 @@ pub fn get_default_resource_limits(tier: FfiDeviceTier) -> Result<FfiResourceLim
     ffi_boundary("ffi", || Ok(ResourceLimits::for_tier(tier.into()).into()))
 }
 
+/// Probes host CPU, physical RAM, and OS tier deterministically offline (`0.2.4`, `v2-1.2.1`).
+pub fn get_probed_device_tier() -> Result<FfiDeviceTier, String> {
+    ffi_boundary("ffi", || Ok(probed_host_device_tier().into()))
+}
+
 /// Validates image dimensions against the selected tier's `ResourceLimits`.
 pub fn validate_image_dimensions_ffi(
     tier: FfiDeviceTier,
@@ -965,15 +1020,28 @@ pub fn open_pdf_document(
                 "PDF path must not be empty",
             ));
         }
-        let limits = ResourceLimits::for_tier(tier.into());
-        let engine = with_pdf_runtime(|rt| Ok(Arc::clone(&rt.engine)))?;
-        let handle = Arc::new(engine.open(Path::new(&path), &limits)?);
+        let device_tier: DeviceTier = tier.into();
+        let limits = ResourceLimits::for_tier(device_tier);
+        let src_path = Path::new(path.trim());
+        let canon = canonicalize_best_effort(src_path);
+        let engine = with_pdf_runtime(|rt| {
+            rt.cache.resize_for_tier(device_tier);
+            Ok(Arc::clone(&rt.engine))
+        })?;
+        let handle = Arc::new(engine.open(src_path, &limits)?);
         let meta = engine.extract_metadata(&handle)?;
 
         let doc_id = with_pdf_runtime(|rt| {
             let id = format!("doc-{}", rt.next_id);
             rt.next_id = rt.next_id.saturating_add(1);
-            rt.sessions.insert(id.clone(), Arc::clone(&handle));
+            rt.sessions.insert(
+                id.clone(),
+                PdfSessionEntry {
+                    handle: Arc::clone(&handle),
+                    canonical_path: Some(canon.clone()),
+                },
+            );
+            rt.path_sessions.insert(canon, id.clone());
             Ok(id)
         })?;
 
@@ -1002,12 +1070,25 @@ pub fn open_pdf_document(
     })
 }
 
-/// Closes an open PDF session and evicts all of its tiles from the LRU cache.
+/// Closes an open PDF session and evicts all of its tiles and pooled PDFium doc handle.
 pub fn close_pdf_document(doc_id: String) -> Result<bool, String> {
     ffi_boundary("pdf", || {
         with_pdf_runtime(|rt| {
-            if let Some(handle) = rt.sessions.remove(&doc_id) {
-                rt.cache.invalidate_document(handle.document_key());
+            if let Some(entry) = rt.sessions.remove(&doc_id) {
+                if let Some(canon) = entry.canonical_path {
+                    if rt.path_sessions.get(&canon) == Some(&doc_id) {
+                        rt.path_sessions.remove(&canon);
+                    }
+                }
+                let doc_key = entry.handle.document_key();
+                let still_referenced = rt
+                    .sessions
+                    .values()
+                    .any(|other| other.handle.document_key() == doc_key);
+                if !still_referenced {
+                    rt.cache.invalidate_document(doc_key);
+                    let _ = rt.engine.evict_document(doc_key);
+                }
                 Ok(true)
             } else {
                 Ok(false)
@@ -1115,6 +1196,7 @@ pub fn update_pdf_metadata(
             &patch.into(),
             &limits,
         )?;
+        invalidate_cached_pdf_path(Path::new(&dst_path));
         Ok(updated.into())
     })
 }
@@ -1139,6 +1221,7 @@ pub fn strip_pdf_metadata(
             &PdfMetadataPatch::strip_all(),
             &limits,
         )?;
+        invalidate_cached_pdf_path(Path::new(&dst_path));
         Ok(updated.into())
     })
 }
@@ -1188,6 +1271,7 @@ pub fn add_pdf_annotations(
             &core_reqs,
             &limits,
         )?;
+        invalidate_cached_pdf_path(Path::new(&dst_path));
         Ok(records.into_iter().map(FfiPdfAnnotation::from).collect())
     })
 }
@@ -1215,6 +1299,7 @@ pub fn delete_pdf_annotation(
             &annot_id,
             &limits,
         )?;
+        invalidate_cached_pdf_path(Path::new(&dst_path));
         Ok(records.into_iter().map(FfiPdfAnnotation::from).collect())
     })
 }
@@ -1261,7 +1346,7 @@ pub fn rotate_pdf_page(
     ffi_boundary("pdf", || {
         let rotation = PdfRotation::from_degrees(delta_degrees)?;
         let limits = ResourceLimits::for_tier(tier.into());
-        rotate_pdf_pages_file(
+        let count = rotate_pdf_pages_file(
             Path::new(&src_path),
             Path::new(&dst_path),
             &[PageRotationSpec {
@@ -1270,7 +1355,9 @@ pub fn rotate_pdf_page(
                 relative: true,
             }],
             &limits,
-        )
+        )?;
+        invalidate_cached_pdf_path(Path::new(&dst_path));
+        Ok(count)
     })
 }
 
@@ -1283,12 +1370,14 @@ pub fn delete_pdf_page(
 ) -> Result<u32, String> {
     ffi_boundary("pdf", || {
         let limits = ResourceLimits::for_tier(tier.into());
-        delete_pdf_pages_file(
+        let count = delete_pdf_pages_file(
             Path::new(&src_path),
             Path::new(&dst_path),
             &[PageIndex(page_index)],
             &limits,
-        )
+        )?;
+        invalidate_cached_pdf_path(Path::new(&dst_path));
+        Ok(count)
     })
 }
 
@@ -1302,7 +1391,9 @@ pub fn reorder_pdf_pages_ffi(
     ffi_boundary("pdf", || {
         let limits = ResourceLimits::for_tier(tier.into());
         let order: Vec<PageIndex> = new_order.into_iter().map(PageIndex).collect();
-        reorder_pdf_file(Path::new(&src_path), Path::new(&dst_path), &order, &limits)
+        let count = reorder_pdf_file(Path::new(&src_path), Path::new(&dst_path), &order, &limits)?;
+        invalidate_cached_pdf_path(Path::new(&dst_path));
+        Ok(count)
     })
 }
 
@@ -2352,8 +2443,24 @@ pub fn inspect_pdf_page_processing(
         let device_tier: DeviceTier = tier.into();
         let limits = ResourceLimits::for_tier(device_tier);
         let cancel = CancelToken::new();
-        let engine = with_pdf_runtime(|rt| Ok(Arc::clone(&rt.engine)))?;
-        let handle = engine.open(Path::new(path.trim()), &limits)?;
+        let src_path = Path::new(path.trim());
+        let canon = canonicalize_best_effort(src_path);
+        let (engine, cached_handle) = with_pdf_runtime(|rt| {
+            let reusable = rt
+                .path_sessions
+                .get(&canon)
+                .and_then(|doc_id| rt.sessions.get(doc_id))
+                .filter(|entry| {
+                    entry.handle.limits().max_pdf_pages_per_batch >= limits.max_pdf_pages_per_batch
+                        && entry.handle.limits().max_pdf_file_bytes >= limits.max_pdf_file_bytes
+                })
+                .map(|entry| Arc::clone(&entry.handle));
+            Ok((Arc::clone(&rt.engine), reusable))
+        })?;
+        let handle = match cached_handle {
+            Some(existing) => existing,
+            None => Arc::new(engine.open(src_path, &limits)?),
+        };
         let total_pages = engine.page_count(&handle)?;
         if page_index >= total_pages {
             return Err(DocIntelError::invalid_input(
@@ -3024,7 +3131,7 @@ pub fn import_library_document(
             ));
         }
 
-        let limits = ResourceLimits::default();
+        let limits = ResourceLimits::for_tier(probed_host_device_tier());
         let meta = std::fs::metadata(&src).map_err(|err| DocIntelError::IoFailure {
             code: format!("IMPORT_STAT_{:?}", err.kind()),
         })?;
@@ -3036,12 +3143,13 @@ pub fn import_library_document(
             ));
         }
 
-        let bytes = std::fs::read(&src).map_err(|err| DocIntelError::IoFailure {
-            code: format!("IMPORT_READ_{:?}", err.kind()),
-        })?;
+        let shared_bytes =
+            Arc::new(std::fs::read(&src).map_err(|err| DocIntelError::IoFailure {
+                code: format!("IMPORT_READ_{:?}", err.kind()),
+            })?);
         let cancel = CancelToken::new();
         let (mut db, blobs, blobs_root) = open_library_stores(&workspace_dir)?;
-        let sha256_pre = docintel_core::storage::sha256_hex(&bytes);
+        let sha256_pre = docintel_core::storage::sha256_hex(&shared_bytes);
         let doc_id = DocumentId(format!("doc-{}", &sha256_pre[..16]));
         let now = now_epoch_secs_i64();
 
@@ -3050,7 +3158,7 @@ pub fn import_library_document(
             .and_then(|s| s.to_str())
             .map(str::to_ascii_lowercase)
             .unwrap_or_default();
-        let is_pdf = bytes.starts_with(b"%PDF-") || ext_lower == "pdf";
+        let is_pdf = shared_bytes.starts_with(b"%PDF-") || ext_lower == "pdf";
 
         let fallback_title = src
             .file_stem()
@@ -3076,12 +3184,14 @@ pub fn import_library_document(
             u32,
             Vec<(PageRecord, String)>,
         ) = if is_pdf {
-            let _validated_pages = docintel_core::pdf::validate_pdf_bytes(&bytes, &limits)?;
             let engine = with_pdf_runtime(|rt| Ok(Arc::clone(&rt.engine)))?;
-            let handle = engine.open(&src, &limits)?;
+            let handle = engine.open_shared_bytes(Arc::clone(&shared_bytes), &limits)?;
+            let doc_key = handle.document_key();
             let pdf_meta = engine.extract_metadata(&handle)?;
             let extracted_pages = extract_document_text(&engine, &handle, &cancel)?;
-            let sizes_pt = handle.page_sizes_pt();
+            let sizes_pt = handle.page_sizes_pt().to_vec();
+            drop(handle);
+            let _ = engine.evict_document(doc_key);
 
             let doc_title = title
                 .as_deref()
@@ -3165,7 +3275,7 @@ pub fn import_library_document(
             )
         };
 
-        let blob_ref = blobs.put_bytes(&bytes, &limits)?;
+        let blob_ref = blobs.put_bytes(&shared_bytes, &limits)?;
         let record = DocumentRecord {
             id: doc_id.clone(),
             title: resolved_title,
@@ -3404,6 +3514,8 @@ pub fn save_app_settings(
 mod tests {
     use super::*;
 
+    static TIER_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn runtime_topology_and_limits_ffi_work() {
         let topology = get_runtime_topology();
@@ -3459,6 +3571,7 @@ mod tests {
 
     #[test]
     fn pdf_viewer_ffi_opens_bookmarks_renders_preview_and_tiles() {
+        let _tier_guard = TIER_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let pdf_bytes = docintel_core::pdf::corpus::build_outlined_multipage_pdf(
             3,
             "FFI Viewer Test",
@@ -4178,6 +4291,7 @@ mod tests {
 
     #[test]
     fn pdf_page_ops_ffi_rotate_reorder_extract_delete_work() {
+        let _tier_guard = TIER_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let dir =
             std::env::temp_dir().join(format!("docintel_ffi_page_ops_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -4609,6 +4723,65 @@ mod tests {
             assert_eq!(count, 0, "corrupt imports must not leave orphaned blobs");
         }
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn device_tier_resizes_tile_cache_allows_desktop_500plus_pages_and_reuses_open_session() {
+        let _tier_guard = TIER_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let probed = get_probed_device_tier();
+        assert!(probed.is_ok(), "get_probed_device_tier failed: {probed:?}");
+
+        let pdf_520p = docintel_core::pdf::corpus::build_clean_multipage_pdf(
+            520,
+            "Desktop 520p Book",
+            "DocIntel",
+        );
+        let dir = std::env::temp_dir().join(format!("docintel_v2_121_ffi_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(std::fs::create_dir_all(&dir).is_ok());
+        let pdf_path = dir.join("book_520p.pdf");
+        let path_str = pdf_path.to_string_lossy().to_string();
+        assert!(std::fs::write(&pdf_path, &pdf_520p).is_ok());
+
+        // Mobile tiers enforce the 500-page safety cap and resize TileCache to 96 MiB / 256 MiB.
+        assert!(open_pdf_document(path_str.clone(), FfiDeviceTier::LowResourceMobile).is_err());
+        let stats_low = get_pdf_tile_cache_stats();
+        assert!(stats_low.is_ok());
+        if let Ok(st) = stats_low {
+            assert_eq!(st.max_bytes, 96 * 1024 * 1024);
+        }
+
+        // HighSpecDesktop allows 5,000 pages (520p succeeds!) and resizes TileCache to 512 MiB.
+        let opened = open_pdf_document(path_str.clone(), FfiDeviceTier::HighSpecDesktop);
+        assert!(
+            opened.is_ok(),
+            "HighSpecDesktop should accept 520p PDF (>500 mobile cap): {opened:?}"
+        );
+        let Ok(doc) = opened else {
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        };
+        assert_eq!(doc.page_count, 520);
+        let stats_desk = get_pdf_tile_cache_stats();
+        assert!(stats_desk.is_ok());
+        if let Ok(st) = stats_desk {
+            assert_eq!(st.max_bytes, 512 * 1024 * 1024);
+        }
+
+        // Inspecting an already-open PDF session reuses the cached PdfHandle cleanly.
+        let insp =
+            inspect_pdf_page_processing(path_str.clone(), 519, FfiDeviceTier::HighSpecDesktop);
+        assert!(
+            insp.is_ok(),
+            "inspect_pdf_page_processing failed on page 519: {insp:?}"
+        );
+        if let Ok(report) = insp {
+            assert_eq!(report.page_index, 519);
+            assert!(report.recovered_direct_count >= 1);
+        }
+
+        assert_eq!(close_pdf_document(doc.doc_id), Ok(true));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

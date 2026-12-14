@@ -9,7 +9,7 @@ pub mod encryption;
 pub mod migrations;
 pub mod temp;
 
-pub use blob_store::{sha256_hex, BlobRef, BlobStore};
+pub use blob_store::{sha256_file, sha256_hex, BlobRef, BlobStore};
 pub use db::{
     encode_tags_json, normalize_tags, parse_tags_json, sanitize_fts5_query, DocumentRecord,
     FtsSearchHit, JobRecord, LocalDatabase, ModelRecord, PageRecord,

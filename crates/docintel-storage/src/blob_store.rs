@@ -1,7 +1,7 @@
 //! Content-addressed local blob store with SHA-256 verification and atomic writes.
 
-use std::fs;
-use std::io::Write;
+use std::fs::{self, File};
+use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 
 use docintel_types::{DocIntelError, DocIntelResult, ResourceLimits};
@@ -57,18 +57,13 @@ impl BlobStore {
                 code: format!("BLOB_MKDIR_{:?}", err.kind()),
             })?;
 
-            // Deduplicate if valid blob already exists on disk.
-            if abs.exists() {
-                let existing = fs::read(&abs).map_err(|err| DocIntelError::IoFailure {
-                    code: format!("BLOB_READ_DEDUP_{:?}", err.kind()),
-                })?;
-                if sha256_hex(&existing) == digest {
-                    return Ok(BlobRef {
-                        sha256: digest,
-                        relative_path: rel,
-                        size_bytes,
-                    });
-                }
+            // Deduplicate via streaming SHA-256 so existing large blobs never duplicate RAM.
+            if abs.exists() && sha256_file(&abs).is_ok_and(|existing| existing == digest) {
+                return Ok(BlobRef {
+                    sha256: digest,
+                    relative_path: rel,
+                    size_bytes,
+                });
             }
 
             let mut temp =
@@ -153,6 +148,28 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
     hex::encode(hasher.finalize())
+}
+
+/// Computes lowercase hex SHA-256 digest by streaming `path` with a bounded 64 KiB buffer.
+pub fn sha256_file(path: &Path) -> DocIntelResult<String> {
+    let file = File::open(path).map_err(|err| DocIntelError::IoFailure {
+        code: format!("BLOB_OPEN_HASH_{:?}", err.kind()),
+    })?;
+    let mut reader = BufReader::with_capacity(64 * 1024, file);
+    let mut hasher = Sha256::new();
+    let mut buf = [0_u8; 64 * 1024];
+    loop {
+        let n = reader
+            .read(&mut buf)
+            .map_err(|err| DocIntelError::IoFailure {
+                code: format!("BLOB_READ_HASH_{:?}", err.kind()),
+            })?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hex::encode(hasher.finalize()))
 }
 
 fn relative_blob_path(digest: &str) -> DocIntelResult<String> {

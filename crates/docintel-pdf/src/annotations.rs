@@ -509,7 +509,7 @@ pub fn inspect_annotations_via_pdfium(
         }
     }
 
-    engine.with_pdfium_document(handle, "PDFIUM_ANNOT_INSPECT_PANIC", |doc| {
+    engine.with_pdfium_document(handle, "PDFIUM_ANNOT_INSPECT_PANIC", move |doc| {
         let mut records = Vec::new();
         for (page_idx, page) in doc.pages().iter().enumerate() {
             let zero_based = u32::try_from(page_idx).map_err(|_| DocIntelError::EngineFailure {

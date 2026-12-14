@@ -23,7 +23,7 @@ pub use annotations::{
 
 pub use engine::{
     page_target_size_px, PdfBookmarkEntry, PdfEngine, PdfHandle, PdfMetadata, PdfPageSizePt,
-    PdfiumEngine, RenderRequest, RenderTileRequest, RgbaImageBuffer,
+    PdfiumEngine, PdfiumPoolStats, RenderRequest, RenderTileRequest, RgbaImageBuffer,
 };
 pub use export::{
     build_archival_pdf_bytes, export_pdf_to_path, sanitize_export_stem, ExportedArtifact,

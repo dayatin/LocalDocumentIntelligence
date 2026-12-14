@@ -218,6 +218,17 @@ impl LruTileStore {
         self.resident_bytes = 0;
     }
 
+    fn set_max_bytes(&mut self, max_bytes: usize) {
+        self.max_bytes = max_bytes;
+        while self.resident_bytes > self.max_bytes {
+            let Some(lru_slot) = self.tail else {
+                break;
+            };
+            self.remove_slot(lru_slot);
+            self.evictions = self.evictions.saturating_add(1);
+        }
+    }
+
     fn stats(&self) -> TileCacheStats {
         TileCacheStats {
             entry_count: self.index.len(),
@@ -306,6 +317,34 @@ impl TileCache {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         guard.clear();
+    }
+
+    /// Updates the hard upper memory limit in bytes, evicting LRU tiles until within budget.
+    pub fn set_max_bytes(&self, max_bytes: usize) -> DocIntelResult<()> {
+        if max_bytes == 0 {
+            return Err(DocIntelError::invalid_input(
+                "INVALID_CACHE_BUDGET",
+                "tile cache max_bytes must be non-zero",
+            ));
+        }
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.set_max_bytes(max_bytes);
+        Ok(())
+    }
+
+    /// Dynamically resizes this [`TileCache`] to [`DeviceTier::tile_cache_mb`], evicting
+    /// least-recently-used tiles immediately if residency exceeds the new cap.
+    pub fn resize_for_tier(&self, tier: DeviceTier) {
+        let mb = usize::try_from(tier.tile_cache_mb()).unwrap_or(96);
+        let bytes = mb.saturating_mul(1024 * 1024).max(1);
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.set_max_bytes(bytes);
     }
 
     /// Returns current cache occupancy, hit/miss, and eviction counters.
@@ -403,6 +442,19 @@ mod tests {
         assert_eq!(cache.stats().entry_count, 1);
         assert_eq!(cache.stats().resident_bytes, 40);
         assert!(cache.get(&k4).is_some());
+
+        // Dynamic shrink via set_max_bytes / resize_for_tier evicts excess tiles.
+        let tier_cache = TileCache::for_tier(DeviceTier::HighSpecDesktop);
+        assert_eq!(tier_cache.stats().max_bytes, 512 * 1024 * 1024);
+        assert!(tier_cache.insert(key(7, 1), dummy_tile(1, 2_000)));
+        assert!(tier_cache.insert(key(7, 2), dummy_tile(2, 2_000)));
+        tier_cache.set_max_bytes(2_500)?;
+        let resized = tier_cache.stats();
+        assert_eq!(resized.max_bytes, 2_500);
+        assert!(resized.resident_bytes <= 2_500);
+        assert_eq!(resized.evictions, 1);
+        tier_cache.resize_for_tier(DeviceTier::LowResourceMobile);
+        assert_eq!(tier_cache.stats().max_bytes, 96 * 1024 * 1024);
         Ok(())
     }
 }

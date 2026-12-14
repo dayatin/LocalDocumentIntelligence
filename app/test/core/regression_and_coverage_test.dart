@@ -1166,7 +1166,7 @@ class _StubFullFfi extends DocIntelFfiService {
     String? dstPath,
     required FfiRestorationConfig config,
     int maxPreviewEdgePx = 1280,
-    FfiDeviceTier tier = FfiDeviceTier.standardMobileOrLaptop,
+    FfiDeviceTier? tier,
   }) async {
     final Uint8List buf = Uint8List(4 * 4 * 4);
     return FfiImageComparisonResult(
@@ -1194,7 +1194,7 @@ class _StubFullFfi extends DocIntelFfiService {
     String? jobId,
     required List<FfiBatchImageSpec> items,
     required FfiRestorationConfig config,
-    FfiDeviceTier tier = FfiDeviceTier.standardMobileOrLaptop,
+    FfiDeviceTier? tier,
   }) async =>
       const FfiBatchRestorationSummary(
         total: 0,
@@ -1211,7 +1211,7 @@ class _StubFullFfi extends DocIntelFfiService {
     required String jobId,
     required List<FfiBatchImageSpec> items,
     required FfiRestorationConfig config,
-    FfiDeviceTier tier = FfiDeviceTier.standardMobileOrLaptop,
+    FfiDeviceTier? tier,
   }) =>
       const Stream<FfiBatchStreamEvent>.empty();
 
@@ -1227,7 +1227,7 @@ class _StubFullFfi extends DocIntelFfiService {
   @override
   Future<FfiOpenedPdfDocument> openPdfDocument({
     required String path,
-    FfiDeviceTier tier = FfiDeviceTier.standardMobileOrLaptop,
+    FfiDeviceTier? tier,
   }) async =>
       const FfiOpenedPdfDocument(
         docId: 'stub-doc',
@@ -1270,7 +1270,7 @@ class _StubFullFfi extends DocIntelFfiService {
   Future<List<FfiPdfAnnotation>> listPdfAnnotations({
     required String path,
     int? pageIndex,
-    FfiDeviceTier tier = FfiDeviceTier.standardMobileOrLaptop,
+    FfiDeviceTier? tier,
   }) async =>
       const <FfiPdfAnnotation>[];
 
@@ -1279,7 +1279,7 @@ class _StubFullFfi extends DocIntelFfiService {
     required String srcPath,
     required String dstPath,
     required List<FfiNewPdfAnnotation> annotations,
-    FfiDeviceTier tier = FfiDeviceTier.standardMobileOrLaptop,
+    FfiDeviceTier? tier,
   }) async =>
       const <FfiPdfAnnotation>[];
 
@@ -1289,7 +1289,7 @@ class _StubFullFfi extends DocIntelFfiService {
     required String dstPath,
     required int pageIndex,
     required String annotId,
-    FfiDeviceTier tier = FfiDeviceTier.standardMobileOrLaptop,
+    FfiDeviceTier? tier,
   }) async =>
       const <FfiPdfAnnotation>[];
 
@@ -1299,7 +1299,7 @@ class _StubFullFfi extends DocIntelFfiService {
     required String dstPathOrDir,
     required String fileStem,
     required FfiPdfExportOptions options,
-    FfiDeviceTier tier = FfiDeviceTier.standardMobileOrLaptop,
+    FfiDeviceTier? tier,
   }) async =>
       const <FfiExportedFile>[];
 
@@ -1309,7 +1309,7 @@ class _StubFullFfi extends DocIntelFfiService {
     required String dstPath,
     required int pageIndex,
     required int deltaDegrees,
-    FfiDeviceTier tier = FfiDeviceTier.standardMobileOrLaptop,
+    FfiDeviceTier? tier,
   }) async =>
       1;
 
@@ -1318,7 +1318,7 @@ class _StubFullFfi extends DocIntelFfiService {
     required String srcPath,
     required String dstPath,
     required int pageIndex,
-    FfiDeviceTier tier = FfiDeviceTier.standardMobileOrLaptop,
+    FfiDeviceTier? tier,
   }) async =>
       1;
 
@@ -1327,7 +1327,7 @@ class _StubFullFfi extends DocIntelFfiService {
     required String srcPath,
     required String dstPath,
     required List<int> newOrder,
-    FfiDeviceTier tier = FfiDeviceTier.standardMobileOrLaptop,
+    FfiDeviceTier? tier,
   }) async =>
       1;
 
@@ -1337,7 +1337,7 @@ class _StubFullFfi extends DocIntelFfiService {
     required String dstPath,
     required int startPage,
     required int endPage,
-    FfiDeviceTier tier = FfiDeviceTier.standardMobileOrLaptop,
+    FfiDeviceTier? tier,
   }) async =>
       1;
 
@@ -1346,7 +1346,7 @@ class _StubFullFfi extends DocIntelFfiService {
     required String srcPath,
     required String dstPath,
     required FfiPdfMetadataPatch patch,
-    FfiDeviceTier tier = FfiDeviceTier.standardMobileOrLaptop,
+    FfiDeviceTier? tier,
   }) async =>
       const FfiPdfMetadata();
 
@@ -1354,7 +1354,7 @@ class _StubFullFfi extends DocIntelFfiService {
   Future<FfiPdfMetadata> stripPdfMetadata({
     required String srcPath,
     required String dstPath,
-    FfiDeviceTier tier = FfiDeviceTier.standardMobileOrLaptop,
+    FfiDeviceTier? tier,
   }) async =>
       const FfiPdfMetadata();
 
@@ -1362,7 +1362,7 @@ class _StubFullFfi extends DocIntelFfiService {
   Future<FfiPageProcessingInspection> inspectPdfPageProcessing({
     required String path,
     required int pageIndex,
-    FfiDeviceTier tier = FfiDeviceTier.standardMobileOrLaptop,
+    FfiDeviceTier? tier,
   }) async =>
       const FfiPageProcessingInspection(
         pageIndex: 0,

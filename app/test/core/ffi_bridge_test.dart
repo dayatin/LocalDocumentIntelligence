@@ -938,4 +938,18 @@ void main() {
       throwsA(anything),
     );
   });
+
+  test('getProbedDeviceTier resolves hardware tier and sizes TileCache dynamically (v2-1.2.1)',
+      () async {
+    final FfiDeviceTier tier = await service.getProbedDeviceTier();
+    expect(service.effectiveDeviceTier, tier);
+
+    final FfiTileCacheStats stats = await service.getPdfTileCacheStats();
+    final int expectedMb = switch (tier) {
+      FfiDeviceTier.lowResourceMobile => 96,
+      FfiDeviceTier.standardMobileOrLaptop => 256,
+      FfiDeviceTier.highSpecDesktop => 512,
+    };
+    expect(stats.maxBytes.toInt(), expectedMb * 1024 * 1024);
+  });
 }

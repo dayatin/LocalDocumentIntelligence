@@ -1,8 +1,11 @@
 //! Core `PdfEngine` trait contract and panic-isolated `PdfiumEngine` implementation (`ADR-003`).
 
+use std::collections::HashMap;
 use std::fs;
+use std::io::Cursor;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use docintel_types::{CancelToken, DocIntelError, DocIntelResult, PageIndex, ResourceLimits};
@@ -12,6 +15,215 @@ use crate::limits_guard::validate_pdf_bytes;
 
 static PDFIUM_SINGLETON: OnceLock<Arc<Pdfium>> = OnceLock::new();
 static PDFIUM_INIT_MUTEX: Mutex<()> = Mutex::new(());
+static PDFIUM_WORKER: OnceLock<PdfiumWorker> = OnceLock::new();
+
+const MAX_POOLED_PDF_DOCS: usize = 4;
+
+/// Runtime counters for the bounded open-`PdfDocument` LRU pool in [`PdfiumEngine`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PdfiumPoolStats {
+    /// Total underlying PDFium document loads executed (`FPDF_Load*`).
+    pub open_calls: u64,
+    /// Pool hits that reused an already-open `PdfDocument`.
+    pub pool_hits: u64,
+    /// Pool misses that required loading a `PdfDocument`.
+    pub pool_misses: u64,
+    /// Evictions caused by the bounded open-document capacity.
+    pub evictions: u64,
+    /// Number of `PdfDocument` instances currently cached open.
+    pub resident_docs: usize,
+}
+
+struct SharedBytesCursor(Arc<Vec<u8>>);
+
+impl AsRef<[u8]> for SharedBytesCursor {
+    fn as_ref(&self) -> &[u8] {
+        self.0.as_slice()
+    }
+}
+
+struct PooledDocEntry {
+    doc: PdfDocument<'static>,
+    last_used_seq: u64,
+}
+
+struct PooledDocPool {
+    max_docs: usize,
+    seq: u64,
+    stats: PdfiumPoolStats,
+    docs: HashMap<u128, PooledDocEntry>,
+}
+
+impl PooledDocPool {
+    fn new(max_docs: usize) -> Self {
+        Self {
+            max_docs: max_docs.max(1),
+            seq: 0,
+            stats: PdfiumPoolStats::default(),
+            docs: HashMap::new(),
+        }
+    }
+
+    fn ensure_doc(
+        &mut self,
+        document_key: u128,
+        bytes: &Arc<Vec<u8>>,
+        open_err_code: &'static str,
+    ) -> DocIntelResult<&PdfDocument<'static>> {
+        if self.docs.contains_key(&document_key) {
+            self.seq = self.seq.saturating_add(1);
+            self.stats.pool_hits = self.stats.pool_hits.saturating_add(1);
+            let entry =
+                self.docs
+                    .get_mut(&document_key)
+                    .ok_or_else(|| DocIntelError::EngineFailure {
+                        subsystem: "pdf".to_string(),
+                        code: "PDFIUM_POOL_ENTRY_MISSING".to_string(),
+                        detail: "pooled PDF document missing after lookup".to_string(),
+                    })?;
+            entry.last_used_seq = self.seq;
+            return Ok(&entry.doc);
+        }
+
+        while self.docs.len() >= self.max_docs {
+            if let Some(evict_key) = self
+                .docs
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used_seq)
+                .map(|(&k, _)| k)
+            {
+                self.docs.remove(&evict_key);
+                self.stats.evictions = self.stats.evictions.saturating_add(1);
+            } else {
+                break;
+            }
+        }
+
+        let pdfium: &'static Pdfium =
+            PDFIUM_SINGLETON.get().map(|arc| &**arc).ok_or_else(|| {
+                DocIntelError::EngineFailure {
+                    subsystem: "pdf".to_string(),
+                    code: "PDFIUM_SINGLETON_UNINITIALIZED".to_string(),
+                    detail: "PDFium bindings were not initialized".to_string(),
+                }
+            })?;
+
+        self.stats.pool_misses = self.stats.pool_misses.saturating_add(1);
+        self.stats.open_calls = self.stats.open_calls.saturating_add(1);
+        let reader = Cursor::new(SharedBytesCursor(Arc::clone(bytes)));
+        let doc = pdfium.load_pdf_from_reader(reader, None).map_err(|err| {
+            DocIntelError::InvalidInput {
+                code: open_err_code.to_string(),
+                detail: format!("PDFium rejected PDF document: {err}"),
+            }
+        })?;
+
+        self.seq = self.seq.saturating_add(1);
+        self.docs.insert(
+            document_key,
+            PooledDocEntry {
+                doc,
+                last_used_seq: self.seq,
+            },
+        );
+        self.stats.resident_docs = self.docs.len();
+        Ok(&self
+            .docs
+            .get(&document_key)
+            .ok_or_else(|| DocIntelError::EngineFailure {
+                subsystem: "pdf".to_string(),
+                code: "PDFIUM_POOL_ENTRY_MISSING".to_string(),
+                detail: "pooled PDF document missing after insert".to_string(),
+            })?
+            .doc)
+    }
+
+    fn with_doc<T, F>(
+        &mut self,
+        document_key: u128,
+        bytes: Arc<Vec<u8>>,
+        open_err_code: &'static str,
+        panic_code: &'static str,
+        f: F,
+    ) -> DocIntelResult<T>
+    where
+        F: FnOnce(&PdfDocument<'_>) -> DocIntelResult<T>,
+    {
+        let res = panic::catch_unwind(AssertUnwindSafe(|| {
+            let doc = self.ensure_doc(document_key, &bytes, open_err_code)?;
+            f(doc)
+        }));
+        match res {
+            Ok(inner) => inner,
+            Err(_) => {
+                self.docs.remove(&document_key);
+                self.stats.resident_docs = self.docs.len();
+                Err(DocIntelError::EngineFailure {
+                    subsystem: "pdf".to_string(),
+                    code: panic_code.to_string(),
+                    detail: "unexpected panic inside PDFium subsystem".to_string(),
+                })
+            }
+        }
+    }
+
+    fn evict(&mut self, document_key: u128) -> bool {
+        let removed = self.docs.remove(&document_key).is_some();
+        self.stats.resident_docs = self.docs.len();
+        removed
+    }
+
+    fn stats(&self) -> PdfiumPoolStats {
+        let mut snap = self.stats;
+        snap.resident_docs = self.docs.len();
+        snap
+    }
+}
+
+type PdfiumWorkerTask = Box<dyn FnOnce(&mut PooledDocPool) + Send + 'static>;
+
+struct PdfiumWorker {
+    tx: mpsc::Sender<PdfiumWorkerTask>,
+}
+
+impl PdfiumWorker {
+    fn global() -> &'static Self {
+        PDFIUM_WORKER.get_or_init(|| {
+            let (tx, rx) = mpsc::channel::<PdfiumWorkerTask>();
+            let _ = std::thread::Builder::new()
+                .name("docintel-pdfium-pool".to_string())
+                .spawn(move || {
+                    let mut pool = PooledDocPool::new(MAX_POOLED_PDF_DOCS);
+                    while let Ok(task) = rx.recv() {
+                        task(&mut pool);
+                    }
+                });
+            Self { tx }
+        })
+    }
+
+    fn run<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut PooledDocPool) -> DocIntelResult<T> + Send + 'static,
+    ) -> DocIntelResult<T> {
+        let (resp_tx, resp_rx) = mpsc::sync_channel::<DocIntelResult<T>>(1);
+        self.tx
+            .send(Box::new(move |pool| {
+                let res = f(pool);
+                let _ = resp_tx.send(res);
+            }))
+            .map_err(|_| DocIntelError::EngineFailure {
+                subsystem: "pdf".to_string(),
+                code: "PDFIUM_WORKER_DOWN".to_string(),
+                detail: "PDFium worker thread channel closed".to_string(),
+            })?;
+        resp_rx.recv().map_err(|_| DocIntelError::EngineFailure {
+            subsystem: "pdf".to_string(),
+            code: "PDFIUM_WORKER_ABORTED".to_string(),
+            detail: "PDFium worker did not return a response".to_string(),
+        })?
+    }
+}
 
 /// Page dimensions in PDF points (`1/72` inch).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -322,83 +534,109 @@ impl PdfiumEngine {
         Self::from_library_path(&path)
     }
 
-    /// Validates raw PDF bytes under `limits` and opens them with PDFium.
+    /// Validates raw PDF bytes under `limits` and opens them with PDFium, populating the
+    /// bounded `PdfDocument` handle pool so subsequent operations avoid re-parsing the PDF.
     pub fn open_bytes(&self, bytes: Vec<u8>, limits: &ResourceLimits) -> DocIntelResult<PdfHandle> {
-        let lopdf_pages = validate_pdf_bytes(&bytes, limits)?;
-        let document_key = fnv1a_128(&bytes);
-        let shared_bytes = Arc::new(bytes);
+        self.open_shared_bytes(Arc::new(bytes), limits)
+    }
 
-        let pdfium = Arc::clone(&self.pdfium);
+    /// Validates shared raw PDF bytes under `limits` without copying the buffer and opens them
+    /// inside the pooled PDFium worker.
+    pub fn open_shared_bytes(
+        &self,
+        shared_bytes: Arc<Vec<u8>>,
+        limits: &ResourceLimits,
+    ) -> DocIntelResult<PdfHandle> {
+        let _ = &self.pdfium;
+        let lopdf_pages = validate_pdf_bytes(&shared_bytes, limits)?;
+        let document_key = fnv1a_128(&shared_bytes);
+
         let bytes_ref = Arc::clone(&shared_bytes);
         let lim_copy = *limits;
 
-        panic::catch_unwind(AssertUnwindSafe(move || {
-            let doc = pdfium
-                .load_pdf_from_byte_slice(bytes_ref.as_slice(), None)
-                .map_err(|err| DocIntelError::InvalidInput {
-                    code: "PDFIUM_OPEN_FAILED".to_string(),
-                    detail: format!("PDFium rejected PDF document: {err}"),
-                })?;
+        let (page_count, page_sizes_pt, metadata, bookmarks) =
+            PdfiumWorker::global().run(move |pool| {
+                pool.with_doc(
+                    document_key,
+                    bytes_ref,
+                    "PDFIUM_OPEN_FAILED",
+                    "PDFIUM_OPEN_PANIC",
+                    |doc| {
+                        let pdfium_pages = u32::try_from(doc.pages().len()).map_err(|_| {
+                            DocIntelError::invalid_input(
+                                "PDFIUM_PAGE_COUNT_INVALID",
+                                "PDFium reported a negative page count",
+                            )
+                        })?;
+                        if pdfium_pages == 0 || pdfium_pages > lim_copy.max_pdf_pages_per_batch {
+                            return Err(DocIntelError::limit_exceeded(
+                                "max_pdf_pages_per_batch",
+                                u64::from(pdfium_pages),
+                                u64::from(lim_copy.max_pdf_pages_per_batch),
+                            ));
+                        }
+                        let page_count = pdfium_pages.max(lopdf_pages);
 
-            let pdfium_pages = u32::try_from(doc.pages().len()).map_err(|_| {
-                DocIntelError::invalid_input(
-                    "PDFIUM_PAGE_COUNT_INVALID",
-                    "PDFium reported a negative page count",
+                        let mut page_sizes_pt = Vec::with_capacity(pdfium_pages as usize);
+                        for page in doc.pages().iter() {
+                            page_sizes_pt.push(PdfPageSizePt {
+                                width_pt: page.width().value,
+                                height_pt: page.height().value,
+                            });
+                        }
+
+                        let meta_tags = doc.metadata();
+                        let read_tag = |tag: PdfDocumentMetadataTagType| {
+                            meta_tags
+                                .get(tag)
+                                .map(|t| t.value().to_string())
+                                .filter(|s| !s.is_empty())
+                        };
+                        let metadata = PdfMetadata {
+                            title: read_tag(PdfDocumentMetadataTagType::Title),
+                            author: read_tag(PdfDocumentMetadataTagType::Author),
+                            subject: read_tag(PdfDocumentMetadataTagType::Subject),
+                            keywords: read_tag(PdfDocumentMetadataTagType::Keywords),
+                            creator: read_tag(PdfDocumentMetadataTagType::Creator),
+                            producer: read_tag(PdfDocumentMetadataTagType::Producer),
+                            creation_date: read_tag(PdfDocumentMetadataTagType::CreationDate),
+                            modification_date: read_tag(
+                                PdfDocumentMetadataTagType::ModificationDate,
+                            ),
+                            page_count,
+                        };
+
+                        let bookmarks = extract_bookmarks_from_doc(doc);
+                        Ok((page_count, page_sizes_pt, metadata, bookmarks))
+                    },
                 )
             })?;
-            if pdfium_pages == 0 || pdfium_pages > lim_copy.max_pdf_pages_per_batch {
-                return Err(DocIntelError::limit_exceeded(
-                    "max_pdf_pages_per_batch",
-                    u64::from(pdfium_pages),
-                    u64::from(lim_copy.max_pdf_pages_per_batch),
-                ));
-            }
-            let page_count = pdfium_pages.max(lopdf_pages);
 
-            let mut page_sizes_pt = Vec::with_capacity(pdfium_pages as usize);
-            for page in doc.pages().iter() {
-                page_sizes_pt.push(PdfPageSizePt {
-                    width_pt: page.width().value,
-                    height_pt: page.height().value,
-                });
-            }
+        Ok(PdfHandle {
+            bytes: shared_bytes,
+            document_key,
+            page_count,
+            page_sizes_pt,
+            metadata,
+            bookmarks,
+            limits: lim_copy,
+        })
+    }
 
-            let meta_tags = doc.metadata();
-            let read_tag = |tag: PdfDocumentMetadataTagType| {
-                meta_tags
-                    .get(tag)
-                    .map(|t| t.value().to_string())
-                    .filter(|s| !s.is_empty())
-            };
-            let metadata = PdfMetadata {
-                title: read_tag(PdfDocumentMetadataTagType::Title),
-                author: read_tag(PdfDocumentMetadataTagType::Author),
-                subject: read_tag(PdfDocumentMetadataTagType::Subject),
-                keywords: read_tag(PdfDocumentMetadataTagType::Keywords),
-                creator: read_tag(PdfDocumentMetadataTagType::Creator),
-                producer: read_tag(PdfDocumentMetadataTagType::Producer),
-                creation_date: read_tag(PdfDocumentMetadataTagType::CreationDate),
-                modification_date: read_tag(PdfDocumentMetadataTagType::ModificationDate),
-                page_count,
-            };
+    /// Evicts any cached open `PdfDocument` for `document_key` from the PDFium pool.
+    pub fn evict_document(&self, document_key: u128) -> bool {
+        let _ = &self.pdfium;
+        PdfiumWorker::global()
+            .run(move |pool| Ok(pool.evict(document_key)))
+            .unwrap_or(false)
+    }
 
-            let bookmarks = extract_bookmarks_from_doc(&doc);
-
-            Ok(PdfHandle {
-                bytes: shared_bytes,
-                document_key,
-                page_count,
-                page_sizes_pt,
-                metadata,
-                bookmarks,
-                limits: lim_copy,
-            })
-        }))
-        .map_err(|_| DocIntelError::EngineFailure {
-            subsystem: "pdf".to_string(),
-            code: "PDFIUM_OPEN_PANIC".to_string(),
-            detail: "unexpected panic while opening PDF in PDFium".to_string(),
-        })?
+    /// Returns snapshot metrics for the open-`PdfDocument` LRU pool.
+    pub fn pool_stats(&self) -> PdfiumPoolStats {
+        let _ = &self.pdfium;
+        PdfiumWorker::global()
+            .run(|pool| Ok(pool.stats()))
+            .unwrap_or_default()
     }
 
     /// Renders a rectangular sub-page tile directly into a bounded `tile_width x tile_height`
@@ -485,7 +723,7 @@ impl PdfiumEngine {
         Ok(handle.bookmarks.clone())
     }
 
-    /// Executes `f` against an opened PDFium [`PdfDocument`] inside a panic-isolated boundary.
+    /// Executes `f` against an open pooled PDFium [`PdfDocument`] inside a panic-isolated boundary.
     pub(crate) fn with_pdfium_document<T, F>(
         &self,
         handle: &PdfHandle,
@@ -493,25 +731,15 @@ impl PdfiumEngine {
         f: F,
     ) -> DocIntelResult<T>
     where
-        F: FnOnce(&PdfDocument<'_>) -> DocIntelResult<T>,
+        T: Send + 'static,
+        F: FnOnce(&PdfDocument<'_>) -> DocIntelResult<T> + Send + 'static,
     {
-        let pdfium = Arc::clone(&self.pdfium);
+        let _ = &self.pdfium;
+        let document_key = handle.document_key;
         let bytes = Arc::clone(&handle.bytes);
-        panic::catch_unwind(AssertUnwindSafe(move || {
-            let doc = pdfium
-                .load_pdf_from_byte_slice(bytes.as_slice(), None)
-                .map_err(|err| DocIntelError::EngineFailure {
-                    subsystem: "pdf".to_string(),
-                    code: "PDFIUM_REOPEN_FAILED".to_string(),
-                    detail: format!("failed to access PDF document: {err}"),
-                })?;
-            f(&doc)
-        }))
-        .map_err(|_| DocIntelError::EngineFailure {
-            subsystem: "pdf".to_string(),
-            code: panic_code.to_string(),
-            detail: "unexpected panic inside PDFium subsystem".to_string(),
-        })?
+        PdfiumWorker::global().run(move |pool| {
+            pool.with_doc(document_key, bytes, "PDFIUM_REOPEN_FAILED", panic_code, f)
+        })
     }
 
     fn render_page_isolated<F>(
@@ -522,7 +750,7 @@ impl PdfiumEngine {
         build_config: F,
     ) -> DocIntelResult<RgbaImageBuffer>
     where
-        F: FnOnce() -> PdfRenderConfig,
+        F: FnOnce() -> PdfRenderConfig + Send + 'static,
     {
         let page_idx = i32::try_from(page_index.0).map_err(|_| {
             DocIntelError::invalid_input(
@@ -546,9 +774,9 @@ impl PdfiumEngine {
                 )
             })?,
         );
-        let config = build_config();
 
         self.with_pdfium_document(handle, "PDFIUM_RENDER_PANIC", move |doc| {
+            let config = build_config();
             let page = doc.pages().get(page_idx).map_err(|err| {
                 DocIntelError::invalid_input(
                     "PAGE_FETCH_FAILED",
@@ -865,5 +1093,53 @@ mod tests {
             assert_eq!(items[2].depth, 1);
             assert_eq!(items[2].page_index, Some(2));
         }
+    }
+
+    #[test]
+    fn pooled_doc_pool_reuses_open_document_and_evicts_lru_cleanly() -> DocIntelResult<()> {
+        // Initialize singleton cleanly before driving an isolated pool instance.
+        let Ok(_engine) = PdfiumEngine::discover() else {
+            return Ok(());
+        };
+        let pdf_a = Arc::new(build_clean_multipage_pdf(10, "Pool Doc A", "QA"));
+        let pdf_b = Arc::new(build_clean_multipage_pdf(5, "Pool Doc B", "QA"));
+        let pdf_c = Arc::new(build_clean_multipage_pdf(3, "Pool Doc C", "QA"));
+        let key_a = fnv1a_128(&pdf_a);
+        let key_b = fnv1a_128(&pdf_b);
+        let key_c = fnv1a_128(&pdf_c);
+
+        let mut pool = PooledDocPool::new(2);
+        // 1 open + 4 reuses on Doc A -> open_calls == 1, pool_hits == 4
+        for expected_pages in [10_usize; 5] {
+            let pages = pool.with_doc(key_a, Arc::clone(&pdf_a), "ERR", "PANIC", |doc| {
+                Ok(doc.pages().len() as usize)
+            })?;
+            assert_eq!(pages, expected_pages);
+        }
+        assert_eq!(pool.stats().open_calls, 1);
+        assert_eq!(pool.stats().pool_hits, 4);
+        assert_eq!(pool.stats().resident_docs, 1);
+
+        // Touch B then re-touch A so B is LRU, then open C -> B must be evicted.
+        pool.with_doc(key_b, Arc::clone(&pdf_b), "ERR", "PANIC", |doc| {
+            Ok(doc.pages().len())
+        })?;
+        pool.with_doc(key_a, Arc::clone(&pdf_a), "ERR", "PANIC", |doc| {
+            Ok(doc.pages().len())
+        })?;
+        pool.with_doc(key_c, Arc::clone(&pdf_c), "ERR", "PANIC", |doc| {
+            Ok(doc.pages().len())
+        })?;
+
+        let st = pool.stats();
+        assert_eq!(st.resident_docs, 2);
+        assert_eq!(st.evictions, 1);
+        assert_eq!(st.open_calls, 3);
+        assert!(pool.docs.contains_key(&key_a));
+        assert!(pool.docs.contains_key(&key_c));
+        assert!(!pool.docs.contains_key(&key_b));
+        assert!(pool.evict(key_a));
+        assert!(!pool.evict(key_a));
+        Ok(())
     }
 }

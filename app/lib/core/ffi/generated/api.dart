@@ -8,8 +8,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'api.freezed.dart';
 
-// These functions are ignored because they are not marked as `pub`: `boxes_overlap`, `clone_pdf_session`, `emit_event`, `fnv1a_hash`, `is_paused`, `new`, `normalize_theme_mode`, `now_epoch_secs_i64`, `open_library_stores`, `register`, `run_streaming_batch_core`, `set_paused`, `to_ffi_library_doc`, `wait_while_paused`, `wake`, `with_pdf_runtime`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `JobPauseSignal`, `JobRegistrationGuard`, `PdfSessionRuntime`
+// These functions are ignored because they are not marked as `pub`: `boxes_overlap`, `canonicalize_best_effort`, `clone_pdf_session`, `emit_event`, `fnv1a_hash`, `invalidate_cached_pdf_path`, `is_paused`, `new`, `normalize_theme_mode`, `now_epoch_secs_i64`, `open_library_stores`, `probed_host_device_tier`, `register`, `run_streaming_batch_core`, `set_paused`, `to_ffi_library_doc`, `wait_while_paused`, `wake`, `with_pdf_runtime`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `JobPauseSignal`, `JobRegistrationGuard`, `PdfSessionEntry`, `PdfSessionRuntime`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`
 
 /// Returns workspace runtime topology confirming offline isolation outside `docintel-models`.
@@ -20,6 +20,10 @@ Future<List<FfiSubsystemInfo>> getRuntimeTopology() =>
 Future<FfiResourceLimits> getDefaultResourceLimits({
   required FfiDeviceTier tier,
 }) => RustLib.instance.api.crateApiGetDefaultResourceLimits(tier: tier);
+
+/// Probes host CPU, physical RAM, and OS tier deterministically offline (`0.2.4`, `v2-1.2.1`).
+Future<FfiDeviceTier> getProbedDeviceTier() =>
+    RustLib.instance.api.crateApiGetProbedDeviceTier();
 
 /// Validates image dimensions against the selected tier's `ResourceLimits`.
 Future<void> validateImageDimensionsFfi({
@@ -59,7 +63,7 @@ Future<FfiOpenedPdfDocument> openPdfDocument({
   required FfiDeviceTier tier,
 }) => RustLib.instance.api.crateApiOpenPdfDocument(path: path, tier: tier);
 
-/// Closes an open PDF session and evicts all of its tiles from the LRU cache.
+/// Closes an open PDF session and evicts all of its tiles and pooled PDFium doc handle.
 Future<bool> closePdfDocument({required String docId}) =>
     RustLib.instance.api.crateApiClosePdfDocument(docId: docId);
 

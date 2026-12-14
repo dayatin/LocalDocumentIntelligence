@@ -49,3 +49,7 @@
 ## 2026-12-14 — Subphase `v2-1.1.1`
 
 - [x] `[V2-P0-1]` Resolved in Subphase `v2-1.1.1`: `inspect_pdf_page_processing` now skips `BlockKind::Figure` regions during handwriting morphology analysis and reports `"Scanned page — OCR pending (no embedded text layer)"` cleanly in Rust FFI and `DocumentViewerScreen`.
+
+## 2026-12-14 — Subphase `v2-1.2.1`
+
+- [x] `[V2-P0-2]` Resolved in Subphase `v2-1.2.1`: added zero-`unsafe` pooled `PdfDocument<'static>` LRU worker in `docintel-pdf::engine`, single-pass `extract_document_text`, shared-buffer `open_shared_bytes` / `export_pdf_to_path`, streaming 64 KiB `sha256_file` blob deduplication in `docintel-storage`, dynamic `TileCache::resize_for_tier` (`96/256/512 MiB`), hardware-probed `DeviceTier` resolution (`get_probed_device_tier` / `DocIntelFfiService.effectiveDeviceTier`), session path reuse + mutation invalidation, and `v2_large_pdf_bench` before/after logging (`658.89 -> 21.22 ms` **31.05x** on 351 pages).

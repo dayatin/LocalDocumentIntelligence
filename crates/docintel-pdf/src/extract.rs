@@ -104,6 +104,83 @@ pub fn pdf_rect_to_normalized_bbox(
     Ok((bbox, bounds_pt))
 }
 
+pub(crate) fn extract_page_text_from_doc(
+    doc: &PdfDocument<'_>,
+    page_idx: i32,
+    page_index: PageIndex,
+    cancel: &CancelToken,
+) -> DocIntelResult<ExtractedPageText> {
+    let page = doc.pages().get(page_idx).map_err(|err| {
+        DocIntelError::invalid_input("PAGE_FETCH_FAILED", format!("page fetch failed: {err}"))
+    })?;
+
+    let page_w = page.width().value;
+    let page_h = page.height().value;
+    let text_page = page.text().map_err(|err| DocIntelError::EngineFailure {
+        subsystem: "pdf".to_string(),
+        code: "PDFIUM_TEXT_LOAD_FAILED".to_string(),
+        detail: format!("failed to load PDF text page: {err}"),
+    })?;
+
+    let full_text = text_page.all();
+    let total_chars = usize::try_from(text_page.len()).unwrap_or(0);
+
+    let mut spans = Vec::new();
+    for segment in text_page.segments().iter() {
+        cancel.check("pdf_extract_text")?;
+        let seg_text = segment.text();
+        if seg_text.trim().is_empty() {
+            continue;
+        }
+        let (bbox, bounds_pt) = pdf_rect_to_normalized_bbox(segment.bounds(), page_w, page_h)?;
+
+        let mut font_size_pt = None;
+        let mut font_name = None;
+        let mut is_bold = false;
+        let mut is_italic = false;
+        if let Ok(chars) = segment.chars() {
+            if let Ok(ch) = chars.first() {
+                let size = ch.scaled_font_size().value;
+                if size.is_finite() && size > 0.0 {
+                    font_size_pt = Some(size);
+                }
+                let name = ch.font_name();
+                if !name.is_empty() {
+                    font_name = Some(name);
+                }
+                is_bold = ch.font_is_bold_reenforced()
+                    || matches!(
+                        ch.font_weight(),
+                        Some(
+                            PdfFontWeight::Weight700Bold
+                                | PdfFontWeight::Weight800
+                                | PdfFontWeight::Weight900
+                        )
+                    );
+                is_italic = ch.font_is_italic();
+            }
+        }
+
+        spans.push(ExtractedTextSpan {
+            text: seg_text,
+            bbox,
+            bounds_pt,
+            font_size_pt,
+            font_name,
+            is_bold,
+            is_italic,
+        });
+    }
+
+    cancel.check("pdf_extract_text")?;
+    Ok(ExtractedPageText {
+        page_index,
+        full_text,
+        spans,
+        total_chars,
+    })
+}
+
 /// Extracts all embedded text and positioned [`ExtractedTextSpan`] segments from `page_index`.
 pub fn extract_page_text(
     engine: &PdfiumEngine,
@@ -113,81 +190,14 @@ pub fn extract_page_text(
 ) -> DocIntelResult<ExtractedPageText> {
     cancel.check("pdf_extract_text")?;
     let page_idx = validate_page_index(handle, page_index)?;
+    let cancel_owned = cancel.clone();
 
     engine.with_pdfium_document(handle, "PDFIUM_EXTRACT_TEXT_PANIC", move |doc| {
-        let page = doc.pages().get(page_idx).map_err(|err| {
-            DocIntelError::invalid_input("PAGE_FETCH_FAILED", format!("page fetch failed: {err}"))
-        })?;
-
-        let page_w = page.width().value;
-        let page_h = page.height().value;
-        let text_page = page.text().map_err(|err| DocIntelError::EngineFailure {
-            subsystem: "pdf".to_string(),
-            code: "PDFIUM_TEXT_LOAD_FAILED".to_string(),
-            detail: format!("failed to load PDF text page: {err}"),
-        })?;
-
-        let full_text = text_page.all();
-        let total_chars = usize::try_from(text_page.len()).unwrap_or(0);
-
-        let mut spans = Vec::new();
-        for segment in text_page.segments().iter() {
-            cancel.check("pdf_extract_text")?;
-            let seg_text = segment.text();
-            if seg_text.trim().is_empty() {
-                continue;
-            }
-            let (bbox, bounds_pt) = pdf_rect_to_normalized_bbox(segment.bounds(), page_w, page_h)?;
-
-            let mut font_size_pt = None;
-            let mut font_name = None;
-            let mut is_bold = false;
-            let mut is_italic = false;
-            if let Ok(chars) = segment.chars() {
-                if let Ok(ch) = chars.first() {
-                    let size = ch.scaled_font_size().value;
-                    if size.is_finite() && size > 0.0 {
-                        font_size_pt = Some(size);
-                    }
-                    let name = ch.font_name();
-                    if !name.is_empty() {
-                        font_name = Some(name);
-                    }
-                    is_bold = ch.font_is_bold_reenforced()
-                        || matches!(
-                            ch.font_weight(),
-                            Some(
-                                PdfFontWeight::Weight700Bold
-                                    | PdfFontWeight::Weight800
-                                    | PdfFontWeight::Weight900
-                            )
-                        );
-                    is_italic = ch.font_is_italic();
-                }
-            }
-
-            spans.push(ExtractedTextSpan {
-                text: seg_text,
-                bbox,
-                bounds_pt,
-                font_size_pt,
-                font_name,
-                is_bold,
-                is_italic,
-            });
-        }
-
-        cancel.check("pdf_extract_text")?;
-        Ok(ExtractedPageText {
-            page_index,
-            full_text,
-            spans,
-            total_chars,
-        })
+        extract_page_text_from_doc(doc, page_idx, page_index, &cancel_owned)
     })
 }
 
-/// Extracts embedded text across all pages of `handle` in document order.
+/// Extracts embedded text across all pages of `handle` in a single-pass PDFium document lock.
 pub fn extract_document_text(
     engine: &PdfiumEngine,
     handle: &PdfHandle,
@@ -195,12 +205,37 @@ pub fn extract_document_text(
 ) -> DocIntelResult<Vec<ExtractedPageText>> {
     cancel.check("pdf_extract_document_text")?;
     let total = engine.page_count(handle)?;
-    let mut pages = Vec::with_capacity(usize::try_from(total).unwrap_or(0));
-    for idx in 0..total {
-        cancel.check("pdf_extract_document_text")?;
-        pages.push(extract_page_text(engine, handle, PageIndex(idx), cancel)?);
-    }
-    Ok(pages)
+    let page_len = handle.page_sizes_pt().len();
+    let cancel_owned = cancel.clone();
+
+    engine.with_pdfium_document(handle, "PDFIUM_EXTRACT_DOC_TEXT_PANIC", move |doc| {
+        let mut pages = Vec::with_capacity(usize::try_from(total).unwrap_or(0));
+        for idx in 0..total {
+            cancel_owned.check("pdf_extract_document_text")?;
+            let idx_usize = usize::try_from(idx).map_err(|_| {
+                DocIntelError::invalid_input("PAGE_INDEX_OVERFLOW", "page index out of range")
+            })?;
+            if idx_usize >= page_len {
+                return Err(DocIntelError::invalid_input(
+                    "PAGE_INDEX_OUT_OF_RANGE",
+                    "requested extraction page index does not exist",
+                ));
+            }
+            let page_idx = i32::try_from(idx).map_err(|_| {
+                DocIntelError::invalid_input(
+                    "PAGE_INDEX_OVERFLOW",
+                    "page index exceeds PDFium i32 range",
+                )
+            })?;
+            pages.push(extract_page_text_from_doc(
+                doc,
+                page_idx,
+                PageIndex(idx),
+                &cancel_owned,
+            )?);
+        }
+        Ok(pages)
+    })
 }
 
 /// Extracts all embedded raster image objects from `page_index` (including nested Form XObjects),
@@ -214,6 +249,7 @@ pub fn extract_page_images(
     cancel.check("pdf_extract_images")?;
     let page_idx = validate_page_index(handle, page_index)?;
     let limits = *handle.limits();
+    let cancel_owned = cancel.clone();
 
     engine.with_pdfium_document(handle, "PDFIUM_EXTRACT_IMAGES_PANIC", move |doc| {
         let page = doc.pages().get(page_idx).map_err(|err| {
@@ -231,13 +267,13 @@ pub fn extract_page_images(
                 page_w,
                 page_h,
                 &limits,
-                cancel,
+                &cancel_owned,
                 0,
                 &mut images,
             )?;
         }
 
-        cancel.check("pdf_extract_images")?;
+        cancel_owned.check("pdf_extract_images")?;
         Ok(images)
     })
 }
@@ -466,6 +502,37 @@ mod tests {
             extract_page_text(&engine, &h_clean, PageIndex(5), &cancel),
             Err(DocIntelError::InvalidInput { code, .. }) if code == "PAGE_INDEX_OUT_OF_RANGE"
         ));
+
+        Ok(())
+    }
+
+    #[test]
+    fn extract_document_text_and_subsequent_ops_reuse_pooled_pdfium_document() -> DocIntelResult<()>
+    {
+        let engine = PdfiumEngine::discover()?;
+        let limits = ResourceLimits::mobile_default();
+        let cancel = CancelToken::new();
+
+        let pdf_bytes = build_clean_multipage_pdf(40, "Pooled 40p Doc", "DocIntel");
+        let handle = engine.open_bytes(pdf_bytes, &limits)?;
+        let extracted = extract_document_text(&engine, &handle, &cancel)?;
+        assert_eq!(extracted.len(), 40);
+        assert!(extracted[0].full_text.contains("Page 1"));
+        assert!(extracted[39].full_text.contains("Page 40"));
+
+        let _p0 = extract_page_text(&engine, &handle, PageIndex(0), &cancel)?;
+        let _p1 = extract_page_images(&engine, &handle, PageIndex(0), &cancel)?;
+        let _img = engine.render_page(
+            &handle,
+            &crate::engine::RenderRequest::at_dpi(PageIndex(0), 72),
+            &cancel,
+        )?;
+        let stats_after = engine.pool_stats();
+        assert!(
+            stats_after.pool_hits >= 1,
+            "expected pooled PDFium cache hits across open + 40p extract + page ops, stats={stats_after:?}"
+        );
+        let _ = engine.evict_document(handle.document_key());
 
         Ok(())
     }

@@ -77,8 +77,21 @@ class DocIntelFfiService {
 
   static bool _initialized = false;
   static Future<void>? _initFuture;
+  static ffi_api.FfiDeviceTier? _probedDeviceTier;
 
-  /// Initializes the Rust FFI bridge idempotently.
+  /// Fallback platform tier before Rust hardware probe completes or when bridge is unavailable.
+  static ffi_api.FfiDeviceTier get platformFallbackTier {
+    if (Platform.isAndroid || Platform.isIOS) {
+      return ffi_api.FfiDeviceTier.lowResourceMobile;
+    }
+    return ffi_api.FfiDeviceTier.standardMobileOrLaptop;
+  }
+
+  /// Active hardware device tier resolved via offline Rust OS capability probe.
+  ffi_api.FfiDeviceTier get effectiveDeviceTier =>
+      _probedDeviceTier ?? platformFallbackTier;
+
+  /// Initializes the Rust FFI bridge idempotently and caches the probed host [FfiDeviceTier].
   Future<void> ensureInitialized({ExternalLibrary? externalLibrary}) async {
     if (_initialized) {
       return;
@@ -93,6 +106,7 @@ class DocIntelFfiService {
           externalLibrary ?? _resolveDefaultLibrary();
       await RustLib.init(externalLibrary: resolved);
       _initialized = true;
+      _probedDeviceTier ??= await ffi_api.getProbedDeviceTier();
     } catch (err) {
       _initFuture = null;
       rethrow;
@@ -134,7 +148,13 @@ class DocIntelFfiService {
   static void resetForTest() {
     _initialized = false;
     _initFuture = null;
+    _probedDeviceTier = null;
     RustLib.dispose();
+  }
+
+  Future<ffi_api.FfiDeviceTier> getProbedDeviceTier() async {
+    await ensureInitialized();
+    return effectiveDeviceTier;
   }
 
   Future<List<ffi_api.FfiSubsystemInfo>> getRuntimeTopology() async {
@@ -202,10 +222,13 @@ class DocIntelFfiService {
 
   Future<ffi_api.FfiOpenedPdfDocument> openPdfDocument({
     required String path,
-    ffi_api.FfiDeviceTier tier = ffi_api.FfiDeviceTier.standardMobileOrLaptop,
+    ffi_api.FfiDeviceTier? tier,
   }) async {
     await ensureInitialized();
-    return ffi_api.openPdfDocument(path: path, tier: tier);
+    return ffi_api.openPdfDocument(
+      path: path,
+      tier: tier ?? effectiveDeviceTier,
+    );
   }
 
   Future<bool> closePdfDocument(String docId) async {
@@ -261,13 +284,13 @@ class DocIntelFfiService {
   Future<List<ffi_api.FfiPdfAnnotation>> listPdfAnnotations({
     required String path,
     int? pageIndex,
-    ffi_api.FfiDeviceTier tier = ffi_api.FfiDeviceTier.standardMobileOrLaptop,
+    ffi_api.FfiDeviceTier? tier,
   }) async {
     await ensureInitialized();
     return ffi_api.listPdfAnnotations(
       path: path,
       pageIndex: pageIndex,
-      tier: tier,
+      tier: tier ?? effectiveDeviceTier,
     );
   }
 
@@ -275,14 +298,14 @@ class DocIntelFfiService {
     required String srcPath,
     required String dstPath,
     required List<ffi_api.FfiNewPdfAnnotation> annotations,
-    ffi_api.FfiDeviceTier tier = ffi_api.FfiDeviceTier.standardMobileOrLaptop,
+    ffi_api.FfiDeviceTier? tier,
   }) async {
     await ensureInitialized();
     return ffi_api.addPdfAnnotations(
       srcPath: srcPath,
       dstPath: dstPath,
       annotations: annotations,
-      tier: tier,
+      tier: tier ?? effectiveDeviceTier,
     );
   }
 
@@ -291,7 +314,7 @@ class DocIntelFfiService {
     required String dstPath,
     required int pageIndex,
     required String annotId,
-    ffi_api.FfiDeviceTier tier = ffi_api.FfiDeviceTier.standardMobileOrLaptop,
+    ffi_api.FfiDeviceTier? tier,
   }) async {
     await ensureInitialized();
     return ffi_api.deletePdfAnnotation(
@@ -299,7 +322,7 @@ class DocIntelFfiService {
       dstPath: dstPath,
       pageIndex: pageIndex,
       annotId: annotId,
-      tier: tier,
+      tier: tier ?? effectiveDeviceTier,
     );
   }
 
@@ -308,7 +331,7 @@ class DocIntelFfiService {
     required String dstPathOrDir,
     required String fileStem,
     required ffi_api.FfiPdfExportOptions options,
-    ffi_api.FfiDeviceTier tier = ffi_api.FfiDeviceTier.standardMobileOrLaptop,
+    ffi_api.FfiDeviceTier? tier,
   }) async {
     await ensureInitialized();
     return ffi_api.exportPdfDocument(
@@ -316,7 +339,7 @@ class DocIntelFfiService {
       dstPathOrDir: dstPathOrDir,
       fileStem: fileStem,
       options: options,
-      tier: tier,
+      tier: tier ?? effectiveDeviceTier,
     );
   }
 
@@ -324,27 +347,27 @@ class DocIntelFfiService {
     required String srcPath,
     required String dstPath,
     required ffi_api.FfiPdfMetadataPatch patch,
-    ffi_api.FfiDeviceTier tier = ffi_api.FfiDeviceTier.standardMobileOrLaptop,
+    ffi_api.FfiDeviceTier? tier,
   }) async {
     await ensureInitialized();
     return ffi_api.updatePdfMetadata(
       srcPath: srcPath,
       dstPath: dstPath,
       patch: patch,
-      tier: tier,
+      tier: tier ?? effectiveDeviceTier,
     );
   }
 
   Future<ffi_api.FfiPdfMetadata> stripPdfMetadata({
     required String srcPath,
     required String dstPath,
-    ffi_api.FfiDeviceTier tier = ffi_api.FfiDeviceTier.standardMobileOrLaptop,
+    ffi_api.FfiDeviceTier? tier,
   }) async {
     await ensureInitialized();
     return ffi_api.stripPdfMetadata(
       srcPath: srcPath,
       dstPath: dstPath,
-      tier: tier,
+      tier: tier ?? effectiveDeviceTier,
     );
   }
 
@@ -353,7 +376,7 @@ class DocIntelFfiService {
     required String dstPath,
     required int pageIndex,
     required int deltaDegrees,
-    ffi_api.FfiDeviceTier tier = ffi_api.FfiDeviceTier.standardMobileOrLaptop,
+    ffi_api.FfiDeviceTier? tier,
   }) async {
     await ensureInitialized();
     return ffi_api.rotatePdfPage(
@@ -361,7 +384,7 @@ class DocIntelFfiService {
       dstPath: dstPath,
       pageIndex: pageIndex,
       deltaDegrees: deltaDegrees,
-      tier: tier,
+      tier: tier ?? effectiveDeviceTier,
     );
   }
 
@@ -369,14 +392,14 @@ class DocIntelFfiService {
     required String srcPath,
     required String dstPath,
     required int pageIndex,
-    ffi_api.FfiDeviceTier tier = ffi_api.FfiDeviceTier.standardMobileOrLaptop,
+    ffi_api.FfiDeviceTier? tier,
   }) async {
     await ensureInitialized();
     return ffi_api.deletePdfPage(
       srcPath: srcPath,
       dstPath: dstPath,
       pageIndex: pageIndex,
-      tier: tier,
+      tier: tier ?? effectiveDeviceTier,
     );
   }
 
@@ -384,14 +407,14 @@ class DocIntelFfiService {
     required String srcPath,
     required String dstPath,
     required List<int> newOrder,
-    ffi_api.FfiDeviceTier tier = ffi_api.FfiDeviceTier.standardMobileOrLaptop,
+    ffi_api.FfiDeviceTier? tier,
   }) async {
     await ensureInitialized();
     return ffi_api.reorderPdfPagesFfi(
       srcPath: srcPath,
       dstPath: dstPath,
       newOrder: newOrder,
-      tier: tier,
+      tier: tier ?? effectiveDeviceTier,
     );
   }
 
@@ -400,7 +423,7 @@ class DocIntelFfiService {
     required String dstPath,
     required int startPage,
     required int endPage,
-    ffi_api.FfiDeviceTier tier = ffi_api.FfiDeviceTier.standardMobileOrLaptop,
+    ffi_api.FfiDeviceTier? tier,
   }) async {
     await ensureInitialized();
     return ffi_api.extractPdfPagesFfi(
@@ -408,7 +431,7 @@ class DocIntelFfiService {
       dstPath: dstPath,
       startPage: startPage,
       endPage: endPage,
-      tier: tier,
+      tier: tier ?? effectiveDeviceTier,
     );
   }
 
@@ -417,7 +440,7 @@ class DocIntelFfiService {
     String? dstPath,
     required ffi_api.FfiRestorationConfig config,
     int maxPreviewEdgePx = 1280,
-    ffi_api.FfiDeviceTier tier = ffi_api.FfiDeviceTier.standardMobileOrLaptop,
+    ffi_api.FfiDeviceTier? tier,
   }) async {
     await ensureInitialized();
     return ffi_api.restoreImagePreview(
@@ -425,7 +448,7 @@ class DocIntelFfiService {
       dstPath: dstPath,
       config: config,
       maxPreviewEdgePx: maxPreviewEdgePx,
-      tier: tier,
+      tier: tier ?? effectiveDeviceTier,
     );
   }
 
@@ -433,14 +456,14 @@ class DocIntelFfiService {
     String? jobId,
     required List<ffi_api.FfiBatchImageSpec> items,
     required ffi_api.FfiRestorationConfig config,
-    ffi_api.FfiDeviceTier tier = ffi_api.FfiDeviceTier.standardMobileOrLaptop,
+    ffi_api.FfiDeviceTier? tier,
   }) async {
     await ensureInitialized();
     return ffi_api.runImageBatchRestoration(
       jobId: jobId,
       items: items,
       config: config,
-      tier: tier,
+      tier: tier ?? effectiveDeviceTier,
     );
   }
 
@@ -448,27 +471,27 @@ class DocIntelFfiService {
     required String jobId,
     required List<ffi_api.FfiBatchImageSpec> items,
     required ffi_api.FfiRestorationConfig config,
-    ffi_api.FfiDeviceTier tier = ffi_api.FfiDeviceTier.standardMobileOrLaptop,
+    ffi_api.FfiDeviceTier? tier,
   }) async* {
     await ensureInitialized();
     yield* ffi_api.streamImageBatchRestoration(
       jobId: jobId,
       items: items,
       config: config,
-      tier: tier,
+      tier: tier ?? effectiveDeviceTier,
     );
   }
 
   Future<ffi_api.FfiUncertaintyReport> inspectHandwritingUncertainty({
     required String imagePath,
     List<ffi_api.FfiNormalizedBox> regions = const <ffi_api.FfiNormalizedBox>[],
-    ffi_api.FfiDeviceTier tier = ffi_api.FfiDeviceTier.standardMobileOrLaptop,
+    ffi_api.FfiDeviceTier? tier,
   }) async {
     await ensureInitialized();
     return ffi_api.inspectImageHandwritingUncertainty(
       imagePath: imagePath,
       regions: regions,
-      tier: tier,
+      tier: tier ?? effectiveDeviceTier,
     );
   }
 
@@ -657,13 +680,13 @@ class DocIntelFfiService {
   Future<ffi_api.FfiPageProcessingInspection> inspectPdfPageProcessing({
     required String path,
     required int pageIndex,
-    ffi_api.FfiDeviceTier tier = ffi_api.FfiDeviceTier.standardMobileOrLaptop,
+    ffi_api.FfiDeviceTier? tier,
   }) async {
     await ensureInitialized();
     return ffi_api.inspectPdfPageProcessing(
       path: path,
       pageIndex: pageIndex,
-      tier: tier,
+      tier: tier ?? effectiveDeviceTier,
     );
   }
 

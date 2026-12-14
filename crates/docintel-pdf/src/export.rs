@@ -12,6 +12,7 @@
 use std::fmt::Write as _;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use docintel_types::{
     CancelToken, DocIntelError, DocIntelResult, NormalizedBBox, PageIndex, ResourceLimits,
@@ -24,8 +25,8 @@ use lopdf::{Dictionary, Document, Object, Stream};
 use serde::{Deserialize, Serialize};
 
 use crate::annotations::{read_pdf_annotations, PdfAnnotationKind, PdfAnnotationRecord};
-use crate::engine::{PdfEngine, PdfMetadata, PdfiumEngine, RenderRequest};
-use crate::extract::{extract_page_text, PdfRectPt};
+use crate::engine::{PdfEngine, PdfHandle, PdfMetadata, PdfiumEngine, RenderRequest};
+use crate::extract::{extract_page_text_from_doc, ExtractedPageText, PdfRectPt};
 use crate::limits_guard::{
     persist_bytes_atomic, persist_validated_pdf_atomic, read_pdf_file_bounded, validate_pdf_bytes,
 };
@@ -262,15 +263,17 @@ pub fn export_pdf_to_path(
     validate_export_options(options)?;
     let safe_stem = sanitize_export_stem(file_stem)?;
 
-    let src_bytes = read_pdf_file_bounded(src_pdf, limits)?;
-    let total_pages = validate_pdf_bytes(&src_bytes, limits)?;
-    let target_pages = resolve_target_pages(total_pages, options.page_indices.as_deref())?;
+    let src_bytes = Arc::new(read_pdf_file_bounded(src_pdf, limits)?);
+    let cancel_pages = cancel.clone();
 
     match options.format {
         PdfExportFormat::PdfArchival => {
+            let total_pages = validate_pdf_bytes(&src_bytes, limits)?;
+            let target_pages = resolve_target_pages(total_pages, options.page_indices.as_deref())?;
             cancel.check("pdf_export_archival")?;
-            let archival_bytes = build_archival_pdf_bytes(
+            let archival_bytes = build_archival_pdf_bytes_prevalidated(
                 &src_bytes,
+                total_pages,
                 &target_pages,
                 options.include_archival_xmp,
                 limits,
@@ -286,7 +289,10 @@ pub fn export_pdf_to_path(
             }])
         }
         PdfExportFormat::Text => {
-            let txt = build_plain_text_export(engine, src_pdf, &target_pages, limits, cancel)?;
+            let handle = engine.open_shared_bytes(Arc::clone(&src_bytes), limits)?;
+            let total_pages = engine.page_count(&handle)?;
+            let target_pages = resolve_target_pages(total_pages, options.page_indices.as_deref())?;
+            let txt = build_plain_text_export(engine, &handle, &target_pages, &cancel_pages)?;
             let bytes = txt.into_bytes();
             persist_bytes_atomic(&bytes, dst_path_or_dir)?;
             Ok(vec![ExportedArtifact {
@@ -299,14 +305,17 @@ pub fn export_pdf_to_path(
             }])
         }
         PdfExportFormat::Markdown => {
+            let handle = engine.open_shared_bytes(Arc::clone(&src_bytes), limits)?;
+            let total_pages = engine.page_count(&handle)?;
+            let target_pages = resolve_target_pages(total_pages, options.page_indices.as_deref())?;
             let md = build_markdown_export(
                 engine,
-                src_pdf,
+                &handle,
                 &src_bytes,
                 &target_pages,
                 options.include_annotations,
                 limits,
-                cancel,
+                &cancel_pages,
             )?;
             let bytes = md.into_bytes();
             persist_bytes_atomic(&bytes, dst_path_or_dir)?;
@@ -320,15 +329,18 @@ pub fn export_pdf_to_path(
             }])
         }
         PdfExportFormat::Json => {
+            let handle = engine.open_shared_bytes(Arc::clone(&src_bytes), limits)?;
+            let total_pages = engine.page_count(&handle)?;
+            let target_pages = resolve_target_pages(total_pages, options.page_indices.as_deref())?;
             let doc_json = build_json_export(
                 engine,
-                src_pdf,
+                &handle,
                 &src_bytes,
                 total_pages,
                 &target_pages,
                 options.include_annotations,
                 limits,
-                cancel,
+                &cancel_pages,
             )?;
             let bytes = serde_json::to_vec_pretty(&doc_json).map_err(|err| {
                 DocIntelError::EngineFailure {
@@ -348,15 +360,17 @@ pub fn export_pdf_to_path(
             }])
         }
         PdfExportFormat::Png | PdfExportFormat::Jpeg | PdfExportFormat::Tiff => {
+            let handle = engine.open_shared_bytes(Arc::clone(&src_bytes), limits)?;
+            let total_pages = engine.page_count(&handle)?;
+            let target_pages = resolve_target_pages(total_pages, options.page_indices.as_deref())?;
             export_raster_pages(
                 engine,
-                src_pdf,
+                &handle,
                 dst_path_or_dir,
                 &safe_stem,
                 &target_pages,
                 options,
-                limits,
-                cancel,
+                &cancel_pages,
             )
         }
     }
@@ -411,6 +425,22 @@ pub fn build_archival_pdf_bytes(
     limits: &ResourceLimits,
 ) -> DocIntelResult<Vec<u8>> {
     let total_pages = validate_pdf_bytes(src_bytes, limits)?;
+    build_archival_pdf_bytes_prevalidated(
+        src_bytes,
+        total_pages,
+        target_pages,
+        include_archival_xmp,
+        limits,
+    )
+}
+
+fn build_archival_pdf_bytes_prevalidated(
+    src_bytes: &[u8],
+    total_pages: u32,
+    target_pages: &[u32],
+    include_archival_xmp: bool,
+    limits: &ResourceLimits,
+) -> DocIntelResult<Vec<u8>> {
     let full_range = target_pages.len() == total_pages as usize
         && target_pages.iter().enumerate().all(|(i, &p)| p == i as u32);
     let working_bytes = if full_range {
@@ -541,24 +571,51 @@ fn build_pdfa_xmp_packet(title: &str) -> String {
     )
 }
 
+fn extract_target_pages_text(
+    engine: &PdfiumEngine,
+    handle: &PdfHandle,
+    target_pages: &[u32],
+    cancel: &CancelToken,
+) -> DocIntelResult<Vec<ExtractedPageText>> {
+    let pages_owned = target_pages.to_vec();
+    let cancel_owned = cancel.clone();
+    engine.with_pdfium_document(handle, "PDFIUM_EXPORT_TEXT_PANIC", move |doc| {
+        let mut out = Vec::with_capacity(pages_owned.len());
+        for page_idx_u32 in pages_owned {
+            cancel_owned.check("pdf_export_text")?;
+            let page_idx = i32::try_from(page_idx_u32).map_err(|_| {
+                DocIntelError::invalid_input(
+                    "PAGE_INDEX_OVERFLOW",
+                    "page index exceeds PDFium i32 range",
+                )
+            })?;
+            out.push(extract_page_text_from_doc(
+                doc,
+                page_idx,
+                PageIndex(page_idx_u32),
+                &cancel_owned,
+            )?);
+        }
+        Ok(out)
+    })
+}
+
 fn build_plain_text_export(
     engine: &PdfiumEngine,
-    src_pdf: &Path,
+    handle: &PdfHandle,
     target_pages: &[u32],
-    limits: &ResourceLimits,
     cancel: &CancelToken,
 ) -> DocIntelResult<String> {
-    let handle = engine.open(src_pdf, limits)?;
+    let extracted_pages = extract_target_pages_text(engine, handle, target_pages, cancel)?;
     let mut out = String::new();
-    for (idx, &page_idx) in target_pages.iter().enumerate() {
+    for (idx, extracted) in extracted_pages.into_iter().enumerate() {
         cancel.check("pdf_export_text")?;
         if target_pages.len() > 1 {
             if idx > 0 {
                 out.push('\n');
             }
-            let _ = writeln!(out, "--- Page {} ---", page_idx + 1);
+            let _ = writeln!(out, "--- Page {} ---", extracted.page_index.0 + 1);
         }
-        let extracted = extract_page_text(engine, &handle, PageIndex(page_idx), cancel)?;
         out.push_str(extracted.full_text.trim_end());
         out.push('\n');
     }
@@ -567,7 +624,7 @@ fn build_plain_text_export(
 
 fn build_markdown_export(
     engine: &PdfiumEngine,
-    src_pdf: &Path,
+    handle: &PdfHandle,
     src_bytes: &[u8],
     target_pages: &[u32],
     include_annotations: bool,
@@ -580,7 +637,6 @@ fn build_markdown_export(
     } else {
         Vec::new()
     };
-    let handle = engine.open(src_pdf, limits)?;
 
     let mut md = String::new();
     let title = meta
@@ -597,9 +653,10 @@ fn build_markdown_export(
     }
     let _ = writeln!(md, "- **Pages Exported:** {}\n", target_pages.len());
 
-    for &page_idx in target_pages {
+    let extracted_pages = extract_target_pages_text(engine, handle, target_pages, cancel)?;
+    for extracted in extracted_pages {
         cancel.check("pdf_export_markdown")?;
-        let extracted = extract_page_text(engine, &handle, PageIndex(page_idx), cancel)?;
+        let page_idx = extracted.page_index.0;
         let _ = writeln!(md, "## Page {}\n", page_idx + 1);
         let text_body = extracted.full_text.trim();
         if text_body.is_empty() {
@@ -641,7 +698,7 @@ fn build_markdown_export(
 #[allow(clippy::too_many_arguments)]
 fn build_json_export(
     engine: &PdfiumEngine,
-    src_pdf: &Path,
+    handle: &PdfHandle,
     src_bytes: &[u8],
     total_pages: u32,
     target_pages: &[u32],
@@ -655,13 +712,13 @@ fn build_json_export(
     } else {
         Vec::new()
     };
-    let handle = engine.open(src_pdf, limits)?;
     let page_sizes = handle.page_sizes_pt();
+    let extracted_pages = extract_target_pages_text(engine, handle, target_pages, cancel)?;
 
-    let mut pages = Vec::with_capacity(target_pages.len());
-    for &page_idx in target_pages {
+    let mut pages = Vec::with_capacity(extracted_pages.len());
+    for extracted in extracted_pages {
         cancel.check("pdf_export_json")?;
-        let extracted = extract_page_text(engine, &handle, PageIndex(page_idx), cancel)?;
+        let page_idx = extracted.page_index.0;
         let (width_pt, height_pt) = page_sizes
             .get(page_idx as usize)
             .map_or((595.0, 842.0), |sz| (sz.width_pt, sz.height_pt));
@@ -726,12 +783,11 @@ fn build_json_export(
 #[allow(clippy::too_many_arguments)]
 fn export_raster_pages(
     engine: &PdfiumEngine,
-    src_pdf: &Path,
+    handle: &PdfHandle,
     dst_path_or_dir: &Path,
     safe_stem: &str,
     target_pages: &[u32],
     options: &PdfExportOptions,
-    limits: &ResourceLimits,
     cancel: &CancelToken,
 ) -> DocIntelResult<Vec<ExportedArtifact>> {
     let direct_single_file = target_pages.len() == 1
@@ -751,13 +807,12 @@ fn export_raster_pages(
         })?;
     }
 
-    let handle = engine.open(src_pdf, limits)?;
     let mut artifacts = Vec::with_capacity(target_pages.len());
 
     for &page_idx in target_pages {
         cancel.check("pdf_export_raster")?;
         let rendered = engine.render_page(
-            &handle,
+            handle,
             &RenderRequest::at_dpi(PageIndex(page_idx), options.dpi),
             cancel,
         )?;
