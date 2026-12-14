@@ -8,9 +8,9 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'api.freezed.dart';
 
-// These functions are ignored because they are not marked as `pub`: `apply_restoration_tuning`, `boxes_overlap`, `build_search_snippet`, `build_tuned_restoration_config`, `canonicalize_best_effort`, `clone_pdf_session`, `dir_bytes_and_files`, `emit_event`, `finalize_comparison_and_persist`, `fnv1a_hash`, `format_diff_reason_label`, `format_provenance_label`, `invalidate_cached_pdf_path`, `is_paused`, `new`, `normalize_export_format`, `normalize_preferred_ep`, `normalize_theme_mode`, `now_epoch_secs_i64`, `ocr_block_kind_label`, `open_library_stores`, `open_or_reuse_pdf_for_path`, `page_ocr_to_ffi`, `probed_host_device_tier`, `register`, `run_streaming_batch_core`, `run_streaming_model_download_core`, `run_streaming_ocr_core`, `set_paused`, `to_ffi_library_doc`, `to_ffi_reconstruct_report`, `to_run_config`, `verify_offline_subsystems`, `wait_while_paused`, `wake`, `with_pdf_runtime`
+// These functions are ignored because they are not marked as `pub`: `apply_restoration_tuning`, `boxes_overlap`, `build_search_snippet`, `build_tuned_restoration_config`, `canonicalize_best_effort`, `clone_pdf_session`, `dir_bytes_and_files`, `emit_event`, `finalize_comparison_and_persist`, `fnv1a_hash`, `format_diff_reason_label`, `format_provenance_label`, `invalidate_cached_pdf_path`, `is_paused`, `new`, `normalize_export_format`, `normalize_preferred_ep`, `normalize_theme_mode`, `now_epoch_secs_i64`, `ocr_block_kind_label`, `open_library_stores`, `open_or_reuse_pdf_for_path`, `page_ocr_to_ffi`, `parse_execution_provider_pref`, `probed_host_device_tier`, `register`, `resolve_workspace_ep_pref`, `run_streaming_batch_core`, `run_streaming_model_download_core`, `run_streaming_ocr_core`, `set_paused`, `to_ffi_library_doc`, `to_ffi_reconstruct_report`, `to_run_config`, `verify_offline_subsystems`, `wait_while_paused`, `wake`, `with_pdf_runtime`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `JobPauseSignal`, `JobRegistrationGuard`, `PdfSessionEntry`, `PdfSessionRuntime`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`
 
 /// Returns workspace runtime topology confirming offline isolation outside `docintel-models`.
 Future<List<FfiSubsystemInfo>> getRuntimeTopology() =>
@@ -152,6 +152,22 @@ Future<List<FfiPdfAnnotation>> addPdfAnnotations({
   srcPath: srcPath,
   dstPath: dstPath,
   annotations: annotations,
+  tier: tier,
+);
+
+/// Permanently burns opaque black redaction regions into `dst_path`, stripping underlying PDF
+/// text operators & overlapping annotations and re-rasterizing sensitive pages (`v1.1-2.1.1`).
+Future<FfiPdfRedactionResult> applyPdfRedactions({
+  required String srcPath,
+  required String dstPath,
+  required List<FfiPdfRedactionBox> redactions,
+  int? rasterDpi,
+  required FfiDeviceTier tier,
+}) => RustLib.instance.api.crateApiApplyPdfRedactions(
+  srcPath: srcPath,
+  dstPath: dstPath,
+  redactions: redactions,
+  rasterDpi: rasterDpi,
   tier: tier,
 );
 
@@ -3584,6 +3600,108 @@ class FfiPdfPageSizePt {
           heightPt == other.heightPt;
 }
 
+/// Normalized top-left rectangle targeted for permanent PDF black-box redaction (`v1.1-2.1.1`).
+class FfiPdfRedactionBox {
+  /// Zero-based page index.
+  final int pageIndex;
+
+  /// Left bound (`0.0..=1.0`).
+  final double x0;
+
+  /// Top bound (`0.0..=1.0`).
+  final double y0;
+
+  /// Right bound (`0.0..=1.0`).
+  final double x1;
+
+  /// Bottom bound (`0.0..=1.0`).
+  final double y1;
+
+  const FfiPdfRedactionBox({
+    required this.pageIndex,
+    required this.x0,
+    required this.y0,
+    required this.x1,
+    required this.y1,
+  });
+
+  @override
+  int get hashCode =>
+      pageIndex.hashCode ^
+      x0.hashCode ^
+      y0.hashCode ^
+      x1.hashCode ^
+      y1.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiPdfRedactionBox &&
+          runtimeType == other.runtimeType &&
+          pageIndex == other.pageIndex &&
+          x0 == other.x0 &&
+          y0 == other.y0 &&
+          x1 == other.x1 &&
+          y1 == other.y1;
+}
+
+/// Audit summary returned after permanent PDF PII redaction completes (`v1.1-2.1.1`).
+class FfiPdfRedactionResult {
+  /// Total pages in the saved output PDF.
+  final int pageCount;
+
+  /// Sorted zero-based page indices flattened and burned.
+  final Uint32List redactedPages;
+
+  /// Number of redaction boxes applied.
+  final int appliedBoxes;
+
+  /// Original PDF text operators stripped from redacted pages.
+  final int strippedTextOperators;
+
+  /// Overlapping annotations purged from redacted pages.
+  final int removedAnnotations;
+
+  /// Number of pages burned and flattened cleanly.
+  final int burnedPages;
+
+  /// Safe disjoint text spans retained outside redaction regions.
+  final int preservedUnredactedSpans;
+
+  const FfiPdfRedactionResult({
+    required this.pageCount,
+    required this.redactedPages,
+    required this.appliedBoxes,
+    required this.strippedTextOperators,
+    required this.removedAnnotations,
+    required this.burnedPages,
+    required this.preservedUnredactedSpans,
+  });
+
+  @override
+  int get hashCode =>
+      pageCount.hashCode ^
+      redactedPages.hashCode ^
+      appliedBoxes.hashCode ^
+      strippedTextOperators.hashCode ^
+      removedAnnotations.hashCode ^
+      burnedPages.hashCode ^
+      preservedUnredactedSpans.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiPdfRedactionResult &&
+          runtimeType == other.runtimeType &&
+          pageCount == other.pageCount &&
+          redactedPages == other.redactedPages &&
+          appliedBoxes == other.appliedBoxes &&
+          strippedTextOperators == other.strippedTextOperators &&
+          removedAnnotations == other.removedAnnotations &&
+          burnedPages == other.burnedPages &&
+          preservedUnredactedSpans == other.preservedUnredactedSpans;
+}
+
 /// FFI-safe individual chunk file metadata produced by PDF splitting (`v2-4.2.1`).
 class FfiPdfSplitChunk {
   /// One-based output chunk index.
@@ -4905,7 +5023,7 @@ class FfiViewportTileBatch {
 
 /// Persistent workspace AI/OCR/export preferences stored in SQLite (`v2-5.2.1`).
 class FfiWorkspaceSettings {
-  /// Preferred ONNX Execution Provider (`auto`, `cpu`, `coreml`, `directml`, `xnnpack`, `nnapi`).
+  /// Preferred ONNX Execution Provider (`auto`, `cpu`, `coreml`, `directml`, `xnnpack`).
   final String preferredEp;
 
   /// Default raster DPI used by OCR jobs (`100`, `150`, `200`, `300`).

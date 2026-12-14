@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:docintel_app/app.dart';
@@ -61,6 +62,37 @@ class _TestPdfViewerBackend extends PdfViewerBackend {
   FfiPdfExportOptions? lastExportOptions;
   String? lastExportStem;
   (int, int, String)? lastExtractCall;
+  (String, String, List<FfiPdfRedactionBox>, int?)? lastRedactionCall;
+
+  @override
+  Future<FfiPdfRedactionResult> applyPdfRedactions({
+    required String srcPath,
+    required String dstPath,
+    required List<FfiPdfRedactionBox> redactions,
+    int? rasterDpi,
+  }) async {
+    lastRedactionCall = (
+      srcPath,
+      dstPath,
+      List<FfiPdfRedactionBox>.from(redactions),
+      rasterDpi,
+    );
+    return FfiPdfRedactionResult(
+      pageCount: _pageSizes.length,
+      redactedPages: Uint32List.fromList(
+        redactions
+            .map((FfiPdfRedactionBox r) => r.pageIndex)
+            .toSet()
+            .toList()
+          ..sort(),
+      ),
+      appliedBoxes: redactions.length,
+      strippedTextOperators: redactions.length * 3,
+      removedAnnotations: 1,
+      burnedPages: redactions.map((FfiPdfRedactionBox r) => r.pageIndex).toSet().length,
+      preservedUnredactedSpans: 2,
+    );
+  }
 
   @override
   Future<FfiOpenedPdfDocument> openDocument(String path) async {
@@ -1889,6 +1921,89 @@ void main() {
     await tester.tap(find.byKey(const Key('viewer-find-close-button')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('viewer-find-bar')), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'DocumentViewerScreen Redact Brush stages regions, supports removal/cancel, and burns permanently on confirm (v1.1-2.1.1)',
+      (WidgetTester tester) async {
+    final _TestPdfViewerBackend backend = _TestPdfViewerBackend();
+    tester.view.physicalSize = const Size(1280, 820);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        key: const ValueKey<String>('viewer-redact-scope'),
+        overrides: [
+          pdfViewerBackendProvider.overrideWithValue(backend),
+          rgbaImageDecoderProvider.overrideWithValue(_testSyncImageDecoder),
+        ],
+        child: const MaterialApp(
+          home: Scaffold(
+            body: DocumentViewerScreen(
+              filePath: 'C:/docs/pii_contract.pdf',
+              displayName: 'pii_contract.pdf',
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('viewer-toggle-annotations-button')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('viewer-tool-redact')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('viewer-tool-redact')));
+    await tester.pumpAndSettle();
+    expect(find.text('Permanent Redaction (0 staged)'), findsOneWidget);
+
+    // Stage 2 redaction boxes via canvas drag.
+    await tester.drag(
+      find.byKey(const Key('viewer-annotation-gesture-layer')),
+      const Offset(110, 45),
+    );
+    await tester.pumpAndSettle();
+    await tester.dragFrom(
+      tester.getTopLeft(find.byKey(const Key('viewer-annotation-gesture-layer'))) +
+          const Offset(80, 120),
+      const Offset(100, 40),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Permanent Redaction (2 staged)'), findsOneWidget);
+    expect(find.byKey(const Key('viewer-staged-redaction-box-0')), findsOneWidget);
+    expect(find.byKey(const Key('viewer-staged-redaction-box-1')), findsOneWidget);
+
+    // Remove the 2nd staged redaction cleanly.
+    await tester.tap(find.byKey(const Key('viewer-remove-redaction-1')));
+    await tester.pumpAndSettle();
+    expect(find.text('Permanent Redaction (1 staged)'), findsOneWidget);
+    expect(find.byKey(const Key('viewer-staged-redaction-box-1')), findsNothing);
+
+    // Cancel confirmation preserves staged region and makes zero backend calls.
+    await tester.tap(find.byKey(const Key('viewer-apply-redactions-button')));
+    await tester.pumpAndSettle();
+    expect(find.text('Apply Permanent Redaction?'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('viewer-confirm-redact-cancel-button')));
+    await tester.pumpAndSettle();
+    expect(backend.lastRedactionCall, isNull);
+    expect(find.text('Permanent Redaction (1 staged)'), findsOneWidget);
+
+    // Confirm Burn Permanently executes applyPdfRedactions and clears staged overlay.
+    await tester.tap(find.byKey(const Key('viewer-apply-redactions-button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('viewer-confirm-redact-inplace-button')));
+    await tester.pumpAndSettle();
+
+    expect(backend.lastRedactionCall, isNotNull);
+    expect(backend.lastRedactionCall!.$1, 'C:/docs/pii_contract.pdf');
+    expect(backend.lastRedactionCall!.$2, 'C:/docs/pii_contract.pdf');
+    expect(backend.lastRedactionCall!.$3, hasLength(1));
+    expect(backend.lastRedactionCall!.$3.first.pageIndex, 0);
+    expect(find.byKey(const Key('viewer-staged-redaction-box-0')), findsNothing);
+    expect(find.byKey(const Key('viewer-redaction-status')), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

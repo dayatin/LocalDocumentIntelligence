@@ -210,11 +210,11 @@ pub struct PdfAnnotationRecord {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct PageBoxPt {
-    left: f32,
-    bottom: f32,
-    width: f32,
-    height: f32,
+pub(crate) struct PageBoxPt {
+    pub(crate) left: f32,
+    pub(crate) bottom: f32,
+    pub(crate) width: f32,
+    pub(crate) height: f32,
 }
 
 /// Converts a normalized top-left [`NormalizedBBox`] into bottom-left PDF point coordinates.
@@ -941,7 +941,10 @@ fn build_appearance_stream(
     doc.add_object(Object::Stream(stream))
 }
 
-fn read_page_annot_ids(doc: &Document, page_id: ObjectId) -> DocIntelResult<Vec<ObjectId>> {
+pub(crate) fn read_page_annot_ids(
+    doc: &Document,
+    page_id: ObjectId,
+) -> DocIntelResult<Vec<ObjectId>> {
     let page_dict = doc.get_dictionary(page_id).map_err(|_| {
         DocIntelError::invalid_input("PAGE_DICT_INVALID", "page dictionary is invalid")
     })?;
@@ -975,7 +978,7 @@ fn append_annot_ref_to_page(
     replace_page_annot_refs(doc, page_id, &updated)
 }
 
-fn replace_page_annot_refs(
+pub(crate) fn replace_page_annot_refs(
     doc: &mut Document,
     page_id: ObjectId,
     annot_ids: &[ObjectId],
@@ -992,7 +995,7 @@ fn replace_page_annot_refs(
     Ok(())
 }
 
-fn resolve_page_box_pt(doc: &Document, page_id: ObjectId) -> PageBoxPt {
+pub(crate) fn resolve_page_box_pt(doc: &Document, page_id: ObjectId) -> PageBoxPt {
     let mut cursor = Some(page_id);
     for _ in 0..32 {
         let Some(curr) = cursor else {
@@ -1049,7 +1052,7 @@ fn parse_box_array(doc: &Document, obj: &Object) -> Option<PageBoxPt> {
     })
 }
 
-fn parse_pdf_rect(dict: &Dictionary, page_box: PageBoxPt) -> Option<PdfRectPt> {
+pub(crate) fn parse_pdf_rect(dict: &Dictionary, page_box: PageBoxPt) -> Option<PdfRectPt> {
     let arr = dict.get(b"Rect").ok()?.as_array().ok()?;
     if arr.len() != 4 {
         return None;
@@ -1067,7 +1070,10 @@ fn parse_pdf_rect(dict: &Dictionary, page_box: PageBoxPt) -> Option<PdfRectPt> {
     })
 }
 
-fn rect_pt_to_normalized(rect: PdfRectPt, page_box: PageBoxPt) -> DocIntelResult<NormalizedBBox> {
+pub(crate) fn rect_pt_to_normalized(
+    rect: PdfRectPt,
+    page_box: PageBoxPt,
+) -> DocIntelResult<NormalizedBBox> {
     let x0 = ((rect.left - page_box.left) / page_box.width).clamp(0.0, 1.0);
     let x1 = ((rect.right - page_box.left) / page_box.width).clamp(0.0, 1.0);
     let y0 = (1.0 - (rect.top - page_box.bottom) / page_box.height).clamp(0.0, 1.0);

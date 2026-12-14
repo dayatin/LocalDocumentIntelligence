@@ -38,6 +38,7 @@ enum ViewerAnnotationTool {
   note,
   ink,
   box,
+  redact,
 }
 
 /// Abstract backend interface decouples [DocumentViewerController] for FFI and unit testing.
@@ -212,6 +213,15 @@ abstract class PdfViewerBackend {
     int limit = 200,
   }) async =>
       const <FfiDocumentSearchHit>[];
+
+  Future<FfiPdfRedactionResult> applyPdfRedactions({
+    required String srcPath,
+    required String dstPath,
+    required List<FfiPdfRedactionBox> redactions,
+    int? rasterDpi,
+  }) {
+    throw UnimplementedError();
+  }
 }
 
 /// Page-fit mode tracked alongside custom zoom level (`v2-5.1.1`).
@@ -393,6 +403,20 @@ class FfiPdfViewerBackend implements PdfViewerBackend {
       _ffi.inspectPdfPageProcessing(
         path: path,
         pageIndex: pageIndex,
+      );
+
+  @override
+  Future<FfiPdfRedactionResult> applyPdfRedactions({
+    required String srcPath,
+    required String dstPath,
+    required List<FfiPdfRedactionBox> redactions,
+    int? rasterDpi,
+  }) =>
+      _ffi.applyPdfRedactions(
+        srcPath: srcPath,
+        dstPath: dstPath,
+        redactions: redactions,
+        rasterDpi: rasterDpi,
       );
 
   @override
@@ -632,6 +656,8 @@ class DocumentViewerState {
     this.activeTool = ViewerAnnotationTool.pan,
     this.annotationColor = kDefaultHighlightColor,
     this.annotations = const <FfiPdfAnnotation>[],
+    this.stagedRedactions = const <FfiPdfRedactionBox>[],
+    this.redactionStatusMessage,
     this.previewImage,
     this.renderedTiles = const <DecodedPdfTile>[],
     this.activeGrid,
@@ -691,6 +717,8 @@ class DocumentViewerState {
   final ViewerAnnotationTool activeTool;
   final FfiPdfAnnotationColor annotationColor;
   final List<FfiPdfAnnotation> annotations;
+  final List<FfiPdfRedactionBox> stagedRedactions;
+  final String? redactionStatusMessage;
   final ui.Image? previewImage;
   final List<DecodedPdfTile> renderedTiles;
   final FfiPdfGridInfo? activeGrid;
@@ -789,6 +817,9 @@ class DocumentViewerState {
     ViewerAnnotationTool? activeTool,
     FfiPdfAnnotationColor? annotationColor,
     List<FfiPdfAnnotation>? annotations,
+    List<FfiPdfRedactionBox>? stagedRedactions,
+    String? redactionStatusMessage,
+    bool clearRedactionStatusMessage = false,
     ui.Image? previewImage,
     bool clearPreview = false,
     List<DecodedPdfTile>? renderedTiles,
@@ -881,6 +912,10 @@ class DocumentViewerState {
       activeTool: activeTool ?? this.activeTool,
       annotationColor: annotationColor ?? this.annotationColor,
       annotations: annotations ?? this.annotations,
+      stagedRedactions: stagedRedactions ?? this.stagedRedactions,
+      redactionStatusMessage: clearRedactionStatusMessage
+          ? null
+          : (redactionStatusMessage ?? this.redactionStatusMessage),
       previewImage: clearPreview ? null : (previewImage ?? this.previewImage),
       renderedTiles: renderedTiles ?? this.renderedTiles,
       activeGrid: clearGrid ? null : (activeGrid ?? this.activeGrid),
@@ -1947,6 +1982,8 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
         const FfiPdfAnnotationColor(r: 37, g: 99, b: 235, a: 255),
       ViewerAnnotationTool.box =>
         const FfiPdfAnnotationColor(r: 220, g: 38, b: 38, a: 255),
+      ViewerAnnotationTool.redact =>
+        const FfiPdfAnnotationColor(r: 17, g: 17, b: 17, a: 235),
     };
     state = state.copyWith(
       activeTool: tool,
@@ -2089,6 +2126,110 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
         isSavingAnnotation: false,
         errorMessage: 'Unable to delete annotation: $err',
       );
+    }
+  }
+
+  /// Stages a normalized black-box PII redaction on the current page (`v1.1-2.1.1`).
+  void stageRedactionBox({
+    required double x0,
+    required double y0,
+    required double x1,
+    required double y1,
+  }) {
+    if (state.filePath == null || state.document == null) {
+      return;
+    }
+    final double lx0 = (x0 < x1 ? x0 : x1).clamp(0.0, 1.0);
+    final double lx1 = (x0 < x1 ? x1 : x0).clamp(0.0, 1.0);
+    final double ly0 = (y0 < y1 ? y0 : y1).clamp(0.0, 1.0);
+    final double ly1 = (y0 < y1 ? y1 : y0).clamp(0.0, 1.0);
+    if (lx1 <= lx0 || ly1 <= ly0) {
+      return;
+    }
+    state = state.copyWith(
+      stagedRedactions: <FfiPdfRedactionBox>[
+        ...state.stagedRedactions,
+        FfiPdfRedactionBox(
+          pageIndex: state.currentPageIndex,
+          x0: lx0,
+          y0: ly0,
+          x1: lx1,
+          y1: ly1,
+        ),
+      ],
+      clearError: true,
+      clearRedactionStatusMessage: true,
+    );
+  }
+
+  /// Removes a staged redaction box prior to permanent burn-in.
+  void removeStagedRedactionAt(int index) {
+    if (index < 0 || index >= state.stagedRedactions.length) {
+      return;
+    }
+    final List<FfiPdfRedactionBox> updated =
+        List<FfiPdfRedactionBox>.from(state.stagedRedactions)..removeAt(index);
+    state = state.copyWith(stagedRedactions: updated);
+  }
+
+  /// Discards all unapplied staged redaction boxes.
+  void clearStagedRedactions() {
+    state = state.copyWith(
+      stagedRedactions: const <FfiPdfRedactionBox>[],
+      clearRedactionStatusMessage: true,
+    );
+  }
+
+  /// Permanently burns staged black-box redactions into [dstPath] (defaulting to
+  /// in-place atomic overwrite), strips underlying PDF text operators/annotations,
+  /// and reloads the active viewer session when modified in-place (`v1.1-2.1.1`).
+  Future<FfiPdfRedactionResult?> commitStagedRedactions({
+    String? dstPath,
+    int rasterDpi = 200,
+  }) async {
+    final String? path = state.filePath;
+    final List<FfiPdfRedactionBox> staged = state.stagedRedactions;
+    if (path == null || state.document == null || staged.isEmpty) {
+      return null;
+    }
+    final String target =
+        (dstPath != null && dstPath.trim().isNotEmpty) ? dstPath.trim() : path;
+    state = state.copyWith(
+      isSavingAnnotation: true,
+      clearError: true,
+      clearRedactionStatusMessage: true,
+    );
+    try {
+      final FfiPdfRedactionResult report = await _backend.applyPdfRedactions(
+        srcPath: path,
+        dstPath: target,
+        redactions: staged,
+        rasterDpi: rasterDpi,
+      );
+      final String msg =
+          'Permanently redacted ${report.appliedBoxes} region(s) across '
+          '${report.burnedPages} page(s) '
+          '(${report.strippedTextOperators} text ops, '
+          '${report.removedAnnotations} annots stripped).';
+      if (target == path) {
+        final List<FfiPdfAnnotation> refreshedAnnots =
+            await _backend.listAnnotations(path: path);
+        await _reloadPdfSessionAfterMutation(path, refreshedAnnots);
+      } else {
+        state = state.copyWith(isSavingAnnotation: false);
+      }
+      state = state.copyWith(
+        stagedRedactions: const <FfiPdfRedactionBox>[],
+        activeTool: ViewerAnnotationTool.pan,
+        redactionStatusMessage: msg,
+      );
+      return report;
+    } catch (err) {
+      state = state.copyWith(
+        isSavingAnnotation: false,
+        errorMessage: 'Permanent redaction failed: $err',
+      );
+      return null;
     }
   }
 

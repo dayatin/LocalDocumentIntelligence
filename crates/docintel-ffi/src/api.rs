@@ -18,15 +18,16 @@ use docintel_core::ocr::{
     UncertaintyReason, UncertaintyReport,
 };
 use docintel_core::pdf::{
-    build_searchable_pdf_from_rgb_pages, delete_pdf_annotation_atomic, delete_pdf_pages_file,
-    export_pdf_to_path, extract_document_text, extract_page_images, extract_page_text,
-    extract_pages_to_file, merge_pdf_files, persist_validated_pdf_atomic,
-    read_pdf_annotations_from_file, reorder_pdf_file, rotate_pdf_pages_file,
-    split_pdf_file_into_chunks, validate_pdf_bytes, write_pdf_annotations_atomic,
-    write_pdf_with_metadata_atomic, ExportedArtifact, MetadataFieldPatch, NewPdfAnnotation,
-    PageRotationSpec, PdfAnnotationColor, PdfAnnotationKind, PdfAnnotationRecord, PdfEngine,
-    PdfExportFormat, PdfExportOptions, PdfHandle, PdfInkStroke, PdfMetadata, PdfMetadataPatch,
-    PdfNormalizedPoint, PdfRotation, PdfiumEngine, RenderRequest, SearchableRasterPage, TileCache,
+    apply_pdf_redactions as core_apply_pdf_redactions, build_searchable_pdf_from_rgb_pages,
+    delete_pdf_annotation_atomic, delete_pdf_pages_file, export_pdf_to_path, extract_document_text,
+    extract_page_images, extract_page_text, extract_pages_to_file, merge_pdf_files,
+    persist_validated_pdf_atomic, read_pdf_annotations_from_file, reorder_pdf_file,
+    rotate_pdf_pages_file, split_pdf_file_into_chunks, validate_pdf_bytes,
+    write_pdf_annotations_atomic, write_pdf_with_metadata_atomic, ExportedArtifact,
+    MetadataFieldPatch, NewPdfAnnotation, PageRotationSpec, PdfAnnotationColor, PdfAnnotationKind,
+    PdfAnnotationRecord, PdfEngine, PdfExportFormat, PdfExportOptions, PdfHandle, PdfInkStroke,
+    PdfMetadata, PdfMetadataPatch, PdfNormalizedPoint, PdfRedactionOptions, PdfRedactionRect,
+    PdfRedactionResult, PdfRotation, PdfiumEngine, RenderRequest, SearchableRasterPage, TileCache,
     TileCacheStats, TiledPdfRenderer,
 };
 use docintel_core::reconstruct::{
@@ -1278,6 +1279,97 @@ pub fn add_pdf_annotations(
         )?;
         invalidate_cached_pdf_path(Path::new(&dst_path));
         Ok(records.into_iter().map(FfiPdfAnnotation::from).collect())
+    })
+}
+
+/// Normalized top-left rectangle targeted for permanent PDF black-box redaction (`v1.1-2.1.1`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FfiPdfRedactionBox {
+    /// Zero-based page index.
+    pub page_index: u32,
+    /// Left bound (`0.0..=1.0`).
+    pub x0: f32,
+    /// Top bound (`0.0..=1.0`).
+    pub y0: f32,
+    /// Right bound (`0.0..=1.0`).
+    pub x1: f32,
+    /// Bottom bound (`0.0..=1.0`).
+    pub y1: f32,
+}
+
+/// Audit summary returned after permanent PDF PII redaction completes (`v1.1-2.1.1`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FfiPdfRedactionResult {
+    /// Total pages in the saved output PDF.
+    pub page_count: u32,
+    /// Sorted zero-based page indices flattened and burned.
+    pub redacted_pages: Vec<u32>,
+    /// Number of redaction boxes applied.
+    pub applied_boxes: u32,
+    /// Original PDF text operators stripped from redacted pages.
+    pub stripped_text_operators: u32,
+    /// Overlapping annotations purged from redacted pages.
+    pub removed_annotations: u32,
+    /// Number of pages burned and flattened cleanly.
+    pub burned_pages: u32,
+    /// Safe disjoint text spans retained outside redaction regions.
+    pub preserved_unredacted_spans: u32,
+}
+
+impl From<PdfRedactionResult> for FfiPdfRedactionResult {
+    fn from(r: PdfRedactionResult) -> Self {
+        Self {
+            page_count: r.page_count,
+            redacted_pages: r.redacted_pages,
+            applied_boxes: u32::try_from(r.applied_boxes).unwrap_or(u32::MAX),
+            stripped_text_operators: u32::try_from(r.stripped_text_operators).unwrap_or(u32::MAX),
+            removed_annotations: u32::try_from(r.removed_annotations).unwrap_or(u32::MAX),
+            burned_pages: u32::try_from(r.burned_pages).unwrap_or(u32::MAX),
+            preserved_unredacted_spans: u32::try_from(r.preserved_unredacted_spans)
+                .unwrap_or(u32::MAX),
+        }
+    }
+}
+
+/// Permanently burns opaque black redaction regions into `dst_path`, stripping underlying PDF
+/// text operators & overlapping annotations and re-rasterizing sensitive pages (`v1.1-2.1.1`).
+pub fn apply_pdf_redactions(
+    src_path: String,
+    dst_path: String,
+    redactions: Vec<FfiPdfRedactionBox>,
+    raster_dpi: Option<u16>,
+    tier: FfiDeviceTier,
+) -> Result<FfiPdfRedactionResult, String> {
+    ffi_boundary("pdf", || {
+        if src_path.trim().is_empty() || dst_path.trim().is_empty() {
+            return Err(DocIntelError::invalid_input(
+                "EMPTY_PDF_PATH",
+                "source and destination PDF paths must not be empty",
+            ));
+        }
+        let limits = ResourceLimits::for_tier(tier.into());
+        let mut rects = Vec::with_capacity(redactions.len());
+        for r in redactions {
+            let bbox = NormalizedBBox::new(r.x0, r.y0, r.x1, r.y1)?;
+            rects.push(PdfRedactionRect::new(PageIndex(r.page_index), bbox)?);
+        }
+        let mut opts = PdfRedactionOptions::default();
+        if let Some(dpi) = raster_dpi {
+            opts.raster_dpi = dpi;
+        }
+        let engine = with_pdf_runtime(|rt| Ok(Arc::clone(&rt.engine)))?;
+        let cancel = CancelToken::new();
+        let report = core_apply_pdf_redactions(
+            Path::new(&src_path),
+            Path::new(&dst_path),
+            &rects,
+            &opts,
+            &engine,
+            &limits,
+            &cancel,
+        )?;
+        invalidate_cached_pdf_path(Path::new(&dst_path));
+        Ok(FfiPdfRedactionResult::from(report))
     })
 }
 
@@ -8621,6 +8713,99 @@ mod tests {
             assert_eq!(st.entry_count, 0);
             assert_eq!(st.resident_bytes, 0);
         }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apply_pdf_redactions_ffi_burns_black_boxes_and_strips_pii() {
+        let _tier_guard = TIER_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let dir = std::env::temp_dir().join(format!("docintel_ffi_redact_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let src_path = dir.join("sensitive.pdf");
+        let out_path = dir.join("redacted.pdf");
+
+        let pdf_bytes = docintel_core::pdf::corpus::build_outlined_multipage_pdf(
+            2,
+            "FFI Redaction Target",
+            "DocIntel QA",
+        );
+        assert!(std::fs::write(&src_path, pdf_bytes).is_ok());
+
+        let inspect_res = inspect_pdf_page_processing(
+            src_path.to_string_lossy().to_string(),
+            0,
+            FfiDeviceTier::StandardMobileOrLaptop,
+        );
+        assert!(inspect_res.is_ok(), "inspect failed: {inspect_res:?}");
+        let Ok(inspect) = inspect_res else {
+            return;
+        };
+        let target_block = inspect
+            .blocks
+            .iter()
+            .find(|b| !b.text_preview.trim().is_empty())
+            .cloned();
+        assert!(target_block.is_some(), "source page must contain text");
+        let Some(target_block) = target_block else {
+            return;
+        };
+        let first_tok = target_block
+            .text_preview
+            .split_whitespace()
+            .next()
+            .map(str::to_string);
+        assert!(first_tok.is_some(), "non-empty token missing");
+        let Some(target_token) = first_tok else {
+            return;
+        };
+
+        let redact_res = apply_pdf_redactions(
+            src_path.to_string_lossy().to_string(),
+            out_path.to_string_lossy().to_string(),
+            vec![FfiPdfRedactionBox {
+                page_index: 0,
+                x0: target_block.x0,
+                y0: target_block.y0,
+                x1: target_block.x1,
+                y1: target_block.y1,
+            }],
+            Some(180),
+            FfiDeviceTier::StandardMobileOrLaptop,
+        );
+        assert!(
+            redact_res.is_ok(),
+            "apply_pdf_redactions failed: {redact_res:?}"
+        );
+        let Ok(res) = redact_res else {
+            return;
+        };
+
+        assert_eq!(res.page_count, 3);
+        assert_eq!(res.redacted_pages, vec![0]);
+        assert_eq!(res.applied_boxes, 1);
+        assert_eq!(res.burned_pages, 1);
+        assert!(res.stripped_text_operators >= 1);
+
+        let after_res = inspect_pdf_page_processing(
+            out_path.to_string_lossy().to_string(),
+            0,
+            FfiDeviceTier::StandardMobileOrLaptop,
+        );
+        assert!(after_res.is_ok(), "inspect redacted failed: {after_res:?}");
+        let Ok(after_inspect) = after_res else {
+            return;
+        };
+        let joined_after: String = after_inspect
+            .blocks
+            .iter()
+            .map(|b| b.text_preview.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            !joined_after.contains(&target_token),
+            "redacted token `{target_token}` leaked in `{joined_after}`"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

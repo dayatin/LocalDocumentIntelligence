@@ -10,6 +10,7 @@ pub mod extract;
 pub mod limits_guard;
 pub mod metadata;
 pub mod page_ops;
+pub mod redaction;
 pub mod searchable;
 pub mod tile_cache;
 pub mod tiled_renderer;
@@ -44,6 +45,10 @@ pub use page_ops::{
     merge_pdf_bytes, merge_pdf_files, reorder_pdf_file, reorder_pdf_pages, rotate_pdf_pages,
     rotate_pdf_pages_file, split_pdf_by_ranges, split_pdf_file_into_chunks, split_pdf_into_chunks,
     PageRotationSpec, PdfPageRange, PdfRotation,
+};
+pub use redaction::{
+    apply_pdf_redactions, apply_pdf_redactions_to_bytes, PdfRedactionOptions, PdfRedactionRect,
+    PdfRedactionResult,
 };
 pub use searchable::{
     build_searchable_pdf_from_rgb_pages, overlay_invisible_text_layer_on_pdf, InvisibleTextSpan,

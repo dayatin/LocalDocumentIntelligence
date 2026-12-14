@@ -83,6 +83,8 @@ export 'generated/api.dart'
         FfiPdfMetadata,
         FfiPdfMetadataPatch,
         FfiPdfPageSizePt,
+        FfiPdfRedactionBox,
+        FfiPdfRedactionResult,
         FfiPdfSplitChunk,
         FfiPdfSplitResult,
         FfiReconstructExportResult,
@@ -411,6 +413,25 @@ class DocIntelFfiService {
       dstPath: dstPath,
       pageIndex: pageIndex,
       annotId: annotId,
+      tier: tier ?? effectiveDeviceTier,
+    );
+  }
+
+  /// Permanently burns opaque black redaction regions into `dstPath`, stripping
+  /// underlying text operators & overlapping annotations (`v1.1-2.1.1`).
+  Future<ffi_api.FfiPdfRedactionResult> applyPdfRedactions({
+    required String srcPath,
+    required String dstPath,
+    required List<ffi_api.FfiPdfRedactionBox> redactions,
+    int? rasterDpi,
+    ffi_api.FfiDeviceTier? tier,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.applyPdfRedactions(
+      srcPath: srcPath,
+      dstPath: dstPath,
+      redactions: redactions,
+      rasterDpi: rasterDpi,
       tier: tier ?? effectiveDeviceTier,
     );
   }

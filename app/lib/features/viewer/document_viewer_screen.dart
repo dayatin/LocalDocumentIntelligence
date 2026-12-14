@@ -188,6 +188,57 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
         );
   }
 
+  Future<void> _promptAndApplyRedactions(DocumentViewerState viewState) async {
+    final int count = viewState.stagedRedactions.length;
+    if (count == 0 || viewState.document == null) {
+      return;
+    }
+    final _RedactionCommitMode? mode = await showDialog<_RedactionCommitMode>(
+      context: context,
+      builder: (BuildContext dialogContext) =>
+          _ConfirmRedactionDialog(regionCount: count),
+    );
+    if (!mounted || mode == null) {
+      return;
+    }
+
+    String? copyDstPath;
+    if (mode == _RedactionCommitMode.saveCopy) {
+      final String rawBase = widget.displayName.replaceAll(
+        RegExp(r'\.pdf$', caseSensitive: false),
+        '',
+      );
+      final String stem = rawBase.trim().isEmpty ? 'document' : rawBase.trim();
+      copyDstPath = await ref.read(filePickerServiceProvider).pickExportSavePath(
+            suggestedName: '${stem}_redacted.pdf',
+            extension: 'pdf',
+          );
+      if (!mounted || copyDstPath == null || copyDstPath.trim().isEmpty) {
+        return;
+      }
+    }
+
+    final AppSettingsState appSettings = ref.read(appSettingsProvider);
+    final FfiPdfRedactionResult? result = await ref
+        .read(documentViewerProvider.notifier)
+        .commitStagedRedactions(
+          dstPath: copyDstPath?.trim(),
+          rasterDpi: appSettings.defaultOcrDpi.clamp(72, 300),
+        );
+    if (!mounted || result == null) {
+      return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          copyDstPath != null
+              ? 'Saved permanently redacted PDF (${result.appliedBoxes} regions).'
+              : 'Applied permanent redaction to ${result.burnedPages} page(s) (${result.strippedTextOperators} text ops stripped).',
+        ),
+      ),
+    );
+  }
+
   Future<void> _runOcrCurrentPage() async {
     final String modelsDir =
         await ref.read(libraryControllerProvider.notifier).resolveModelsDir();
@@ -1293,6 +1344,18 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                               ),
                               onCommitInk: (List<FfiNormalizedPoint> pts) =>
                                   controller.addInkAnnotation(points: pts),
+                              onCommitRedaction: (
+                                double x0,
+                                double y0,
+                                double x1,
+                                double y1,
+                              ) =>
+                                  controller.stageRedactionBox(
+                                x0: x0,
+                                y0: y0,
+                                x1: x1,
+                                y1: y1,
+                              ),
                               onTapNote: _promptAndAddNote,
                               onSelectInspectorBlock:
                                   controller.selectInspectorBlock,
@@ -1314,6 +1377,12 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                               onSelectColor: controller.setAnnotationColor,
                               onSelectPage: controller.goToPage,
                               onDeleteAnnotation: controller.deleteAnnotation,
+                              onRemoveStagedRedaction:
+                                  controller.removeStagedRedactionAt,
+                              onClearStagedRedactions:
+                                  controller.clearStagedRedactions,
+                              onApplyRedactions: () =>
+                                  _promptAndApplyRedactions(viewState),
                             ),
                           ),
                         ] else if (viewState.showOutline) ...<Widget>[
@@ -1420,6 +1489,7 @@ class _PageViewportCanvas extends StatefulWidget {
     required this.onInteractionZoom,
     required this.onCommitRect,
     required this.onCommitInk,
+    required this.onCommitRedaction,
     required this.onTapNote,
     required this.onSelectInspectorBlock,
     required this.onSelectDiffHighlight,
@@ -1437,6 +1507,8 @@ class _PageViewportCanvas extends StatefulWidget {
     double y1,
   ) onCommitRect;
   final Future<void> Function(List<FfiNormalizedPoint> points) onCommitInk;
+  final void Function(double x0, double y0, double x1, double y1)
+      onCommitRedaction;
   final Future<void> Function(double normX, double normY) onTapNote;
   final ValueChanged<int?> onSelectInspectorBlock;
   final ValueChanged<int?> onSelectDiffHighlight;
@@ -1564,6 +1636,31 @@ class _PageViewportCanvasState extends State<_PageViewportCanvas> {
                           viewState.highlightedDiffOrder == span.readingOrder,
                       ignorePointer: drawingActive,
                     ),
+              for (int i = 0; i < viewState.stagedRedactions.length; i++)
+                if (viewState.stagedRedactions[i].pageIndex ==
+                    viewState.currentPageIndex)
+                  Positioned(
+                    key: Key('viewer-staged-redaction-box-$i'),
+                    left: viewState.stagedRedactions[i].x0 * pageW,
+                    top: viewState.stagedRedactions[i].y0 * pageH,
+                    width: (viewState.stagedRedactions[i].x1 -
+                            viewState.stagedRedactions[i].x0) *
+                        pageW,
+                    height: (viewState.stagedRedactions[i].y1 -
+                            viewState.stagedRedactions[i].y0) *
+                        pageH,
+                    child: IgnorePointer(
+                      child: Container(
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.85),
+                          border: Border.all(
+                            color: const Color(0xFFDC2626),
+                            width: 2.0,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
               CustomPaint(
                 painter: _DraftAnnotationPainter(
                   tool: viewState.activeTool,
@@ -1642,18 +1739,23 @@ class _PageViewportCanvasState extends State<_PageViewportCanvas> {
                           final double dx = (a.dx - b.dx).abs();
                           final double dy = (a.dy - b.dy).abs();
                           if (dx >= 0.015 && dy >= 0.015) {
-                            final FfiPdfAnnotationKind kind =
-                                viewState.activeTool ==
-                                        ViewerAnnotationTool.highlight
-                                    ? FfiPdfAnnotationKind.highlight
-                                    : FfiPdfAnnotationKind.squareBox;
-                            await widget.onCommitRect(
-                              kind,
-                              a.dx,
-                              a.dy,
-                              b.dx,
-                              b.dy,
-                            );
+                            if (viewState.activeTool ==
+                                ViewerAnnotationTool.redact) {
+                              widget.onCommitRedaction(a.dx, a.dy, b.dx, b.dy);
+                            } else {
+                              final FfiPdfAnnotationKind kind =
+                                  viewState.activeTool ==
+                                          ViewerAnnotationTool.highlight
+                                      ? FfiPdfAnnotationKind.highlight
+                                      : FfiPdfAnnotationKind.squareBox;
+                              await widget.onCommitRect(
+                                kind,
+                                a.dx,
+                                a.dy,
+                                b.dx,
+                                b.dy,
+                              );
+                            }
                           }
                         }
                       }
@@ -1880,6 +1982,20 @@ class _DraftAnnotationPainter extends CustomPainter {
             ..color = base.withAlpha(255)
             ..style = PaintingStyle.stroke
             ..strokeWidth = 2.0,
+        );
+      } else if (tool == ViewerAnnotationTool.redact) {
+        canvas.drawRect(
+          rect,
+          Paint()
+            ..color = Colors.black.withAlpha(220)
+            ..style = PaintingStyle.fill,
+        );
+        canvas.drawRect(
+          rect,
+          Paint()
+            ..color = const Color(0xFFDC2626)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 2.5,
         );
       }
     }
@@ -2140,6 +2256,9 @@ class _AnnotationsPanel extends StatelessWidget {
     required this.onSelectColor,
     required this.onSelectPage,
     required this.onDeleteAnnotation,
+    required this.onRemoveStagedRedaction,
+    required this.onClearStagedRedactions,
+    required this.onApplyRedactions,
   });
 
   final DocumentViewerState viewState;
@@ -2147,6 +2266,9 @@ class _AnnotationsPanel extends StatelessWidget {
   final ValueChanged<FfiPdfAnnotationColor> onSelectColor;
   final ValueChanged<int> onSelectPage;
   final Future<void> Function(FfiPdfAnnotation annotation) onDeleteAnnotation;
+  final ValueChanged<int> onRemoveStagedRedaction;
+  final VoidCallback onClearStagedRedactions;
+  final VoidCallback onApplyRedactions;
 
   static const List<({String label, FfiPdfAnnotationColor color})> _swatches =
       <({String label, FfiPdfAnnotationColor color})>[
@@ -2191,9 +2313,11 @@ class _AnnotationsPanel extends StatelessWidget {
     return Material(
       key: const Key('viewer-annotations-panel'),
       color: colors.surfaceContainerLow,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
+      child: SingleChildScrollView(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
           Padding(
             padding: const EdgeInsets.all(AppTokens.spaceMd),
             child: Column(
@@ -2244,9 +2368,132 @@ class _AnnotationsPanel extends StatelessWidget {
                       onSelected: (_) =>
                           onSelectTool(ViewerAnnotationTool.box),
                     ),
+                    Tooltip(
+                      message:
+                          'Stage permanent opaque black-box PII redactions',
+                      child: ChoiceChip(
+                        key: const Key('viewer-tool-redact'),
+                        avatar: const Icon(Icons.visibility_off_outlined, size: 16),
+                        label: const Text('Redact'),
+                        selected:
+                            viewState.activeTool == ViewerAnnotationTool.redact,
+                        onSelected: viewState.document == null
+                            ? null
+                            : (_) =>
+                                onSelectTool(ViewerAnnotationTool.redact),
+                      ),
+                    ),
                   ],
                 ),
                 const SizedBox(height: AppTokens.spaceSm),
+                if (viewState.activeTool == ViewerAnnotationTool.redact ||
+                    viewState.stagedRedactions.isNotEmpty) ...<Widget>[
+                  Container(
+                    padding: const EdgeInsets.all(AppTokens.spaceSm),
+                    decoration: BoxDecoration(
+                      color: colors.errorContainer.withValues(alpha: 0.45),
+                      borderRadius: BorderRadius.circular(AppTokens.radiusSm),
+                      border: Border.all(
+                        color: colors.error.withValues(alpha: 0.5),
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        Text(
+                          'Permanent Redaction (${viewState.stagedRedactions.length} staged)',
+                          style: text.labelMedium?.copyWith(
+                            fontWeight: FontWeight.w600,
+                            color: colors.onErrorContainer,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          'Strips PDF text operators & annotations and burns #000000 pixels.',
+                          style: text.bodySmall?.copyWith(
+                            color: colors.onErrorContainer,
+                          ),
+                        ),
+                        if (viewState.stagedRedactions.isNotEmpty) ...<Widget>[
+                          const SizedBox(height: AppTokens.spaceXs),
+                          for (int i = 0;
+                              i < viewState.stagedRedactions.length;
+                              i++)
+                            Row(
+                              children: <Widget>[
+                                Expanded(
+                                  child: InkWell(
+                                    onTap: () => onSelectPage(
+                                      viewState.stagedRedactions[i].pageIndex,
+                                    ),
+                                    child: Text(
+                                      'Region #${i + 1} · p.${viewState.stagedRedactions[i].pageIndex + 1}',
+                                      style: text.labelSmall?.copyWith(
+                                        color: colors.onErrorContainer,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                IconButton(
+                                  key: Key('viewer-remove-redaction-$i'),
+                                  tooltip: 'Remove staged redaction',
+                                  icon: const Icon(Icons.close, size: 16),
+                                  constraints: const BoxConstraints(
+                                    minWidth: 32,
+                                    minHeight: 32,
+                                  ),
+                                  padding: EdgeInsets.zero,
+                                  onPressed: viewState.isSavingAnnotation
+                                      ? null
+                                      : () => onRemoveStagedRedaction(i),
+                                ),
+                              ],
+                            ),
+                          const SizedBox(height: AppTokens.spaceXs),
+                          Wrap(
+                            spacing: AppTokens.spaceXs,
+                            runSpacing: AppTokens.spaceXs,
+                            children: <Widget>[
+                              FilledButton.icon(
+                                key: const Key('viewer-apply-redactions-button'),
+                                onPressed: viewState.isSavingAnnotation
+                                    ? null
+                                    : onApplyRedactions,
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: colors.error,
+                                  foregroundColor: colors.onError,
+                                ),
+                                icon: const Icon(Icons.gpp_good_outlined, size: 16),
+                                label: Text(
+                                  'Apply (${viewState.stagedRedactions.length})...',
+                                ),
+                              ),
+                              TextButton(
+                                key: const Key('viewer-clear-redactions-button'),
+                                onPressed: viewState.isSavingAnnotation
+                                    ? null
+                                    : onClearStagedRedactions,
+                                child: const Text('Clear'),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: AppTokens.spaceSm),
+                ],
+                if (viewState.redactionStatusMessage != null) ...<Widget>[
+                  Text(
+                    viewState.redactionStatusMessage!,
+                    key: const Key('viewer-redaction-status'),
+                    style: text.labelSmall?.copyWith(
+                      color: colors.primary,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: AppTokens.spaceSm),
+                ],
                 Wrap(
                   spacing: AppTokens.spaceXs,
                   runSpacing: AppTokens.spaceXs,
@@ -2298,22 +2545,22 @@ class _AnnotationsPanel extends StatelessWidget {
             ),
           ),
           const Divider(height: 1),
-          Expanded(
-            child: items.isEmpty
-                ? Center(
-                    child: Padding(
-                      padding: const EdgeInsets.all(AppTokens.spaceMd),
-                      child: Text(
-                        'Select a tool above and draw or tap on the page to save PDF annotations.',
-                        style: text.bodySmall?.copyWith(
-                          color: colors.onSurfaceVariant,
-                        ),
-                      ),
-                    ),
-                  )
-                : ListView.builder(
-                    itemCount: items.length,
-                    itemBuilder: (BuildContext context, int index) {
+          if (items.isEmpty)
+            Padding(
+              padding: const EdgeInsets.all(AppTokens.spaceMd),
+              child: Text(
+                'Select a tool above and draw or tap on the page to save PDF annotations.',
+                style: text.bodySmall?.copyWith(
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
+            )
+          else
+            ListView.builder(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              itemCount: items.length,
+              itemBuilder: (BuildContext context, int index) {
                       final FfiPdfAnnotation item = items[index];
                       final Color tint = Color.fromARGB(
                         255,
@@ -2353,8 +2600,8 @@ class _AnnotationsPanel extends StatelessWidget {
                       );
                     },
                   ),
-          ),
         ],
+      ),
       ),
     );
   }
@@ -2400,6 +2647,53 @@ class _NoteEntryDialogState extends State<_NoteEntryDialog> {
           key: const Key('viewer-note-save-button'),
           onPressed: () => Navigator.of(context).pop(_textCtrl.text.trim()),
           child: const Text('Save'),
+        ),
+      ],
+    );
+  }
+}
+
+enum _RedactionCommitMode {
+  inPlace,
+  saveCopy,
+}
+
+class _ConfirmRedactionDialog extends StatelessWidget {
+  const _ConfirmRedactionDialog({required this.regionCount});
+
+  final int regionCount;
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    return AlertDialog(
+      title: const Text('Apply Permanent Redaction?'),
+      content: Text(
+        'DocIntel will permanently burn opaque #000000 black boxes over '
+        '$regionCount selected region(s), strip intersecting PDF text operators '
+        'and annotations, and re-rasterize affected pages. This cannot be undone.',
+      ),
+      actions: <Widget>[
+        TextButton(
+          key: const Key('viewer-confirm-redact-cancel-button'),
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        OutlinedButton(
+          key: const Key('viewer-confirm-redact-copy-button'),
+          onPressed: () =>
+              Navigator.of(context).pop(_RedactionCommitMode.saveCopy),
+          child: const Text('Save Redacted Copy...'),
+        ),
+        FilledButton(
+          key: const Key('viewer-confirm-redact-inplace-button'),
+          style: FilledButton.styleFrom(
+            backgroundColor: colors.error,
+            foregroundColor: colors.onError,
+          ),
+          onPressed: () =>
+              Navigator.of(context).pop(_RedactionCommitMode.inPlace),
+          child: const Text('Burn Permanently'),
         ),
       ],
     );
