@@ -800,3 +800,7 @@
 - **Verification:**
   - Benchmarks (`--release`): `v2_large_pdf_bench` (`80.86 ms` import+351p extract, `open_calls=1, pool_hits=41`, RSS `12.94 MB`), `stage8_ep_bench` (`0.902 ms` Level3 `2.94x`, `max_abs_diff 2.33e-9`), `stage8_stress_bench` `120p` (`15.79 MB` peak RSS, `1,436` evictions), `stage8_profile` (`53.02 MB` peak RSS, 300 DPI `24.02 ms`, DOCX/PDF `1.75`/`0.72 ms`).
   - Full Gate Run: `cargo fmt --all -- --check` ok, `cargo clippy --workspace --all-targets -- -D warnings` (`0`), `cargo deny --offline check --hide-inclusion-graph` (`advisories/bans/licenses/sources ok`), `cargo test --workspace --locked` (`205/205` across `27` runners), `flutter analyze` (`0`), `flutter test --timeout 30s` (`86/86`), `verify_release_install.py --test-local-clean-env` ok, `verify_platform_matrix.py` (`5/5`), `verify_signing_workflow.py` (`5/5`), `generate_sbom.py --check-policy --check-notices` (`384` components, `0` violations), and `verify_requirements_traceability.py` (`87/87` `APPROVED`).
+
+
+## [v1.0.0 GA Approved] - Roadmap `v2` Completion Sign-Off
+- **Subphase `v2-7.1.1` Status Updated:** Marked `APPROVED` (commit `08fa21b`) upon explicit user `proceed` approval. All Stages `v2-0`..`v2-7` (`15/15` subphases) and v1.0 (`0.1.1`..`10.8.1`) are `APPROVED`.
