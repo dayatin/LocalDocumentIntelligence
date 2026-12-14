@@ -804,3 +804,10 @@
 
 ## [v1.0.0 GA Approved] - Roadmap `v2` Completion Sign-Off
 - **Subphase `v2-7.1.1` Status Updated:** Marked `APPROVED` (commit `08fa21b`) upon explicit user `proceed` approval. All Stages `v2-0`..`v2-7` (`15/15` subphases) and v1.0 (`0.1.1`..`10.8.1`) are `APPROVED`.
+
+
+## [Subphase v1.1-0.1.1] - `v1.1` Roadmap & Tracker Creation + `BatchRestorationController.removeFileAt` Immediate Texture Dispose (`VERIFIED` — Completes Phase `v1.1-0.1`)
+- **Objective:** Define technical stages, phases, and subphases for all requested `v1.1` capabilities and visual UX improvements in `ROADMAP.md`, `PROJECT_STATUS.md`, `TODO.md`, and `CHANGELOG.md`, and fix `BatchRestorationController.removeFileAt` so removing the active previewed file immediately disposes `_liveBefore`/`_liveAfter` `ui.Image` handles.
+- **Changes:**
+  - `ROADMAP.md` §15, `PROJECT_STATUS.md`, `TODO.md`, `CHANGELOG.md`: Established `Stages v1.1-0`..`v1.1-4` (`10` subphases, `[V1.1-0]`..`[V1.1-9]`) covering OS drag-and-drop, file associations/deep-links, permanent PDF PII redaction, table CSV/TSV/XLSX + Batch OCR Queue, live EP micro-benchmark, poster Library cards & quickstart, unified Viewer icon-rail + Split Diff Canvas, accent palettes/Sepia reader mode, and `v1.1.0` GA sign-off.
+  - `app/lib/features/batch/batch_restoration_controller.dart` & `app/test/features/batch_screen_test.dart`: Updated `removeFileAt` to immediately clear & dispose `_liveBefore`/`_liveAfter` when the removed item equals `state.selectedPath`, with dedicated `debugDisposed` unit test coverage.

@@ -108,3 +108,17 @@
 ## 2026-12-14 — Subphase `v2-7.1.1` (`1.0.0` GA Sign-Off)
 
 - [x] Final GA Sign-Off (`v2-7.1.1`): completed independent Principal Architecture Review (`1329a3dd`) and resolved all 3 concrete blockers (`[BLOCKER-1]` removed deprecated `nnapi` EP per `ADR-006` and wired `preferredEp`/`defaultOcrDpi`/`defaultOcrLanguages`/`defaultExportFormat` into Rust FFI OCR, `LibraryController`, `DocumentViewerController`, and `_ExportDocumentDialog`; `[BLOCKER-2]` tarred `docintel-${VER}-ios-arm64.xcarchive.tar.gz` directly in CI upload and verified `pdfium.framework/pdfium`; `[BLOCKER-3]` updated `PROJECT_STATUS.md` current state & `SBOM.md` `1.0.0` inventory). Logged `--release` GA benchmarks in `PERFORMANCE.md` and verified clean-env native DLL load, `205/205` Rust tests, `86/86` Flutter tests, and `87/87` `REQ-*` traceability.
+
+
+## 2026-12-14 — Roadmap `v1.1` Backlog (`v1.1-0.1.1`)
+
+- [x] `[V1.1-0]` Create 10-subphase `v1.1` technical roadmap & tracker (`Stages v1.1-0`..`v1.1-4`) and fix `BatchRestorationController.removeFileAt` to dispose `_liveBefore`/`_liveAfter` immediately when removing the currently inspected file (`v1.1-0.1.1`).
+- [ ] `[V1.1-1]` Implement native OS file drag-and-drop platform senders on Windows (`WM_DROPFILES`), Linux (`gtk_drag_dest_set`), and macOS (`NSDraggingDestination`) wired to `dev.docintel/file_drop` (`v1.1-1.1.1`).
+- [ ] `[V1.1-2]` Register OS "Open With DocIntel" file associations (`Info.plist`, Inno `.iss`, `docintel.desktop`) and CLI/OS file deep-link routing straight into `DocumentViewerScreen` (`v1.1-1.2.1`).
+- [ ] `[V1.1-3]` Implement true permanent PDF PII redaction (`lopdf` text operator stripping + opaque black burn-in + `apply_pdf_redactions` FFI + Viewer Redact Brush tool) (`v1.1-2.1.1`).
+- [ ] `[V1.1-4]` Add Structured Table CSV / TSV / OOXML XLSX export (`docintel-reconstruct` + `docintel-ffi`) and Multi-Document Batch OCR Queue in `LibraryScreen` via `BoundedJobScheduler` (`v1.1-2.2.1`).
+- [ ] `[V1.1-5]` Add 1-second offline Hardware EP Micro-Benchmark (`run_ep_micro_benchmark` FFI via `EpWarmupSpec`) + interactive latency card inside `SettingsScreen` (`v1.1-2.3.1`).
+- [ ] `[V1.1-6]` Upgrade `LibraryScreen` to high-DPI poster cover cards, hover states, compact status pills, multi-select batch toolbar, and 3-step **Zero-Egress Quickstart** empty states across `LibraryScreen` & `ModelsScreen` (`v1.1-3.1.1`).
+- [ ] `[V1.1-7]` Consolidate Viewer right-pane panels into a unified icon-rail drawer (`Inspector`, `OCR`, `Reconstruct & Diff`, `Local AI & Split`) + interactive **Split-Screen Side-by-Side Diff Canvas** reusing `SynchronizedComparisonView` (`v1.1-3.2.1`).
+- [ ] `[V1.1-8]` Add SQLite-persisted Theme Accent Palettes (`Slate Indigo`, `Emerald Privacy`, `Warm Paper Sepia` Reader Mode) across `AppTheme`, `AppSettingsController`, `SettingsScreen`, and `DocumentViewerScreen` (`v1.1-3.3.1`).
+- [ ] `[V1.1-9]` Complete `v1.1` Independent Architecture & WCAG Review, benchmarks, `1.1.0` manifest/SBOM alignment, and release sign-off (`v1.1-4.1.1`).

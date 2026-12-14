@@ -244,3 +244,32 @@ Derived from the **Stage `v2-0` Multi-Agent Audit** (live 351-page scanned PDF d
 | **Conservative Maximum Time** | `~396 min (~6.6 h)` |
 | **Expected Total Tokens (Est.)** | `~325k (est.)` |
 | **Maximum Hard-Cap Tokens (Est.)** | `~425k (est.)` |
+
+
+---
+
+## 15. `v1.1` Enhancements & Visual UX Modernization Roadmap (`Stages v1.1-0` → `v1.1-4`)
+
+Derived after `v1.0.0` GA sign-off (`7e6702c`, `0.1.1`..`10.8.1` & `v2-0.1.1`..`v2-7.1.1` all `APPROVED`) to deliver functional desktop integrations, permanent PII redaction, structured CSV/XLSX table exports, batch OCR scheduling, live EP micro-benchmarking, and poster-grade visual polish strictly **one approved subphase at a time**.
+
+| ID | Stage & Phase | Subphase Objective | Deps | Agents | Cx | Time (Best / Exp / Max) | Tokens (Exp / Max Est.) | Acceptance Criteria |
+|---|---|---|---|---|---:|---|---|---|
+| `v1.1-0.1.1` | `v1.1-0` / `v1.1-0.1` | Create `v1.1` technical roadmap & tracker (`ROADMAP.md`, `PROJECT_STATUS.md`, `TODO.md`, `CHANGELOG.md`) + fix `BatchRestorationController.removeFileAt` immediate preview texture dispose | `v2-7.1.1` | Arch, UI, QA | 2 | 10m / 14m / 18m | 16k / 21k | `10` `v1.1` subphases tracked in `PROJECT_STATUS.md`, `removeFileAt` disposes removed selection `ui.Image` textures immediately with test, `0` broken links & `87/87` traceability green. |
+| `v1.1-1.1.1` | `v1.1-1` / `v1.1-1.1` | Native OS File Drag-and-Drop platform senders (`app/windows/runner/flutter_window.cpp`, `app/linux/runner/my_application.cc`, `app/macos/Runner/MainFlutterWindow.swift`) wired to `dev.docintel/file_drop` (`DesktopFileDropBridge`) | `v1.1-0.1.1` | Plat, UI, QA | 4 | 16m / 22m / 30m | 24k / 31k | Windows `WM_DROPFILES`, Linux GTK `drag-data-received`, and macOS `NSDraggingDestination` emit validated local paths over `dev.docintel/file_drop`; DropZone & runner contract tests pass. |
+| `v1.1-1.2.1` | `v1.1-1` / `v1.1-1.2` | OS "Open With DocIntel" file associations (`Info.plist`, Inno `.iss`, `docintel.desktop`) + CLI/OS file deep-link open straight into `DocumentViewerScreen` (`main.dart`, `app_router.dart`) | `v1.1-1.1.1` | Plat, UI, DevOps | 3 | 14m / 20m / 26m | 22k / 28k | Passing a local PDF/image path via CLI args or macOS `application(_:open:)` imports/opens directly in `DocumentViewerScreen`; `.iss`/`.desktop`/`Info.plist` MIME/extension entries verified in `verify_platform_matrix.py`. |
+| `v1.1-2.1.1` | `v1.1-2` / `v1.1-2.1` | True permanent PDF PII black-box redaction (`docintel-pdf` content-operator stripping + opaque burn-in + `apply_pdf_redactions` FFI) & Viewer Redact Brush tool | `v1.1-0.1.1` | PDF, Sec, UI | 4 | 18m / 24m / 32m | 26k / 34k | Redacted regions burn black pixels + strip underlying PDF text operators; PDFium text extraction confirms `0` leaked characters; Viewer Redact tool & confirmation save cleanly. |
+| `v1.1-2.2.1` | `v1.1-2` / `v1.1-2.2` | Structured Table CSV / TSV / XLSX export (`docintel-reconstruct` + `docintel-ffi`) & Multi-Document Batch OCR Queue in `LibraryScreen` via `BoundedJobScheduler` | `v1.1-0.1.1` | Rust, OCR, UI | 4 | 16m / 22m / 30m | 24k / 31k | Normalized/merged tables export valid CSV/TSV/OOXML `.xlsx` offline; `LibraryScreen` runs cancellable multi-doc OCR queue updating FTS5 incrementally. |
+| `v1.1-2.3.1` | `v1.1-2` / `v1.1-2.3` | Live 1-Second Hardware EP Micro-Benchmark (`run_ep_micro_benchmark` FFI via `EpWarmupSpec`) + one-click latency/speedup/drift readout card in `SettingsScreen` | `v1.1-0.1.1` | AI, Rust, UI | 3 | 12m / 16m / 22m | 19k / 25k | `SettingsScreen` runs offline CPU vs. host accelerator micro-benchmark under ~1s and renders latency, speedup ratio, and numerical parity cleanly with tests. |
+| `v1.1-3.1.1` | `v1.1-3` / `v1.1-3.1` | Library poster cards (`16:10`/`3:4` high-DPI thumbnails, hover elevation, `Indexed`/`OCR Pending`/`Sealed` pills), multi-select batch action bar & 3-step **Zero-Egress Quickstart** empty states (`LibraryScreen`, `ModelsScreen`) | `v1.1-2.2.1` | UI, Perf, QA | 4 | 16m / 22m / 30m | 24k / 31k | Poster thumbnails scale by `devicePixelRatio`, multi-select bar performs batch Merge/OCR/Export/Delete, empty states show 3-step Zero-Egress Quickstart cleanly at desktop/mobile widths. |
+| `v1.1-3.2.1` | `v1.1-3` / `v1.1-3.2` | Unified Viewer Right-Pane Icon-Rail Drawer (`Inspector`, `OCR`, `Reconstruct & Diff`, `Local AI & Split`) + **Split-Screen Side-by-Side Diff Canvas** (`SynchronizedComparisonView` + synchronized hover highlight) | `v1.1-2.1.1` | UI, PDF, QA | 4 | 16m / 22m / 30m | 24k / 31k | Icon-rail drawer consolidates Viewer panels smoothly; Split-Screen Reconstruct Diff renders side-by-side canvases with synced hover/focus highlight and zero overflow. |
+| `v1.1-3.3.1` | `v1.1-3` / `v1.1-3.3` | Theme Accent Palettes (`Slate Indigo`, `Emerald Privacy`, `Warm Paper Sepia` Reader Mode) persisted in SQLite (`AppTheme`, `AppSettingsController`, `SettingsScreen`, `DocumentViewerScreen`) + WCAG contrast tests | `v1.1-0.1.1` | UI, Sec, QA | 3 | 14m / 18m / 24m | 20k / 26k | All 3 palettes + Warm Paper Sepia reader mode toggle live across dark/light themes, persist across simulated restart, and pass Flutter `textContrastGuideline`. |
+| `v1.1-4.1.1` | `v1.1-4` / `v1.1-4.1` | Independent Architecture, Security & WCAG Review + `1.1.0` manifest/SBOM alignment, regression benchmarks & `v1.1.0` sign-off | `v1.1-1.2.1`, `v1.1-2.3.1`, `v1.1-3.1.1`, `v1.1-3.2.1`, `v1.1-3.3.1` | Rev, Perf, DevOps | 3 | 14m / 20m / 26m | 20k / 26k | Zero BLOCKER/HIGH findings, all Rust/Flutter/SBOM/matrix/link checks pass at `1.1.0`, clean-env native FFI verified, ready for `v1.1.0`. |
+
+### `v1.1` Rollup Summary (`Stages v1.1-0` → `v1.1-4`)
+
+| Metric | Total (`10` Subphases) |
+|---|---|
+| **Expected Active Engineering Time** | `~200 min (~3.3 h)` |
+| **Conservative Maximum Time** | `~272 min (~4.5 h)` |
+| **Expected Total Tokens (Est.)** | `~217k (est.)` |
+| **Maximum Hard-Cap Tokens (Est.)** | `~283k (est.)` |

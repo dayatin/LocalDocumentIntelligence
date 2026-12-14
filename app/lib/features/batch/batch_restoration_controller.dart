@@ -677,6 +677,13 @@ class BatchRestorationController extends Notifier<BatchRestorationState> {
     final List<SelectedDocumentFile> nextFiles =
         List<SelectedDocumentFile>.from(state.queuedFiles);
     final SelectedDocumentFile removed = nextFiles.removeAt(index);
+    final bool removingSelected = state.selectedPath == removed.path;
+    final ui.Image? prevBefore = removingSelected ? _liveBefore : null;
+    final ui.Image? prevAfter = removingSelected ? _liveAfter : null;
+    if (removingSelected) {
+      _liveBefore = null;
+      _liveAfter = null;
+    }
     final Map<String, BatchItemStatus> nextStatuses =
         Map<String, BatchItemStatus>.from(state.itemStatuses)
           ..remove(removed.path);
@@ -687,10 +694,12 @@ class BatchRestorationController extends Notifier<BatchRestorationState> {
       queuedFiles: nextFiles,
       itemStatuses: nextStatuses,
       itemOutcomes: nextOutcomes,
-      clearSelection: state.selectedPath == removed.path,
-      clearPreview: state.selectedPath == removed.path,
+      clearSelection: removingSelected,
+      clearPreview: removingSelected,
       clearError: true,
     );
+    prevBefore?.dispose();
+    prevAfter?.dispose();
   }
 
   void clearQueue() {

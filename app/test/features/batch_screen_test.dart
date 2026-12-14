@@ -672,4 +672,55 @@ void main() {
       expect(tester.takeException(), isNull);
     }
   });
+
+  test('BatchRestorationController.removeFileAt immediately disposes active preview textures when removing selected file (v1.1-0.1.1)', () async {
+    final Directory tmpDir =
+        Directory.systemTemp.createTempSync('docintel_batch_rm_');
+    addTearDown(() {
+      if (tmpDir.existsSync()) {
+        tmpDir.deleteSync(recursive: true);
+      }
+    });
+    final String sep = Platform.pathSeparator;
+    final File fileA = File('${tmpDir.path}${sep}a.png')
+      ..writeAsBytesSync(<int>[0x89, 0x50, 0x4E, 0x47]);
+    final File fileB = File('${tmpDir.path}${sep}b.png')
+      ..writeAsBytesSync(<int>[0x89, 0x50, 0x4E, 0x47]);
+
+    final _TestBatchBackend backend = _TestBatchBackend();
+    final ProviderContainer container = ProviderContainer(
+      overrides: [
+        batchRestorationBackendProvider.overrideWithValue(backend),
+        rgbaImageDecoderProvider.overrideWithValue(_syncTestDecoder),
+        fileSelectorBackendProvider.overrideWithValue(
+          _FakeSelectorBackend(<String>[fileA.path, fileB.path]),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    final BatchRestorationController ctrl =
+        container.read(batchRestorationProvider.notifier);
+    await ctrl.pickImages();
+    await ctrl.inspectImagePath(fileA.path);
+
+    final ui.Image? firstBefore = container.read(batchRestorationProvider).beforeImage;
+    final ui.Image? firstAfter = container.read(batchRestorationProvider).afterImage;
+    expect(firstBefore, isNotNull);
+    expect(firstAfter, isNotNull);
+    expect(firstBefore!.debugDisposed, isFalse);
+    expect(firstAfter!.debugDisposed, isFalse);
+
+    // Removing the non-selected item (index 1) retains active preview textures.
+    ctrl.removeFileAt(1);
+    expect(firstBefore.debugDisposed, isFalse);
+    expect(firstAfter.debugDisposed, isFalse);
+
+    // Removing the active selected item (index 0) immediately disposes both textures.
+    ctrl.removeFileAt(0);
+    expect(firstBefore.debugDisposed, isTrue);
+    expect(firstAfter.debugDisposed, isTrue);
+    expect(container.read(batchRestorationProvider).beforeImage, isNull);
+    expect(container.read(batchRestorationProvider).afterImage, isNull);
+  });
 }
