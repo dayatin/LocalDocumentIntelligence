@@ -482,7 +482,7 @@ Future<void> showShortcutsHelpDialog(BuildContext context) {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
                     ConstrainedBox(
-                      constraints: const BoxConstraints(minWidth: 140),
+                      constraints: const BoxConstraints(minWidth: 96, maxWidth: 124),
                       child: Text(
                         item.keys,
                         style: Theme.of(ctx).textTheme.labelMedium?.copyWith(
