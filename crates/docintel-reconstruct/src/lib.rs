@@ -2,6 +2,7 @@
 //!
 //! Zero network dependencies permitted. Full implementation scheduled in Stage `5`.
 
+pub mod diff_validator;
 pub mod docx_emitter;
 pub mod ir_builder;
 pub mod media_tables;
@@ -9,6 +10,12 @@ pub mod page_layout;
 pub mod pdf_emitter;
 pub mod text_blocks;
 pub mod typography;
+
+pub use diff_validator::{
+    export_diff_report_json_pretty, validate_original_vs_reconstructed, DiffHighlightReason,
+    DiffHighlightSpan, DiffValidationConfig, DiffValidationInputs, PageReconstructionDiff,
+    ReconstructionDiffReport, DIFF_REPORT_SCHEMA_VERSION,
+};
 
 pub use docx_emitter::{
     emit_reconstructed_docx, validate_docx_archive, write_reconstructed_file_atomic,

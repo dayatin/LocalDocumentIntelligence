@@ -1191,7 +1191,7 @@ fn build_pkzip_archive(entries: &[(&str, Vec<u8>)]) -> DocIntelResult<Vec<u8>> {
     Ok(out)
 }
 
-fn parse_and_inflate_pkzip_bounded(
+pub(crate) fn parse_and_inflate_pkzip_bounded(
     bytes: &[u8],
     limits: &ResourceLimits,
     cancel: &CancelToken,
