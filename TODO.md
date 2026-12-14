@@ -103,3 +103,8 @@
 ## 2026-12-14 — Subphase `v2-6.2.1`
 
 - [x] `[V2-P1-2]` Resolved in Subphase `v2-6.2.1` (completing Stage `v2-6`): added verified `android-x86_64` PDFium archive+extracted digests and `--platform android-all` multi-ABI jniLibs staging in `native_deps.lock.json` / `scripts/fetch_native_deps.py` / `build-platforms.yml` / `verify_release_install.py`; pinned extracted SHA-256 & `providers_shared` sidecar SHA-256 digests for `linux-x86_64`, `macos-arm64`, `macos-x86_64`, and `windows-x86_64` ORT binaries; expanded `deny.toml` lower-level TLS/socket/HTTP2/WebSocket crate bans strictly behind `docintel-models`; recorded `ADR-011` in `DECISIONS.md`; aligned all manifests, workflows, SBOMs, `THIRD_PARTY_NOTICES.md`, and CI `--build-name`/`--build-number` + ORT sidecar checks to `1.0.0`.
+
+
+## 2026-12-14 — Subphase `v2-7.1.1` (`1.0.0` GA Sign-Off)
+
+- [x] Final GA Sign-Off (`v2-7.1.1`): completed independent Principal Architecture Review (`1329a3dd`) and resolved all 3 concrete blockers (`[BLOCKER-1]` removed deprecated `nnapi` EP per `ADR-006` and wired `preferredEp`/`defaultOcrDpi`/`defaultOcrLanguages`/`defaultExportFormat` into Rust FFI OCR, `LibraryController`, `DocumentViewerController`, and `_ExportDocumentDialog`; `[BLOCKER-2]` tarred `docintel-${VER}-ios-arm64.xcarchive.tar.gz` directly in CI upload and verified `pdfium.framework/pdfium`; `[BLOCKER-3]` updated `PROJECT_STATUS.md` current state & `SBOM.md` `1.0.0` inventory). Logged `--release` GA benchmarks in `PERFORMANCE.md` and verified clean-env native DLL load, `205/205` Rust tests, `86/86` Flutter tests, and `87/87` `REQ-*` traceability.

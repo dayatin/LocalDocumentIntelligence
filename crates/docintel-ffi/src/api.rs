@@ -4580,7 +4580,9 @@ pub fn ocr_pdf_page(
         let cancel = CancelToken::new();
         let langs = ocr_bridge::normalize_ocr_languages(&languages);
 
-        let ocr_engine = ocr_bridge::build_local_ocr_engine(&models_dir, &langs, device_tier)?;
+        let ep_pref = resolve_workspace_ep_pref(workspace_dir.as_deref());
+        let ocr_engine =
+            ocr_bridge::build_local_ocr_engine_with_ep(&models_dir, &langs, device_tier, ep_pref)?;
         let is_pdf = ocr_bridge::path_looks_like_pdf(src_path)?;
         let (img, w_pt, h_pt) = if is_pdf {
             let (pdf_engine, handle) = open_or_reuse_pdf_for_path(src_path, &limits)?;
@@ -4612,7 +4614,7 @@ pub fn ocr_pdf_page(
         let opts = OcrOptions {
             languages: langs,
             backend: OcrBackendKind::Auto,
-            ep_pref: docintel_core::ai::ExecutionProviderPref::Auto,
+            ep_pref,
             ..OcrOptions::default()
         };
         let mut page_res = ocr_engine.recognize_page(&img, &opts, &cancel)?;
@@ -4660,7 +4662,9 @@ fn run_streaming_ocr_core(
     let device_tier: DeviceTier = tier.into();
     let limits = ResourceLimits::for_tier(device_tier);
     let langs = ocr_bridge::normalize_ocr_languages(&languages);
-    let ocr_engine = ocr_bridge::build_local_ocr_engine(models_dir, &langs, device_tier)?;
+    let ep_pref = resolve_workspace_ep_pref(Some(workspace_dir));
+    let ocr_engine =
+        ocr_bridge::build_local_ocr_engine_with_ep(models_dir, &langs, device_tier, ep_pref)?;
     let engine_id = ocr_engine.engine_id().to_string();
 
     let (mut db, _blobs, blobs_root) = open_library_stores(workspace_dir)?;
@@ -4700,7 +4704,7 @@ fn run_streaming_ocr_core(
     let ocr_opts = OcrOptions {
         languages: langs,
         backend: OcrBackendKind::Auto,
-        ep_pref: docintel_core::ai::ExecutionProviderPref::Auto,
+        ep_pref,
         ..OcrOptions::default()
     };
 
@@ -5787,7 +5791,7 @@ pub fn search_pdf_document_text(
 /// Persistent workspace AI/OCR/export preferences stored in SQLite (`v2-5.2.1`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FfiWorkspaceSettings {
-    /// Preferred ONNX Execution Provider (`auto`, `cpu`, `coreml`, `directml`, `xnnpack`, `nnapi`).
+    /// Preferred ONNX Execution Provider (`auto`, `cpu`, `coreml`, `directml`, `xnnpack`).
     pub preferred_ep: String,
     /// Default raster DPI used by OCR jobs (`100`, `150`, `200`, `300`).
     pub default_ocr_dpi: u32,
@@ -5831,11 +5835,35 @@ fn normalize_preferred_ep(raw: &str) -> Result<String, DocIntelError> {
         "coreml" => Ok("coreml".to_string()),
         "directml" => Ok("directml".to_string()),
         "xnnpack" => Ok("xnnpack".to_string()),
-        "nnapi" => Ok("nnapi".to_string()),
         _ => Err(DocIntelError::invalid_input(
             "INVALID_EP_PREF",
-            "preferred_ep must be 'auto', 'cpu', 'coreml', 'directml', 'xnnpack', or 'nnapi'",
+            "preferred_ep must be 'auto', 'cpu', 'coreml', 'directml', or 'xnnpack'",
         )),
+    }
+}
+
+fn parse_execution_provider_pref(raw: &str) -> docintel_core::ai::ExecutionProviderPref {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "cpu" => docintel_core::ai::ExecutionProviderPref::CpuOnly,
+        "coreml" => docintel_core::ai::ExecutionProviderPref::CoreML,
+        "directml" => docintel_core::ai::ExecutionProviderPref::DirectML,
+        "xnnpack" => docintel_core::ai::ExecutionProviderPref::Xnnpack,
+        _ => docintel_core::ai::ExecutionProviderPref::Auto,
+    }
+}
+
+fn resolve_workspace_ep_pref(
+    workspace_dir: Option<&str>,
+) -> docintel_core::ai::ExecutionProviderPref {
+    let Some(ws) = workspace_dir.map(str::trim).filter(|s| !s.is_empty()) else {
+        return docintel_core::ai::ExecutionProviderPref::Auto;
+    };
+    let Ok((db, _blobs, _blobs_root)) = open_library_stores(ws) else {
+        return docintel_core::ai::ExecutionProviderPref::Auto;
+    };
+    match db.get_setting("preferred_ep") {
+        Ok(Some(val)) => parse_execution_provider_pref(&val),
+        _ => docintel_core::ai::ExecutionProviderPref::Auto,
     }
 }
 
@@ -8545,6 +8573,25 @@ mod tests {
             );
             assert_eq!(cfg.default_export_format, "docx");
         }
+        assert_eq!(
+            resolve_workspace_ep_pref(Some(&ws_str)),
+            docintel_core::ai::ExecutionProviderPref::DirectML
+        );
+        let rejected_nnapi = save_workspace_settings(
+            ws_str.clone(),
+            FfiWorkspaceSettings {
+                preferred_ep: "nnapi".to_string(),
+                default_ocr_dpi: 150,
+                default_ocr_languages: vec!["en".to_string()],
+                default_export_format: "pdf".to_string(),
+                zero_egress_verified: false,
+                offline_subsystem_count: 0,
+            },
+        );
+        assert!(
+            rejected_nnapi.is_err(),
+            "nnapi must be rejected per ADR-006"
+        );
 
         let pdf_path = dir.join("thumb_test.pdf");
         assert!(std::fs::write(&pdf_path, build_two_page_scanned_image_pdf()).is_ok());

@@ -1691,6 +1691,7 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
   Future<FfiOcrPageResult?> runOcrCurrentPage({
     required String modelsDir,
     List<String> languages = const <String>['en'],
+    int dpi = 150,
   }) async {
     final String? path = state.filePath;
     if (path == null || (state.document == null && !state.isImageDocument)) {
@@ -1729,6 +1730,7 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
         modelsDir: modelsDir,
         pageIndex: targetPage,
         languages: languages,
+        dpi: dpi,
       );
       if (state.filePath != path || state.currentPageIndex != targetPage) {
         return null;
@@ -1757,6 +1759,7 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
   Future<FfiOcrDocumentSummary?> runOcrFullDocument({
     required String modelsDir,
     List<String> languages = const <String>['en'],
+    int dpi = 150,
     bool skipPagesWithEmbeddedText = true,
   }) async {
     final String? wsDir = state.workspaceDirPath;
@@ -1813,6 +1816,7 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
             modelsDir: modelsDir,
             docId: docId,
             languages: languages,
+            dpi: dpi,
             skipPagesWithEmbeddedText: skipPagesWithEmbeddedText,
           )
           .listen(
@@ -1898,6 +1902,7 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
     required String dstPath,
     required String modelsDir,
     List<String> languages = const <String>['en'],
+    int dpi = 150,
   }) async {
     final String? path = state.filePath;
     if (path == null || state.isImageDocument || state.document == null) {
@@ -1914,6 +1919,7 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
         dstPath: dstPath,
         modelsDir: modelsDir,
         languages: languages,
+        dpi: dpi,
       );
       state = state.copyWith(
         isRunningOcr: false,

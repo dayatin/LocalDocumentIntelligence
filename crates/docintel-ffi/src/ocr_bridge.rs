@@ -531,12 +531,12 @@ fn select_pack_id_for_languages(
     None
 }
 
-/// Instantiates a live offline `OcrEngine` (preferring PaddleOCR ONNX via `OrtRuntime`, with
-/// optional local `TesseractOcrEngine` fallback when no ONNX bundle or ORT library is present).
-pub(crate) fn build_local_ocr_engine(
+/// Instantiates a live offline `OcrEngine` with an explicit ONNX execution-provider preference.
+pub(crate) fn build_local_ocr_engine_with_ep(
     models_dir: &str,
     languages: &[String],
     device_tier: DeviceTier,
+    ep_pref: ExecutionProviderPref,
 ) -> DocIntelResult<Box<dyn OcrEngine>> {
     let langs = normalize_ocr_languages(languages);
     let limits = ResourceLimits::for_tier(device_tier);
@@ -552,7 +552,7 @@ pub(crate) fn build_local_ocr_engine(
                         &bridged.registry,
                         &pack_id,
                         &langs,
-                        ExecutionProviderPref::Auto,
+                        ep_pref,
                     )?);
                     let det_input_name = link
                         .describe_session(link.det_session_id())?
@@ -591,6 +591,20 @@ pub(crate) fn build_local_ocr_engine(
             models_dir.trim()
         ),
     })
+}
+
+/// Instantiates a live offline `OcrEngine` using automatic ONNX execution-provider selection.
+pub(crate) fn build_local_ocr_engine(
+    models_dir: &str,
+    languages: &[String],
+    device_tier: DeviceTier,
+) -> DocIntelResult<Box<dyn OcrEngine>> {
+    build_local_ocr_engine_with_ep(
+        models_dir,
+        languages,
+        device_tier,
+        ExecutionProviderPref::Auto,
+    )
 }
 
 /// Checks if a file begins with `%PDF-` (supports `.blob` files without `.pdf` extension).

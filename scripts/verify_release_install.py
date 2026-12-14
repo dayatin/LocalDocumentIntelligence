@@ -77,6 +77,7 @@ def inspect_mobile_archives(release_dir: pathlib.Path) -> None:
         with tarfile.open(xc_tar, "r:gz") as tf:
             names = tf.getnames()
             assert any(n.endswith("Info.plist") for n in names), f"{xc_tar.name} missing Info.plist"
+            assert any(n.endswith("Frameworks/pdfium.framework/pdfium") for n in names), f"{xc_tar.name} missing embedded pdfium.framework/pdfium"
         print(f"[verify-install] iOS xcarchive archive verified: {xc_tar.name}")
 
 

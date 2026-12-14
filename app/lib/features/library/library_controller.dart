@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/ffi/docintel_ffi_service.dart';
 import '../../core/platform/app_paths.dart';
 import '../../core/platform/file_picker_service.dart';
+import '../../core/settings/app_settings_controller.dart';
 import '../viewer/rgba_image_decoder.dart';
 
 /// Immutable UI state for local SQLite/FTS5 library management (`REQ-UX-001`, Stage 7.1).
@@ -523,11 +524,19 @@ class LibraryController extends Notifier<LibraryState> {
   /// and supporting cooperative cancellation via [cancelActiveOcr].
   Future<void> runOcrForDocument(
     FfiLibraryDocument doc, {
+    int? dpi,
+    List<String>? languages,
     bool skipPagesWithEmbeddedText = true,
   }) async {
     if (state.activeOcrJobId != null) {
       return;
     }
+    final AppSettingsState appSettings = ref.read(appSettingsProvider);
+    final int resolvedDpi = dpi ?? appSettings.defaultOcrDpi;
+    final List<String> resolvedLangs =
+        (languages != null && languages.isNotEmpty)
+            ? languages
+            : appSettings.defaultOcrLanguages;
     final String jobId = 'ocr-${doc.id}-${DateTime.now().microsecondsSinceEpoch}';
     state = state.copyWith(
       isBusy: true,
@@ -572,6 +581,8 @@ class LibraryController extends Notifier<LibraryState> {
             workspaceDir: wsDir,
             modelsDir: modelsDir,
             docId: doc.id,
+            languages: resolvedLangs,
+            dpi: resolvedDpi,
             skipPagesWithEmbeddedText: skipPagesWithEmbeddedText,
           )
           .listen(
@@ -678,15 +689,25 @@ class LibraryController extends Notifier<LibraryState> {
   Future<FfiSearchablePdfExportResult?> exportDocumentAsSearchablePdf(
     FfiLibraryDocument doc, {
     required String dstPath,
+    int? dpi,
+    List<String>? languages,
   }) async {
     state = state.copyWith(isBusy: true, clearMessages: true);
     try {
+      final AppSettingsState appSettings = ref.read(appSettingsProvider);
+      final int resolvedDpi = dpi ?? appSettings.defaultOcrDpi;
+      final List<String> resolvedLangs =
+          (languages != null && languages.isNotEmpty)
+              ? languages
+              : appSettings.defaultOcrLanguages;
       final String modelsDir = await _ensureModelsDir();
       final DocIntelFfiService ffi = ref.read(docIntelFfiProvider);
       final FfiSearchablePdfExportResult res = await ffi.exportSearchablePdf(
         srcPath: doc.absoluteBlobPath,
         dstPath: dstPath,
         modelsDir: modelsDir,
+        languages: resolvedLangs,
+        dpi: resolvedDpi,
       );
       if (!_disposed) {
         state = state.copyWith(

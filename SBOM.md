@@ -18,8 +18,8 @@ On every push, PR to `main`, and release build, the `sbom-license-audit` job in 
 
 Run locally anytime via `python scripts/generate_sbom.py --check-policy --check-notices` (pass `--write-notices` when lockfiles intentionally change to refresh [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)). All generated SBOMs are published alongside standalone platform artifacts and `SHA256SUMS.txt` on GitHub Releases.
 
-## 3. Verified Production Inventory (`v1.0.0-rc.7`)
+## 3. Verified Production Inventory (`v1.0.0`)
 
-- **CycloneDX 1.5 Components (`dist/sbom/sbom.cdx.json`):** `383` total (`265` Cargo crates = `11` workspace crates + `254` external crates incl. Android-only `openssl-src`; `106` Dart/Flutter packages; `11` SHA-256 pinned native binaries across `PDFium chromium/8206` & `ONNX Runtime 1.23.2`; `1` typography fallback catalog `noto-fallback-catalog` `OFL-1.1`), `167` dependency graph nodes.
-- **SPDX 2.3 Packages (`dist/sbom/sbom.spdx.json`):** `384` packages (incl. root `docintel@0.1.0`) and `678` relationships.
+- **CycloneDX 1.5 Components (`dist/sbom/sbom.cdx.json`):** `384` total (`11` workspace crates at `1.0.0`, external Cargo crates from `Cargo.lock`, `106` Dart/Flutter packages, SHA-256 pinned native binaries across `PDFium chromium/8206` & `ONNX Runtime 1.23.2` incl. `android-x86_64`, plus `noto-fallback-catalog` `OFL-1.1`), `167` dependency graph nodes.
+- **SPDX 2.3 Packages (`dist/sbom/sbom.spdx.json`):** `385` packages (incl. root `docintel@1.0.0`) and `679` relationships.
 - **Policy Status:** `0` Tier 1–3 license or isolation violations (`cargo deny --offline check --hide-inclusion-graph`: `advisories ok, bans ok, licenses ok, sources ok`).

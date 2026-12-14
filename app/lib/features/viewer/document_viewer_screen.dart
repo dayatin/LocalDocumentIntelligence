@@ -10,6 +10,7 @@ import 'package:go_router/go_router.dart';
 import '../../core/ffi/docintel_ffi_service.dart';
 import '../../core/layout/breakpoints.dart';
 import '../../core/platform/file_picker_service.dart';
+import '../../core/settings/app_settings_controller.dart';
 import '../../core/theme/app_tokens.dart';
 import '../../core/widgets/ocr_uncertainty_indicator.dart';
 import '../batch/batch_restoration_controller.dart';
@@ -193,9 +194,14 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
     if (!mounted) {
       return;
     }
+    final AppSettingsState appSettings = ref.read(appSettingsProvider);
     final FfiOcrPageResult? res = await ref
         .read(documentViewerProvider.notifier)
-        .runOcrCurrentPage(modelsDir: modelsDir);
+        .runOcrCurrentPage(
+          modelsDir: modelsDir,
+          languages: appSettings.defaultOcrLanguages,
+          dpi: appSettings.defaultOcrDpi,
+        );
     if (!mounted) {
       return;
     }
@@ -211,9 +217,14 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
     if (!mounted) {
       return;
     }
+    final AppSettingsState appSettings = ref.read(appSettingsProvider);
     final FfiOcrDocumentSummary? summary = await ref
         .read(documentViewerProvider.notifier)
-        .runOcrFullDocument(modelsDir: modelsDir);
+        .runOcrFullDocument(
+          modelsDir: modelsDir,
+          languages: appSettings.defaultOcrLanguages,
+          dpi: appSettings.defaultOcrDpi,
+        );
     if (!mounted) {
       return;
     }
@@ -248,9 +259,15 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
     if (!mounted) {
       return;
     }
+    final AppSettingsState appSettings = ref.read(appSettingsProvider);
     final FfiSearchablePdfExportResult? res = await ref
         .read(documentViewerProvider.notifier)
-        .exportAsSearchablePdf(dstPath: dstPath.trim(), modelsDir: modelsDir);
+        .exportAsSearchablePdf(
+          dstPath: dstPath.trim(),
+          modelsDir: modelsDir,
+          languages: appSettings.defaultOcrLanguages,
+          dpi: appSettings.defaultOcrDpi,
+        );
     if (!mounted || res == null) {
       return;
     }
@@ -432,11 +449,19 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
     );
     final String initialStem = rawBase.trim().isEmpty ? 'exported' : rawBase.trim();
 
+    final String defaultExport = ref.read(appSettingsProvider).defaultExportFormat;
+    final FfiPdfExportFormat initialExportFormat = switch (defaultExport) {
+      'markdown' => FfiPdfExportFormat.markdown,
+      'json' => FfiPdfExportFormat.json,
+      _ => FfiPdfExportFormat.pdfArchival,
+    };
+
     final ({FfiPdfExportFormat format, String stem, bool includeAnnots})? spec =
         await showDialog<({FfiPdfExportFormat format, String stem, bool includeAnnots})>(
       context: context,
       builder: (BuildContext dialogContext) => _ExportDocumentDialog(
         initialStem: initialStem,
+        initialFormat: initialExportFormat,
       ),
     );
     if (!mounted || spec == null) {
@@ -2382,9 +2407,13 @@ class _NoteEntryDialogState extends State<_NoteEntryDialog> {
 }
 
 class _ExportDocumentDialog extends StatefulWidget {
-  const _ExportDocumentDialog({required this.initialStem});
+  const _ExportDocumentDialog({
+    required this.initialStem,
+    this.initialFormat = FfiPdfExportFormat.pdfArchival,
+  });
 
   final String initialStem;
+  final FfiPdfExportFormat initialFormat;
 
   @override
   State<_ExportDocumentDialog> createState() => _ExportDocumentDialogState();
@@ -2392,13 +2421,14 @@ class _ExportDocumentDialog extends StatefulWidget {
 
 class _ExportDocumentDialogState extends State<_ExportDocumentDialog> {
   late final TextEditingController _stemCtrl;
-  FfiPdfExportFormat _selectedFormat = FfiPdfExportFormat.pdfArchival;
+  late FfiPdfExportFormat _selectedFormat;
   bool _includeAnnots = true;
 
   @override
   void initState() {
     super.initState();
     _stemCtrl = TextEditingController(text: widget.initialStem);
+    _selectedFormat = widget.initialFormat;
   }
 
   @override

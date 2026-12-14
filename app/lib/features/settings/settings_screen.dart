@@ -195,7 +195,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                             ('directml', 'DirectML'),
                             ('coreml', 'CoreML'),
                             ('xnnpack', 'XNNPACK'),
-                            ('nnapi', 'NNAPI'),
                           ])
                             ChoiceChip(
                               key: Key('settings-ep-$id'),
