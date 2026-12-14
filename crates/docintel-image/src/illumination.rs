@@ -1,8 +1,6 @@
 //! Separable `O(W*H)` morphological closing illumination estimation and division
 //! normalization for cast shadow and uneven lighting correction (`REQ-IMG-005`).
 
-use std::collections::VecDeque;
-
 use docintel_types::{CancelToken, DocIntelError, DocIntelResult};
 
 use crate::types::{ImageBuffer, PixelFormat};
@@ -111,30 +109,41 @@ pub fn correct_uneven_illumination(
         }
     }
     let closed = morph_close_separable(&envelope_src, w, h, win_r, cancel)?;
+    drop(envelope_src);
     let bg_envelope = box_blur_separable(&closed, w, h, smooth_r, cancel)?;
+    drop(closed);
 
     let target_f = f32::from(config.target_paper_luma);
     let floor_f = f32::from(config.min_background_floor);
     let blend = config.blend_strength;
-    let mut out = image.data.clone();
+    let mut gain_lut = [0.0_f32; 256];
+    for (bg, slot) in gain_lut.iter_mut().enumerate() {
+        *slot = target_f / f32::from(bg as u8).max(floor_f);
+    }
 
+    let mut out = vec![0_u8; image.data.len()];
     let total_px = w * h;
-    for (idx, dst_px) in out.chunks_exact_mut(ch).enumerate().take(total_px) {
-        if idx % (w * 256).max(1) == 0 {
-            cancel.check("illum_normalize_rows")?;
-        }
-        let px_off = idx * ch;
-        let bg_val = f32::from(bg_envelope[idx]).max(floor_f);
-        let gain = target_f / bg_val;
+    for ((src_px, dst_px), &bg_u8) in image
+        .data
+        .chunks_exact(ch)
+        .zip(out.chunks_exact_mut(ch))
+        .zip(bg_envelope.iter())
+        .take(total_px)
+    {
+        let gain = gain_lut[usize::from(bg_u8)];
         for c in 0..color_ch {
-            let src_val = f32::from(image.data[px_off + c]);
+            let src_val = f32::from(src_px[c]);
             let normalized = (src_val * gain).clamp(0.0, 255.0);
             let blended = (src_val + (normalized - src_val) * blend)
                 .round()
                 .clamp(0.0, 255.0) as u8;
             dst_px[c] = blended;
         }
+        if color_ch == 3 && ch == 4 {
+            dst_px[3] = src_px[3];
+        }
     }
+    cancel.check("illum_normalize_done")?;
 
     let corrected = ImageBuffer::new(
         image.width,
@@ -197,6 +206,23 @@ fn morph_close_separable(
     separable_extremum(&dilated, w, h, radius, false, cancel)
 }
 
+struct VanHerkScratch {
+    padded: Vec<u8>,
+    prefix: Vec<u8>,
+    suffix: Vec<u8>,
+}
+
+impl VanHerkScratch {
+    fn new(max_len: usize, max_radius: usize) -> Self {
+        let cap = max_len + max_radius * 4 + 16;
+        Self {
+            padded: Vec::with_capacity(cap),
+            prefix: Vec::with_capacity(cap),
+            suffix: Vec::with_capacity(cap),
+        }
+    }
+}
+
 fn separable_extremum(
     src: &[u8],
     w: usize,
@@ -206,7 +232,7 @@ fn separable_extremum(
     cancel: &CancelToken,
 ) -> DocIntelResult<Vec<u8>> {
     let mut horiz = vec![0_u8; w * h];
-    let mut deque: VecDeque<(usize, u8)> = VecDeque::with_capacity(radius * 2 + 2);
+    let mut scratch = VanHerkScratch::new(w.max(h), radius);
 
     for y in 0..h {
         if y % 256 == 0 {
@@ -214,85 +240,115 @@ fn separable_extremum(
         }
         let row = &src[y * w..(y + 1) * w];
         let dst_row = &mut horiz[y * w..(y + 1) * w];
-        sliding_extremum_1d(row, dst_row, radius, is_max, &mut deque);
+        van_herk_1d(row, dst_row, radius, is_max, &mut scratch);
     }
 
     let mut vert = vec![0_u8; w * h];
-    let mut col_in = vec![0_u8; h];
+    const STRIP_W: usize = 64;
+    let mut strip_in = vec![0_u8; STRIP_W * h];
     let mut col_out = vec![0_u8; h];
 
-    for x in 0..w {
-        if x % 256 == 0 {
-            cancel.check("illum_morph_v")?;
-        }
+    for x0 in (0..w).step_by(STRIP_W) {
+        cancel.check("illum_morph_v")?;
+        let sw = (w - x0).min(STRIP_W);
         for y in 0..h {
-            col_in[y] = horiz[y * w + x];
+            let row = &horiz[y * w + x0..y * w + x0 + sw];
+            for dx in 0..sw {
+                strip_in[dx * h + y] = row[dx];
+            }
         }
-        sliding_extremum_1d(&col_in, &mut col_out, radius, is_max, &mut deque);
-        for y in 0..h {
-            vert[y * w + x] = col_out[y];
+        for dx in 0..sw {
+            let col_in = &strip_in[dx * h..(dx + 1) * h];
+            van_herk_1d(col_in, &mut col_out, radius, is_max, &mut scratch);
+            for y in 0..h {
+                vert[y * w + x0 + dx] = col_out[y];
+            }
         }
     }
 
     Ok(vert)
 }
 
-fn sliding_extremum_1d(
+/// Exact `O(N)` branch-free van Herk–Gil-Werman 1D sliding extremum matching clipped boundary clamping.
+fn van_herk_1d(
     src: &[u8],
     dst: &mut [u8],
     radius: usize,
     is_max: bool,
-    deque: &mut VecDeque<(usize, u8)>,
+    scratch: &mut VanHerkScratch,
 ) {
     let n = src.len();
     if n == 0 {
         return;
     }
     let eff_r = radius.min(n - 1);
-    deque.clear();
-
-    // Seed first `eff_r` samples [0..=eff_r - 1]
-    for (idx, &val) in src.iter().enumerate().take(eff_r) {
-        push_monotonic(deque, idx, val, is_max);
+    if eff_r == 0 {
+        dst.copy_from_slice(src);
+        return;
     }
 
-    for (out_idx, dst_slot) in dst.iter_mut().enumerate().take(n) {
-        let enter_idx = out_idx + eff_r;
-        if enter_idx < n {
-            push_monotonic(deque, enter_idx, src[enter_idx], is_max);
-        }
-        let min_valid_idx = out_idx.saturating_sub(eff_r);
-        while let Some(&(front_idx, _)) = deque.front() {
-            if front_idx < min_valid_idx {
-                deque.pop_front();
-            } else {
-                break;
+    let k = eff_r * 2 + 1;
+    let min_needed = n + eff_r * 2;
+    let total_len = min_needed.div_ceil(k) * k;
+    let ident = if is_max { 0_u8 } else { 255_u8 };
+
+    scratch.padded.clear();
+    scratch.padded.resize(total_len, ident);
+    scratch.padded[eff_r..eff_r + n].copy_from_slice(src);
+    scratch.prefix.resize(total_len, ident);
+    scratch.suffix.resize(total_len, ident);
+
+    let padded = &scratch.padded;
+    let prefix = &mut scratch.prefix;
+    let suffix = &mut scratch.suffix;
+
+    for block_start in (0..total_len).step_by(k) {
+        let block_end = block_start + k;
+        let p_block = &mut prefix[block_start..block_end];
+        let s_block = &mut suffix[block_start..block_end];
+        let in_block = &padded[block_start..block_end];
+
+        if is_max {
+            let mut acc = in_block[0];
+            p_block[0] = acc;
+            for j in 1..k {
+                acc = acc.max(in_block[j]);
+                p_block[j] = acc;
+            }
+            let mut acc_s = in_block[k - 1];
+            s_block[k - 1] = acc_s;
+            for j in (0..k - 1).rev() {
+                acc_s = acc_s.max(in_block[j]);
+                s_block[j] = acc_s;
+            }
+        } else {
+            let mut acc = in_block[0];
+            p_block[0] = acc;
+            for j in 1..k {
+                acc = acc.min(in_block[j]);
+                p_block[j] = acc;
+            }
+            let mut acc_s = in_block[k - 1];
+            s_block[k - 1] = acc_s;
+            for j in (0..k - 1).rev() {
+                acc_s = acc_s.min(in_block[j]);
+                s_block[j] = acc_s;
             }
         }
-        if let Some(&(_, best_val)) = deque.front() {
-            *dst_slot = best_val;
+    }
+
+    if is_max {
+        for (i, slot) in dst.iter_mut().enumerate().take(n) {
+            *slot = suffix[i].max(prefix[i + k - 1]);
+        }
+    } else {
+        for (i, slot) in dst.iter_mut().enumerate().take(n) {
+            *slot = suffix[i].min(prefix[i + k - 1]);
         }
     }
 }
 
-#[inline]
-fn push_monotonic(deque: &mut VecDeque<(usize, u8)>, idx: usize, val: u8, is_max: bool) {
-    while let Some(&(_, back_val)) = deque.back() {
-        let prune = if is_max {
-            back_val <= val
-        } else {
-            back_val >= val
-        };
-        if prune {
-            deque.pop_back();
-        } else {
-            break;
-        }
-    }
-    deque.push_back((idx, val));
-}
-
-/// Exact `O(W*H)` separable box blur using 1D sliding prefix sums.
+/// Exact `O(W*H)` separable box blur using sequential row-wise rolling column accumulators.
 fn box_blur_separable(
     src: &[u8],
     w: usize,
@@ -303,8 +359,9 @@ fn box_blur_separable(
     if radius == 0 {
         return Ok(src.to_vec());
     }
+    let eff_rx = radius.min(w.saturating_sub(1));
     let mut horiz = vec![0_u8; w * h];
-    let mut prefix = vec![0_u32; w.max(h) + 1];
+    let mut prefix = vec![0_u32; w + 1];
 
     for y in 0..h {
         if y % 256 == 0 {
@@ -317,31 +374,63 @@ fn box_blur_separable(
         }
         let dst_row = &mut horiz[y * w..(y + 1) * w];
         for (x, slot) in dst_row.iter_mut().enumerate().take(w) {
-            let l = x.saturating_sub(radius);
-            let r = (x + radius + 1).min(w);
+            let l = x.saturating_sub(eff_rx);
+            let r = (x + eff_rx + 1).min(w);
             let sum = prefix[r] - prefix[l];
             *slot = (sum / (r - l) as u32) as u8;
         }
     }
 
+    // Sequential row-major vertical rolling column sum (L1-cache contiguous across `x = 0..w`).
+    let eff_ry = radius.min(h.saturating_sub(1));
     let mut out = vec![0_u8; w * h];
-    for x in 0..w {
-        if x % 256 == 0 {
+    let mut col_sum = vec![0_u32; w];
+    let init_end = (eff_ry + 1).min(h);
+    for y_init in 0..init_end {
+        let hrow = &horiz[y_init * w..(y_init + 1) * w];
+        for (acc, &px) in col_sum.iter_mut().zip(hrow.iter()) {
+            *acc += u32::from(px);
+        }
+    }
+
+    for y in 0..h {
+        if y % 256 == 0 {
             cancel.check("illum_blur_v")?;
         }
-        prefix[0] = 0;
-        for y in 0..h {
-            prefix[y + 1] = prefix[y] + u32::from(horiz[y * w + x]);
+        let t = y.saturating_sub(eff_ry);
+        let b = (y + eff_ry + 1).min(h);
+        let span = (b - t) as u32;
+        let out_row = &mut out[y * w..(y + 1) * w];
+        for (slot, &acc) in out_row.iter_mut().zip(col_sum.iter()) {
+            *slot = (acc / span) as u8;
         }
-        for y in 0..h {
-            let t = y.saturating_sub(radius);
-            let b = (y + radius + 1).min(h);
-            let sum = prefix[b] - prefix[t];
-            out[y * w + x] = (sum / (b - t) as u32) as u8;
+
+        let next_add = y + eff_ry + 1;
+        if next_add < h {
+            let add_row = &horiz[next_add * w..(next_add + 1) * w];
+            for (acc, &px) in col_sum.iter_mut().zip(add_row.iter()) {
+                *acc += u32::from(px);
+            }
+        }
+        if y >= eff_ry {
+            let rem_y = y - eff_ry;
+            let rem_row = &horiz[rem_y * w..(rem_y + 1) * w];
+            for (acc, &px) in col_sum.iter_mut().zip(rem_row.iter()) {
+                *acc -= u32::from(px);
+            }
         }
     }
 
     Ok(out)
+}
+
+#[inline]
+fn fast_luma_u8(px: &[u8], ch: usize) -> u8 {
+    if ch == 1 {
+        px[0]
+    } else {
+        ((u32::from(px[0]) * 77 + u32::from(px[1]) * 150 + u32::from(px[2]) * 29 + 128) >> 8) as u8
+    }
 }
 
 fn compute_uniformity_report(
@@ -350,29 +439,40 @@ fn compute_uniformity_report(
     bg_envelope: &[u8],
     effective_radius_px: usize,
 ) -> BackgroundUniformityReport {
-    let before_y = before.to_gray8();
-    let after_y = after.to_gray8();
-    let total = before_y.len();
+    let ch = before.format.channels();
+    let total = (before.width as usize) * (before.height as usize);
+    let mut hist_paper_before = [0_u64; 256];
+    let mut hist_paper_after = [0_u64; 256];
+    let mut hist_ink_after = [0_u64; 256];
+    let mut paper_count = 0_u64;
+    let mut ink_count = 0_u64;
 
-    let mut paper_before = Vec::new();
-    let mut paper_after = Vec::new();
-    let mut ink_after = Vec::new();
-
-    for idx in 0..total {
-        let local_bg = f32::from(bg_envelope[idx]).max(1.0);
-        let ratio = f32::from(before_y[idx]) / local_bg;
-        if ratio >= 0.72 {
-            paper_before.push(before_y[idx]);
-            paper_after.push(after_y[idx]);
-        } else if ratio <= 0.55 {
-            ink_after.push(after_y[idx]);
+    for ((src_px, dst_px), &bg_u8) in before
+        .data
+        .chunks_exact(ch)
+        .zip(after.data.chunks_exact(ch))
+        .zip(bg_envelope.iter())
+        .take(total)
+    {
+        let by = fast_luma_u8(src_px, ch);
+        let local_bg = u32::from(bg_u8).max(1);
+        let lhs = u32::from(by) * 100;
+        if lhs >= local_bg * 72 {
+            let ay = fast_luma_u8(dst_px, ch);
+            hist_paper_before[usize::from(by)] += 1;
+            hist_paper_after[usize::from(ay)] += 1;
+            paper_count += 1;
+        } else if lhs <= local_bg * 55 {
+            let ay = fast_luma_u8(dst_px, ch);
+            hist_ink_after[usize::from(ay)] += 1;
+            ink_count += 1;
         }
     }
 
-    let (std_b, iqr_b, _) = slice_spread_stats(&mut paper_before);
-    let (std_a, iqr_a, med_paper_a) = slice_spread_stats(&mut paper_after);
-    let (_, _, med_ink_a) = slice_spread_stats(&mut ink_after);
-    let stroke_contrast_after = if ink_after.is_empty() {
+    let (std_b, iqr_b, _) = histogram_spread_stats(&hist_paper_before, paper_count);
+    let (std_a, iqr_a, med_paper_a) = histogram_spread_stats(&hist_paper_after, paper_count);
+    let (_, _, med_ink_a) = histogram_spread_stats(&hist_ink_after, ink_count);
+    let stroke_contrast_after = if ink_count == 0 {
         0.0
     } else {
         (med_paper_a - med_ink_a).max(0.0)
@@ -388,25 +488,51 @@ fn compute_uniformity_report(
     }
 }
 
-fn slice_spread_stats(vals: &mut [u8]) -> (f64, f64, f64) {
-    if vals.is_empty() {
+fn histogram_spread_stats(hist: &[u64; 256], count: u64) -> (f64, f64, f64) {
+    if count == 0 {
         return (0.0, 0.0, 0.0);
     }
-    vals.sort_unstable();
-    let n = vals.len() as f64;
-    let sum: f64 = vals.iter().map(|&v| f64::from(v)).sum();
-    let mean = sum / n;
-    let var: f64 = vals
-        .iter()
-        .map(|&v| {
-            let d = f64::from(v) - mean;
-            d * d
-        })
-        .sum::<f64>()
-        / n;
-    let q25 = f64::from(vals[vals.len() / 4]);
-    let med = f64::from(vals[vals.len() / 2]);
-    let q75 = f64::from(vals[(vals.len() * 3) / 4]);
+    let n = count as f64;
+    let mut sum = 0_u64;
+    for (v, &c) in hist.iter().enumerate() {
+        sum += (v as u64) * c;
+    }
+    let mean = sum as f64 / n;
+    let mut var_sum = 0.0_f64;
+    for (v, &c) in hist.iter().enumerate() {
+        if c > 0 {
+            let d = (v as f64) - mean;
+            var_sum += d * d * (c as f64);
+        }
+    }
+    let var = var_sum / n;
+
+    let q25_target = count / 4;
+    let med_target = count / 2;
+    let q75_target = (count * 3) / 4;
+    let mut cum = 0_u64;
+    let mut q25 = 0.0_f64;
+    let mut med = 0.0_f64;
+    let mut q75 = 0.0_f64;
+    let mut got_q25 = false;
+    let mut got_med = false;
+
+    for (v, &c) in hist.iter().enumerate() {
+        cum += c;
+        if !got_q25 && cum > q25_target {
+            q25 = v as f64;
+            got_q25 = true;
+        }
+        if !got_med && cum > med_target {
+            med = v as f64;
+            got_med = true;
+        }
+        if cum > q75_target {
+            q75 = v as f64;
+            break;
+        }
+    }
+
     (var.sqrt(), (q75 - q25).abs(), med)
 }
 
