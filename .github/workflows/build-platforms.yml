@@ -349,8 +349,12 @@ jobs:
           shared-key: windows-ffi
 
       - name: Fetch pinned Windows binaries & compile docintel_ffi.dll
+        shell: pwsh
         run: |
           python scripts/fetch_native_deps.py --platform windows-x86_64
+          foreach ($f in @("pdfium.dll", "onnxruntime.dll", "onnxruntime_providers_shared.dll")) {
+            if (-not (Test-Path "native_libs/windows-x86_64/$f")) { throw "Missing fetched Windows binary: native_libs/windows-x86_64/$f" }
+          }
           cargo build -p docintel-ffi --release --locked
 
       - name: Setup pinned Flutter SDK

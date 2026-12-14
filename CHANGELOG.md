@@ -918,3 +918,9 @@
 
 ## [Release v1.1.0 GA Sign-Off Approved] - Stage `v1.1-0` through Stage `v1.1-4` Complete
 - **Subphase `v1.1-4.1.1` Status Updated:** Marked `APPROVED` (commit `78d50ca`) upon explicit user `proceed` approval. All `10` planned `v1.1` subphases (`v1.1-0.1.1`..`v1.1-4.1.1`) are complete and signed off for `v1.1.0`.
+
+
+## [2026-12-14 CI Hotfix] - Windows ORT Sidecar Digest & Cache-Recovery Alignment (`native_deps.lock.json`, `fetch_native_deps.py`, `build-platforms.yml`)
+- Fixed 1-character typo (`2bd2...484ea...` -> 64-char `2bd2...4844ea...`) on `onnxruntime.windows-x86_64.sidecar_sha256` in `native_deps.lock.json` and added strict 64-char SHA-256 hex validation across all lockfile digest fields in `scripts/fetch_native_deps.py`.
+- Updated `install_onnxruntime` in `scripts/fetch_native_deps.py` to automatically re-install from the verified archive when a cached library is missing its required sidecar instead of aborting on partial cache state.
+- Added fail-fast `native_libs/windows-x86_64/{pdfium.dll,onnxruntime.dll,onnxruntime_providers_shared.dll}` pre-build check in `.github/workflows/build-platforms.yml` (`build-windows`) and synchronized `THIRD_PARTY_NOTICES.md` (`generate_sbom.py --check-policy --write-notices`: `384` components, `0` violations).

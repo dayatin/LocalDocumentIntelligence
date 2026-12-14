@@ -88,7 +88,7 @@
           "archive_sha256": "25de5214923ce941a3523739d34a520aac30f21e631de53bba9174dc9c004435",
           "sha256": "462ea8e85b881b26388c595f96b1b9b39e57565aa4725fe29136695c1ead179f",
           "sidecar_filename": "onnxruntime_providers_shared.dll",
-          "sidecar_sha256": "2bd2e339386d268a3770b021484ea94824194652319ab11064a4ef13f9a4abb",
+          "sidecar_sha256": "2bd2e339386d268a3770b0214844ea94824194652319ab11064a4ef13f9a4abb",
           "status": "PINNED_VERIFIED"
         },
         "linux-x86_64": {

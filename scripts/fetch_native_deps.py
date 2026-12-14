@@ -129,18 +129,25 @@ def install_onnxruntime(lock: dict, plat: str, out_root: pathlib.Path) -> pathli
 
     if dest.is_file():
         pinned_file_sha = spec.get("sha256")
-        if pinned_file_sha and sha256_bytes(dest.read_bytes()) != pinned_file_sha.lower():
-            raise RuntimeError(f"SHA-256 mismatch on existing {dest}")
+        main_ok = not pinned_file_sha or sha256_bytes(dest.read_bytes()) == pinned_file_sha.lower()
         sidecar_name = spec.get("sidecar_filename")
         sidecar_sha = spec.get("sidecar_sha256")
+        sidecar_ok = True
         if sidecar_name:
             sidecar_dest = out_dir / sidecar_name
             if not sidecar_dest.is_file():
-                raise RuntimeError(f"Missing expected ORT sidecar {sidecar_dest}")
-            if sidecar_sha and sha256_bytes(sidecar_dest.read_bytes()) != sidecar_sha.lower():
+                print(
+                    f"[native_deps] Cached {dest} missing sidecar {sidecar_dest}; re-installing from pinned archive...",
+                    file=sys.stderr,
+                )
+                sidecar_ok = False
+            elif sidecar_sha and sha256_bytes(sidecar_dest.read_bytes()) != sidecar_sha.lower():
                 raise RuntimeError(f"SHA-256 mismatch on existing sidecar {sidecar_dest}")
-        print(f"[native_deps] Using verified {dest}")
-        return dest
+        if not main_ok:
+            raise RuntimeError(f"SHA-256 mismatch on existing {dest}")
+        if sidecar_ok:
+            print(f"[native_deps] Using verified {dest}")
+            return dest
 
     archive_bytes = download_and_verify(spec["url"], spec["archive_sha256"])
 
@@ -211,6 +218,12 @@ def validate_lockfile(lock: dict) -> None:
     for pkg in ("pdfium", "onnxruntime"):
         targets = lock["artifacts"][pkg]["targets"]
         for name, spec in targets.items():
+            for digest_key in ("sha256", "archive_sha256", "extracted_sha256", "sidecar_sha256"):
+                digest = spec.get(digest_key)
+                if digest is not None:
+                    norm = str(digest).lower()
+                    if len(norm) != 64 or not all(c in "0123456789abcdef" for c in norm):
+                        raise RuntimeError(f"{pkg}.{name}.{digest_key} is not a 64-char hex SHA-256: {digest!r}")
             if spec.get("status") == "PINNED_VERIFIED":
                 has_digest = bool(spec.get("sha256") or spec.get("archive_sha256"))
                 if not spec.get("url") or not has_digest:
