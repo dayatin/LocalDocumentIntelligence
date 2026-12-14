@@ -125,6 +125,12 @@ jobs:
         with:
           shared-key: android-ffi
 
+      - name: Cache verified Android native libraries
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: native_libs/android-arm64-v8a
+          key: native-android-arm64-${{ hashFiles('native_deps.lock.json') }}
+
       - name: Install cargo-ndk & build docintel-ffi Android .so libraries
         env:
           ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/27.2.12479018

@@ -12,6 +12,8 @@ import platform
 import shutil
 import sys
 import tarfile
+import time
+import urllib.error
 import urllib.request
 import zipfile
 
@@ -35,16 +37,53 @@ def resolve_host_platform() -> str:
     raise RuntimeError(f"Unsupported host platform: {sys_name} / {machine}")
 
 
+def candidate_urls(url: str) -> list[str]:
+    urls = [url]
+    maven_prefix = "https://repo1.maven.org/maven2/"
+    if url.startswith(maven_prefix):
+        urls.append("https://maven-central.storage-download.googleapis.com/maven2/" + url[len(maven_prefix) :])
+    return urls
+
+
 def download_and_verify(url: str, expected_sha256: str) -> bytes:
-    if not url.startswith("https://"):
-        raise ValueError(f"Refusing non-HTTPS URL: {url}")
-    req = urllib.request.Request(url, headers={"User-Agent": "docintel-ci-fetcher/1.0"})
-    with urllib.request.urlopen(req, timeout=120) as resp:
-        data = resp.read()
-    actual = sha256_bytes(data)
-    if actual != expected_sha256.lower():
-        raise RuntimeError(f"SHA-256 mismatch for {url}: expected {expected_sha256}, got {actual}")
-    return data
+    retryable_codes = {429, 500, 502, 503, 504}
+    last_err: Exception | None = None
+    for cand in candidate_urls(url):
+        if not cand.startswith("https://"):
+            raise ValueError(f"Refusing non-HTTPS URL: {cand}")
+        for attempt in range(1, 5):
+            req = urllib.request.Request(cand, headers={"User-Agent": "docintel-ci-fetcher/1.0"})
+            try:
+                with urllib.request.urlopen(req, timeout=120) as resp:
+                    data = resp.read()
+                actual = sha256_bytes(data)
+                if actual != expected_sha256.lower():
+                    raise RuntimeError(
+                        f"SHA-256 mismatch for {cand}: expected {expected_sha256}, got {actual}"
+                    )
+                return data
+            except urllib.error.HTTPError as err:
+                last_err = err
+                if err.code not in retryable_codes or attempt == 4:
+                    break
+                retry_after = err.headers.get("Retry-After") if err.headers else None
+                delay = min(float(retry_after), 30.0) if (retry_after and retry_after.isdigit()) else min(3.0 * (2 ** (attempt - 1)), 30.0)
+                print(
+                    f"[native_deps] HTTP {err.code} from {cand} (attempt {attempt}/4); retrying in {delay:.1f}s...",
+                    file=sys.stderr,
+                )
+                time.sleep(delay)
+            except urllib.error.URLError as err:
+                last_err = err
+                if attempt == 4:
+                    break
+                delay = min(3.0 * (2 ** (attempt - 1)), 30.0)
+                print(
+                    f"[native_deps] Network error from {cand} (attempt {attempt}/4): {err}; retrying in {delay:.1f}s...",
+                    file=sys.stderr,
+                )
+                time.sleep(delay)
+    raise RuntimeError(f"Failed downloading verified artifact from {url}: {last_err}")
 
 
 def install_pdfium(lock: dict, plat: str, out_root: pathlib.Path) -> pathlib.Path:

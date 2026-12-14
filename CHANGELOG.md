@@ -623,3 +623,6 @@
 
 ## [2026-12-14 — iOS PDFium Archive Path Fix (`v1.0.0-rc.8`)]
 - **`native_deps.lock.json` (`artifacts.pdfium.targets.ios-arm64`):** Fixed `filename` / `archive_path` from `lib/libpdfium.a` to `lib/libpdfium.dylib` matching the actual `pdfium-ios-device-arm64.tgz` (`chromium/8206`, `ad59aa23...`) contents, regenerated `THIRD_PARTY_NOTICES.md` lockfile fingerprint, and verified `python scripts/fetch_native_deps.py --platform ios-arm64`.
+
+## [2026-12-14 — CI HTTP 429 Retry & Mirror Fallback (`v1.0.0-rc.9`)]
+- **`scripts/fetch_native_deps.py` & `.github/workflows/build-platforms.yml`:** Added exponential `Retry-After` backoff on HTTP `429`/`5xx`, SHA-256-verified Maven Central GCS mirror fallback (`https://maven-central.storage-download.googleapis.com/maven2/...`), and `actions/cache@v4` caching of `native_libs/android-arm64-v8a`.
