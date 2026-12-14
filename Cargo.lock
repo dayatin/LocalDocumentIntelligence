@@ -520,8 +520,11 @@ dependencies = [
  "docintel-ocr",
  "docintel-pdf",
  "docintel-types",
+ "hex",
+ "pdf-writer",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]

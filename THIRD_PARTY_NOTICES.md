@@ -18,6 +18,6 @@ This file tracks all third-party libraries, native binaries, embedded fonts, and
 | ONNX Runtime & `ort` | `MIT` / `Apache-2.0` | Stage 6.1 | Planned |
 | PaddleOCR ONNX Models & optional Tesseract | `Apache-2.0` / `BSD-2-Clause` | Stage 4.1 | Planned |
 | SQLite (`rusqlite`) & optional SQLCipher | `blessing` / `MIT` / `BSD-3-Clause` | Stage 1.5 | Planned |
-| Fallback Fonts (Noto Sans / Inter) | `OFL-1.1` | Stage 5.3 | Planned |
+| Fallback Fonts (Noto Sans / Noto Serif / Noto Sans Mono fallbacks & SFNT loader) | `OFL-1.1` | Stage 5.3 | Active (`crates/docintel-reconstruct/src/typography.rs`, SPDX `OFL-1.1` verified) |
 
 *Automated notice generation (`cargo-about` + Flutter `LicenseRegistry`) will keep this file synchronized in CI starting in Stage 9.4.*

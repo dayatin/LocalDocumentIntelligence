@@ -4,6 +4,7 @@
 
 pub mod ir_builder;
 pub mod text_blocks;
+pub mod typography;
 
 pub use ir_builder::{
     deserialize_document_ir, serialize_document_ir_pretty, summarize_document_provenance,
@@ -13,6 +14,12 @@ pub use text_blocks::{
     extract_block_plain_text, extract_document_outline, parse_list_marker,
     reconstruct_semantic_text, HeadingOutlineEntry, ParsedListMarker, ReconstructTextConfig,
     ReconstructedTextResult, SemanticTextStats,
+};
+pub use typography::{
+    embed_sfnt_font_in_pdf, encode_text_as_glyph_ids_be, estimate_document_typography,
+    parse_pdf_font_descriptor, parse_sfnt_font_metrics, synthesize_valid_ofl_fallback_ttf,
+    DocumentTypographyMap, FallbackFontAsset, FallbackFontRole, FontGenericFamily, FontStyleSpec,
+    OflFallbackCatalog, ResolvedBlockTypography, SfntFontMetrics, TypographyStats,
 };
 
 use docintel_types::SubsystemInfo;
