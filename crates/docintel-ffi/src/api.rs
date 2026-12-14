@@ -8,20 +8,26 @@ use std::time::Duration;
 use docintel_core::image::{
     decode_image_from_file, infer_output_format, persist_image_atomic, restore_document_image,
     run_batch_restoration, scale_document_image, BatchImageItem, BatchItemOutcome,
-    BatchRestorationConfig, ComparisonQualityMetrics, ImageDecodeOptions, ImageFormatKind,
-    RestorationConfig, RestorationPreset, ScalingConfig, StageTimingsReport,
+    BatchRestorationConfig, ComparisonQualityMetrics, ImageBuffer, ImageDecodeOptions,
+    ImageFormatKind, PixelFormat, RestorationConfig, RestorationPreset, ScalingConfig,
+    StageTimingsReport,
 };
 use docintel_core::ocr::{
     inspect_image_handwriting_regions, HandwritingConfig, UncertaintyReason, UncertaintyReport,
 };
 use docintel_core::pdf::{
     delete_pdf_annotation_atomic, delete_pdf_pages_file, export_pdf_to_path, extract_document_text,
-    extract_pages_to_file, read_pdf_annotations_from_file, reorder_pdf_file, rotate_pdf_pages_file,
-    write_pdf_annotations_atomic, write_pdf_with_metadata_atomic, ExportedArtifact,
-    MetadataFieldPatch, NewPdfAnnotation, PageRotationSpec, PdfAnnotationColor, PdfAnnotationKind,
-    PdfAnnotationRecord, PdfEngine, PdfExportFormat, PdfExportOptions, PdfHandle, PdfInkStroke,
-    PdfMetadata, PdfMetadataPatch, PdfNormalizedPoint, PdfRotation, PdfiumEngine, RenderRequest,
-    TileCache, TileCacheStats, TiledPdfRenderer,
+    extract_page_images, extract_page_text, extract_pages_to_file, read_pdf_annotations_from_file,
+    reorder_pdf_file, rotate_pdf_pages_file, write_pdf_annotations_atomic,
+    write_pdf_with_metadata_atomic, ExportedArtifact, MetadataFieldPatch, NewPdfAnnotation,
+    PageRotationSpec, PdfAnnotationColor, PdfAnnotationKind, PdfAnnotationRecord, PdfEngine,
+    PdfExportFormat, PdfExportOptions, PdfHandle, PdfInkStroke, PdfMetadata, PdfMetadataPatch,
+    PdfNormalizedPoint, PdfRotation, PdfiumEngine, RenderRequest, TileCache, TileCacheStats,
+    TiledPdfRenderer,
+};
+use docintel_core::reconstruct::{
+    extract_block_plain_text, reconstruct_semantic_text, DocumentIrBuilder, IrBuildConfig,
+    PageIrSource, ReconstructTextConfig,
 };
 use docintel_core::storage::{
     encode_tags_json, normalize_tags, parse_tags_json, BlobStore, DocumentRecord, LocalDatabase,
@@ -32,7 +38,8 @@ use docintel_models::{
     ModelPackageTier, OfflineSingleFileSpec, OptInHttpsDownloader,
 };
 use docintel_types::{
-    CancelToken, DeviceTier, DocIntelError, DocumentId, NormalizedBBox, PageIndex, ResourceLimits,
+    BlockKind, CancelToken, DeviceTier, DocIntelError, DocumentId, DocumentMetadata,
+    NormalizedBBox, PageIndex, Provenance, ResourceLimits,
 };
 
 use crate::frb_generated::StreamSink;
@@ -1828,6 +1835,327 @@ pub fn inspect_image_handwriting_uncertainty(
     })
 }
 
+/// Semantic kind surfaced in Processing Inspector overlays (`REQ-UX-004`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FfiInspectorBlockKind {
+    /// Section heading block.
+    Heading,
+    /// Standard prose paragraph.
+    Paragraph,
+    /// Ordered or unordered list item.
+    ListItem,
+    /// Structured table grid.
+    Table,
+    /// Mathematical expression / formula.
+    Formula,
+    /// Running margin header or footer.
+    HeaderFooter,
+    /// Non-text figure, image, or scan region.
+    Figure,
+}
+
+/// Recovery vs inference provenance displayed per block in the inspector (`REQ-UX-004`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FfiInspectorProvenance {
+    /// Directly recovered from native digital PDF streams.
+    RecoveredDirect,
+    /// Recognized via local OCR engine.
+    RecoveredOcr,
+    /// Inferred structurally by layout analysis.
+    InferredLayout,
+    /// Inferred typography attributes.
+    InferredTypography,
+}
+
+impl From<Provenance> for FfiInspectorProvenance {
+    fn from(p: Provenance) -> Self {
+        match p {
+            Provenance::RecoveredDirect => Self::RecoveredDirect,
+            Provenance::RecoveredOcr => Self::RecoveredOcr,
+            Provenance::InferredLayout => Self::InferredLayout,
+            Provenance::InferredTypography => Self::InferredTypography,
+        }
+    }
+}
+
+/// Positioned block overlay emitted for Processing Inspector visualization (`REQ-UX-004`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FfiInspectorOverlayBlock {
+    /// Zero-based reading order sequence within the page.
+    pub reading_order: u32,
+    /// Semantic block category.
+    pub kind: FfiInspectorBlockKind,
+    /// Recovery vs inference provenance.
+    pub provenance: FfiInspectorProvenance,
+    /// Calibrated confidence score (`0.0..=1.0`).
+    pub confidence: f32,
+    /// Explicit low-confidence or ambiguity flag.
+    pub uncertain: bool,
+    /// True when stroke morphology or OCR indicates handwriting.
+    pub is_handwritten: bool,
+    /// Normalized left coordinate (`0.0..=1.0`).
+    pub x0: f32,
+    /// Normalized top coordinate (`0.0..=1.0`).
+    pub y0: f32,
+    /// Normalized right coordinate (`0.0..=1.0`).
+    pub x1: f32,
+    /// Normalized bottom coordinate (`0.0..=1.0`).
+    pub y1: f32,
+    /// Redacted short text excerpt for inspector inspection.
+    pub text_preview: String,
+}
+
+/// Complete page-level OCR/layout/provenance inspection payload for Flutter UI (`REQ-UX-004`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FfiPageProcessingInspection {
+    /// Zero-based inspected page index.
+    pub page_index: u32,
+    /// Ordered blocks positioned with normalized `0.0..=1.0` coordinates.
+    pub blocks: Vec<FfiInspectorOverlayBlock>,
+    /// Count of directly recovered native PDF blocks.
+    pub recovered_direct_count: u32,
+    /// Count of OCR-recovered blocks.
+    pub recovered_ocr_count: u32,
+    /// Count of structurally inferred layout/typography blocks.
+    pub inferred_count: u32,
+    /// Count of uncertain / low-confidence blocks.
+    pub uncertain_count: u32,
+    /// Count of blocks flagged as handwritten.
+    pub handwriting_count: u32,
+    /// Aggregate mean confidence (`0.0..=1.0`).
+    pub mean_confidence: f32,
+    /// Page-level uncertainty & handwriting stroke report.
+    pub uncertainty_report: FfiUncertaintyReport,
+}
+
+fn boxes_overlap(a: &NormalizedBBox, b: &NormalizedBBox) -> bool {
+    a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0
+}
+
+/// Inspects a PDF page offline returning semantic blocks, reading order, normalized coordinates,
+/// provenance counts, confidence scores, and handwriting uncertainty highlights (`REQ-UX-004`).
+pub fn inspect_pdf_page_processing(
+    path: String,
+    page_index: u32,
+    tier: FfiDeviceTier,
+) -> Result<FfiPageProcessingInspection, String> {
+    ffi_boundary("ocr", || {
+        let device_tier: DeviceTier = tier.into();
+        let limits = ResourceLimits::for_tier(device_tier);
+        let cancel = CancelToken::new();
+        let engine = with_pdf_runtime(|rt| Ok(Arc::clone(&rt.engine)))?;
+        let handle = engine.open(Path::new(path.trim()), &limits)?;
+        let total_pages = engine.page_count(&handle)?;
+        if page_index >= total_pages {
+            return Err(DocIntelError::invalid_input(
+                "PAGE_INDEX_OUT_OF_RANGE",
+                format!("page_index {page_index} exceeds page count {total_pages}"),
+            ));
+        }
+
+        let target_idx = PageIndex(page_index);
+        let text_page = extract_page_text(&engine, &handle, target_idx, &cancel)?;
+        let image_objs = extract_page_images(&engine, &handle, target_idx, &cancel)?;
+        let size = handle.page_sizes_pt().get(page_index as usize).copied();
+        let w_pt = size.map_or(595.0, |s| s.width_pt);
+        let h_pt = size.map_or(842.0, |s| s.height_pt);
+
+        let pdf_meta = engine.extract_metadata(&handle)?;
+        let mut builder = DocumentIrBuilder::new(
+            DocumentId("inspector-session".to_string()),
+            DocumentMetadata {
+                title: pdf_meta.title,
+                author: pdf_meta.author,
+                language: None,
+            },
+            IrBuildConfig::default(),
+            limits,
+        )?;
+        builder.add_page(PageIrSource::NativePdf {
+            page_index: target_idx,
+            width_pt: w_pt,
+            height_pt: h_pt,
+            rotation_deg: 0,
+            text: text_page,
+            images: image_objs,
+            figure_blob_refs: HashMap::new(),
+        })?;
+        let raw_ir = builder.build(&cancel)?;
+        let semantic_ir = reconstruct_semantic_text(
+            &raw_ir,
+            &ReconstructTextConfig::default(),
+            &limits,
+            &cancel,
+        )?
+        .document;
+
+        // Render page at 96 DPI and run handwriting / low-contrast stroke morphology check offline.
+        let rendered = engine.render_page(
+            &handle,
+            &RenderRequest {
+                page_index: target_idx,
+                dpi: 96,
+                max_width_px: Some(1024),
+                max_height_px: Some(1440),
+            },
+            &cancel,
+        )?;
+        let img_buf = ImageBuffer {
+            width: rendered.width,
+            height: rendered.height,
+            format: PixelFormat::Rgba8,
+            data: rendered.pixels_rgba,
+            header: None,
+        };
+
+        let page_ir_opt = semantic_ir.pages.first();
+        let mut norm_regions: Vec<NormalizedBBox> = page_ir_opt
+            .map(|p| p.blocks.iter().map(|b| b.bbox).collect())
+            .unwrap_or_default();
+        if norm_regions.is_empty() {
+            norm_regions.push(NormalizedBBox::new(0.05, 0.05, 0.95, 0.95)?);
+        }
+
+        let hw_report = inspect_image_handwriting_regions(
+            &img_buf,
+            &norm_regions,
+            &HandwritingConfig::default(),
+            &cancel,
+        )?;
+
+        let mut overlay_blocks = Vec::new();
+        let mut recovered_direct_count = 0u32;
+        let mut recovered_ocr_count = 0u32;
+        let mut inferred_count = 0u32;
+        let mut uncertain_count = 0u32;
+        let mut handwriting_count = 0u32;
+        let mut conf_sum = 0.0f32;
+
+        if let Some(page) = page_ir_opt {
+            for blk in &page.blocks {
+                let kind = match &blk.kind {
+                    BlockKind::Heading { .. } => FfiInspectorBlockKind::Heading,
+                    BlockKind::Paragraph { .. } => FfiInspectorBlockKind::Paragraph,
+                    BlockKind::ListItem { .. } => FfiInspectorBlockKind::ListItem,
+                    BlockKind::Table { .. } => FfiInspectorBlockKind::Table,
+                    BlockKind::Formula { .. } => FfiInspectorBlockKind::Formula,
+                    BlockKind::HeaderFooter { .. } => FfiInspectorBlockKind::HeaderFooter,
+                    BlockKind::Figure { .. } => FfiInspectorBlockKind::Figure,
+                };
+                let prov: FfiInspectorProvenance = blk.provenance.into();
+                match prov {
+                    FfiInspectorProvenance::RecoveredDirect => recovered_direct_count += 1,
+                    FfiInspectorProvenance::RecoveredOcr => recovered_ocr_count += 1,
+                    FfiInspectorProvenance::InferredLayout
+                    | FfiInspectorProvenance::InferredTypography => inferred_count += 1,
+                }
+
+                let overlapping_ind = hw_report
+                    .indicators
+                    .iter()
+                    .find(|ind| boxes_overlap(&blk.bbox, &ind.bbox));
+                let span_handwritten = match &blk.kind {
+                    BlockKind::Paragraph { spans }
+                    | BlockKind::Heading { spans, .. }
+                    | BlockKind::ListItem { spans, .. }
+                    | BlockKind::HeaderFooter { spans, .. } => {
+                        spans.iter().any(|s| s.is_handwritten)
+                    }
+                    _ => false,
+                };
+                let is_handwritten = span_handwritten
+                    || overlapping_ind.is_some_and(|ind| ind.handwriting_suspected);
+                let conf = if let Some(ind) = overlapping_ind {
+                    blk.confidence.value().min(ind.confidence.value())
+                } else {
+                    blk.confidence.value()
+                };
+                let uncertain = conf < 0.75
+                    || is_handwritten
+                    || matches!(
+                        prov,
+                        FfiInspectorProvenance::InferredLayout
+                            | FfiInspectorProvenance::InferredTypography
+                    )
+                    || overlapping_ind.is_some_and(|ind| ind.abstained);
+
+                if uncertain {
+                    uncertain_count += 1;
+                }
+                if is_handwritten {
+                    handwriting_count += 1;
+                }
+                conf_sum += conf;
+
+                let raw_txt = extract_block_plain_text(&blk.kind);
+                let preview: String = if raw_txt.is_empty() {
+                    format!("{kind:?} block")
+                } else {
+                    raw_txt.chars().take(120).collect()
+                };
+
+                overlay_blocks.push(FfiInspectorOverlayBlock {
+                    reading_order: blk.reading_order,
+                    kind,
+                    provenance: prov,
+                    confidence: conf,
+                    uncertain,
+                    is_handwritten,
+                    x0: blk.bbox.x0,
+                    y0: blk.bbox.y0,
+                    x1: blk.bbox.x1,
+                    y1: blk.bbox.y1,
+                    text_preview: preview,
+                });
+            }
+        }
+
+        // If scanned/image-only page produced zero IR text blocks, surface pixel-morphology boxes.
+        if overlay_blocks.is_empty() {
+            for (idx, ind) in hw_report.indicators.iter().enumerate() {
+                inferred_count += 1;
+                uncertain_count += 1;
+                if ind.handwriting_suspected {
+                    handwriting_count += 1;
+                }
+                let c = ind.confidence.value();
+                conf_sum += c;
+                overlay_blocks.push(FfiInspectorOverlayBlock {
+                    reading_order: u32::try_from(idx).unwrap_or(0),
+                    kind: FfiInspectorBlockKind::Figure,
+                    provenance: FfiInspectorProvenance::InferredLayout,
+                    confidence: c,
+                    uncertain: true,
+                    is_handwritten: ind.handwriting_suspected,
+                    x0: ind.bbox.x0,
+                    y0: ind.bbox.y0,
+                    x1: ind.bbox.x1,
+                    y1: ind.bbox.y1,
+                    text_preview: "Raster/scan region pending OCR".to_string(),
+                });
+            }
+        }
+
+        let mean_confidence = if overlay_blocks.is_empty() {
+            1.0
+        } else {
+            (conf_sum / (overlay_blocks.len() as f32)).clamp(0.0, 1.0)
+        };
+
+        Ok(FfiPageProcessingInspection {
+            page_index,
+            blocks: overlay_blocks,
+            recovered_direct_count,
+            recovered_ocr_count,
+            inferred_count,
+            uncertain_count,
+            handwriting_count,
+            mean_confidence,
+            uncertainty_report: hw_report.into(),
+        })
+    })
+}
+
 /// FFI-safe model package functional category (`REQ-AI-005`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FfiModelPackageKind {
@@ -3406,5 +3734,38 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pdf_page_processing_inspector_returns_aligned_boxes_and_order() {
+        let corpus_pdf = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("tests")
+            .join("corpus")
+            .join("clean")
+            .join("sample_3page.pdf");
+        assert!(
+            corpus_pdf.is_file(),
+            "sample_3page.pdf corpus fixture missing"
+        );
+        let insp = inspect_pdf_page_processing(
+            corpus_pdf.to_string_lossy().to_string(),
+            0,
+            FfiDeviceTier::StandardMobileOrLaptop,
+        );
+        assert!(insp.is_ok(), "inspector failed: {insp:?}");
+        if let Ok(report) = insp {
+            assert_eq!(report.page_index, 0);
+            assert!(!report.blocks.is_empty());
+            assert!(report.recovered_direct_count >= 1);
+            for (i, blk) in report.blocks.iter().enumerate() {
+                assert_eq!(blk.reading_order, u32::try_from(i).unwrap_or(0));
+                assert!((0.0..=1.0).contains(&blk.x0));
+                assert!((0.0..=1.0).contains(&blk.y0));
+                assert!(blk.x1 > blk.x0 && blk.x1 <= 1.0);
+                assert!(blk.y1 > blk.y0 && blk.y1 <= 1.0);
+            }
+        }
     }
 }

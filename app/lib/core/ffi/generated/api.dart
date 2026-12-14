@@ -8,9 +8,9 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'api.freezed.dart';
 
-// These functions are ignored because they are not marked as `pub`: `clone_pdf_session`, `emit_event`, `fnv1a_hash`, `now_epoch_secs_i64`, `open_library_stores`, `register`, `to_ffi_library_doc`, `with_pdf_runtime`
+// These functions are ignored because they are not marked as `pub`: `boxes_overlap`, `clone_pdf_session`, `emit_event`, `fnv1a_hash`, `now_epoch_secs_i64`, `open_library_stores`, `register`, `to_ffi_library_doc`, `with_pdf_runtime`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `JobRegistrationGuard`, `PdfSessionRuntime`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`
 
 /// Returns workspace runtime topology confirming offline isolation outside `docintel-models`.
 Future<List<FfiSubsystemInfo>> getRuntimeTopology() =>
@@ -278,6 +278,18 @@ Future<FfiUncertaintyReport> inspectImageHandwritingUncertainty({
 }) => RustLib.instance.api.crateApiInspectImageHandwritingUncertainty(
   imagePath: imagePath,
   regions: regions,
+  tier: tier,
+);
+
+/// Inspects a PDF page offline returning semantic blocks, reading order, normalized coordinates,
+/// provenance counts, confidence scores, and handwriting uncertainty highlights (`REQ-UX-004`).
+Future<FfiPageProcessingInspection> inspectPdfPageProcessing({
+  required String path,
+  required int pageIndex,
+  required FfiDeviceTier tier,
+}) => RustLib.instance.api.crateApiInspectPdfPageProcessing(
+  path: path,
+  pageIndex: pageIndex,
   tier: tier,
 );
 
@@ -835,6 +847,126 @@ class FfiImageComparisonResult {
           savedOutputBytes == other.savedOutputBytes;
 }
 
+/// Semantic kind surfaced in Processing Inspector overlays (`REQ-UX-004`).
+enum FfiInspectorBlockKind {
+  /// Section heading block.
+  heading,
+
+  /// Standard prose paragraph.
+  paragraph,
+
+  /// Ordered or unordered list item.
+  listItem,
+
+  /// Structured table grid.
+  table,
+
+  /// Mathematical expression / formula.
+  formula,
+
+  /// Running margin header or footer.
+  headerFooter,
+
+  /// Non-text figure, image, or scan region.
+  figure,
+}
+
+/// Positioned block overlay emitted for Processing Inspector visualization (`REQ-UX-004`).
+class FfiInspectorOverlayBlock {
+  /// Zero-based reading order sequence within the page.
+  final int readingOrder;
+
+  /// Semantic block category.
+  final FfiInspectorBlockKind kind;
+
+  /// Recovery vs inference provenance.
+  final FfiInspectorProvenance provenance;
+
+  /// Calibrated confidence score (`0.0..=1.0`).
+  final double confidence;
+
+  /// Explicit low-confidence or ambiguity flag.
+  final bool uncertain;
+
+  /// True when stroke morphology or OCR indicates handwriting.
+  final bool isHandwritten;
+
+  /// Normalized left coordinate (`0.0..=1.0`).
+  final double x0;
+
+  /// Normalized top coordinate (`0.0..=1.0`).
+  final double y0;
+
+  /// Normalized right coordinate (`0.0..=1.0`).
+  final double x1;
+
+  /// Normalized bottom coordinate (`0.0..=1.0`).
+  final double y1;
+
+  /// Redacted short text excerpt for inspector inspection.
+  final String textPreview;
+
+  const FfiInspectorOverlayBlock({
+    required this.readingOrder,
+    required this.kind,
+    required this.provenance,
+    required this.confidence,
+    required this.uncertain,
+    required this.isHandwritten,
+    required this.x0,
+    required this.y0,
+    required this.x1,
+    required this.y1,
+    required this.textPreview,
+  });
+
+  @override
+  int get hashCode =>
+      readingOrder.hashCode ^
+      kind.hashCode ^
+      provenance.hashCode ^
+      confidence.hashCode ^
+      uncertain.hashCode ^
+      isHandwritten.hashCode ^
+      x0.hashCode ^
+      y0.hashCode ^
+      x1.hashCode ^
+      y1.hashCode ^
+      textPreview.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiInspectorOverlayBlock &&
+          runtimeType == other.runtimeType &&
+          readingOrder == other.readingOrder &&
+          kind == other.kind &&
+          provenance == other.provenance &&
+          confidence == other.confidence &&
+          uncertain == other.uncertain &&
+          isHandwritten == other.isHandwritten &&
+          x0 == other.x0 &&
+          y0 == other.y0 &&
+          x1 == other.x1 &&
+          y1 == other.y1 &&
+          textPreview == other.textPreview;
+}
+
+/// Recovery vs inference provenance displayed per block in the inspector (`REQ-UX-004`).
+enum FfiInspectorProvenance {
+  /// Directly recovered from native digital PDF streams.
+  recoveredDirect,
+
+  /// Recognized via local OCR engine.
+  recoveredOcr,
+
+  /// Inferred structurally by layout analysis.
+  inferredLayout,
+
+  /// Inferred typography attributes.
+  inferredTypography,
+}
+
 /// FFI-safe installed local model package summary (`REQ-AI-005`).
 class FfiInstalledModelRecord {
   /// Unique package identifier.
@@ -1359,6 +1491,75 @@ class FfiOpenedPdfDocument {
           pageSizesPt == other.pageSizesPt &&
           metadata == other.metadata &&
           bookmarks == other.bookmarks;
+}
+
+/// Complete page-level OCR/layout/provenance inspection payload for Flutter UI (`REQ-UX-004`).
+class FfiPageProcessingInspection {
+  /// Zero-based inspected page index.
+  final int pageIndex;
+
+  /// Ordered blocks positioned with normalized `0.0..=1.0` coordinates.
+  final List<FfiInspectorOverlayBlock> blocks;
+
+  /// Count of directly recovered native PDF blocks.
+  final int recoveredDirectCount;
+
+  /// Count of OCR-recovered blocks.
+  final int recoveredOcrCount;
+
+  /// Count of structurally inferred layout/typography blocks.
+  final int inferredCount;
+
+  /// Count of uncertain / low-confidence blocks.
+  final int uncertainCount;
+
+  /// Count of blocks flagged as handwritten.
+  final int handwritingCount;
+
+  /// Aggregate mean confidence (`0.0..=1.0`).
+  final double meanConfidence;
+
+  /// Page-level uncertainty & handwriting stroke report.
+  final FfiUncertaintyReport uncertaintyReport;
+
+  const FfiPageProcessingInspection({
+    required this.pageIndex,
+    required this.blocks,
+    required this.recoveredDirectCount,
+    required this.recoveredOcrCount,
+    required this.inferredCount,
+    required this.uncertainCount,
+    required this.handwritingCount,
+    required this.meanConfidence,
+    required this.uncertaintyReport,
+  });
+
+  @override
+  int get hashCode =>
+      pageIndex.hashCode ^
+      blocks.hashCode ^
+      recoveredDirectCount.hashCode ^
+      recoveredOcrCount.hashCode ^
+      inferredCount.hashCode ^
+      uncertainCount.hashCode ^
+      handwritingCount.hashCode ^
+      meanConfidence.hashCode ^
+      uncertaintyReport.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiPageProcessingInspection &&
+          runtimeType == other.runtimeType &&
+          pageIndex == other.pageIndex &&
+          blocks == other.blocks &&
+          recoveredDirectCount == other.recoveredDirectCount &&
+          recoveredOcrCount == other.recoveredOcrCount &&
+          inferredCount == other.inferredCount &&
+          uncertainCount == other.uncertainCount &&
+          handwritingCount == other.handwritingCount &&
+          meanConfidence == other.meanConfidence &&
+          uncertaintyReport == other.uncertaintyReport;
 }
 
 /// Persisted PDF annotation record returned to Dart UI layers.

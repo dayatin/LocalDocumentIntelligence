@@ -10,6 +10,7 @@ pub mod scheduler;
 pub use docintel_image as image;
 pub use docintel_ocr as ocr;
 pub use docintel_pdf as pdf;
+pub use docintel_reconstruct as reconstruct;
 pub use docintel_storage as storage;
 pub use intelligence_pipeline::{
     extract_pdf_key_values_and_translate_offline, summarize_and_classify_pdf_offline,

@@ -89,6 +89,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FfiImageComparisonResult dco_decode_ffi_image_comparison_result(dynamic raw);
 
   @protected
+  FfiInspectorBlockKind dco_decode_ffi_inspector_block_kind(dynamic raw);
+
+  @protected
+  FfiInspectorOverlayBlock dco_decode_ffi_inspector_overlay_block(dynamic raw);
+
+  @protected
+  FfiInspectorProvenance dco_decode_ffi_inspector_provenance(dynamic raw);
+
+  @protected
   FfiInstalledModelRecord dco_decode_ffi_installed_model_record(dynamic raw);
 
   @protected
@@ -128,6 +137,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FfiOpenedPdfDocument dco_decode_ffi_opened_pdf_document(dynamic raw);
+
+  @protected
+  FfiPageProcessingInspection dco_decode_ffi_page_processing_inspection(
+    dynamic raw,
+  );
 
   @protected
   FfiPdfAnnotation dco_decode_ffi_pdf_annotation(dynamic raw);
@@ -217,6 +231,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<FfiExportedFile> dco_decode_list_ffi_exported_file(dynamic raw);
+
+  @protected
+  List<FfiInspectorOverlayBlock> dco_decode_list_ffi_inspector_overlay_block(
+    dynamic raw,
+  );
 
   @protected
   List<FfiInstalledModelRecord> dco_decode_list_ffi_installed_model_record(
@@ -380,6 +399,21 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  FfiInspectorBlockKind sse_decode_ffi_inspector_block_kind(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiInspectorOverlayBlock sse_decode_ffi_inspector_overlay_block(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiInspectorProvenance sse_decode_ffi_inspector_provenance(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   FfiInstalledModelRecord sse_decode_ffi_installed_model_record(
     SseDeserializer deserializer,
   );
@@ -437,6 +471,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FfiOpenedPdfDocument sse_decode_ffi_opened_pdf_document(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiPageProcessingInspection sse_decode_ffi_page_processing_inspection(
     SseDeserializer deserializer,
   );
 
@@ -564,6 +603,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<FfiExportedFile> sse_decode_list_ffi_exported_file(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<FfiInspectorOverlayBlock> sse_decode_list_ffi_inspector_overlay_block(
     SseDeserializer deserializer,
   );
 
@@ -770,6 +814,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_ffi_inspector_block_kind(
+    FfiInspectorBlockKind self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_inspector_overlay_block(
+    FfiInspectorOverlayBlock self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_inspector_provenance(
+    FfiInspectorProvenance self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_ffi_installed_model_record(
     FfiInstalledModelRecord self,
     SseSerializer serializer,
@@ -841,6 +903,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_ffi_opened_pdf_document(
     FfiOpenedPdfDocument self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_page_processing_inspection(
+    FfiPageProcessingInspection self,
     SseSerializer serializer,
   );
 
@@ -1006,6 +1074,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_ffi_exported_file(
     List<FfiExportedFile> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_ffi_inspector_overlay_block(
+    List<FfiInspectorOverlayBlock> self,
     SseSerializer serializer,
   );
 

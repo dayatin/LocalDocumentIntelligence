@@ -9,6 +9,7 @@ import 'package:go_router/go_router.dart';
 import '../../core/ffi/docintel_ffi_service.dart';
 import '../../core/layout/breakpoints.dart';
 import '../../core/theme/app_tokens.dart';
+import '../../core/widgets/ocr_uncertainty_indicator.dart';
 import 'document_viewer_controller.dart';
 
 /// Adaptive interactive PDF viewer screen with progressive tile rendering, zoom/pan,
@@ -378,6 +379,15 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                         icon: const Icon(Icons.account_tree_outlined),
                       ),
                       IconButton(
+                        key: const Key('viewer-toggle-inspector-button'),
+                        tooltip: 'Processing inspector & confidence overlays',
+                        isSelected: viewState.showInspector,
+                        onPressed: viewState.document != null
+                            ? controller.toggleInspector
+                            : null,
+                        icon: const Icon(Icons.troubleshoot_outlined),
+                      ),
+                      IconButton(
                         key: const Key('viewer-rotate-left-button'),
                         tooltip: 'Rotate page 90° counter-clockwise',
                         onPressed: viewState.document != null &&
@@ -495,7 +505,8 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
             const Divider(height: 1),
             if (viewState.isLoading ||
                 viewState.isRenderingPage ||
-                viewState.isSavingAnnotation)
+                viewState.isSavingAnnotation ||
+                viewState.isInspectingPage)
               const LinearProgressIndicator(minHeight: 2),
             Expanded(
               child: viewState.errorMessage != null
@@ -549,6 +560,8 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                               onCommitInk: (List<FfiNormalizedPoint> pts) =>
                                   controller.addInkAnnotation(points: pts),
                               onTapNote: _promptAndAddNote,
+                              onSelectInspectorBlock:
+                                  controller.selectInspectorBlock,
                             ),
                           ),
                         ),
@@ -575,6 +588,20 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                               onEditMetadata: () =>
                                   _promptAndEditMetadata(viewState),
                               onStripMetadata: controller.stripMetadata,
+                            ),
+                          ),
+                        ] else if (viewState.showInspector) ...<Widget>[
+                          const VerticalDivider(width: 1),
+                          SizedBox(
+                            width: isCompact ? 188 : 292,
+                            child: _ProcessingInspectorPanel(
+                              viewState: viewState,
+                              onRefresh: controller.refreshPageInspection,
+                              onToggleReadingOrder:
+                                  controller.setShowReadingOrderOverlay,
+                              onToggleUncertainOnly:
+                                  controller.setShowUncertaintyOnly,
+                              onSelectBlock: controller.selectInspectorBlock,
                             ),
                           ),
                         ],
@@ -610,6 +637,7 @@ class _PageViewportCanvas extends StatefulWidget {
     required this.onCommitRect,
     required this.onCommitInk,
     required this.onTapNote,
+    required this.onSelectInspectorBlock,
   });
 
   final DocumentViewerState viewState;
@@ -624,6 +652,7 @@ class _PageViewportCanvas extends StatefulWidget {
   ) onCommitRect;
   final Future<void> Function(List<FfiNormalizedPoint> points) onCommitInk;
   final Future<void> Function(double normX, double normY) onTapNote;
+  final ValueChanged<int?> onSelectInspectorBlock;
 
   @override
   State<_PageViewportCanvas> createState() => _PageViewportCanvasState();
@@ -665,6 +694,23 @@ class _PageViewportCanvasState extends State<_PageViewportCanvas> {
 
         final FfiPdfGridInfo? grid = viewState.activeGrid;
         final List<DecodedPdfTile> tiles = viewState.renderedTiles;
+        final FfiPageProcessingInspection? activeInspection =
+            viewState.showInspector &&
+                    viewState.pageInspection?.pageIndex ==
+                        viewState.currentPageIndex
+                ? viewState.pageInspection
+                : null;
+        final List<FfiInspectorOverlayBlock> visibleBlocks =
+            activeInspection == null
+                ? const <FfiInspectorOverlayBlock>[]
+                : activeInspection.blocks
+                    .where(
+                      (FfiInspectorOverlayBlock b) =>
+                          !viewState.showUncertaintyOnly ||
+                          b.uncertain ||
+                          b.isHandwritten,
+                    )
+                    .toList(growable: false);
 
         final Widget pagePaper = Container(
           key: const Key('viewer-page-paper'),
@@ -704,6 +750,16 @@ class _PageViewportCanvasState extends State<_PageViewportCanvas> {
                       filterQuality: FilterQuality.high,
                     ),
                   ),
+              for (final FfiInspectorOverlayBlock blk in visibleBlocks)
+                _buildInspectorOverlayBox(
+                  blk: blk,
+                  pageW: pageW,
+                  pageH: pageH,
+                  isSelected:
+                      viewState.highlightedBlockOrder == blk.readingOrder,
+                  showReadingOrder: viewState.showReadingOrderOverlay,
+                  ignorePointer: drawingActive,
+                ),
               CustomPaint(
                 painter: _DraftAnnotationPainter(
                   tool: viewState.activeTool,
@@ -824,6 +880,91 @@ class _PageViewportCanvasState extends State<_PageViewportCanvas> {
       },
     );
   }
+
+  Widget _buildInspectorOverlayBox({
+    required FfiInspectorOverlayBlock blk,
+    required double pageW,
+    required double pageH,
+    required bool isSelected,
+    required bool showReadingOrder,
+    required bool ignorePointer,
+  }) {
+    final double nx0 = blk.x0.clamp(0.0, 1.0);
+    final double ny0 = blk.y0.clamp(0.0, 1.0);
+    final double nx1 = blk.x1.clamp(nx0, 1.0);
+    final double ny1 = blk.y1.clamp(ny0, 1.0);
+    final Color stroke = _inspectorOverlayColor(blk);
+
+    return Positioned(
+      left: nx0 * pageW,
+      top: ny0 * pageH,
+      width: (nx1 - nx0) * pageW,
+      height: (ny1 - ny0) * pageH,
+      child: IgnorePointer(
+        ignoring: ignorePointer,
+        child: Semantics(
+          label:
+              'Block ${blk.readingOrder + 1}, ${(blk.confidence * 100).round()} percent confidence',
+          child: GestureDetector(
+            onTap: () => widget.onSelectInspectorBlock(blk.readingOrder),
+            child: Container(
+              key: Key('viewer-overlay-block-${blk.readingOrder}'),
+              decoration: BoxDecoration(
+                color: stroke.withValues(alpha: isSelected ? 0.24 : 0.11),
+                border: Border.all(
+                  color: stroke,
+                  width: isSelected ? 2.5 : 1.5,
+                ),
+              ),
+              child: showReadingOrder
+                  ? Stack(
+                      clipBehavior: Clip.none,
+                      children: <Widget>[
+                        Positioned(
+                          left: 0,
+                          top: 0,
+                          child: Container(
+                            key: Key(
+                              'viewer-overlay-order-${blk.readingOrder}',
+                            ),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 4,
+                              vertical: 1,
+                            ),
+                            color: stroke,
+                            child: Text(
+                              '#${blk.readingOrder + 1}',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                                height: 1.1,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    )
+                  : null,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+Color _inspectorOverlayColor(FfiInspectorOverlayBlock blk) {
+  if (blk.uncertain || blk.isHandwritten) {
+    return const Color(0xFFD97706);
+  }
+  return switch (blk.provenance) {
+    FfiInspectorProvenance.recoveredDirect => const Color(0xFF1D4ED8),
+    FfiInspectorProvenance.recoveredOcr => const Color(0xFF0F766E),
+    FfiInspectorProvenance.inferredLayout ||
+    FfiInspectorProvenance.inferredTypography =>
+      const Color(0xFF4338CA),
+  };
 }
 
 class _DraftAnnotationPainter extends CustomPainter {
@@ -1736,6 +1877,315 @@ class _ExtractPagesDialogState extends State<_ExtractPagesDialog> {
           child: const Text('Extract'),
         ),
       ],
+    );
+  }
+}
+
+class _ProcessingInspectorPanel extends StatelessWidget {
+  const _ProcessingInspectorPanel({
+    required this.viewState,
+    required this.onRefresh,
+    required this.onToggleReadingOrder,
+    required this.onToggleUncertainOnly,
+    required this.onSelectBlock,
+  });
+
+  final DocumentViewerState viewState;
+  final VoidCallback onRefresh;
+  final ValueChanged<bool> onToggleReadingOrder;
+  final ValueChanged<bool> onToggleUncertainOnly;
+  final ValueChanged<int?> onSelectBlock;
+
+  String _kindLabel(FfiInspectorBlockKind kind) => switch (kind) {
+        FfiInspectorBlockKind.heading => 'Heading',
+        FfiInspectorBlockKind.paragraph => 'Paragraph',
+        FfiInspectorBlockKind.listItem => 'List item',
+        FfiInspectorBlockKind.table => 'Table',
+        FfiInspectorBlockKind.formula => 'Formula',
+        FfiInspectorBlockKind.headerFooter => 'Header/Footer',
+        FfiInspectorBlockKind.figure => 'Figure',
+      };
+
+  String _provenanceLabel(FfiInspectorProvenance provenance) =>
+      switch (provenance) {
+        FfiInspectorProvenance.recoveredDirect => 'Recovered (PDF)',
+        FfiInspectorProvenance.recoveredOcr => 'Recovered (OCR)',
+        FfiInspectorProvenance.inferredLayout => 'Inferred (Layout)',
+        FfiInspectorProvenance.inferredTypography => 'Inferred (Style)',
+      };
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    final TextTheme text = Theme.of(context).textTheme;
+    final FfiPageProcessingInspection? inspection =
+        viewState.pageInspection?.pageIndex == viewState.currentPageIndex
+            ? viewState.pageInspection
+            : null;
+    final List<FfiInspectorOverlayBlock> visibleBlocks = inspection == null
+        ? const <FfiInspectorOverlayBlock>[]
+        : inspection.blocks
+            .where(
+              (FfiInspectorOverlayBlock b) =>
+                  !viewState.showUncertaintyOnly ||
+                  b.uncertain ||
+                  b.isHandwritten,
+            )
+            .toList(growable: false);
+
+    return ColoredBox(
+      key: const Key('viewer-inspector-panel'),
+      color: colors.surfaceContainerLow,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+              AppTokens.spaceSm,
+              AppTokens.spaceSm,
+              AppTokens.spaceXs,
+              AppTokens.spaceXs,
+            ),
+            child: Row(
+              children: <Widget>[
+                Expanded(
+                  child: Text(
+                    'Processing Inspector',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: text.titleSmall,
+                  ),
+                ),
+                IconButton(
+                  key: const Key('inspector-refresh-button'),
+                  tooltip: 'Re-inspect current page',
+                  onPressed: viewState.isInspectingPage ? null : onRefresh,
+                  icon: const Icon(Icons.refresh, size: 18),
+                ),
+              ],
+            ),
+          ),
+          const Divider(height: 1),
+          Padding(
+            padding: const EdgeInsets.all(AppTokens.spaceSm),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                if (inspection != null) ...<Widget>[
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: OcrUncertaintyBadge(
+                        report: inspection.uncertaintyReport,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: AppTokens.spaceXs),
+                  Wrap(
+                    spacing: AppTokens.spaceXs,
+                    runSpacing: AppTokens.spaceXs,
+                    children: <Widget>[
+                      Chip(
+                        visualDensity: VisualDensity.compact,
+                        label: Text(
+                          'Mean ${(inspection.meanConfidence * 100).round()}%',
+                        ),
+                      ),
+                      Chip(
+                        visualDensity: VisualDensity.compact,
+                        label: Text('Direct ${inspection.recoveredDirectCount}'),
+                      ),
+                      if (inspection.recoveredOcrCount > 0)
+                        Chip(
+                          visualDensity: VisualDensity.compact,
+                          label: Text('OCR ${inspection.recoveredOcrCount}'),
+                        ),
+                      Chip(
+                        visualDensity: VisualDensity.compact,
+                        label: Text('Inferred ${inspection.inferredCount}'),
+                      ),
+                      Chip(
+                        visualDensity: VisualDensity.compact,
+                        label: Text('Uncertain ${inspection.uncertainCount}'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: AppTokens.spaceXs),
+                ],
+                Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: Text(
+                        'Reading order',
+                        style: text.bodySmall,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    Switch(
+                      key: const Key('inspector-reading-order-toggle'),
+                      value: viewState.showReadingOrderOverlay,
+                      onChanged: onToggleReadingOrder,
+                    ),
+                  ],
+                ),
+                Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: Text(
+                        'Uncertain only',
+                        style: text.bodySmall,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    Switch(
+                      key: const Key('inspector-uncertain-only-toggle'),
+                      value: viewState.showUncertaintyOnly,
+                      onChanged: onToggleUncertainOnly,
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const Divider(height: 1),
+          Expanded(
+            child: viewState.isInspectingPage && inspection == null
+                ? const Center(child: CircularProgressIndicator())
+                : inspection == null
+                    ? Center(
+                        child: Padding(
+                          padding: const EdgeInsets.all(AppTokens.spaceMd),
+                          child: Text(
+                            'Tap refresh to inspect OCR, layout blocks, and confidence overlays.',
+                            style: text.bodySmall?.copyWith(
+                              color: colors.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                      )
+                    : visibleBlocks.isEmpty
+                        ? Center(
+                            child: Padding(
+                              padding: const EdgeInsets.all(AppTokens.spaceMd),
+                              child: Text(
+                                viewState.showUncertaintyOnly
+                                    ? 'No uncertain or handwritten regions detected on this page.'
+                                    : 'No layout blocks detected on this page.',
+                                style: text.bodySmall?.copyWith(
+                                  color: colors.onSurfaceVariant,
+                                ),
+                              ),
+                            ),
+                          )
+                        : ListView.separated(
+                            padding: const EdgeInsets.all(AppTokens.spaceXs),
+                            itemCount: visibleBlocks.length,
+                            separatorBuilder: (BuildContext _, int _) =>
+                                const SizedBox(height: AppTokens.spaceXs),
+                            itemBuilder: (BuildContext context, int index) {
+                              final FfiInspectorOverlayBlock blk =
+                                  visibleBlocks[index];
+                              final bool selected =
+                                  viewState.highlightedBlockOrder ==
+                                      blk.readingOrder;
+                              final Color accent = _inspectorOverlayColor(blk);
+                              return Material(
+                                key: Key(
+                                  'inspector-block-item-${blk.readingOrder}',
+                                ),
+                                color: selected
+                                    ? accent.withValues(alpha: 0.14)
+                                    : colors.surface,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius:
+                                      BorderRadius.circular(AppTokens.radiusSm),
+                                  side: BorderSide(
+                                    color: selected
+                                        ? accent
+                                        : colors.outlineVariant,
+                                    width: selected ? 1.5 : 1,
+                                  ),
+                                ),
+                                child: InkWell(
+                                  borderRadius: BorderRadius.circular(
+                                    AppTokens.radiusSm,
+                                  ),
+                                  onTap: () => onSelectBlock(blk.readingOrder),
+                                  child: Padding(
+                                    padding:
+                                        const EdgeInsets.all(AppTokens.spaceXs),
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: <Widget>[
+                                        Wrap(
+                                          spacing: AppTokens.spaceXs,
+                                          crossAxisAlignment:
+                                              WrapCrossAlignment.center,
+                                          children: <Widget>[
+                                            Container(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                horizontal: 5,
+                                                vertical: 1,
+                                              ),
+                                              decoration: BoxDecoration(
+                                                color: accent,
+                                                borderRadius:
+                                                    BorderRadius.circular(4),
+                                              ),
+                                              child: Text(
+                                                '#${blk.readingOrder + 1}',
+                                                style: const TextStyle(
+                                                  color: Colors.white,
+                                                  fontSize: 11,
+                                                  fontWeight: FontWeight.w700,
+                                                ),
+                                              ),
+                                            ),
+                                            Text(
+                                              _kindLabel(blk.kind),
+                                              style: text.labelMedium?.copyWith(
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
+                                            Text(
+                                              '${(blk.confidence * 100).round()}%',
+                                              style: text.labelSmall?.copyWith(
+                                                color: accent,
+                                                fontWeight: FontWeight.w700,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 3),
+                                        Text(
+                                          _provenanceLabel(blk.provenance),
+                                          style: text.labelSmall?.copyWith(
+                                            color: colors.onSurfaceVariant,
+                                          ),
+                                        ),
+                                        if (blk.textPreview.isNotEmpty) ...<Widget>[
+                                          const SizedBox(height: 3),
+                                          Text(
+                                            blk.textPreview,
+                                            maxLines: 2,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: text.bodySmall,
+                                          ),
+                                        ],
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+          ),
+        ],
+      ),
     );
   }
 }

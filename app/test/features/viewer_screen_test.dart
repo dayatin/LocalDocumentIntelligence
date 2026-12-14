@@ -268,6 +268,87 @@ class _TestPdfViewerBackend implements PdfViewerBackend {
     _metadata = const FfiPdfMetadata();
     return _metadata;
   }
+
+  final List<int> inspectedPages = <int>[];
+
+  @override
+  Future<FfiPageProcessingInspection> inspectPageProcessing({
+    required String path,
+    required int pageIndex,
+  }) async {
+    inspectedPages.add(pageIndex);
+    final List<FfiInspectorOverlayBlock> blocks = <FfiInspectorOverlayBlock>[
+      FfiInspectorOverlayBlock(
+        readingOrder: 1,
+        kind: FfiInspectorBlockKind.heading,
+        provenance: FfiInspectorProvenance.recoveredDirect,
+        confidence: 0.97,
+        uncertain: false,
+        isHandwritten: false,
+        x0: 0.10,
+        y0: 0.08,
+        x1: 0.85,
+        y1: 0.16,
+        textPreview: 'Section ${pageIndex + 1} Overview',
+      ),
+      const FfiInspectorOverlayBlock(
+        readingOrder: 2,
+        kind: FfiInspectorBlockKind.paragraph,
+        provenance: FfiInspectorProvenance.inferredLayout,
+        confidence: 0.48,
+        uncertain: true,
+        isHandwritten: false,
+        x0: 0.10,
+        y0: 0.25,
+        x1: 0.90,
+        y1: 0.45,
+        textPreview: 'Low-contrast degraded paragraph span',
+      ),
+      const FfiInspectorOverlayBlock(
+        readingOrder: 3,
+        kind: FfiInspectorBlockKind.paragraph,
+        provenance: FfiInspectorProvenance.recoveredOcr,
+        confidence: 0.62,
+        uncertain: true,
+        isHandwritten: true,
+        x0: 0.15,
+        y0: 0.55,
+        x1: 0.80,
+        y1: 0.70,
+        textPreview: 'Margin note annotation',
+      ),
+    ];
+    return FfiPageProcessingInspection(
+      pageIndex: pageIndex,
+      blocks: blocks,
+      recoveredDirectCount: 1,
+      recoveredOcrCount: 1,
+      inferredCount: 1,
+      uncertainCount: 2,
+      handwritingCount: 1,
+      meanConfidence: 0.69,
+      uncertaintyReport: const FfiUncertaintyReport(
+        totalWords: 12,
+        uncertainWordCount: 4,
+        handwrittenWordCount: 3,
+        abstainedLineCount: 0,
+        handwritingSuspected: true,
+        indicators: <FfiUncertaintyIndicator>[
+          FfiUncertaintyIndicator(
+            x0: 0.10,
+            y0: 0.25,
+            x1: 0.90,
+            y1: 0.45,
+            confidence: 0.48,
+            handwritingScore: 0.10,
+            handwritingSuspected: false,
+            abstained: false,
+            reason: FfiUncertaintyReason.lowContrastOrNoise,
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 class _FakeFilePickerService extends FilePickerService {
@@ -642,6 +723,124 @@ void main() {
     await tester.tap(find.byKey(const Key('viewer-delete-page-button')));
     await tester.pumpAndSettle();
     expect(find.text('Page 2 / 2'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'Processing inspector aligns bounding boxes, reading order, and uncertainty highlights accurately (REQ-UX-004)',
+      (WidgetTester tester) async {
+    final _TestPdfViewerBackend backend = _TestPdfViewerBackend();
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          pdfViewerBackendProvider.overrideWithValue(backend),
+          rgbaImageDecoderProvider.overrideWithValue(_testSyncImageDecoder),
+        ],
+        child: const MaterialApp(
+          home: Scaffold(
+            body: DocumentViewerScreen(
+              filePath: 'C:/docs/inspector_sample.pdf',
+              displayName: 'inspector_sample.pdf',
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Open Processing Inspector from toolbar.
+    await tester.tap(find.byKey(const Key('viewer-toggle-inspector-button')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('viewer-inspector-panel')), findsOneWidget);
+    expect(backend.inspectedPages, <int>[0]);
+
+    // Verify pixel-level alignment between normalized FFI coordinates and page paper Rect.
+    final Rect paperRect =
+        tester.getRect(find.byKey(const Key('viewer-page-paper')));
+    expect(paperRect.width, greaterThan(100));
+    expect(paperRect.height, greaterThan(100));
+
+    final Rect blk1Rect =
+        tester.getRect(find.byKey(const Key('viewer-overlay-block-1')));
+    expect(blk1Rect.left, closeTo(paperRect.left + 0.10 * paperRect.width, 0.5));
+    expect(blk1Rect.top, closeTo(paperRect.top + 0.08 * paperRect.height, 0.5));
+    expect(blk1Rect.width, closeTo(0.75 * paperRect.width, 0.5));
+    expect(blk1Rect.height, closeTo(0.08 * paperRect.height, 0.5));
+
+    final Rect blk2Rect =
+        tester.getRect(find.byKey(const Key('viewer-overlay-block-2')));
+    expect(blk2Rect.left, closeTo(paperRect.left + 0.10 * paperRect.width, 0.5));
+    expect(blk2Rect.top, closeTo(paperRect.top + 0.25 * paperRect.height, 0.5));
+    expect(blk2Rect.width, closeTo(0.80 * paperRect.width, 0.5));
+    expect(blk2Rect.height, closeTo(0.20 * paperRect.height, 0.5));
+
+    // Reading-order badges are visible and toggle cleanly.
+    expect(find.byKey(const Key('viewer-overlay-order-1')), findsOneWidget);
+    expect(find.byKey(const Key('viewer-overlay-order-2')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('inspector-reading-order-toggle')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('viewer-overlay-order-1')), findsNothing);
+    await tester.tap(find.byKey(const Key('inspector-reading-order-toggle')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('viewer-overlay-order-1')), findsOneWidget);
+
+    // Filtering "Uncertain only" hides high-confidence block #1 while keeping uncertain blocks #2 & #3.
+    await tester.tap(find.byKey(const Key('inspector-uncertain-only-toggle')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('viewer-overlay-block-1')), findsNothing);
+    expect(find.byKey(const Key('viewer-overlay-block-2')), findsOneWidget);
+    expect(find.byKey(const Key('viewer-overlay-block-3')), findsOneWidget);
+
+    // Selecting block #2 highlights overlay border to 2.5px.
+    await tester.tap(find.byKey(const Key('inspector-block-item-2')));
+    await tester.pumpAndSettle();
+    final Container selectedBox = tester.widget<Container>(
+      find.byKey(const Key('viewer-overlay-block-2')),
+    );
+    final BoxDecoration deco = selectedBox.decoration! as BoxDecoration;
+    expect((deco.border! as Border).top.width, 2.5);
+
+    // Navigating to page 2 triggers inspection for pageIndex 1.
+    await tester.tap(find.byKey(const Key('viewer-next-page-button')));
+    await tester.pumpAndSettle();
+    expect(backend.inspectedPages, <int>[0, 1]);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'Processing inspector renders cleanly at compact mobile width without overflow',
+      (WidgetTester tester) async {
+    final _TestPdfViewerBackend backend = _TestPdfViewerBackend();
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          pdfViewerBackendProvider.overrideWithValue(backend),
+          rgbaImageDecoderProvider.overrideWithValue(_testSyncImageDecoder),
+        ],
+        child: const MaterialApp(
+          home: Scaffold(
+            body: DocumentViewerScreen(
+              filePath: 'C:/docs/inspector_mobile.pdf',
+              displayName: 'inspector_mobile.pdf',
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('viewer-toggle-inspector-button')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('viewer-inspector-panel')), findsOneWidget);
+    expect(find.byKey(const Key('viewer-overlay-block-1')), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

@@ -17,6 +17,9 @@ export 'generated/api.dart'
         FfiExportedFile,
         FfiImageComparisonResult,
         FfiInstalledModelRecord,
+        FfiInspectorBlockKind,
+        FfiInspectorOverlayBlock,
+        FfiInspectorProvenance,
         FfiJobEvent,
         FfiJobEvent_Cancelled,
         FfiJobEvent_Completed,
@@ -36,6 +39,7 @@ export 'generated/api.dart'
         FfiNormalizedBox,
         FfiNormalizedPoint,
         FfiOpenedPdfDocument,
+        FfiPageProcessingInspection,
         FfiPdfAnnotation,
         FfiPdfAnnotationColor,
         FfiPdfAnnotationKind,
@@ -615,6 +619,19 @@ class DocIntelFfiService {
     return ffi_api.deleteLibraryDocument(
       workspaceDir: workspaceDir,
       docId: docId,
+    );
+  }
+
+  Future<ffi_api.FfiPageProcessingInspection> inspectPdfPageProcessing({
+    required String path,
+    required int pageIndex,
+    ffi_api.FfiDeviceTier tier = ffi_api.FfiDeviceTier.standardMobileOrLaptop,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.inspectPdfPageProcessing(
+      path: path,
+      pageIndex: pageIndex,
+      tier: tier,
     );
   }
 }

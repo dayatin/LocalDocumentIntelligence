@@ -725,4 +725,46 @@ void main() {
     expect(stripped.title, isNull);
     expect(stripped.author, isNull);
   });
+
+  test('inspectPdfPageProcessing returns aligned overlay boxes and reading order via FFI',
+      () async {
+    final List<String> candidates = <String>[
+      '../tests/corpus/clean/sample_3page.pdf',
+      'tests/corpus/clean/sample_3page.pdf',
+    ];
+    final String? samplePath = candidates
+        .where((String p) => File(p).existsSync())
+        .map((String p) => File(p).absolute.path)
+        .firstOrNull;
+    expect(samplePath, isNotNull);
+
+    final FfiPageProcessingInspection inspection =
+        await service.inspectPdfPageProcessing(
+      path: samplePath!,
+      pageIndex: 0,
+      tier: FfiDeviceTier.standardMobileOrLaptop,
+    );
+    expect(inspection.pageIndex, 0);
+    expect(inspection.blocks, isNotEmpty);
+    expect(
+      inspection.recoveredDirectCount +
+          inspection.recoveredOcrCount +
+          inspection.inferredCount,
+      inspection.blocks.length,
+    );
+    expect(inspection.meanConfidence, greaterThan(0.0));
+    expect(inspection.meanConfidence, lessThanOrEqualTo(1.0));
+
+    int expectedOrder = 0;
+    for (final FfiInspectorOverlayBlock blk in inspection.blocks) {
+      expect(blk.readingOrder, expectedOrder++);
+      expect(blk.x0, inInclusiveRange(0.0, 1.0));
+      expect(blk.y0, inInclusiveRange(0.0, 1.0));
+      expect(blk.x1, inInclusiveRange(0.0, 1.0));
+      expect(blk.y1, inInclusiveRange(0.0, 1.0));
+      expect(blk.x1, greaterThan(blk.x0));
+      expect(blk.y1, greaterThan(blk.y0));
+      expect(blk.confidence, inInclusiveRange(0.0, 1.0));
+    }
+  });
 }

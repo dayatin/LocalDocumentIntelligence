@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -105,6 +106,10 @@ abstract class PdfViewerBackend {
   Future<FfiPdfMetadata> stripMetadata({
     required String srcPath,
     required String dstPath,
+  });
+  Future<FfiPageProcessingInspection> inspectPageProcessing({
+    required String path,
+    required int pageIndex,
   });
 }
 
@@ -271,6 +276,16 @@ class FfiPdfViewerBackend implements PdfViewerBackend {
         srcPath: srcPath,
         dstPath: dstPath,
       );
+
+  @override
+  Future<FfiPageProcessingInspection> inspectPageProcessing({
+    required String path,
+    required int pageIndex,
+  }) =>
+      _ffi.inspectPdfPageProcessing(
+        path: path,
+        pageIndex: pageIndex,
+      );
 }
 
 final Provider<PdfViewerBackend> pdfViewerBackendProvider =
@@ -297,6 +312,12 @@ class DocumentViewerState {
     this.showThumbnails = true,
     this.showOutline = false,
     this.showAnnotationsPanel = false,
+    this.showInspector = false,
+    this.isInspectingPage = false,
+    this.showReadingOrderOverlay = true,
+    this.showUncertaintyOnly = false,
+    this.highlightedBlockOrder,
+    this.pageInspection,
     this.activeTool = ViewerAnnotationTool.pan,
     this.annotationColor = kDefaultHighlightColor,
     this.annotations = const <FfiPdfAnnotation>[],
@@ -318,6 +339,12 @@ class DocumentViewerState {
   final bool showThumbnails;
   final bool showOutline;
   final bool showAnnotationsPanel;
+  final bool showInspector;
+  final bool isInspectingPage;
+  final bool showReadingOrderOverlay;
+  final bool showUncertaintyOnly;
+  final int? highlightedBlockOrder;
+  final FfiPageProcessingInspection? pageInspection;
   final ViewerAnnotationTool activeTool;
   final FfiPdfAnnotationColor annotationColor;
   final List<FfiPdfAnnotation> annotations;
@@ -358,6 +385,14 @@ class DocumentViewerState {
     bool? showThumbnails,
     bool? showOutline,
     bool? showAnnotationsPanel,
+    bool? showInspector,
+    bool? isInspectingPage,
+    bool? showReadingOrderOverlay,
+    bool? showUncertaintyOnly,
+    int? highlightedBlockOrder,
+    bool clearHighlightedBlock = false,
+    FfiPageProcessingInspection? pageInspection,
+    bool clearInspection = false,
     ViewerAnnotationTool? activeTool,
     FfiPdfAnnotationColor? annotationColor,
     List<FfiPdfAnnotation>? annotations,
@@ -381,6 +416,16 @@ class DocumentViewerState {
       showThumbnails: showThumbnails ?? this.showThumbnails,
       showOutline: showOutline ?? this.showOutline,
       showAnnotationsPanel: showAnnotationsPanel ?? this.showAnnotationsPanel,
+      showInspector: showInspector ?? this.showInspector,
+      isInspectingPage: isInspectingPage ?? this.isInspectingPage,
+      showReadingOrderOverlay:
+          showReadingOrderOverlay ?? this.showReadingOrderOverlay,
+      showUncertaintyOnly: showUncertaintyOnly ?? this.showUncertaintyOnly,
+      highlightedBlockOrder: clearHighlightedBlock
+          ? null
+          : (highlightedBlockOrder ?? this.highlightedBlockOrder),
+      pageInspection:
+          clearInspection ? null : (pageInspection ?? this.pageInspection),
       activeTool: activeTool ?? this.activeTool,
       annotationColor: annotationColor ?? this.annotationColor,
       annotations: annotations ?? this.annotations,
@@ -497,10 +542,17 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
         currentPageIndex: 0,
         zoom: 1.0,
         clearError: true,
-        showOutline: opened.bookmarks.isNotEmpty && !state.showAnnotationsPanel,
+        clearInspection: true,
+        clearHighlightedBlock: true,
+        showOutline: opened.bookmarks.isNotEmpty &&
+            !state.showAnnotationsPanel &&
+            !state.showInspector,
         annotations: loadedAnnots,
       );
       await _renderActivePage(epoch);
+      if (epoch == _renderEpoch && state.showInspector) {
+        await refreshPageInspection();
+      }
     } catch (err) {
       if (epoch != _renderEpoch) {
         return;
@@ -525,8 +577,13 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
       currentPageIndex: pageIndex,
       isRenderingPage: true,
       clearError: true,
+      clearInspection: true,
+      clearHighlightedBlock: true,
     );
     await _renderActivePage(epoch);
+    if (epoch == _renderEpoch && state.showInspector) {
+      await refreshPageInspection();
+    }
   }
 
   Future<void> nextPage() => goToPage(state.currentPageIndex + 1);
@@ -560,6 +617,7 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
     state = state.copyWith(
       showOutline: next,
       showAnnotationsPanel: next ? false : state.showAnnotationsPanel,
+      showInspector: next ? false : state.showInspector,
     );
   }
 
@@ -568,7 +626,79 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
     state = state.copyWith(
       showAnnotationsPanel: next,
       showOutline: next ? false : state.showOutline,
+      showInspector: next ? false : state.showInspector,
     );
+  }
+
+  /// Toggles the Processing Inspector panel and OCR/layout overlay boxes (`REQ-UX-004`).
+  void toggleInspector() {
+    final bool next = !state.showInspector;
+    state = state.copyWith(
+      showInspector: next,
+      showOutline: next ? false : state.showOutline,
+      showAnnotationsPanel: next ? false : state.showAnnotationsPanel,
+      clearHighlightedBlock: !next,
+    );
+    if (next &&
+        state.filePath != null &&
+        state.document != null &&
+        state.pageInspection?.pageIndex != state.currentPageIndex) {
+      unawaited(refreshPageInspection());
+    }
+  }
+
+  /// Toggles reading-order badge badges on inspector bounding-box overlays.
+  void setShowReadingOrderOverlay(bool show) {
+    state = state.copyWith(showReadingOrderOverlay: show);
+  }
+
+  /// Filters overlays & block list to uncertain / handwritten blocks when enabled.
+  void setShowUncertaintyOnly(bool uncertainOnly) {
+    state = state.copyWith(
+      showUncertaintyOnly: uncertainOnly,
+      clearHighlightedBlock: true,
+    );
+  }
+
+  /// Highlights a specific reading-order block on both the canvas overlay and list.
+  void selectInspectorBlock(int? readingOrder) {
+    if (readingOrder == null || readingOrder == state.highlightedBlockOrder) {
+      state = state.copyWith(clearHighlightedBlock: true);
+    } else {
+      state = state.copyWith(highlightedBlockOrder: readingOrder);
+    }
+  }
+
+  /// Runs Rust OCR/layout/handwriting inspection on the active PDF page (`REQ-UX-004`).
+  Future<void> refreshPageInspection() async {
+    final String? path = state.filePath;
+    if (path == null || state.document == null) {
+      return;
+    }
+    final int targetPage = state.currentPageIndex;
+    state = state.copyWith(isInspectingPage: true, clearError: true);
+    try {
+      final FfiPageProcessingInspection inspection =
+          await _backend.inspectPageProcessing(
+        path: path,
+        pageIndex: targetPage,
+      );
+      if (state.filePath != path || state.currentPageIndex != targetPage) {
+        return;
+      }
+      state = state.copyWith(
+        isInspectingPage: false,
+        pageInspection: inspection,
+      );
+    } catch (err) {
+      if (state.filePath != path || state.currentPageIndex != targetPage) {
+        return;
+      }
+      state = state.copyWith(
+        isInspectingPage: false,
+        errorMessage: 'Processing inspection failed: $err',
+      );
+    }
   }
 
   void setAnnotationTool(ViewerAnnotationTool tool) {
@@ -590,6 +720,8 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
           tool == ViewerAnnotationTool.pan ? state.showAnnotationsPanel : true,
       showOutline:
           tool == ViewerAnnotationTool.pan ? state.showOutline : false,
+      showInspector:
+          tool == ViewerAnnotationTool.pan ? state.showInspector : false,
     );
   }
 
@@ -969,8 +1101,13 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
       clearPreview: true,
       renderedTiles: const <DecodedPdfTile>[],
       clearGrid: true,
+      clearInspection: true,
+      clearHighlightedBlock: true,
     );
     await _renderActivePage(epoch);
+    if (epoch == _renderEpoch && state.showInspector) {
+      await refreshPageInspection();
+    }
   }
 
   Future<void> ensureThumbnail(int pageIndex) async {
