@@ -1,0 +1,1146 @@
+//! Embedded image extraction, scanned diagram/figure cropping, SHA-256 blob registration,
+//! structured table normalization, and clip-free validation (`REQ-REC-004`, `ADR-008`).
+//!
+//! Zero network dependencies permitted.
+
+use std::collections::VecDeque;
+
+use docintel_image::{
+    crop_image_to_bounds, decode_image_from_bytes, encode_image_bytes, ImageBuffer,
+    ImageDecodeOptions, ImageFormatKind, PixelFormat,
+};
+use docintel_pdf::ExtractedImageObject;
+use docintel_storage::BlobStore;
+use docintel_types::ir::{BlockIr, BlockKind, DocumentIr, TableCell};
+use docintel_types::{
+    CancelToken, Confidence, DocIntelError, DocIntelResult, NormalizedBBox, PageIndex, Provenance,
+    ResourceLimits,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::ir_builder::validate_document_ir;
+
+/// Configuration governing embedded figure preservation, scanned diagram cropping, and table layout (`REQ-REC-004`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct PreserveMediaConfig {
+    /// Safety margin added around detected diagram crops (`0.0..=0.08`, default `0.008`).
+    pub crop_padding_frac: f32,
+    /// Minimum normalized width fraction for a non-text ink region to qualify as a diagram/figure (`default 0.06`).
+    pub min_diagram_width_frac: f32,
+    /// Minimum normalized height fraction for a non-text ink region to qualify as a diagram/figure (`default 0.04`).
+    pub min_diagram_height_frac: f32,
+    /// Luminance drop below estimated paper white treated as dark ink (`5..=160`, default `36`).
+    pub diagram_ink_margin_luma: u8,
+    /// Maximum normalized gap across which nearby non-text diagram clusters coalesce (`0.0..=0.10`, default `0.025`).
+    pub diagram_merge_gap_frac: f32,
+    /// Maximum allowable IoU between a detected diagram and existing text/table/formula blocks (`default 0.30`).
+    pub max_figure_text_overlap_iou: f32,
+    /// Minimum normalized width weight enforced per table column (`0.005..=0.25`, default `0.05`).
+    pub min_table_col_width_frac: f32,
+    /// Minimum normalized height weight enforced per table row (`0.005..=0.25`, default `0.04`).
+    pub min_table_row_height_frac: f32,
+    /// Hard cap on newly cropped scanned figures added per page (`1..=256`, default `32`).
+    pub max_figures_per_page: usize,
+}
+
+impl Default for PreserveMediaConfig {
+    fn default() -> Self {
+        Self {
+            crop_padding_frac: 0.008,
+            min_diagram_width_frac: 0.06,
+            min_diagram_height_frac: 0.04,
+            diagram_ink_margin_luma: 36,
+            diagram_merge_gap_frac: 0.025,
+            max_figure_text_overlap_iou: 0.30,
+            min_table_col_width_frac: 0.05,
+            min_table_row_height_frac: 0.04,
+            max_figures_per_page: 32,
+        }
+    }
+}
+
+impl PreserveMediaConfig {
+    /// Validates preservation thresholds before running.
+    pub fn validate(&self) -> DocIntelResult<()> {
+        if !self.crop_padding_frac.is_finite() || !(0.0..=0.08).contains(&self.crop_padding_frac) {
+            return Err(DocIntelError::invalid_input(
+                "INVALID_CROP_PADDING",
+                "crop_padding_frac must be within 0.0..=0.08",
+            ));
+        }
+        if !self.min_diagram_width_frac.is_finite()
+            || !(0.01..=0.50).contains(&self.min_diagram_width_frac)
+        {
+            return Err(DocIntelError::invalid_input(
+                "INVALID_DIAGRAM_MIN_WIDTH",
+                "min_diagram_width_frac must be within 0.01..=0.50",
+            ));
+        }
+        if !self.min_diagram_height_frac.is_finite()
+            || !(0.01..=0.50).contains(&self.min_diagram_height_frac)
+        {
+            return Err(DocIntelError::invalid_input(
+                "INVALID_DIAGRAM_MIN_HEIGHT",
+                "min_diagram_height_frac must be within 0.01..=0.50",
+            ));
+        }
+        if self.diagram_ink_margin_luma < 5 || self.diagram_ink_margin_luma > 160 {
+            return Err(DocIntelError::invalid_input(
+                "INVALID_INK_MARGIN",
+                "diagram_ink_margin_luma must be within 5..=160",
+            ));
+        }
+        if !self.min_table_col_width_frac.is_finite()
+            || !(0.005..=0.25).contains(&self.min_table_col_width_frac)
+        {
+            return Err(DocIntelError::invalid_input(
+                "INVALID_MIN_COL_WIDTH",
+                "min_table_col_width_frac must be within 0.005..=0.25",
+            ));
+        }
+        if !self.min_table_row_height_frac.is_finite()
+            || !(0.005..=0.25).contains(&self.min_table_row_height_frac)
+        {
+            return Err(DocIntelError::invalid_input(
+                "INVALID_MIN_ROW_HEIGHT",
+                "min_table_row_height_frac must be within 0.005..=0.25",
+            ));
+        }
+        if self.max_figures_per_page == 0 || self.max_figures_per_page > 256 {
+            return Err(DocIntelError::invalid_input(
+                "INVALID_MAX_FIGURES",
+                "max_figures_per_page must be within 1..=256",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Content-addressed preserved embedded figure or cropped diagram record.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PreservedFigure {
+    /// Canonical blob reference string (`"sha256:<64-hex>"`).
+    pub blob_ref: String,
+    /// Lowercase 64-char SHA-256 hex digest inside [`BlobStore`].
+    pub sha256: String,
+    /// Encoded image MIME type (`"image/png"`).
+    pub mime_type: String,
+    /// Zero-based page index where this figure appears.
+    pub page_index: PageIndex,
+    /// Normalized clip-free placement bounding box on the page (`0.0..=1.0`).
+    pub bbox: NormalizedBBox,
+    /// Intrinsic pixel width.
+    pub width_px: u32,
+    /// Intrinsic pixel height.
+    pub height_px: u32,
+    /// Whether this entry originated as a cropped non-text diagram (`true`) vs native PDF XObject (`false`).
+    pub cropped_diagram: bool,
+    /// Attribution (`RecoveredDirect` for native PDF images, `InferredLayout` for scanned diagram crops).
+    pub provenance: Provenance,
+    /// Aggregate preservation confidence.
+    pub confidence: Confidence,
+}
+
+/// Normalized structured table geometry descriptor produced for downstream DOCX/PDF layout emitters.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PreservedTableDescriptor {
+    /// Zero-based page index.
+    pub page_index: PageIndex,
+    /// Block reading order within the page.
+    pub reading_order: u32,
+    /// Outer normalized table bounding box expanded to avoid cell clipping.
+    pub bbox: NormalizedBBox,
+    /// Grid row count (`>= 1`).
+    pub rows: u32,
+    /// Grid column count (`>= 1`).
+    pub cols: u32,
+    /// True when row `0` holds header text suitable for repeating table headers.
+    pub has_header_row: bool,
+    /// Normalized column width weights summing to `1.0`.
+    pub col_widths_frac: Vec<f32>,
+    /// Normalized row height weights summing to `1.0`.
+    pub row_heights_frac: Vec<f32>,
+    /// Total valid non-overlapping cells stored.
+    pub cell_count: usize,
+    /// Number of merged cells with `row_span > 1` or `col_span > 1`.
+    pub merged_cell_count: usize,
+    /// Attribution (`RecoveredDirect` / `RecoveredOcr` / `InferredLayout`).
+    pub provenance: Provenance,
+}
+
+/// Audit verdict confirming zero figure/table clipping and intact blob references.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MediaPreservationAudit {
+    /// Total `BlockKind::Figure` blocks verified against [`BlobStore`].
+    pub verified_figures: u32,
+    /// Total `BlockKind::Table` blocks verified.
+    pub verified_tables: u32,
+    /// Number of table bounding boxes expanded to enclose all cell text spans cleanly.
+    pub clipped_table_boxes_repaired: u32,
+    /// True when all figures decoded cleanly and all tables passed grid/clip invariants.
+    pub clip_free: bool,
+}
+
+/// Encodes all embedded PDF [`ExtractedImageObject`] items into lossless PNG blobs inside [`BlobStore`],
+/// linking/updating [`BlockKind::Figure`] `blob_ref` handles (`"sha256:<digest>"`) in [`DocumentIr`].
+pub fn preserve_pdf_images_to_blobs(
+    doc: &mut DocumentIr,
+    page_images: &[(PageIndex, Vec<ExtractedImageObject>)],
+    blob_store: &BlobStore,
+    limits: &ResourceLimits,
+    cancel: &CancelToken,
+) -> DocIntelResult<Vec<PreservedFigure>> {
+    cancel.check("preserve_pdf_images_start")?;
+    let mut preserved = Vec::new();
+
+    for (page_idx, imgs) in page_images {
+        cancel.check("preserve_pdf_images_page")?;
+        let Some(page) = doc.pages.iter_mut().find(|p| p.index == *page_idx) else {
+            continue;
+        };
+
+        for img in imgs {
+            cancel.check("preserve_pdf_images_item")?;
+            limits.validate_image_dimensions(img.width_px, img.height_px)?;
+
+            let buf = ImageBuffer::new(
+                img.width_px,
+                img.height_px,
+                PixelFormat::Rgba8,
+                img.pixels_rgba.clone(),
+                None,
+            )?;
+            let png_bytes = encode_image_bytes(&buf, ImageFormatKind::Png, 95)?;
+            let stored = blob_store.put_bytes(&png_bytes, limits)?;
+            let canonical_ref = format!("sha256:{}", stored.sha256);
+
+            // Rewrite matching existing placeholder or bbox-aligned Figure block, else insert new Figure.
+            let placeholder = format!("pdf:{}:img_{}", page_idx.0, img.object_index);
+            if let Some(existing) = page.blocks.iter_mut().find(|b| match &b.kind {
+                BlockKind::Figure { blob_ref } => {
+                    blob_ref == &placeholder || b.bbox.iou(&img.bbox) >= 0.50
+                }
+                _ => false,
+            }) {
+                existing.kind = BlockKind::Figure {
+                    blob_ref: canonical_ref.clone(),
+                };
+                existing.bbox = img.bbox;
+                existing.provenance = Provenance::RecoveredDirect;
+                existing.confidence = Confidence::new(1.0)?;
+            } else {
+                let next_ord = u32::try_from(page.blocks.len()).unwrap_or(u32::MAX);
+                page.blocks.push(BlockIr {
+                    reading_order: next_ord,
+                    bbox: img.bbox,
+                    confidence: Confidence::new(1.0)?,
+                    provenance: Provenance::RecoveredDirect,
+                    kind: BlockKind::Figure {
+                        blob_ref: canonical_ref.clone(),
+                    },
+                });
+            }
+
+            preserved.push(PreservedFigure {
+                blob_ref: canonical_ref,
+                sha256: stored.sha256,
+                mime_type: "image/png".to_string(),
+                page_index: *page_idx,
+                bbox: img.bbox,
+                width_px: img.width_px,
+                height_px: img.height_px,
+                cropped_diagram: false,
+                provenance: Provenance::RecoveredDirect,
+                confidence: Confidence::new(1.0)?,
+            });
+        }
+
+        reindex_page_blocks(&mut page.blocks);
+    }
+
+    Ok(preserved)
+}
+
+/// Detects non-text visual figures/diagrams on a scanned or rendered page image (outside existing text,
+/// table, and formula regions), crops them with non-clipping padding, encodes lossless PNGs into
+/// [`BlobStore`], and appends `BlockKind::Figure` entries to `page_index` inside `doc`.
+pub fn detect_and_crop_page_diagrams(
+    doc: &mut DocumentIr,
+    page_index: PageIndex,
+    page_image: &ImageBuffer,
+    blob_store: &BlobStore,
+    config: &PreserveMediaConfig,
+    limits: &ResourceLimits,
+    cancel: &CancelToken,
+) -> DocIntelResult<Vec<PreservedFigure>> {
+    config.validate()?;
+    cancel.check("diagram_detect_start")?;
+    limits.validate_image_dimensions(page_image.width, page_image.height)?;
+
+    let page = doc
+        .pages
+        .iter_mut()
+        .find(|p| p.index == page_index)
+        .ok_or_else(|| {
+            DocIntelError::invalid_input(
+                "MISSING_PAGE_FOR_DIAGRAMS",
+                format!("page index {} does not exist in DocumentIr", page_index.0),
+            )
+        })?;
+
+    // Build coarse grid (max 240 cols x 320 rows) so connected-component grouping stays fast & uniform.
+    let gw = (page_image.width as usize).clamp(16, 240);
+    let gh = (page_image.height as usize).clamp(16, 320);
+    let gray = page_image.to_gray8();
+    let paper_luma = estimate_paper_luma(&gray);
+    let ink_thresh = paper_luma.saturating_sub(config.diagram_ink_margin_luma);
+
+    // Collect excluded existing regions (prose, headings, lists, headers/footers, tables, formulas, figures).
+    let excluded_boxes: Vec<NormalizedBBox> = page.blocks.iter().map(|b| b.bbox).collect();
+
+    let mut grid = vec![false; gw * gh];
+    let img_w = page_image.width as usize;
+    let img_h = page_image.height as usize;
+
+    for gy in 0..gh {
+        if gy % 64 == 0 {
+            cancel.check("diagram_grid_scan")?;
+        }
+        // Skip extreme outer 1-cell border to suppress scanner frame edges.
+        if gy == 0 || gy + 1 == gh {
+            continue;
+        }
+        let py0 = gy * img_h / gh;
+        let py1 = ((gy + 1) * img_h / gh).max(py0 + 1).min(img_h);
+        let cy_norm = (gy as f32 + 0.5) / gh as f32;
+
+        for gx in 1..gw.saturating_sub(1) {
+            let cx_norm = (gx as f32 + 0.5) / gw as f32;
+            if is_inside_excluded(cx_norm, cy_norm, &excluded_boxes, 0.008) {
+                continue;
+            }
+            let px0 = gx * img_w / gw;
+            let px1 = ((gx + 1) * img_w / gw).max(px0 + 1).min(img_w);
+            let mut dark_hits = 0usize;
+            let mut total_samples = 0usize;
+            for py in py0..py1 {
+                let row_off = py * img_w;
+                for px in px0..px1 {
+                    total_samples += 1;
+                    if gray[row_off + px] < ink_thresh {
+                        dark_hits += 1;
+                    }
+                }
+            }
+            if total_samples > 0 && dark_hits * 12 >= total_samples {
+                grid[gy * gw + gx] = true;
+            }
+        }
+    }
+
+    // Apply 3x3 morphological dilation on coarse grid so chart bars/axes/boxes merge into cohesive figures.
+    let dilated = dilate_binary_grid(&grid, gw, gh, 1);
+    let mut visited = vec![false; gw * gh];
+    let mut raw_boxes: Vec<NormalizedBBox> = Vec::new();
+
+    for sy in 0..gh {
+        for sx in 0..gw {
+            let start_idx = sy * gw + sx;
+            if !dilated[start_idx] || visited[start_idx] {
+                continue;
+            }
+            let mut queue = VecDeque::new();
+            queue.push_back((sx, sy));
+            visited[start_idx] = true;
+
+            let mut min_gx = sx;
+            let mut max_gx = sx;
+            let mut min_gy = sy;
+            let mut max_gy = sy;
+            let mut core_ink_cells = 0usize;
+
+            while let Some((cx, cy)) = queue.pop_front() {
+                min_gx = min_gx.min(cx);
+                max_gx = max_gx.max(cx);
+                min_gy = min_gy.min(cy);
+                max_gy = max_gy.max(cy);
+                if grid[cy * gw + cx] {
+                    core_ink_cells += 1;
+                }
+
+                for ny in cy.saturating_sub(1)..=(cy + 1).min(gh - 1) {
+                    for nx in cx.saturating_sub(1)..=(cx + 1).min(gw - 1) {
+                        let nidx = ny * gw + nx;
+                        if dilated[nidx] && !visited[nidx] {
+                            visited[nidx] = true;
+                            queue.push_back((nx, ny));
+                        }
+                    }
+                }
+            }
+
+            if core_ink_cells < 4 {
+                continue;
+            }
+            let bbox = NormalizedBBox::new(
+                (min_gx as f32 / gw as f32).clamp(0.0, 1.0),
+                (min_gy as f32 / gh as f32).clamp(0.0, 1.0),
+                (((max_gx + 1) as f32) / gw as f32).clamp(0.0, 1.0),
+                (((max_gy + 1) as f32) / gh as f32).clamp(0.0, 1.0),
+            )?;
+            if bbox.width() >= config.min_diagram_width_frac
+                && bbox.height() >= config.min_diagram_height_frac
+            {
+                raw_boxes.push(bbox);
+            }
+        }
+    }
+
+    // Coalesce closely adjacent diagram parts without merging across text/table corridors.
+    let merged_boxes = coalesce_adjacent_diagram_boxes(raw_boxes, &excluded_boxes, config)?;
+
+    let mut preserved = Vec::new();
+    for raw_bbox in merged_boxes.into_iter().take(config.max_figures_per_page) {
+        cancel.check("diagram_crop_item")?;
+        if excluded_boxes
+            .iter()
+            .any(|eb| eb.iou(&raw_bbox) >= config.max_figure_text_overlap_iou)
+        {
+            continue;
+        }
+
+        let padded = pad_without_clipping(&raw_bbox, config.crop_padding_frac, &excluded_boxes)?;
+        let cropped = crop_image_to_bounds(page_image, &padded, cancel)?;
+        let png_bytes = encode_image_bytes(&cropped, ImageFormatKind::Png, 95)?;
+        let stored = blob_store.put_bytes(&png_bytes, limits)?;
+        let canonical_ref = format!("sha256:{}", stored.sha256);
+
+        let next_ord = u32::try_from(page.blocks.len()).unwrap_or(u32::MAX);
+        page.blocks.push(BlockIr {
+            reading_order: next_ord,
+            bbox: padded,
+            confidence: Confidence::new(0.88)?,
+            provenance: Provenance::InferredLayout,
+            kind: BlockKind::Figure {
+                blob_ref: canonical_ref.clone(),
+            },
+        });
+
+        preserved.push(PreservedFigure {
+            blob_ref: canonical_ref,
+            sha256: stored.sha256,
+            mime_type: "image/png".to_string(),
+            page_index,
+            bbox: padded,
+            width_px: cropped.width,
+            height_px: cropped.height,
+            cropped_diagram: true,
+            provenance: Provenance::InferredLayout,
+            confidence: Confidence::new(0.88)?,
+        });
+    }
+
+    reindex_page_blocks(&mut page.blocks);
+    Ok(preserved)
+}
+
+/// Normalizes every `BlockKind::Table` in `doc` so cell spans (`row_span`/`col_span`) fit cleanly
+/// inside `(rows, cols)`, no cells collide, outer block bounds never clip child text spans, and
+/// normalized proportional column widths / row heights sum cleanly to `1.0`.
+pub fn normalize_document_tables(
+    doc: &mut DocumentIr,
+    config: &PreserveMediaConfig,
+    cancel: &CancelToken,
+) -> DocIntelResult<Vec<PreservedTableDescriptor>> {
+    config.validate()?;
+    cancel.check("normalize_tables_start")?;
+    let mut descriptors = Vec::new();
+
+    for page in &mut doc.pages {
+        cancel.check("normalize_tables_page")?;
+        for blk in &mut page.blocks {
+            let BlockKind::Table { rows, cols, cells } = &mut blk.kind else {
+                continue;
+            };
+            if *rows == 0 || *cols == 0 {
+                return Err(DocIntelError::invalid_input(
+                    "INVALID_IR_TABLE_DIMS",
+                    "table rows and cols must be >= 1",
+                ));
+            }
+
+            let r_cnt = usize::try_from(*rows).unwrap_or(1);
+            let c_cnt = usize::try_from(*cols).unwrap_or(1);
+            let mut occupied = vec![vec![false; c_cnt]; r_cnt];
+            let mut cleaned_cells: Vec<TableCell> = Vec::with_capacity(cells.len());
+
+            cells.sort_by_key(|c| (c.row, c.col));
+            for mut cell in std::mem::take(cells) {
+                if cell.row >= *rows || cell.col >= *cols {
+                    continue;
+                }
+                cell.row_span = cell.row_span.max(1).min(*rows - cell.row);
+                cell.col_span = cell.col_span.max(1).min(*cols - cell.col);
+
+                // Trim span if it would collide with an already placed merged cell.
+                let mut valid_c_span = 0u32;
+                'col_check: for dc in 0..cell.col_span {
+                    for dr in 0..cell.row_span {
+                        let rr = (cell.row + dr) as usize;
+                        let cc = (cell.col + dc) as usize;
+                        if occupied[rr][cc] {
+                            break 'col_check;
+                        }
+                    }
+                    valid_c_span += 1;
+                }
+                if valid_c_span == 0 {
+                    continue;
+                }
+                cell.col_span = valid_c_span;
+
+                for dr in 0..cell.row_span {
+                    for dc in 0..cell.col_span {
+                        occupied[(cell.row + dr) as usize][(cell.col + dc) as usize] = true;
+                    }
+                }
+                cleaned_cells.push(cell);
+            }
+
+            // Expand table outer bbox cleanly inside [0.0, 1.0] so no child span is ever clipped.
+            let mut x0 = blk.bbox.x0;
+            let mut y0 = blk.bbox.y0;
+            let mut x1 = blk.bbox.x1;
+            let mut y1 = blk.bbox.y1;
+            let mut merged_cnt = 0usize;
+            let mut row0_non_empty = false;
+
+            let mut col_weights = vec![0.0f32; c_cnt];
+            let mut row_weights = vec![0.0f32; r_cnt];
+
+            for c in &cleaned_cells {
+                if c.row_span > 1 || c.col_span > 1 {
+                    merged_cnt += 1;
+                }
+                let cell_text_len: usize =
+                    c.spans.iter().map(|s| s.text.trim().chars().count()).sum();
+                if c.row == 0 && cell_text_len > 0 {
+                    row0_non_empty = true;
+                }
+
+                // Distribute spatial/character demand across spanned columns/rows.
+                let col_share = (cell_text_len.max(1) as f32) / (c.col_span as f32);
+                for dc in 0..c.col_span {
+                    let idx = (c.col + dc) as usize;
+                    col_weights[idx] = col_weights[idx].max(col_share);
+                }
+
+                let mut max_span_h = 0.0f32;
+                for sp in &c.spans {
+                    x0 = x0.min(sp.bbox.x0);
+                    y0 = y0.min(sp.bbox.y0);
+                    x1 = x1.max(sp.bbox.x1);
+                    y1 = y1.max(sp.bbox.y1);
+                    max_span_h = max_span_h.max(sp.bbox.height());
+                }
+                let row_demand = (max_span_h * 1.4).max(0.02) / (c.row_span as f32);
+                for dr in 0..c.row_span {
+                    let idx = (c.row + dr) as usize;
+                    row_weights[idx] = row_weights[idx].max(row_demand);
+                }
+            }
+
+            blk.bbox = NormalizedBBox::new(
+                x0.clamp(0.0, 1.0),
+                y0.clamp(0.0, 1.0),
+                x1.clamp(0.0, 1.0),
+                y1.clamp(0.0, 1.0),
+            )?;
+
+            let col_widths_frac =
+                normalize_weights_with_floor(&col_weights, config.min_table_col_width_frac);
+            let row_heights_frac =
+                normalize_weights_with_floor(&row_weights, config.min_table_row_height_frac);
+
+            let has_header_row = *rows >= 2 && row0_non_empty;
+            let cell_count = cleaned_cells.len();
+            *cells = cleaned_cells;
+
+            descriptors.push(PreservedTableDescriptor {
+                page_index: page.index,
+                reading_order: blk.reading_order,
+                bbox: blk.bbox,
+                rows: *rows,
+                cols: *cols,
+                has_header_row,
+                col_widths_frac,
+                row_heights_frac,
+                cell_count,
+                merged_cell_count: merged_cnt,
+                provenance: blk.provenance,
+            });
+        }
+    }
+
+    Ok(descriptors)
+}
+
+/// Audits `doc` against `blob_store` confirming zero figure/table clipping, valid non-empty
+/// PNG blobs on disk, valid cell bounds, and canonical IR invariants.
+pub fn verify_media_and_table_preservation(
+    doc: &DocumentIr,
+    blob_store: &BlobStore,
+    limits: &ResourceLimits,
+    cancel: &CancelToken,
+) -> DocIntelResult<MediaPreservationAudit> {
+    cancel.check("verify_media_tables_start")?;
+    validate_document_ir(doc, limits)?;
+
+    let mut verified_figures = 0u32;
+    let mut verified_tables = 0u32;
+    let mut clip_free = true;
+
+    for page in &doc.pages {
+        for blk in &page.blocks {
+            match &blk.kind {
+                BlockKind::Figure { blob_ref } => {
+                    let digest = blob_ref
+                        .strip_prefix("sha256:")
+                        .unwrap_or(blob_ref.as_str());
+                    let bytes = blob_store.get_bytes(digest, limits)?;
+                    let decoded = decode_image_from_bytes(
+                        &bytes,
+                        &ImageDecodeOptions::default(),
+                        limits,
+                        cancel,
+                    )?;
+                    if decoded.width == 0
+                        || decoded.height == 0
+                        || blk.bbox.width() <= 0.0
+                        || blk.bbox.height() <= 0.0
+                    {
+                        clip_free = false;
+                    }
+                    verified_figures = verified_figures.saturating_add(1);
+                }
+                BlockKind::Table { rows, cols, cells } => {
+                    verified_tables = verified_tables.saturating_add(1);
+                    for cell in cells {
+                        if cell.row + cell.row_span > *rows || cell.col + cell.col_span > *cols {
+                            clip_free = false;
+                        }
+                        for sp in &cell.spans {
+                            if sp.bbox.x0 + 1e-4 < blk.bbox.x0
+                                || sp.bbox.y0 + 1e-4 < blk.bbox.y0
+                                || sp.bbox.x1 - 1e-4 > blk.bbox.x1
+                                || sp.bbox.y1 - 1e-4 > blk.bbox.y1
+                            {
+                                clip_free = false;
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    Ok(MediaPreservationAudit {
+        verified_figures,
+        verified_tables,
+        clipped_table_boxes_repaired: 0,
+        clip_free,
+    })
+}
+
+fn estimate_paper_luma(gray: &[u8]) -> u8 {
+    if gray.is_empty() {
+        return 255;
+    }
+    let step = (gray.len() / 2048).max(1);
+    let mut samples: Vec<u8> = gray.iter().step_by(step).copied().collect();
+    samples.sort_unstable();
+    samples[(samples.len() * 9 / 10).min(samples.len() - 1)]
+}
+
+fn is_inside_excluded(x: f32, y: f32, excluded: &[NormalizedBBox], margin: f32) -> bool {
+    excluded.iter().any(|b| {
+        x >= b.x0 - margin && x <= b.x1 + margin && y >= b.y0 - margin && y <= b.y1 + margin
+    })
+}
+
+fn dilate_binary_grid(src: &[bool], gw: usize, gh: usize, radius: usize) -> Vec<bool> {
+    let mut dst = vec![false; gw * gh];
+    for y in 0..gh {
+        for x in 0..gw {
+            if !src[y * gw + x] {
+                continue;
+            }
+            for ny in y.saturating_sub(radius)..=(y + radius).min(gh - 1) {
+                for nx in x.saturating_sub(radius)..=(x + radius).min(gw - 1) {
+                    dst[ny * gw + nx] = true;
+                }
+            }
+        }
+    }
+    dst
+}
+
+fn coalesce_adjacent_diagram_boxes(
+    mut boxes: Vec<NormalizedBBox>,
+    excluded: &[NormalizedBBox],
+    config: &PreserveMediaConfig,
+) -> DocIntelResult<Vec<NormalizedBBox>> {
+    let mut changed = true;
+    while changed {
+        changed = false;
+        'outer: for i in 0..boxes.len() {
+            for j in (i + 1)..boxes.len() {
+                if boxes_within_gap(&boxes[i], &boxes[j], config.diagram_merge_gap_frac) {
+                    let cand = union_boxes(&boxes[i], &boxes[j])?;
+                    let hits_text = excluded
+                        .iter()
+                        .any(|eb| eb.iou(&cand) >= config.max_figure_text_overlap_iou);
+                    if !hits_text {
+                        boxes[i] = cand;
+                        boxes.remove(j);
+                        changed = true;
+                        break 'outer;
+                    }
+                }
+            }
+        }
+    }
+    Ok(boxes)
+}
+
+fn boxes_within_gap(a: &NormalizedBBox, b: &NormalizedBBox, gap: f32) -> bool {
+    let h_gap = (a.x0.max(b.x0) - a.x1.min(b.x1)).max(0.0);
+    let v_gap = (a.y0.max(b.y0) - a.y1.min(b.y1)).max(0.0);
+    h_gap <= gap && v_gap <= gap
+}
+
+fn union_boxes(a: &NormalizedBBox, b: &NormalizedBBox) -> DocIntelResult<NormalizedBBox> {
+    NormalizedBBox::new(
+        a.x0.min(b.x0),
+        a.y0.min(b.y0),
+        a.x1.max(b.x1),
+        a.y1.max(b.y1),
+    )
+}
+
+fn pad_without_clipping(
+    bbox: &NormalizedBBox,
+    padding: f32,
+    excluded: &[NormalizedBBox],
+) -> DocIntelResult<NormalizedBBox> {
+    let mut x0 = (bbox.x0 - padding).max(0.0);
+    let mut y0 = (bbox.y0 - padding).max(0.0);
+    let mut x1 = (bbox.x1 + padding).min(1.0);
+    let mut y1 = (bbox.y1 + padding).min(1.0);
+
+    // Clamp padded edges away from neighboring text blocks if padding crosses into prose.
+    for eb in excluded {
+        let v_overlap = y1 > eb.y0 && y0 < eb.y1;
+        let h_overlap = x1 > eb.x0 && x0 < eb.x1;
+        if v_overlap && eb.x1 <= bbox.x0 && x0 < eb.x1 {
+            x0 = eb.x1.min(bbox.x0);
+        }
+        if v_overlap && eb.x0 >= bbox.x1 && x1 > eb.x0 {
+            x1 = eb.x0.max(bbox.x1);
+        }
+        if h_overlap && eb.y1 <= bbox.y0 && y0 < eb.y1 {
+            y0 = eb.y1.min(bbox.y0);
+        }
+        if h_overlap && eb.y0 >= bbox.y1 && y1 > eb.y0 {
+            y1 = eb.y0.max(bbox.y1);
+        }
+    }
+
+    NormalizedBBox::new(
+        x0,
+        y0,
+        x1.max(x0 + 1e-4).min(1.0),
+        y1.max(y0 + 1e-4).min(1.0),
+    )
+}
+
+fn normalize_weights_with_floor(raw: &[f32], floor: f32) -> Vec<f32> {
+    if raw.is_empty() {
+        return Vec::new();
+    }
+    let effective_floor = floor.min(1.0 / (raw.len() as f32)).max(0.001);
+    let mut w: Vec<f32> = raw
+        .iter()
+        .map(|&v| {
+            if v.is_finite() {
+                v.max(effective_floor)
+            } else {
+                effective_floor
+            }
+        })
+        .collect();
+    let sum: f32 = w.iter().sum();
+    if sum > 0.0 {
+        for val in &mut w {
+            *val /= sum;
+        }
+    } else {
+        let uniform = 1.0 / (w.len() as f32);
+        w.fill(uniform);
+    }
+    w
+}
+
+fn reindex_page_blocks(blocks: &mut [BlockIr]) {
+    for (idx, blk) in blocks.iter_mut().enumerate() {
+        blk.reading_order = u32::try_from(idx).unwrap_or(u32::MAX);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use docintel_pdf::PdfRectPt;
+    use docintel_types::ir::{DocumentMetadata, PageIr, TextSpan, CURRENT_IR_SCHEMA_VERSION};
+    use docintel_types::DocumentId;
+    use tempfile::TempDir;
+
+    fn make_white_page_rgb(w: u32, h: u32) -> Vec<u8> {
+        vec![255u8; (w as usize) * (h as usize) * 3]
+    }
+
+    fn draw_rgb_rect(buf: &mut [u8], size: [u32; 2], rect: [u32; 4], rgb: [u8; 3]) {
+        let [w, h] = size;
+        let [x0, y0, x1, y1] = rect;
+        for y in y0.min(h)..y1.min(h) {
+            for x in x0.min(w)..x1.min(w) {
+                let off = ((y * w + x) * 3) as usize;
+                buf[off] = rgb[0];
+                buf[off + 1] = rgb[1];
+                buf[off + 2] = rgb[2];
+            }
+        }
+    }
+
+    #[test]
+    fn preserves_embedded_pdf_images_to_sha256_blob_store_without_loss() -> DocIntelResult<()> {
+        let dir = TempDir::new().map_err(|_| DocIntelError::IoFailure {
+            code: "TEMP_DIR".to_string(),
+        })?;
+        let store = BlobStore::open(dir.path())?;
+        let limits = ResourceLimits::default();
+        let cancel = CancelToken::new();
+
+        // 24x16 RGBA emblem with distinct color quadrants.
+        let mut rgba = Vec::with_capacity(24 * 16 * 4);
+        for y in 0..16u32 {
+            for x in 0..24u32 {
+                if x < 12 && y < 8 {
+                    rgba.extend_from_slice(&[20, 90, 200, 255]);
+                } else {
+                    rgba.extend_from_slice(&[240, 180, 30, 255]);
+                }
+            }
+        }
+
+        let img_obj = ExtractedImageObject {
+            page_index: PageIndex(0),
+            object_index: 0,
+            width_px: 24,
+            height_px: 16,
+            bbox: NormalizedBBox::new(0.15, 0.25, 0.55, 0.45)?,
+            bounds_pt: PdfRectPt {
+                left: 89.0,
+                bottom: 463.0,
+                right: 327.0,
+                top: 631.0,
+            },
+            pixels_rgba: rgba.clone(),
+        };
+
+        let mut doc = DocumentIr {
+            schema_version: CURRENT_IR_SCHEMA_VERSION,
+            doc_id: DocumentId("doc-541-pdf-img".to_string()),
+            metadata: DocumentMetadata::default(),
+            pages: vec![PageIr {
+                index: PageIndex(0),
+                width_pt: 595.0,
+                height_pt: 842.0,
+                rotation_deg: 0,
+                blocks: vec![BlockIr {
+                    reading_order: 0,
+                    bbox: img_obj.bbox,
+                    confidence: Confidence::new(1.0)?,
+                    provenance: Provenance::RecoveredDirect,
+                    kind: BlockKind::Figure {
+                        blob_ref: "pdf:0:img_0".to_string(),
+                    },
+                }],
+            }],
+        };
+
+        let saved = preserve_pdf_images_to_blobs(
+            &mut doc,
+            &[(PageIndex(0), vec![img_obj])],
+            &store,
+            &limits,
+            &cancel,
+        )?;
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].provenance, Provenance::RecoveredDirect);
+        assert_eq!(saved[0].width_px, 24);
+        assert_eq!(saved[0].height_px, 16);
+
+        let BlockKind::Figure { blob_ref } = &doc.pages[0].blocks[0].kind else {
+            return Err(DocIntelError::invalid_input("TEST", "expected Figure"));
+        };
+        assert_eq!(blob_ref, &saved[0].blob_ref);
+        assert!(blob_ref.starts_with("sha256:"));
+
+        let audit = verify_media_and_table_preservation(&doc, &store, &limits, &cancel)?;
+        assert!(audit.clip_free);
+        assert_eq!(audit.verified_figures, 1);
+
+        // Verify stored PNG decodes cleanly back to the exact original quadrant colors!
+        let stored_bytes = store.get_bytes(&saved[0].sha256, &limits)?;
+        let decoded = decode_image_from_bytes(
+            &stored_bytes,
+            &ImageDecodeOptions::default(),
+            &limits,
+            &cancel,
+        )?;
+        assert_eq!(decoded.width, 24);
+        assert_eq!(decoded.height, 16);
+        let ch = decoded.format.channels();
+        assert_eq!(decoded.data[0], 20);
+        assert_eq!(decoded.data[1], 90);
+        assert_eq!(decoded.data[2], 200);
+        let last_off = (15 * 24 + 23) * ch;
+        assert_eq!(decoded.data[last_off], 240);
+        assert_eq!(decoded.data[last_off + 1], 180);
+        assert_eq!(decoded.data[last_off + 2], 30);
+        Ok(())
+    }
+
+    #[test]
+    fn detects_and_crops_scanned_diagram_without_clipping_adjacent_text() -> DocIntelResult<()> {
+        let dir = TempDir::new().map_err(|_| DocIntelError::IoFailure {
+            code: "TEMP_DIR".to_string(),
+        })?;
+        let store = BlobStore::open(dir.path())?;
+        let limits = ResourceLimits::default();
+        let cancel = CancelToken::new();
+        let config = PreserveMediaConfig::default();
+
+        let w = 400u32;
+        let h = 500u32;
+        let mut rgb = make_white_page_rgb(w, h);
+
+        // 1. Paint text bands at top (y=40..70) and bottom (y=420..450) matching Paragraph blocks.
+        draw_rgb_rect(&mut rgb, [w, h], [40, 42, 340, 66], [25, 25, 25]);
+        draw_rgb_rect(&mut rgb, [w, h], [40, 422, 330, 446], [25, 25, 25]);
+
+        // 2. Paint a structured bar chart / diagram in the clear middle corridor (x=80..300, y=160..340).
+        draw_rgb_rect(&mut rgb, [w, h], [80, 160, 86, 340], [10, 10, 10]); // Y-axis
+        draw_rgb_rect(&mut rgb, [w, h], [80, 334, 300, 340], [10, 10, 10]); // X-axis
+        draw_rgb_rect(&mut rgb, [w, h], [110, 230, 150, 334], [40, 90, 180]); // Bar 1
+        draw_rgb_rect(&mut rgb, [w, h], [180, 180, 220, 334], [40, 90, 180]); // Bar 2
+        draw_rgb_rect(&mut rgb, [w, h], [250, 260, 290, 334], [40, 90, 180]); // Bar 3
+
+        let page_buf = ImageBuffer::new(w, h, PixelFormat::Rgb8, rgb, None)?;
+
+        let p_top_box = NormalizedBBox::new(0.08, 0.075, 0.88, 0.14)?;
+        let p_bot_box = NormalizedBBox::new(0.08, 0.835, 0.85, 0.90)?;
+
+        let mut doc = DocumentIr {
+            schema_version: CURRENT_IR_SCHEMA_VERSION,
+            doc_id: DocumentId("doc-541-diagram".to_string()),
+            metadata: DocumentMetadata::default(),
+            pages: vec![PageIr {
+                index: PageIndex(0),
+                width_pt: 595.0,
+                height_pt: 842.0,
+                rotation_deg: 0,
+                blocks: vec![
+                    BlockIr {
+                        reading_order: 0,
+                        bbox: p_top_box,
+                        confidence: Confidence::new(0.95)?,
+                        provenance: Provenance::RecoveredOcr,
+                        kind: BlockKind::Paragraph {
+                            spans: vec![TextSpan {
+                                text: "Figure 1 revenue growth trend.".to_string(),
+                                bbox: p_top_box,
+                                confidence: Confidence::new(0.95)?,
+                                provenance: Provenance::RecoveredOcr,
+                                is_handwritten: false,
+                            }],
+                        },
+                    },
+                    BlockIr {
+                        reading_order: 1,
+                        bbox: p_bot_box,
+                        confidence: Confidence::new(0.95)?,
+                        provenance: Provenance::RecoveredOcr,
+                        kind: BlockKind::Paragraph {
+                            spans: vec![TextSpan {
+                                text: "End of quarterly analysis section.".to_string(),
+                                bbox: p_bot_box,
+                                confidence: Confidence::new(0.95)?,
+                                provenance: Provenance::RecoveredOcr,
+                                is_handwritten: false,
+                            }],
+                        },
+                    },
+                ],
+            }],
+        };
+
+        let figs = detect_and_crop_page_diagrams(
+            &mut doc,
+            PageIndex(0),
+            &page_buf,
+            &store,
+            &config,
+            &limits,
+            &cancel,
+        )?;
+        assert_eq!(figs.len(), 1);
+        assert!(figs[0].cropped_diagram);
+        assert_eq!(figs[0].provenance, Provenance::InferredLayout);
+        // Diagram crop bounds cover chart region (x around 0.20..0.75, y around 0.32..0.68) with 0 text IoU!
+        assert!(figs[0].bbox.iou(&p_top_box) < 0.01);
+        assert!(figs[0].bbox.iou(&p_bot_box) < 0.01);
+        assert!(figs[0].bbox.x0 <= 0.21 && figs[0].bbox.x1 >= 0.74);
+        assert!(figs[0].bbox.y0 <= 0.33 && figs[0].bbox.y1 >= 0.67);
+
+        let audit = verify_media_and_table_preservation(&doc, &store, &limits, &cancel)?;
+        assert!(audit.clip_free);
+        assert_eq!(audit.verified_figures, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn normalizes_merged_cell_tables_repairs_clipped_bounds_and_computes_col_weights(
+    ) -> DocIntelResult<()> {
+        let dir = TempDir::new().map_err(|_| DocIntelError::IoFailure {
+            code: "TEMP_DIR".to_string(),
+        })?;
+        let store = BlobStore::open(dir.path())?;
+        let limits = ResourceLimits::default();
+        let cancel = CancelToken::new();
+        let config = PreserveMediaConfig::default();
+
+        // Construct a 2x3 table where cell (0,0) spans cols 0..2, a spurious colliding cell at (0,1)
+        // must be dropped, and a child span on col 2 extends beyond initial table right edge `0.70 -> 0.88`.
+        let tight_outer = NormalizedBBox::new(0.10, 0.30, 0.70, 0.50)?;
+        let clipped_span_box = NormalizedBBox::new(0.65, 0.42, 0.88, 0.48)?;
+
+        let mut doc = DocumentIr {
+            schema_version: CURRENT_IR_SCHEMA_VERSION,
+            doc_id: DocumentId("doc-541-table".to_string()),
+            metadata: DocumentMetadata::default(),
+            pages: vec![PageIr {
+                index: PageIndex(0),
+                width_pt: 612.0,
+                height_pt: 792.0,
+                rotation_deg: 0,
+                blocks: vec![BlockIr {
+                    reading_order: 0,
+                    bbox: tight_outer,
+                    confidence: Confidence::new(0.93)?,
+                    provenance: Provenance::RecoveredOcr,
+                    kind: BlockKind::Table {
+                        rows: 2,
+                        cols: 3,
+                        cells: vec![
+                            TableCell {
+                                row: 0,
+                                col: 0,
+                                row_span: 1,
+                                col_span: 2,
+                                spans: vec![TextSpan {
+                                    text: "Summary".to_string(),
+                                    bbox: NormalizedBBox::new(0.12, 0.31, 0.45, 0.38)?,
+                                    confidence: Confidence::new(0.94)?,
+                                    provenance: Provenance::RecoveredOcr,
+                                    is_handwritten: false,
+                                }],
+                            },
+                            // Colliding cell overlapping merged span (0,0 col_span=2)
+                            TableCell {
+                                row: 0,
+                                col: 1,
+                                row_span: 1,
+                                col_span: 1,
+                                spans: vec![],
+                            },
+                            TableCell {
+                                row: 1,
+                                col: 2,
+                                row_span: 1,
+                                col_span: 2, // exceeds cols=3 -> must clamp to 1!
+                                spans: vec![TextSpan {
+                                    text: "Detailed Long Column Entry".to_string(),
+                                    bbox: clipped_span_box,
+                                    confidence: Confidence::new(0.92)?,
+                                    provenance: Provenance::RecoveredOcr,
+                                    is_handwritten: false,
+                                }],
+                            },
+                        ],
+                    },
+                }],
+            }],
+        };
+
+        let tables = normalize_document_tables(&mut doc, &config, &cancel)?;
+        assert_eq!(tables.len(), 1);
+        assert_eq!(tables[0].cell_count, 2);
+        assert_eq!(tables[0].merged_cell_count, 1);
+        assert!(tables[0].has_header_row);
+        // Outer table bbox repaired outward to 0.88 so `clipped_span_box` is unclipped!
+        assert!((doc.pages[0].blocks[0].bbox.x1 - 0.88).abs() < 1e-4);
+
+        let col_sum: f32 = tables[0].col_widths_frac.iter().sum();
+        let row_sum: f32 = tables[0].row_heights_frac.iter().sum();
+        assert!((col_sum - 1.0).abs() < 1e-4);
+        assert!((row_sum - 1.0).abs() < 1e-4);
+        // Column 2 holds longer text than columns 0..1 -> gets larger proportional width weight.
+        assert!(tables[0].col_widths_frac[2] > tables[0].col_widths_frac[0]);
+
+        let audit = verify_media_and_table_preservation(&doc, &store, &limits, &cancel)?;
+        assert!(audit.clip_free);
+        assert_eq!(audit.verified_tables, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn enforces_config_bounds_and_cancellation_for_media_and_tables() -> DocIntelResult<()> {
+        let dir = TempDir::new().map_err(|_| DocIntelError::IoFailure {
+            code: "TEMP_DIR".to_string(),
+        })?;
+        let store = BlobStore::open(dir.path())?;
+        let limits = ResourceLimits::default();
+
+        let bad = PreserveMediaConfig {
+            crop_padding_frac: 0.25,
+            ..PreserveMediaConfig::default()
+        };
+        assert!(bad.validate().is_err());
+
+        let mut doc = DocumentIr::new(
+            DocumentId("doc-541-cancel".to_string()),
+            DocumentMetadata::default(),
+        );
+        let cancelled = CancelToken::new();
+        cancelled.cancel();
+        assert!(preserve_pdf_images_to_blobs(&mut doc, &[], &store, &limits, &cancelled).is_err());
+        assert!(
+            normalize_document_tables(&mut doc, &PreserveMediaConfig::default(), &cancelled)
+                .is_err()
+        );
+        Ok(())
+    }
+}

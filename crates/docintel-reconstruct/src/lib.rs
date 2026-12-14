@@ -3,12 +3,18 @@
 //! Zero network dependencies permitted. Full implementation scheduled in Stage `5`.
 
 pub mod ir_builder;
+pub mod media_tables;
 pub mod text_blocks;
 pub mod typography;
 
 pub use ir_builder::{
     deserialize_document_ir, serialize_document_ir_pretty, summarize_document_provenance,
     validate_document_ir, DocumentIrBuilder, IrBuildConfig, IrProvenanceSummary, PageIrSource,
+};
+pub use media_tables::{
+    detect_and_crop_page_diagrams, normalize_document_tables, preserve_pdf_images_to_blobs,
+    verify_media_and_table_preservation, MediaPreservationAudit, PreserveMediaConfig,
+    PreservedFigure, PreservedTableDescriptor,
 };
 pub use text_blocks::{
     extract_block_plain_text, extract_document_outline, parse_list_marker,

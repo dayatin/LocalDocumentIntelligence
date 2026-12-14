@@ -517,14 +517,17 @@ dependencies = [
 name = "docintel-reconstruct"
 version = "0.1.0"
 dependencies = [
+ "docintel-image",
  "docintel-ocr",
  "docintel-pdf",
+ "docintel-storage",
  "docintel-types",
  "hex",
  "pdf-writer",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tempfile",
 ]
 
 [[package]]
