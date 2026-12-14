@@ -4,6 +4,7 @@
 
 pub mod ep;
 pub mod hardware;
+pub mod intelligence;
 pub mod model_selector;
 pub mod runtime;
 pub mod types;
@@ -17,6 +18,14 @@ pub use hardware::{
     classify_hardware_snapshot, probe_accelerator_capabilities, probe_cpu_capabilities,
     probe_hardware, probe_system_memory, AcceleratorCapabilities, CpuCapabilities,
     HardwareSnapshot, MemoryCapabilities,
+};
+pub use intelligence::{
+    analyze_document_ir, analyze_document_text, analyze_document_with_runtime,
+    classify_document_ir, classify_document_text, classify_document_with_onnx,
+    extract_document_category_features, score_sentences_with_onnx, summarize_document_ir,
+    summarize_document_pages, CategoryScore, DocumentCategory, DocumentClassificationResult,
+    DocumentInput, DocumentIntelligenceConfig, DocumentIntelligenceReport, DocumentSummaryResult,
+    InferenceBackendMode, OnnxDocumentModelsSpec, SummarySentence,
 };
 pub use model_selector::{
     default_max_loaded_sessions, estimate_onnx_runtime_ram_mb, recommend_model_tier,

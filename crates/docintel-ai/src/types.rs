@@ -15,9 +15,10 @@ use crate::hardware::{AcceleratorCapabilities, CpuCapabilities, MemoryCapabiliti
 pub struct SessionId(pub u64);
 
 /// Preferred hardware execution provider order passed when loading an ONNX session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ExecutionProviderPref {
     /// Automatically choose the best available hardware provider, falling back cleanly to CPU.
+    #[default]
     Auto,
     /// Force deterministic CPU execution.
     CpuOnly,

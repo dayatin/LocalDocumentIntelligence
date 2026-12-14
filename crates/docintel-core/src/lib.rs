@@ -2,6 +2,7 @@
 //!
 //! Zero network dependencies permitted.
 
+pub mod intelligence_pipeline;
 pub mod logging;
 pub mod ocr_pipeline;
 pub mod scheduler;
@@ -9,6 +10,9 @@ pub mod scheduler;
 pub use docintel_image as image;
 pub use docintel_ocr as ocr;
 pub use docintel_pdf as pdf;
+pub use intelligence_pipeline::{
+    summarize_and_classify_pdf_offline, PdfIntelligencePipelineResult,
+};
 pub use logging::{
     sanitize_log_message, RedactedLogBuffer, RedactedLogEntry, RedactedPath, RedactedText,
     RedactedTracingSubscriber,
