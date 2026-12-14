@@ -643,6 +643,92 @@ class LibraryController extends Notifier<LibraryState> {
       return null;
     }
   }
+
+  /// Merges two or more local PDF documents sequentially into [dstPath] atomically (`v2-4.2.1`).
+  Future<FfiPdfMergeResult?> mergePdfDocuments({
+    required List<FfiLibraryDocument> docs,
+    required String dstPath,
+    bool importMerged = true,
+  }) async {
+    if (docs.length < 2) {
+      return null;
+    }
+    state = state.copyWith(isBusy: true, clearMessages: true);
+    try {
+      final DocIntelFfiService ffi = ref.read(docIntelFfiProvider);
+      final List<String> srcPaths =
+          docs.map((FfiLibraryDocument d) => d.absoluteBlobPath).toList();
+      final FfiPdfMergeResult merged = await ffi.mergePdfDocumentsFfi(
+        srcPaths: srcPaths,
+        dstPath: dstPath,
+      );
+      if (importMerged && !_disposed) {
+        final String wsDir = await _ensureWorkspaceDir();
+        final File mergedFile = File(dstPath);
+        final String title =
+            mergedFile.uri.pathSegments.isNotEmpty
+                ? mergedFile.uri.pathSegments.last
+                : 'merged_documents.pdf';
+        await ffi.importLibraryDocument(
+          workspaceDir: wsDir,
+          srcPath: dstPath,
+          title: title,
+        );
+        await refresh(quiet: true);
+      }
+      if (!_disposed) {
+        state = state.copyWith(
+          isBusy: false,
+          statusMessage:
+              'Merged ${merged.inputCount} PDFs (${merged.pageCount} pages, ${(merged.outputBytes.toInt() / 1024).ceil()} KB).',
+        );
+      }
+      return merged;
+    } catch (err) {
+      if (!_disposed) {
+        state = state.copyWith(
+          isBusy: false,
+          errorMessage: 'PDF merge failed: $err',
+        );
+      }
+      return null;
+    }
+  }
+
+  /// Splits [doc] into consecutive [pagesPerChunk]-page PDFs in [dstDir] (`v2-4.2.1`).
+  Future<FfiPdfSplitResult?> splitPdfDocument({
+    required FfiLibraryDocument doc,
+    required String dstDir,
+    required String fileStem,
+    required int pagesPerChunk,
+  }) async {
+    state = state.copyWith(isBusy: true, clearMessages: true);
+    try {
+      final DocIntelFfiService ffi = ref.read(docIntelFfiProvider);
+      final FfiPdfSplitResult split = await ffi.splitPdfDocumentFfi(
+        srcPath: doc.absoluteBlobPath,
+        dstDir: dstDir,
+        fileStem: fileStem,
+        pagesPerChunk: pagesPerChunk,
+      );
+      if (!_disposed) {
+        state = state.copyWith(
+          isBusy: false,
+          statusMessage:
+              'Split ${doc.title} into ${split.totalParts} PDF file(s).',
+        );
+      }
+      return split;
+    } catch (err) {
+      if (!_disposed) {
+        state = state.copyWith(
+          isBusy: false,
+          errorMessage: 'PDF split failed: $err',
+        );
+      }
+      return null;
+    }
+  }
 }
 
 final NotifierProvider<LibraryController, LibraryState>

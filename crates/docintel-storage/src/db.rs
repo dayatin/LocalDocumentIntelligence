@@ -431,6 +431,34 @@ impl LocalDatabase {
         Ok(())
     }
 
+    /// Loads indexed plain text per zero-based page index for `doc_id` from `ocr_fts`.
+    pub fn get_indexed_pages_text(
+        &self,
+        doc_id: &DocumentId,
+    ) -> DocIntelResult<std::collections::BTreeMap<u32, String>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT page_index, content FROM ocr_fts WHERE doc_id = ?1 ORDER BY page_index ASC",
+            )
+            .map_err(|err| map_sqlite_err("FTS_LOAD_PREP", err))?;
+        let rows = stmt
+            .query_map(params![doc_id.0], |row| {
+                let page_index: u32 = row.get(0)?;
+                let content: String = row.get(1)?;
+                Ok((page_index, content))
+            })
+            .map_err(|err| map_sqlite_err("FTS_LOAD_QUERY", err))?;
+        let mut out = std::collections::BTreeMap::new();
+        for row in rows {
+            let (page_idx, content) = row.map_err(|err| map_sqlite_err("FTS_LOAD_ROW", err))?;
+            if !content.trim().is_empty() {
+                out.insert(page_idx, content);
+            }
+        }
+        Ok(out)
+    }
+
     /// Searches indexed OCR/extracted text locally using SQLite FTS5 BM25 ranking.
     pub fn search_fts(&self, query: &str, limit: usize) -> DocIntelResult<Vec<FtsSearchHit>> {
         if query.trim().is_empty() || limit == 0 {

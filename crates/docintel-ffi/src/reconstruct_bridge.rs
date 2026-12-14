@@ -75,7 +75,7 @@ pub(crate) struct ExecutedReconstruction {
     pub(crate) elapsed_ms: f64,
 }
 
-fn try_build_optional_ocr_engine(
+pub(crate) fn try_build_optional_ocr_engine(
     models_dir: Option<&str>,
     languages: &[String],
     tier: DeviceTier,

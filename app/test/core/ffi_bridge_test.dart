@@ -1321,6 +1321,105 @@ void main() {
       contains('docintel.reconstruct_diff.v1'),
     );
   });
+
+  test('Live FFI analyzeDocumentLocalAi, mergePdfDocumentsFfi, and splitPdfDocumentFfi execute 100% offline (v2-4.2.1)', () async {
+    final Directory tempDir =
+        Directory.systemTemp.createTempSync('docintel_ffi_ai_merge_split_');
+    addTearDown(() {
+      if (tempDir.existsSync()) {
+        tempDir.deleteSync(recursive: true);
+      }
+    });
+    final ProviderContainer container = ProviderContainer();
+    addTearDown(container.dispose);
+    final DocIntelFfiService service = container.read(docIntelFfiProvider);
+    await service.ensureInitialized();
+
+    final String sep = Platform.pathSeparator;
+    final String pdfA = '${tempDir.path}${sep}invoice_a.pdf';
+    final String pdfB = '${tempDir.path}${sep}invoice_b.pdf';
+    File(pdfA).writeAsBytesSync(
+      _buildDartSinglePageTextPdf(
+        'BT\n/F1 12 Tf\n72 740 Td\n(Invoice Number: INV-2026-9910) Tj\n0 -18 Td\n(Total Due: USD 3500.00) Tj\n0 -18 Td\n(This quarterly billing invoice covers offline software engineering subtotal and tax terms.) Tj\nET\n',
+      ),
+      flush: true,
+    );
+    File(pdfB).writeAsBytesSync(
+      _buildDartSinglePageTextPdf(
+        'BT\n/F1 12 Tf\n72 740 Td\n(Factura total y fecha de vencimiento del contrato.) Tj\nET\n',
+      ),
+      flush: true,
+    );
+
+    final String mergedPath = '${tempDir.path}${sep}merged.pdf';
+    final FfiPdfMergeResult mergeRes = await service.mergePdfDocumentsFfi(
+      srcPaths: <String>[pdfA, pdfB],
+      dstPath: mergedPath,
+    );
+    expect(mergeRes.pageCount, equals(2));
+    expect(mergeRes.inputCount, equals(2));
+    expect(File(mergedPath).existsSync(), isTrue);
+
+    final FfiLocalAiReport ai = await service.analyzeDocumentLocalAi(
+      srcPath: mergedPath,
+      maxSummarySentences: 3,
+      translateSourceLang: 'es',
+      translateTargetLang: 'en',
+    );
+    expect(ai.analyzedPages, equals(2));
+    expect(ai.primaryCategorySlug, equals('invoice_or_receipt'));
+    expect(ai.summarySentences, isNotEmpty);
+    expect(ai.keyPhrases, isNotEmpty);
+    expect(
+      ai.keyValues.any((FfiExtractedKeyValue kv) => kv.value.contains('INV-2026-9910') || kv.value.contains('3500')),
+      isTrue,
+    );
+    expect(ai.translation, isNotNull);
+    expect(ai.translation!.sourceLang, equals('es'));
+    expect(ai.translation!.targetLang, equals('en'));
+    expect(ai.translation!.segments, isNotEmpty);
+
+    final String splitDir = '${tempDir.path}${sep}chunks';
+    final FfiPdfSplitResult splitRes = await service.splitPdfDocumentFfi(
+      srcPath: mergedPath,
+      dstDir: splitDir,
+      fileStem: 'merged_chunk',
+      pagesPerChunk: 1,
+    );
+    expect(splitRes.totalParts, equals(2));
+    expect(splitRes.parts[0].pageCount, equals(1));
+    expect(splitRes.parts[1].pageCount, equals(1));
+    final FfiOpenedPdfDocument chunk0 =
+        await service.openPdfDocument(path: splitRes.parts[0].outputPath);
+    expect(chunk0.pageCount, equals(1));
+    await service.closePdfDocument(chunk0.docId);
+  });
+}
+
+Uint8List _buildDartSinglePageTextPdf(String stream) {
+  final List<int> pdf = <int>[];
+  pdf.addAll('%PDF-1.4\n'.codeUnits);
+  final List<int> offsets = <int>[];
+  final List<String> bodies = <String>[
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Count 1 /Kids [3 0 R] >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    '<< /Length ${stream.length} >>\nstream\n$stream\nendstream',
+  ];
+  for (int i = 0; i < bodies.length; i++) {
+    offsets.add(pdf.length);
+    pdf.addAll('${i + 1} 0 obj\n${bodies[i]}\nendobj\n'.codeUnits);
+  }
+  final int xref = pdf.length;
+  pdf.addAll('xref\n0 6\n0000000000 65535 f \n'.codeUnits);
+  for (final int off in offsets) {
+    pdf.addAll('${off.toString().padLeft(10, '0')} 00000 n \n'.codeUnits);
+  }
+  pdf.addAll(
+    'trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n$xref\n%%EOF\n'.codeUnits,
+  );
+  return Uint8List.fromList(pdf);
 }
 
 Uint8List _buildDartTwoPageTextPdf() {

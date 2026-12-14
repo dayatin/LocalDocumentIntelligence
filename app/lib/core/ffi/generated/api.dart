@@ -10,7 +10,7 @@ part 'api.freezed.dart';
 
 // These functions are ignored because they are not marked as `pub`: `apply_restoration_tuning`, `boxes_overlap`, `build_tuned_restoration_config`, `canonicalize_best_effort`, `clone_pdf_session`, `emit_event`, `finalize_comparison_and_persist`, `fnv1a_hash`, `format_diff_reason_label`, `format_provenance_label`, `invalidate_cached_pdf_path`, `is_paused`, `new`, `normalize_theme_mode`, `now_epoch_secs_i64`, `ocr_block_kind_label`, `open_library_stores`, `open_or_reuse_pdf_for_path`, `page_ocr_to_ffi`, `probed_host_device_tier`, `register`, `run_streaming_batch_core`, `run_streaming_model_download_core`, `run_streaming_ocr_core`, `set_paused`, `to_ffi_library_doc`, `to_ffi_reconstruct_report`, `to_run_config`, `wait_while_paused`, `wake`, `with_pdf_runtime`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `JobPauseSignal`, `JobRegistrationGuard`, `PdfSessionEntry`, `PdfSessionRuntime`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`
 
 /// Returns workspace runtime topology confirming offline isolation outside `docintel-models`.
 Future<List<FfiSubsystemInfo>> getRuntimeTopology() =>
@@ -695,6 +695,57 @@ Future<FfiReconstructExportResult> exportReconstructedDocument({
   tier: tier,
 );
 
+/// Runs 100% offline Local AI analysis (classification, extractive summary, KV extraction,
+/// and optional offline glossary translation) over native PDF text, stored SQLite FTS5 OCR
+/// pages, or local OCR fallback (`v2-4.2.1`).
+Future<FfiLocalAiReport> analyzeDocumentLocalAi({
+  required String srcPath,
+  String? workspaceDir,
+  String? docId,
+  String? modelsDir,
+  Uint32List? pageIndices,
+  required int maxSummarySentences,
+  String? translateSourceLang,
+  String? translateTargetLang,
+  required FfiDeviceTier tier,
+}) => RustLib.instance.api.crateApiAnalyzeDocumentLocalAi(
+  srcPath: srcPath,
+  workspaceDir: workspaceDir,
+  docId: docId,
+  modelsDir: modelsDir,
+  pageIndices: pageIndices,
+  maxSummarySentences: maxSummarySentences,
+  translateSourceLang: translateSourceLang,
+  translateTargetLang: translateTargetLang,
+  tier: tier,
+);
+
+/// Merges multiple validated local PDFs sequentially into `dst_path` atomically (`v2-4.2.1`).
+Future<FfiPdfMergeResult> mergePdfDocumentsFfi({
+  required List<String> srcPaths,
+  required String dstPath,
+  required FfiDeviceTier tier,
+}) => RustLib.instance.api.crateApiMergePdfDocumentsFfi(
+  srcPaths: srcPaths,
+  dstPath: dstPath,
+  tier: tier,
+);
+
+/// Splits `src_path` into consecutive `pages_per_chunk`-page PDF files inside `dst_dir` (`v2-4.2.1`).
+Future<FfiPdfSplitResult> splitPdfDocumentFfi({
+  required String srcPath,
+  required String dstDir,
+  required String fileStem,
+  required int pagesPerChunk,
+  required FfiDeviceTier tier,
+}) => RustLib.instance.api.crateApiSplitPdfDocumentFfi(
+  srcPath: srcPath,
+  dstDir: dstDir,
+  fileStem: fileStem,
+  pagesPerChunk: pagesPerChunk,
+  tier: tier,
+);
+
 /// Persistent local application preferences stored in SQLite (`REQ-UX-008`, `REQ-SEC-003`).
 class FfiAppSettings {
   /// When true, all optional model/language-pack HTTPS downloads are blocked (`REQ-SEC-003`).
@@ -982,6 +1033,37 @@ class FfiBufferEcho {
           bytes == other.bytes;
 }
 
+/// FFI-safe calibrated category probability score from local classification (`v2-4.2.1`).
+class FfiCategoryScore {
+  /// Stable machine category slug (e.g. `invoice_or_receipt`).
+  final String categorySlug;
+
+  /// Human-readable category label.
+  final String categoryLabel;
+
+  /// Softmax probability in `0.0..=1.0`.
+  final double probability;
+
+  const FfiCategoryScore({
+    required this.categorySlug,
+    required this.categoryLabel,
+    required this.probability,
+  });
+
+  @override
+  int get hashCode =>
+      categorySlug.hashCode ^ categoryLabel.hashCode ^ probability.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiCategoryScore &&
+          runtimeType == other.runtimeType &&
+          categorySlug == other.categorySlug &&
+          categoryLabel == other.categoryLabel &&
+          probability == other.probability;
+}
+
 /// FFI-safe before/after quality metrics computed by the Stage 3 restoration pipeline.
 class FfiComparisonQualityMetrics {
   /// Aligned Peak Signal-to-Noise Ratio (`dB`).
@@ -1193,6 +1275,81 @@ class FfiExportedFile {
           byteLen == other.byteLen &&
           widthPx == other.widthPx &&
           heightPx == other.heightPx;
+}
+
+/// FFI-safe extracted structured key-value field (`v2-4.2.1`).
+class FfiExtractedKeyValue {
+  /// Canonical snake_case field key.
+  final String key;
+
+  /// Raw document label observed prior to canonicalization.
+  final String rawLabel;
+
+  /// Exact extracted field value substring.
+  final String value;
+
+  /// Optional normalized ISO/currency representation.
+  final String? normalizedValue;
+
+  /// Semantic field value kind slug.
+  final String valueKind;
+
+  /// Zero-based source page index.
+  final int pageIndex;
+
+  /// Calibrated confidence (`0.0..=1.0`).
+  final double confidence;
+
+  /// Explicit low-confidence / ambiguity flag.
+  final bool uncertain;
+
+  /// Provenance tag (`recovered_direct`, `recovered_ocr`, etc.).
+  final String provenance;
+
+  /// Extension identifier that produced this field.
+  final String extractorId;
+
+  const FfiExtractedKeyValue({
+    required this.key,
+    required this.rawLabel,
+    required this.value,
+    this.normalizedValue,
+    required this.valueKind,
+    required this.pageIndex,
+    required this.confidence,
+    required this.uncertain,
+    required this.provenance,
+    required this.extractorId,
+  });
+
+  @override
+  int get hashCode =>
+      key.hashCode ^
+      rawLabel.hashCode ^
+      value.hashCode ^
+      normalizedValue.hashCode ^
+      valueKind.hashCode ^
+      pageIndex.hashCode ^
+      confidence.hashCode ^
+      uncertain.hashCode ^
+      provenance.hashCode ^
+      extractorId.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiExtractedKeyValue &&
+          runtimeType == other.runtimeType &&
+          key == other.key &&
+          rawLabel == other.rawLabel &&
+          value == other.value &&
+          normalizedValue == other.normalizedValue &&
+          valueKind == other.valueKind &&
+          pageIndex == other.pageIndex &&
+          confidence == other.confidence &&
+          uncertain == other.uncertain &&
+          provenance == other.provenance &&
+          extractorId == other.extractorId;
 }
 
 /// Live device hardware, RAM, SIMD, and ONNX Execution Provider readiness report (`v2-3.1.1`, `REQ-AI-002`).
@@ -1823,6 +1980,130 @@ class FfiLibraryWorkspaceOverview {
           documents == other.documents &&
           availableTags == other.availableTags &&
           indexedPageCount == other.indexedPageCount;
+}
+
+/// Combined offline Local AI classification, extractive summary, structured KV table,
+/// and optional offline translation report (`v2-4.2.1`, `REQ-AI-007`, `REQ-AI-008`).
+class FfiLocalAiReport {
+  /// Highest-probability predicted category slug.
+  final String primaryCategorySlug;
+
+  /// Human-readable primary category label.
+  final String primaryCategoryLabel;
+
+  /// Classification confidence (`0.0..=1.0`).
+  final double categoryConfidence;
+
+  /// True when class margin/confidence is below threshold.
+  final bool categoryUncertain;
+
+  /// Ranked category scores sorted descending.
+  final List<FfiCategoryScore> topCategories;
+
+  /// Non-sensitive structural domain cues matched.
+  final List<String> matchedCues;
+
+  /// Concise grounded summary joined in reading order.
+  final String summaryText;
+
+  /// Individual grounded summary sentences with page citations.
+  final List<FfiSummarySentence> summarySentences;
+
+  /// Top TF-IDF key phrases summarizing document topic vocabulary.
+  final List<String> keyPhrases;
+
+  /// Total candidate source sentences evaluated.
+  final int sourceSentenceCount;
+
+  /// Local inference backend identifier.
+  final String backendMode;
+
+  /// Extracted structured key-value table entries.
+  final List<FfiExtractedKeyValue> keyValues;
+
+  /// Count of key-value entries marked `uncertain`.
+  final int uncertainKvCount;
+
+  /// Optional side-by-side offline translation output.
+  final FfiTranslationReport? translation;
+
+  /// Language pairs supported offline by the local glossary/translator.
+  final List<String> supportedTranslationPairs;
+
+  /// Total characters analyzed across embedded PDF text, FTS5 OCR, or local OCR.
+  final BigInt extractedChars;
+
+  /// Total pages included in the analysis.
+  final int analyzedPages;
+
+  /// End-to-end local processing duration in milliseconds.
+  final double elapsedMs;
+
+  const FfiLocalAiReport({
+    required this.primaryCategorySlug,
+    required this.primaryCategoryLabel,
+    required this.categoryConfidence,
+    required this.categoryUncertain,
+    required this.topCategories,
+    required this.matchedCues,
+    required this.summaryText,
+    required this.summarySentences,
+    required this.keyPhrases,
+    required this.sourceSentenceCount,
+    required this.backendMode,
+    required this.keyValues,
+    required this.uncertainKvCount,
+    this.translation,
+    required this.supportedTranslationPairs,
+    required this.extractedChars,
+    required this.analyzedPages,
+    required this.elapsedMs,
+  });
+
+  @override
+  int get hashCode =>
+      primaryCategorySlug.hashCode ^
+      primaryCategoryLabel.hashCode ^
+      categoryConfidence.hashCode ^
+      categoryUncertain.hashCode ^
+      topCategories.hashCode ^
+      matchedCues.hashCode ^
+      summaryText.hashCode ^
+      summarySentences.hashCode ^
+      keyPhrases.hashCode ^
+      sourceSentenceCount.hashCode ^
+      backendMode.hashCode ^
+      keyValues.hashCode ^
+      uncertainKvCount.hashCode ^
+      translation.hashCode ^
+      supportedTranslationPairs.hashCode ^
+      extractedChars.hashCode ^
+      analyzedPages.hashCode ^
+      elapsedMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiLocalAiReport &&
+          runtimeType == other.runtimeType &&
+          primaryCategorySlug == other.primaryCategorySlug &&
+          primaryCategoryLabel == other.primaryCategoryLabel &&
+          categoryConfidence == other.categoryConfidence &&
+          categoryUncertain == other.categoryUncertain &&
+          topCategories == other.topCategories &&
+          matchedCues == other.matchedCues &&
+          summaryText == other.summaryText &&
+          summarySentences == other.summarySentences &&
+          keyPhrases == other.keyPhrases &&
+          sourceSentenceCount == other.sourceSentenceCount &&
+          backendMode == other.backendMode &&
+          keyValues == other.keyValues &&
+          uncertainKvCount == other.uncertainKvCount &&
+          translation == other.translation &&
+          supportedTranslationPairs == other.supportedTranslationPairs &&
+          extractedChars == other.extractedChars &&
+          analyzedPages == other.analyzedPages &&
+          elapsedMs == other.elapsedMs;
 }
 
 @freezed
@@ -3018,6 +3299,45 @@ class FfiPdfInkStroke {
           points == other.points;
 }
 
+/// FFI-safe PDF multi-document merge result (`v2-4.2.1`, `REQ-PDF-004`).
+class FfiPdfMergeResult {
+  /// Destination merged PDF file path.
+  final String outputPath;
+
+  /// Total pages in the merged PDF.
+  final int pageCount;
+
+  /// Number of source PDFs merged.
+  final int inputCount;
+
+  /// Size of the written merged PDF in bytes.
+  final BigInt outputBytes;
+
+  const FfiPdfMergeResult({
+    required this.outputPath,
+    required this.pageCount,
+    required this.inputCount,
+    required this.outputBytes,
+  });
+
+  @override
+  int get hashCode =>
+      outputPath.hashCode ^
+      pageCount.hashCode ^
+      inputCount.hashCode ^
+      outputBytes.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiPdfMergeResult &&
+          runtimeType == other.runtimeType &&
+          outputPath == other.outputPath &&
+          pageCount == other.pageCount &&
+          inputCount == other.inputCount &&
+          outputBytes == other.outputBytes;
+}
+
 /// FFI-safe document metadata properties.
 class FfiPdfMetadata {
   /// Optional title.
@@ -3173,6 +3493,75 @@ class FfiPdfPageSizePt {
           runtimeType == other.runtimeType &&
           widthPt == other.widthPt &&
           heightPt == other.heightPt;
+}
+
+/// FFI-safe individual chunk file metadata produced by PDF splitting (`v2-4.2.1`).
+class FfiPdfSplitChunk {
+  /// One-based output chunk index.
+  final int partIndex;
+
+  /// Path to the written chunk PDF file.
+  final String outputPath;
+
+  /// Number of pages in this chunk PDF.
+  final int pageCount;
+
+  /// Size of this chunk PDF in bytes.
+  final BigInt outputBytes;
+
+  const FfiPdfSplitChunk({
+    required this.partIndex,
+    required this.outputPath,
+    required this.pageCount,
+    required this.outputBytes,
+  });
+
+  @override
+  int get hashCode =>
+      partIndex.hashCode ^
+      outputPath.hashCode ^
+      pageCount.hashCode ^
+      outputBytes.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiPdfSplitChunk &&
+          runtimeType == other.runtimeType &&
+          partIndex == other.partIndex &&
+          outputPath == other.outputPath &&
+          pageCount == other.pageCount &&
+          outputBytes == other.outputBytes;
+}
+
+/// FFI-safe PDF split result (`v2-4.2.1`, `REQ-PDF-004`).
+class FfiPdfSplitResult {
+  /// Directory containing all emitted chunk PDFs.
+  final String outputDir;
+
+  /// Total number of output chunk PDFs written.
+  final int totalParts;
+
+  /// Ordered metadata for each emitted chunk PDF.
+  final List<FfiPdfSplitChunk> parts;
+
+  const FfiPdfSplitResult({
+    required this.outputDir,
+    required this.totalParts,
+    required this.parts,
+  });
+
+  @override
+  int get hashCode => outputDir.hashCode ^ totalParts.hashCode ^ parts.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiPdfSplitResult &&
+          runtimeType == other.runtimeType &&
+          outputDir == other.outputDir &&
+          totalParts == other.totalParts &&
+          parts == other.parts;
 }
 
 /// Outcome returned when writing a reconstructed `.docx`, `.pdf`, `.md`, or `.json` artifact (`v2-4.1.1`).
@@ -3998,6 +4387,45 @@ class FfiSubsystemInfo {
           networkPermitted == other.networkPermitted;
 }
 
+/// FFI-safe verbatim grounded summary sentence with source page citation (`v2-4.2.1`).
+class FfiSummarySentence {
+  /// Verbatim extracted sentence text.
+  final String text;
+
+  /// Zero-based page index where this sentence originated.
+  final int pageIndex;
+
+  /// Normalized salience score (`0.0..=1.0`).
+  final double salienceScore;
+
+  /// Provenance (`recovered_direct` / `recovered_ocr`).
+  final String provenance;
+
+  const FfiSummarySentence({
+    required this.text,
+    required this.pageIndex,
+    required this.salienceScore,
+    required this.provenance,
+  });
+
+  @override
+  int get hashCode =>
+      text.hashCode ^
+      pageIndex.hashCode ^
+      salienceScore.hashCode ^
+      provenance.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiSummarySentence &&
+          runtimeType == other.runtimeType &&
+          text == other.text &&
+          pageIndex == other.pageIndex &&
+          salienceScore == other.salienceScore &&
+          provenance == other.provenance;
+}
+
 /// FFI-safe snapshot of PDF LRU tile cache occupancy and hit statistics.
 class FfiTileCacheStats {
   /// Resident tile count.
@@ -4047,6 +4475,114 @@ class FfiTileCacheStats {
           hits == other.hits &&
           misses == other.misses &&
           evictions == other.evictions;
+}
+
+/// FFI-safe offline translated block segment (`v2-4.2.1`).
+class FfiTranslatedSegment {
+  /// Stable block segment identifier (`p{page}_b{order}`).
+  final String segmentId;
+
+  /// Zero-based source page index.
+  final int pageIndex;
+
+  /// Original source text.
+  final String sourceText;
+
+  /// Offline translated text.
+  final String translatedText;
+
+  /// Calibrated segment translation confidence (`0.0..=1.0`).
+  final double confidence;
+
+  /// Explicit partial-coverage uncertainty flag.
+  final bool uncertain;
+
+  /// Fraction (`0.0..=1.0`) of tokens resolved offline.
+  final double coverageRatio;
+
+  const FfiTranslatedSegment({
+    required this.segmentId,
+    required this.pageIndex,
+    required this.sourceText,
+    required this.translatedText,
+    required this.confidence,
+    required this.uncertain,
+    required this.coverageRatio,
+  });
+
+  @override
+  int get hashCode =>
+      segmentId.hashCode ^
+      pageIndex.hashCode ^
+      sourceText.hashCode ^
+      translatedText.hashCode ^
+      confidence.hashCode ^
+      uncertain.hashCode ^
+      coverageRatio.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiTranslatedSegment &&
+          runtimeType == other.runtimeType &&
+          segmentId == other.segmentId &&
+          pageIndex == other.pageIndex &&
+          sourceText == other.sourceText &&
+          translatedText == other.translatedText &&
+          confidence == other.confidence &&
+          uncertain == other.uncertain &&
+          coverageRatio == other.coverageRatio;
+}
+
+/// FFI-safe offline translation summary (`v2-4.2.1`).
+class FfiTranslationReport {
+  /// Normalized source language tag.
+  final String sourceLang;
+
+  /// Normalized target language tag.
+  final String targetLang;
+
+  /// Aggregate translation confidence (`0.0..=1.0`).
+  final double overallConfidence;
+
+  /// True when any translated segment has low coverage or uncertainty.
+  final bool uncertain;
+
+  /// Offline translator extension identifier.
+  final String translatorId;
+
+  /// Translated segments in reading order.
+  final List<FfiTranslatedSegment> segments;
+
+  const FfiTranslationReport({
+    required this.sourceLang,
+    required this.targetLang,
+    required this.overallConfidence,
+    required this.uncertain,
+    required this.translatorId,
+    required this.segments,
+  });
+
+  @override
+  int get hashCode =>
+      sourceLang.hashCode ^
+      targetLang.hashCode ^
+      overallConfidence.hashCode ^
+      uncertain.hashCode ^
+      translatorId.hashCode ^
+      segments.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiTranslationReport &&
+          runtimeType == other.runtimeType &&
+          sourceLang == other.sourceLang &&
+          targetLang == other.targetLang &&
+          overallConfidence == other.overallConfidence &&
+          uncertain == other.uncertain &&
+          translatorId == other.translatorId &&
+          segments == other.segments;
 }
 
 /// Explicit per-region OCR uncertainty and handwriting diagnostic emitted across FFI (`REQ-OCR-007`).

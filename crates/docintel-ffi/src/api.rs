@@ -20,8 +20,9 @@ use docintel_core::ocr::{
 use docintel_core::pdf::{
     build_searchable_pdf_from_rgb_pages, delete_pdf_annotation_atomic, delete_pdf_pages_file,
     export_pdf_to_path, extract_document_text, extract_page_images, extract_page_text,
-    extract_pages_to_file, persist_validated_pdf_atomic, read_pdf_annotations_from_file,
-    reorder_pdf_file, rotate_pdf_pages_file, write_pdf_annotations_atomic,
+    extract_pages_to_file, merge_pdf_files, persist_validated_pdf_atomic,
+    read_pdf_annotations_from_file, reorder_pdf_file, rotate_pdf_pages_file,
+    split_pdf_file_into_chunks, validate_pdf_bytes, write_pdf_annotations_atomic,
     write_pdf_with_metadata_atomic, ExportedArtifact, MetadataFieldPatch, NewPdfAnnotation,
     PageRotationSpec, PdfAnnotationColor, PdfAnnotationKind, PdfAnnotationRecord, PdfEngine,
     PdfExportFormat, PdfExportOptions, PdfHandle, PdfInkStroke, PdfMetadata, PdfMetadataPatch,
@@ -5367,6 +5368,309 @@ pub fn export_reconstructed_document(
     })
 }
 
+/// FFI-safe calibrated category probability score from local classification (`v2-4.2.1`).
+#[derive(Debug, Clone)]
+pub struct FfiCategoryScore {
+    /// Stable machine category slug (e.g. `invoice_or_receipt`).
+    pub category_slug: String,
+    /// Human-readable category label.
+    pub category_label: String,
+    /// Softmax probability in `0.0..=1.0`.
+    pub probability: f32,
+}
+
+/// FFI-safe verbatim grounded summary sentence with source page citation (`v2-4.2.1`).
+#[derive(Debug, Clone)]
+pub struct FfiSummarySentence {
+    /// Verbatim extracted sentence text.
+    pub text: String,
+    /// Zero-based page index where this sentence originated.
+    pub page_index: u32,
+    /// Normalized salience score (`0.0..=1.0`).
+    pub salience_score: f32,
+    /// Provenance (`recovered_direct` / `recovered_ocr`).
+    pub provenance: String,
+}
+
+/// FFI-safe extracted structured key-value field (`v2-4.2.1`).
+#[derive(Debug, Clone)]
+pub struct FfiExtractedKeyValue {
+    /// Canonical snake_case field key.
+    pub key: String,
+    /// Raw document label observed prior to canonicalization.
+    pub raw_label: String,
+    /// Exact extracted field value substring.
+    pub value: String,
+    /// Optional normalized ISO/currency representation.
+    pub normalized_value: Option<String>,
+    /// Semantic field value kind slug.
+    pub value_kind: String,
+    /// Zero-based source page index.
+    pub page_index: u32,
+    /// Calibrated confidence (`0.0..=1.0`).
+    pub confidence: f32,
+    /// Explicit low-confidence / ambiguity flag.
+    pub uncertain: bool,
+    /// Provenance tag (`recovered_direct`, `recovered_ocr`, etc.).
+    pub provenance: String,
+    /// Extension identifier that produced this field.
+    pub extractor_id: String,
+}
+
+/// FFI-safe offline translated block segment (`v2-4.2.1`).
+#[derive(Debug, Clone)]
+pub struct FfiTranslatedSegment {
+    /// Stable block segment identifier (`p{page}_b{order}`).
+    pub segment_id: String,
+    /// Zero-based source page index.
+    pub page_index: u32,
+    /// Original source text.
+    pub source_text: String,
+    /// Offline translated text.
+    pub translated_text: String,
+    /// Calibrated segment translation confidence (`0.0..=1.0`).
+    pub confidence: f32,
+    /// Explicit partial-coverage uncertainty flag.
+    pub uncertain: bool,
+    /// Fraction (`0.0..=1.0`) of tokens resolved offline.
+    pub coverage_ratio: f32,
+}
+
+/// FFI-safe offline translation summary (`v2-4.2.1`).
+#[derive(Debug, Clone)]
+pub struct FfiTranslationReport {
+    /// Normalized source language tag.
+    pub source_lang: String,
+    /// Normalized target language tag.
+    pub target_lang: String,
+    /// Aggregate translation confidence (`0.0..=1.0`).
+    pub overall_confidence: f32,
+    /// True when any translated segment has low coverage or uncertainty.
+    pub uncertain: bool,
+    /// Offline translator extension identifier.
+    pub translator_id: String,
+    /// Translated segments in reading order.
+    pub segments: Vec<FfiTranslatedSegment>,
+}
+
+/// Combined offline Local AI classification, extractive summary, structured KV table,
+/// and optional offline translation report (`v2-4.2.1`, `REQ-AI-007`, `REQ-AI-008`).
+#[derive(Debug, Clone)]
+pub struct FfiLocalAiReport {
+    /// Highest-probability predicted category slug.
+    pub primary_category_slug: String,
+    /// Human-readable primary category label.
+    pub primary_category_label: String,
+    /// Classification confidence (`0.0..=1.0`).
+    pub category_confidence: f32,
+    /// True when class margin/confidence is below threshold.
+    pub category_uncertain: bool,
+    /// Ranked category scores sorted descending.
+    pub top_categories: Vec<FfiCategoryScore>,
+    /// Non-sensitive structural domain cues matched.
+    pub matched_cues: Vec<String>,
+    /// Concise grounded summary joined in reading order.
+    pub summary_text: String,
+    /// Individual grounded summary sentences with page citations.
+    pub summary_sentences: Vec<FfiSummarySentence>,
+    /// Top TF-IDF key phrases summarizing document topic vocabulary.
+    pub key_phrases: Vec<String>,
+    /// Total candidate source sentences evaluated.
+    pub source_sentence_count: u32,
+    /// Local inference backend identifier.
+    pub backend_mode: String,
+    /// Extracted structured key-value table entries.
+    pub key_values: Vec<FfiExtractedKeyValue>,
+    /// Count of key-value entries marked `uncertain`.
+    pub uncertain_kv_count: u32,
+    /// Optional side-by-side offline translation output.
+    pub translation: Option<FfiTranslationReport>,
+    /// Language pairs supported offline by the local glossary/translator.
+    pub supported_translation_pairs: Vec<String>,
+    /// Total characters analyzed across embedded PDF text, FTS5 OCR, or local OCR.
+    pub extracted_chars: u64,
+    /// Total pages included in the analysis.
+    pub analyzed_pages: u32,
+    /// End-to-end local processing duration in milliseconds.
+    pub elapsed_ms: f64,
+}
+
+/// FFI-safe PDF multi-document merge result (`v2-4.2.1`, `REQ-PDF-004`).
+#[derive(Debug, Clone)]
+pub struct FfiPdfMergeResult {
+    /// Destination merged PDF file path.
+    pub output_path: String,
+    /// Total pages in the merged PDF.
+    pub page_count: u32,
+    /// Number of source PDFs merged.
+    pub input_count: u32,
+    /// Size of the written merged PDF in bytes.
+    pub output_bytes: u64,
+}
+
+/// FFI-safe individual chunk file metadata produced by PDF splitting (`v2-4.2.1`).
+#[derive(Debug, Clone)]
+pub struct FfiPdfSplitChunk {
+    /// One-based output chunk index.
+    pub part_index: u32,
+    /// Path to the written chunk PDF file.
+    pub output_path: String,
+    /// Number of pages in this chunk PDF.
+    pub page_count: u32,
+    /// Size of this chunk PDF in bytes.
+    pub output_bytes: u64,
+}
+
+/// FFI-safe PDF split result (`v2-4.2.1`, `REQ-PDF-004`).
+#[derive(Debug, Clone)]
+pub struct FfiPdfSplitResult {
+    /// Directory containing all emitted chunk PDFs.
+    pub output_dir: String,
+    /// Total number of output chunk PDFs written.
+    pub total_parts: u32,
+    /// Ordered metadata for each emitted chunk PDF.
+    pub parts: Vec<FfiPdfSplitChunk>,
+}
+
+/// Runs 100% offline Local AI analysis (classification, extractive summary, KV extraction,
+/// and optional offline glossary translation) over native PDF text, stored SQLite FTS5 OCR
+/// pages, or local OCR fallback (`v2-4.2.1`).
+#[allow(clippy::too_many_arguments)]
+pub fn analyze_document_local_ai(
+    src_path: String,
+    workspace_dir: Option<String>,
+    doc_id: Option<String>,
+    models_dir: Option<String>,
+    page_indices: Option<Vec<u32>>,
+    max_summary_sentences: u32,
+    translate_source_lang: Option<String>,
+    translate_target_lang: Option<String>,
+    tier: FfiDeviceTier,
+) -> Result<FfiLocalAiReport, String> {
+    ffi_boundary("ai", || {
+        let trimmed_src = src_path.trim();
+        if trimmed_src.is_empty() {
+            return Err(DocIntelError::invalid_input(
+                "EMPTY_AI_SOURCE_PATH",
+                "source path must not be empty",
+            ));
+        }
+        let cancel = CancelToken::new();
+        let params = crate::ai_bridge::LocalAiRunParams {
+            src_path: Path::new(trimmed_src),
+            workspace_dir: workspace_dir.as_deref(),
+            doc_id: doc_id.as_deref(),
+            models_dir: models_dir.as_deref(),
+            page_indices: page_indices.as_deref(),
+            max_summary_sentences,
+            translate_source_lang: translate_source_lang.as_deref(),
+            translate_target_lang: translate_target_lang.as_deref(),
+            tier: tier.into(),
+        };
+        crate::ai_bridge::run_local_ai_analysis(&params, &cancel)
+    })
+}
+
+/// Merges multiple validated local PDFs sequentially into `dst_path` atomically (`v2-4.2.1`).
+pub fn merge_pdf_documents_ffi(
+    src_paths: Vec<String>,
+    dst_path: String,
+    tier: FfiDeviceTier,
+) -> Result<FfiPdfMergeResult, String> {
+    ffi_boundary("pdf", || {
+        let trimmed_dst = dst_path.trim();
+        if trimmed_dst.is_empty() {
+            return Err(DocIntelError::invalid_input(
+                "EMPTY_MERGE_DST_PATH",
+                "destination PDF path must not be empty",
+            ));
+        }
+        let clean_paths: Vec<PathBuf> = src_paths
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .collect();
+        if clean_paths.len() < 2 {
+            return Err(DocIntelError::invalid_input(
+                "INSUFFICIENT_MERGE_INPUTS",
+                "merging requires at least two local PDF files",
+            ));
+        }
+        let path_refs: Vec<&Path> = clean_paths.iter().map(PathBuf::as_path).collect();
+        let limits = ResourceLimits::for_tier(tier.into());
+        let dst = Path::new(trimmed_dst);
+        let page_count = merge_pdf_files(&path_refs, dst, &limits)?;
+        invalidate_cached_pdf_path(dst);
+        let output_bytes = std::fs::metadata(dst).map(|m| m.len()).unwrap_or(0);
+        Ok(FfiPdfMergeResult {
+            output_path: trimmed_dst.to_string(),
+            page_count,
+            input_count: u32::try_from(clean_paths.len()).unwrap_or(u32::MAX),
+            output_bytes,
+        })
+    })
+}
+
+/// Splits `src_path` into consecutive `pages_per_chunk`-page PDF files inside `dst_dir` (`v2-4.2.1`).
+pub fn split_pdf_document_ffi(
+    src_path: String,
+    dst_dir: String,
+    file_stem: String,
+    pages_per_chunk: u32,
+    tier: FfiDeviceTier,
+) -> Result<FfiPdfSplitResult, String> {
+    ffi_boundary("pdf", || {
+        let trimmed_src = src_path.trim();
+        let trimmed_dir = dst_dir.trim();
+        let trimmed_stem = file_stem.trim();
+        if trimmed_src.is_empty() || trimmed_dir.is_empty() {
+            return Err(DocIntelError::invalid_input(
+                "EMPTY_SPLIT_PATH",
+                "source path and destination directory must not be empty",
+            ));
+        }
+        let safe_stem = if trimmed_stem.is_empty() {
+            "split_doc"
+        } else {
+            trimmed_stem
+        };
+        let limits = ResourceLimits::for_tier(tier.into());
+        let out_dir = Path::new(trimmed_dir);
+        std::fs::create_dir_all(out_dir).map_err(|err| DocIntelError::IoFailure {
+            code: format!("SPLIT_DIR_CREATE_FAILED:{}", err.kind()),
+        })?;
+        let chunk_paths = split_pdf_file_into_chunks(
+            Path::new(trimmed_src),
+            out_dir,
+            safe_stem,
+            pages_per_chunk,
+            &limits,
+        )?;
+
+        let mut parts = Vec::with_capacity(chunk_paths.len());
+        for (idx, part_path) in chunk_paths.iter().enumerate() {
+            invalidate_cached_pdf_path(part_path);
+            let bytes = std::fs::read(part_path).map_err(|err| DocIntelError::IoFailure {
+                code: format!("SPLIT_CHUNK_READ_FAILED:{}", err.kind()),
+            })?;
+            let page_count = validate_pdf_bytes(&bytes, &limits)?;
+            parts.push(FfiPdfSplitChunk {
+                part_index: u32::try_from(idx + 1).unwrap_or(u32::MAX),
+                output_path: part_path.to_string_lossy().to_string(),
+                page_count,
+                output_bytes: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+            });
+        }
+
+        Ok(FfiPdfSplitResult {
+            output_dir: trimmed_dir.to_string(),
+            total_parts: u32::try_from(parts.len()).unwrap_or(u32::MAX),
+            parts,
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -7557,6 +7861,175 @@ mod tests {
         );
         assert!(md_res.is_ok(), "markdown export failed: {md_res:?}");
         assert!(md_out.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn local_ai_analyze_and_pdf_merge_split_work_end_to_end() {
+        let dir = std::env::temp_dir().join(format!(
+            "docintel_ffi_ai_merge_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+
+        let build_text_pdf = |stream: &str| -> Vec<u8> {
+            let mut pdf = Vec::from(&b"%PDF-1.4\n"[..]);
+            let mut offsets = Vec::new();
+            let bodies = [
+                "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+                "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_string(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>".to_string(),
+                "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+                format!("<< /Length {} >>\nstream\n{stream}\nendstream", stream.len()),
+            ];
+            for (i, body) in bodies.iter().enumerate() {
+                offsets.push(pdf.len());
+                pdf.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", i + 1).as_bytes());
+            }
+            let xref = pdf.len();
+            pdf.extend_from_slice(b"xref\n0 6\n0000000000 65535 f \n");
+            for off in offsets {
+                pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+            }
+            pdf.extend_from_slice(
+                format!("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n")
+                    .as_bytes(),
+            );
+            pdf
+        };
+
+        let doc_a = dir.join("invoice_part_a.pdf");
+        let doc_b = dir.join("invoice_part_b.pdf");
+        let p1_stream = "BT\n/F1 12 Tf\n72 740 Td\n(Invoice Number: INV-2026-8841) Tj\n0 -18 Td\n(Invoice Date: 2026-03-15) Tj\n0 -18 Td\n(Total Due: USD 2640.00) Tj\n0 -18 Td\n(This billing receipt confirms quarterly cloud infrastructure subtotal and payment terms.) Tj\nET\n";
+        let p2_stream = "BT\n/F1 12 Tf\n72 740 Td\n(Factura total y fecha de vencimiento del contrato de servicios.) Tj\nET\n";
+        assert!(std::fs::write(&doc_a, build_text_pdf(p1_stream)).is_ok());
+        assert!(std::fs::write(&doc_b, build_text_pdf(p2_stream)).is_ok());
+
+        // Merge doc_a + doc_b -> 2-page PDF.
+        let merged_pdf = dir.join("merged_invoice.pdf");
+        let merge_res = merge_pdf_documents_ffi(
+            vec![
+                doc_a.to_string_lossy().to_string(),
+                doc_b.to_string_lossy().to_string(),
+            ],
+            merged_pdf.to_string_lossy().to_string(),
+            FfiDeviceTier::StandardMobileOrLaptop,
+        );
+        assert!(merge_res.is_ok(), "merge failed: {merge_res:?}");
+        if let Ok(merge_ok) = merge_res {
+            assert_eq!(merge_ok.page_count, 2);
+            assert_eq!(merge_ok.input_count, 2);
+            assert!(merge_ok.output_bytes > 200);
+        }
+
+        // Local AI summarize, classify, extract KVs, and translate es->en on merged PDF.
+        let ai_res = analyze_document_local_ai(
+            merged_pdf.to_string_lossy().to_string(),
+            None,
+            None,
+            None,
+            None,
+            3,
+            Some("es".to_string()),
+            Some("en".to_string()),
+            FfiDeviceTier::StandardMobileOrLaptop,
+        );
+        assert!(ai_res.is_ok(), "local ai failed: {ai_res:?}");
+        if let Ok(ai_ok) = ai_res {
+            assert_eq!(ai_ok.analyzed_pages, 2);
+            assert!(ai_ok.extracted_chars > 50);
+            assert!(!ai_ok.summary_sentences.is_empty());
+            assert!(!ai_ok.key_phrases.is_empty());
+            assert_eq!(ai_ok.primary_category_slug, "invoice_or_receipt");
+            assert!(
+                ai_ok
+                    .key_values
+                    .iter()
+                    .any(|kv| kv.value.contains("INV-2026-8841") || kv.value.contains("2640")),
+                "expected extracted invoice KV fields: {:?}",
+                ai_ok.key_values
+            );
+            assert!(ai_ok.translation.is_some());
+            if let Some(tr) = ai_ok.translation {
+                assert_eq!(tr.source_lang, "es");
+                assert_eq!(tr.target_lang, "en");
+                assert!(!tr.segments.is_empty());
+            }
+            assert!(ai_ok
+                .supported_translation_pairs
+                .contains(&"es->en".to_string()));
+        }
+
+        // Split merged 2-page PDF into 1-page chunks.
+        let split_dir = dir.join("split_out");
+        let split_res = split_pdf_document_ffi(
+            merged_pdf.to_string_lossy().to_string(),
+            split_dir.to_string_lossy().to_string(),
+            "invoice_chunk".to_string(),
+            1,
+            FfiDeviceTier::StandardMobileOrLaptop,
+        );
+        assert!(split_res.is_ok(), "split failed: {split_res:?}");
+        if let Ok(split_ok) = split_res {
+            assert_eq!(split_ok.total_parts, 2);
+            assert_eq!(split_ok.parts[0].page_count, 1);
+            assert_eq!(split_ok.parts[1].page_count, 1);
+            assert!(Path::new(&split_ok.parts[0].output_path).exists());
+        }
+
+        // Scanned image-only PDF backed by stored SQLite FTS5 OCR text works cleanly too.
+        let ws_dir = dir.join("ws");
+        assert!(std::fs::create_dir_all(&ws_dir).is_ok());
+        let scanned_pdf = dir.join("scanned_only.pdf");
+        assert!(std::fs::write(&scanned_pdf, build_two_page_scanned_image_pdf()).is_ok());
+        let db_res = LocalDatabase::open(&ws_dir.join("library.db"));
+        assert!(db_res.is_ok());
+        if let Ok(mut db) = db_res {
+            let doc_id = DocumentId("scanned-ai-1".to_string());
+            let up = db.upsert_document_with_pages_tx(
+                &DocumentRecord {
+                    id: doc_id.clone(),
+                    title: "scanned_only.pdf".to_string(),
+                    source_hash_sha256: "0".repeat(64),
+                    blob_path: "blobs/00/00".to_string(),
+                    page_count: 2,
+                    mime_type: "application/pdf".to_string(),
+                    created_at: 1_700_000_000,
+                    updated_at: 1_700_000_000,
+                    tags_json: "[]".to_string(),
+                },
+                &[],
+            );
+            assert!(up.is_ok());
+            assert!(db
+                .index_page_text(
+                    &doc_id,
+                    PageIndex(0),
+                    "Vendor Agreement and NDA.\nThe parties shall indemnify confidential proprietary software terms.",
+                )
+                .is_ok());
+        }
+
+        let fts_ai = analyze_document_local_ai(
+            scanned_pdf.to_string_lossy().to_string(),
+            Some(ws_dir.to_string_lossy().to_string()),
+            Some("scanned-ai-1".to_string()),
+            None,
+            None,
+            2,
+            None,
+            None,
+            FfiDeviceTier::StandardMobileOrLaptop,
+        );
+        assert!(fts_ai.is_ok(), "FTS5 Local AI failed: {fts_ai:?}");
+        if let Ok(fts_ok) = fts_ai {
+            assert!(fts_ok.analyzed_pages >= 1);
+            assert!(!fts_ok.summary_sentences.is_empty());
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }

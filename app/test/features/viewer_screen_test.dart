@@ -41,6 +41,10 @@ class _TestPdfViewerBackend extends PdfViewerBackend {
   FfiReconstructOptions? lastReconstructOptions;
   final List<(FfiReconstructFormat, String)> reconstructExportCalls =
       <(FfiReconstructFormat, String)>[];
+  int analyzeLocalAiCalls = 0;
+  (String?, String?)? lastTranslatePair;
+  int? lastSummaryCount;
+  (String, String, int)? lastSplitPdfCall;
   String? lastClosedDocId;
   int _nextAnnotNum = 1;
   final List<FfiPdfAnnotation> _storedAnnots = <FfiPdfAnnotation>[];
@@ -627,6 +631,118 @@ class _TestPdfViewerBackend extends PdfViewerBackend {
       format: format,
       outputBytes: BigInt.from(16384),
       report: _buildSampleReconstructReport(),
+    );
+  }
+
+  @override
+  Future<FfiLocalAiReport> analyzeLocalAi({
+    required String srcPath,
+    String? workspaceDir,
+    String? docId,
+    String? modelsDir,
+    List<int>? pageIndices,
+    int maxSummarySentences = 4,
+    String? translateSourceLang,
+    String? translateTargetLang,
+  }) async {
+    analyzeLocalAiCalls += 1;
+    lastSummaryCount = maxSummarySentences;
+    lastTranslatePair = (translateSourceLang, translateTargetLang);
+    final bool withTr =
+        translateSourceLang != null && translateTargetLang != null;
+    return FfiLocalAiReport(
+      primaryCategorySlug: 'invoice_or_receipt',
+      primaryCategoryLabel: 'Invoice / Receipt',
+      categoryConfidence: 0.89,
+      categoryUncertain: false,
+      topCategories: const <FfiCategoryScore>[
+        FfiCategoryScore(
+          categorySlug: 'invoice_or_receipt',
+          categoryLabel: 'Invoice / Receipt',
+          probability: 0.89,
+        ),
+      ],
+      matchedCues: const <String>['invoice', 'subtotal', 'total due'],
+      summaryText:
+          'Quarterly cloud billing invoice total USD 2640.00 due 2026-03-15.',
+      summarySentences: const <FfiSummarySentence>[
+        FfiSummarySentence(
+          text: 'Quarterly cloud billing invoice total USD 2640.00.',
+          pageIndex: 1,
+          salienceScore: 0.92,
+          provenance: 'recovered_direct',
+        ),
+      ],
+      keyPhrases: const <String>['invoice', 'billing', 'quarterly'],
+      sourceSentenceCount: 6,
+      backendMode: 'offline_deterministic',
+      keyValues: const <FfiExtractedKeyValue>[
+        FfiExtractedKeyValue(
+          key: 'total_amount',
+          rawLabel: 'Total Due',
+          value: 'USD 2640.00',
+          normalizedValue: '2640.00 USD',
+          valueKind: 'currency_amount',
+          pageIndex: 1,
+          confidence: 0.94,
+          uncertain: false,
+          provenance: 'recovered_direct',
+          extractorId: 'builtin_structured_kv',
+        ),
+      ],
+      uncertainKvCount: 0,
+      translation: withTr
+          ? FfiTranslationReport(
+              sourceLang: translateSourceLang,
+              targetLang: translateTargetLang,
+              overallConfidence: 0.84,
+              uncertain: false,
+              translatorId: 'offline_glossary',
+              segments: const <FfiTranslatedSegment>[
+                FfiTranslatedSegment(
+                  segmentId: 'p1_b0',
+                  pageIndex: 1,
+                  sourceText: 'Factura total y fecha.',
+                  translatedText: 'Total invoice and date.',
+                  confidence: 0.84,
+                  uncertain: false,
+                  coverageRatio: 1.0,
+                ),
+              ],
+            )
+          : null,
+      supportedTranslationPairs: const <String>['es->en', 'fr->en', 'de->en'],
+      extractedChars: BigInt.from(420),
+      analyzedPages: 3,
+      elapsedMs: 12.0,
+    );
+  }
+
+  @override
+  Future<FfiPdfSplitResult> splitPdfDocument({
+    required String srcPath,
+    required String dstDir,
+    required String fileStem,
+    required int pagesPerChunk,
+  }) async {
+    lastSplitPdfCall = (dstDir, fileStem, pagesPerChunk);
+    return FfiPdfSplitResult(
+      outputDir: dstDir,
+      totalParts: 2,
+      parts: <FfiPdfSplitChunk>[
+        FfiPdfSplitChunk(
+          partIndex: 1,
+          outputPath: '$dstDir/${fileStem}_part_001.pdf',
+          pageCount: pagesPerChunk,
+          outputBytes: BigInt.from(2048),
+        ),
+        FfiPdfSplitChunk(
+          partIndex: 2,
+          outputPath: '$dstDir/${fileStem}_part_002.pdf',
+          pageCount: 1,
+          outputBytes: BigInt.from(1024),
+        ),
+      ],
     );
   }
 }
@@ -1541,6 +1657,93 @@ void main() {
     tester.view.physicalSize = const Size(390, 844);
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('viewer-reconstruct-panel')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'DocumentViewerScreen Local AI & Split inspects category/summary/KVs/translation, jumps page citations, and splits PDF (v2-4.2.1)',
+      (WidgetTester tester) async {
+    final _TestPdfViewerBackend backend = _TestPdfViewerBackend();
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        key: const ValueKey<String>('viewer-local-ai-scope'),
+        overrides: [
+          pdfViewerBackendProvider.overrideWithValue(backend),
+          rgbaImageDecoderProvider.overrideWithValue(_testSyncImageDecoder),
+          libraryWorkspaceDirOverrideProvider.overrideWithValue('C:/tmp/ws'),
+          modelsDirOverrideProvider.overrideWithValue('C:/tmp/models'),
+          filePickerServiceProvider.overrideWithValue(
+            const _FakeFilePickerService(
+              <SelectedDocumentFile>[],
+              useSuggestedName: true,
+            ),
+          ),
+        ],
+        child: const MaterialApp(
+          home: Scaffold(
+            body: DocumentViewerScreen(
+              filePath: 'C:/docs/vendor_invoice.pdf',
+              displayName: 'vendor_invoice.pdf',
+              docId: 'doc-ai-1',
+              workspaceDirPath: 'C:/tmp/ws',
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('viewer-toggle-local-ai-button')));
+    await tester.pumpAndSettle();
+
+    expect(backend.analyzeLocalAiCalls, 1);
+    expect(find.byKey(const Key('viewer-local-ai-panel')), findsOneWidget);
+    expect(find.byKey(const Key('local-ai-category-card')), findsOneWidget);
+    expect(find.textContaining('Invoice / Receipt (89%)'), findsOneWidget);
+    expect(find.byKey(const Key('local-ai-summary-card')), findsOneWidget);
+    expect(find.byKey(const Key('local-ai-kv-card')), findsOneWidget);
+    expect(find.textContaining('2640.00 USD'), findsOneWidget);
+
+    // Click grounded summary citation to jump from Page 1 to Page 2.
+    final Finder citation = find.byKey(const Key('local-ai-summary-page-1'));
+    await tester.ensureVisible(citation);
+    await tester.tap(citation);
+    await tester.pumpAndSettle();
+    expect(find.text('Page 2 / 3'), findsOneWidget);
+
+    // Select 5 sentences + ES->EN translation pair and re-analyze.
+    await tester.ensureVisible(find.byKey(const Key('local-ai-sentences-5')));
+    await tester.tap(find.byKey(const Key('local-ai-sentences-5')));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byKey(const Key('local-ai-translate-es->en')));
+    await tester.tap(find.byKey(const Key('local-ai-translate-es->en')));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byKey(const Key('local-ai-analyze-action')));
+    await tester.tap(find.byKey(const Key('local-ai-analyze-action')));
+    await tester.pumpAndSettle();
+
+    expect(backend.analyzeLocalAiCalls, 2);
+    expect(backend.lastSummaryCount, 5);
+    expect(backend.lastTranslatePair, ('es', 'en'));
+    expect(find.byKey(const Key('local-ai-translation-card')), findsOneWidget);
+    expect(find.textContaining('Total invoice and date.'), findsOneWidget);
+
+    // Trigger Split PDF tool in panel.
+    final Finder splitBtn = find.byKey(const Key('viewer-split-pdf-button'));
+    await tester.ensureVisible(splitBtn);
+    await tester.tap(splitBtn);
+    await tester.pumpAndSettle();
+    expect(backend.lastSplitPdfCall?.$2, 'vendor_invoice');
+    expect(backend.lastSplitPdfCall?.$3, 2);
+
+    // Compact mobile viewport check (390x844).
+    tester.view.physicalSize = const Size(390, 844);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('viewer-local-ai-panel')), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

@@ -181,6 +181,28 @@ abstract class PdfViewerBackend {
   }) {
     throw UnimplementedError();
   }
+
+  Future<FfiLocalAiReport> analyzeLocalAi({
+    required String srcPath,
+    String? workspaceDir,
+    String? docId,
+    String? modelsDir,
+    List<int>? pageIndices,
+    int maxSummarySentences = 4,
+    String? translateSourceLang,
+    String? translateTargetLang,
+  }) {
+    throw UnimplementedError();
+  }
+
+  Future<FfiPdfSplitResult> splitPdfDocument({
+    required String srcPath,
+    required String dstDir,
+    required String fileStem,
+    required int pagesPerChunk,
+  }) {
+    throw UnimplementedError();
+  }
 }
 
 /// Production FFI backend wired to [DocIntelFfiService] + PDFium.
@@ -475,6 +497,42 @@ class FfiPdfViewerBackend implements PdfViewerBackend {
         languages: languages,
         options: options,
       );
+
+  @override
+  Future<FfiLocalAiReport> analyzeLocalAi({
+    required String srcPath,
+    String? workspaceDir,
+    String? docId,
+    String? modelsDir,
+    List<int>? pageIndices,
+    int maxSummarySentences = 4,
+    String? translateSourceLang,
+    String? translateTargetLang,
+  }) =>
+      _ffi.analyzeDocumentLocalAi(
+        srcPath: srcPath,
+        workspaceDir: workspaceDir,
+        docId: docId,
+        modelsDir: modelsDir,
+        pageIndices: pageIndices,
+        maxSummarySentences: maxSummarySentences,
+        translateSourceLang: translateSourceLang,
+        translateTargetLang: translateTargetLang,
+      );
+
+  @override
+  Future<FfiPdfSplitResult> splitPdfDocument({
+    required String srcPath,
+    required String dstDir,
+    required String fileStem,
+    required int pagesPerChunk,
+  }) =>
+      _ffi.splitPdfDocumentFfi(
+        srcPath: srcPath,
+        dstDir: dstDir,
+        fileStem: fileStem,
+        pagesPerChunk: pagesPerChunk,
+      );
 }
 
 final Provider<PdfViewerBackend> pdfViewerBackendProvider =
@@ -507,13 +565,20 @@ class DocumentViewerState {
     this.showAnnotationsPanel = false,
     this.showInspector = false,
     this.showReconstructPanel = false,
+    this.showLocalAiPanel = false,
     this.isInspectingPage = false,
     this.isReconstructing = false,
+    this.isAnalyzingLocalAi = false,
     this.reconstructIncludeComments = true,
     this.reconstructEmbedOflFonts = true,
     this.reconstructReport,
     this.reconstructStatusMessage,
     this.highlightedDiffOrder,
+    this.localAiReport,
+    this.localAiStatusMessage,
+    this.localAiTranslateSource,
+    this.localAiTranslateTarget,
+    this.localAiSummarySentences = 4,
     this.isRunningOcr = false,
     this.activeOcrJobId,
     this.ocrCompletedPages = 0,
@@ -552,13 +617,20 @@ class DocumentViewerState {
   final bool showAnnotationsPanel;
   final bool showInspector;
   final bool showReconstructPanel;
+  final bool showLocalAiPanel;
   final bool isInspectingPage;
   final bool isReconstructing;
+  final bool isAnalyzingLocalAi;
   final bool reconstructIncludeComments;
   final bool reconstructEmbedOflFonts;
   final FfiReconstructionReport? reconstructReport;
   final String? reconstructStatusMessage;
   final int? highlightedDiffOrder;
+  final FfiLocalAiReport? localAiReport;
+  final String? localAiStatusMessage;
+  final String? localAiTranslateSource;
+  final String? localAiTranslateTarget;
+  final int localAiSummarySentences;
   final bool isRunningOcr;
   final String? activeOcrJobId;
   final int ocrCompletedPages;
@@ -624,8 +696,10 @@ class DocumentViewerState {
     bool? showAnnotationsPanel,
     bool? showInspector,
     bool? showReconstructPanel,
+    bool? showLocalAiPanel,
     bool? isInspectingPage,
     bool? isReconstructing,
+    bool? isAnalyzingLocalAi,
     bool? reconstructIncludeComments,
     bool? reconstructEmbedOflFonts,
     FfiReconstructionReport? reconstructReport,
@@ -634,6 +708,14 @@ class DocumentViewerState {
     bool clearReconstructStatusMessage = false,
     int? highlightedDiffOrder,
     bool clearHighlightedDiff = false,
+    FfiLocalAiReport? localAiReport,
+    bool clearLocalAiReport = false,
+    String? localAiStatusMessage,
+    bool clearLocalAiStatusMessage = false,
+    String? localAiTranslateSource,
+    String? localAiTranslateTarget,
+    bool clearLocalAiTranslation = false,
+    int? localAiSummarySentences,
     bool? isRunningOcr,
     String? activeOcrJobId,
     bool clearActiveOcrJob = false,
@@ -681,8 +763,10 @@ class DocumentViewerState {
       showAnnotationsPanel: showAnnotationsPanel ?? this.showAnnotationsPanel,
       showInspector: showInspector ?? this.showInspector,
       showReconstructPanel: showReconstructPanel ?? this.showReconstructPanel,
+      showLocalAiPanel: showLocalAiPanel ?? this.showLocalAiPanel,
       isInspectingPage: isInspectingPage ?? this.isInspectingPage,
       isReconstructing: isReconstructing ?? this.isReconstructing,
+      isAnalyzingLocalAi: isAnalyzingLocalAi ?? this.isAnalyzingLocalAi,
       reconstructIncludeComments:
           reconstructIncludeComments ?? this.reconstructIncludeComments,
       reconstructEmbedOflFonts:
@@ -696,6 +780,19 @@ class DocumentViewerState {
       highlightedDiffOrder: clearHighlightedDiff
           ? null
           : (highlightedDiffOrder ?? this.highlightedDiffOrder),
+      localAiReport:
+          clearLocalAiReport ? null : (localAiReport ?? this.localAiReport),
+      localAiStatusMessage: clearLocalAiStatusMessage
+          ? null
+          : (localAiStatusMessage ?? this.localAiStatusMessage),
+      localAiTranslateSource: clearLocalAiTranslation
+          ? null
+          : (localAiTranslateSource ?? this.localAiTranslateSource),
+      localAiTranslateTarget: clearLocalAiTranslation
+          ? null
+          : (localAiTranslateTarget ?? this.localAiTranslateTarget),
+      localAiSummarySentences:
+          localAiSummarySentences ?? this.localAiSummarySentences,
       isRunningOcr: isRunningOcr ?? this.isRunningOcr,
       activeOcrJobId:
           clearActiveOcrJob ? null : (activeOcrJobId ?? this.activeOcrJobId),
@@ -938,9 +1035,12 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
           showAnnotationsPanel: false,
           showInspector: false,
           showReconstructPanel: false,
+          showLocalAiPanel: false,
           clearReconstructReport: true,
           clearReconstructStatusMessage: true,
           clearHighlightedDiff: true,
+          clearLocalAiReport: true,
+          clearLocalAiStatusMessage: true,
           clearError: true,
         );
       } catch (err) {
@@ -1060,6 +1160,7 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
       showAnnotationsPanel: next ? false : state.showAnnotationsPanel,
       showInspector: next ? false : state.showInspector,
       showReconstructPanel: next ? false : state.showReconstructPanel,
+      showLocalAiPanel: next ? false : state.showLocalAiPanel,
     );
   }
 
@@ -1070,6 +1171,7 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
       showOutline: next ? false : state.showOutline,
       showInspector: next ? false : state.showInspector,
       showReconstructPanel: next ? false : state.showReconstructPanel,
+      showLocalAiPanel: next ? false : state.showLocalAiPanel,
     );
   }
 
@@ -1081,6 +1183,7 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
       showOutline: next ? false : state.showOutline,
       showAnnotationsPanel: next ? false : state.showAnnotationsPanel,
       showReconstructPanel: next ? false : state.showReconstructPanel,
+      showLocalAiPanel: next ? false : state.showLocalAiPanel,
       clearHighlightedBlock: !next,
     );
     if (next &&
@@ -1099,8 +1202,124 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
       showOutline: next ? false : state.showOutline,
       showAnnotationsPanel: next ? false : state.showAnnotationsPanel,
       showInspector: next ? false : state.showInspector,
+      showLocalAiPanel: next ? false : state.showLocalAiPanel,
       clearHighlightedDiff: !next,
     );
+  }
+
+  /// Toggles the Local AI & Split PDF panel (`v2-4.2.1`).
+  void toggleLocalAiPanel() {
+    final bool next = !state.showLocalAiPanel;
+    state = state.copyWith(
+      showLocalAiPanel: next,
+      showOutline: next ? false : state.showOutline,
+      showAnnotationsPanel: next ? false : state.showAnnotationsPanel,
+      showInspector: next ? false : state.showInspector,
+      showReconstructPanel: next ? false : state.showReconstructPanel,
+    );
+  }
+
+  void setLocalAiTranslationPair(String? sourceLang, String? targetLang) {
+    if (sourceLang == null || targetLang == null || sourceLang.isEmpty) {
+      state = state.copyWith(clearLocalAiTranslation: true);
+      return;
+    }
+    state = state.copyWith(
+      localAiTranslateSource: sourceLang,
+      localAiTranslateTarget: targetLang,
+    );
+  }
+
+  void setLocalAiSummarySentences(int count) {
+    state = state.copyWith(localAiSummarySentences: count.clamp(1, 10));
+  }
+
+  /// Runs offline Local AI classification, summary, KV extraction, and glossary translation (`v2-4.2.1`).
+  Future<FfiLocalAiReport?> runLocalAiAnalysis({String? modelsDir}) async {
+    final String? path = state.filePath;
+    if (path == null || (state.document == null && !state.isImageDocument)) {
+      return null;
+    }
+    final int epoch = _renderEpoch;
+    state = state.copyWith(
+      isAnalyzingLocalAi: true,
+      clearError: true,
+      clearLocalAiStatusMessage: true,
+    );
+    try {
+      final FfiLocalAiReport report = await _backend.analyzeLocalAi(
+        srcPath: path,
+        workspaceDir: state.workspaceDirPath,
+        docId: state.workspaceDocId,
+        modelsDir: modelsDir,
+        maxSummarySentences: state.localAiSummarySentences,
+        translateSourceLang: state.localAiTranslateSource,
+        translateTargetLang: state.localAiTranslateTarget,
+      );
+      if (epoch != _renderEpoch) {
+        return null;
+      }
+      state = state.copyWith(
+        isAnalyzingLocalAi: false,
+        localAiReport: report,
+        localAiStatusMessage:
+            'Analyzed ${report.analyzedPages} page(s) in ${report.elapsedMs.round()} ms.',
+      );
+      return report;
+    } catch (err) {
+      if (epoch != _renderEpoch) {
+        return null;
+      }
+      state = state.copyWith(
+        isAnalyzingLocalAi: false,
+        localAiStatusMessage: 'Local AI analysis failed: $err',
+      );
+      return null;
+    }
+  }
+
+  /// Splits the currently open PDF into [pagesPerChunk]-page files inside [dstDir] (`v2-4.2.1`).
+  Future<FfiPdfSplitResult?> splitCurrentPdf({
+    required String dstDir,
+    required String fileStem,
+    required int pagesPerChunk,
+  }) async {
+    final String? path = state.filePath;
+    if (path == null || state.isImageDocument || state.document == null) {
+      return null;
+    }
+    final int epoch = _renderEpoch;
+    state = state.copyWith(
+      isAnalyzingLocalAi: true,
+      clearError: true,
+      clearLocalAiStatusMessage: true,
+    );
+    try {
+      final FfiPdfSplitResult split = await _backend.splitPdfDocument(
+        srcPath: path,
+        dstDir: dstDir,
+        fileStem: fileStem,
+        pagesPerChunk: pagesPerChunk,
+      );
+      if (epoch != _renderEpoch) {
+        return null;
+      }
+      state = state.copyWith(
+        isAnalyzingLocalAi: false,
+        localAiStatusMessage:
+            'Split PDF into ${split.totalParts} chunk file(s).',
+      );
+      return split;
+    } catch (err) {
+      if (epoch != _renderEpoch) {
+        return null;
+      }
+      state = state.copyWith(
+        isAnalyzingLocalAi: false,
+        localAiStatusMessage: 'PDF split failed: $err',
+      );
+      return null;
+    }
   }
 
   void setReconstructIncludeComments(bool value) {
@@ -1551,6 +1770,8 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
           tool == ViewerAnnotationTool.pan ? state.showInspector : false,
       showReconstructPanel:
           tool == ViewerAnnotationTool.pan ? state.showReconstructPanel : false,
+      showLocalAiPanel:
+          tool == ViewerAnnotationTool.pan ? state.showLocalAiPanel : false,
     );
   }
 

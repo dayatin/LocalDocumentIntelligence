@@ -78,3 +78,8 @@
 ## 2026-12-14 — Subphase `v2-4.1.1`
 
 - [ ] `[V2-P0-5]` Partial milestone (`v2-4.1.1` Document Reconstruction UI completed; `v2-4.2.1` Local AI & PDF Merge/Split UI remaining): added zero-network reconstruction orchestration in `crates/docintel-ffi/src/reconstruct_bridge.rs`, exposed `reconstruct_document_preview` and `export_reconstructed_document` (`DOCX`, `ReconstructedPdf`, `Markdown`, `DiffJson`) over `docintel-ffi` + FRB v2 (`DocIntelFfiService`), and integrated the **Reconstruct & Diff** panel (`Diffs`/`Markdown`/`JSON` subviews, SSIM/PSNR/text-similarity/provenance metrics, clickable span overlays, `Comments`/`OFL Fonts` toggles, save-path exports) into `DocumentViewerController` & `DocumentViewerScreen`.
+
+
+## 2026-12-14 — Subphase `v2-4.2.1`
+
+- [x] `[V2-P0-5]` Fully resolved (`v2-3.1.1`..`v2-4.2.1`, completing Stage `v2-4`): added offline Local AI orchestration (`crates/docintel-ffi/src/ai_bridge.rs` + `LocalDatabase::get_indexed_pages_text` in `docintel-storage`), exposed `analyze_document_local_ai`, `merge_pdf_documents_ffi`, and `split_pdf_document_ffi` over `docintel-ffi` + FRB v2 (`DocIntelFfiService`), built Viewer **Local AI & Split** panel (`_LocalAiAndSplitPanel` w/ category, extractive summary, KV table, glossary translation, page-citation jumps, chunked PDF split), and added multi-PDF merge & per-doc split dialogs in `LibraryController`/`LibraryScreen`.

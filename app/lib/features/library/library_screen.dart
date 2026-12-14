@@ -275,6 +275,71 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
         .exportDocumentAsSearchablePdf(doc, dstPath: dstPath.trim());
   }
 
+  Future<void> _promptAndMergePdfs(List<FfiLibraryDocument> allDocs) async {
+    final List<FfiLibraryDocument> pdfDocs = allDocs
+        .where((FfiLibraryDocument d) => d.mimeType == 'application/pdf')
+        .toList();
+    if (pdfDocs.length < 2) {
+      return;
+    }
+    final (List<FfiLibraryDocument> chosen, bool importMerged)? selection =
+        await showDialog<(List<FfiLibraryDocument>, bool)>(
+      context: context,
+      builder: (BuildContext ctx) => _MergePdfsDialog(pdfDocs: pdfDocs),
+    );
+    if (!mounted || selection == null || selection.$1.length < 2) {
+      return;
+    }
+    final String? dstPath =
+        await ref.read(filePickerServiceProvider).pickExportSavePath(
+              suggestedName: 'merged_documents.pdf',
+              extension: 'pdf',
+            );
+    if (!mounted || dstPath == null || dstPath.trim().isEmpty) {
+      return;
+    }
+    await ref.read(libraryControllerProvider.notifier).mergePdfDocuments(
+          docs: selection.$1,
+          dstPath: dstPath.trim(),
+          importMerged: selection.$2,
+        );
+  }
+
+  Future<void> _promptAndSplitPdf(FfiLibraryDocument doc) async {
+    final String rawStem = doc.title
+        .replaceAll(RegExp(r'\.pdf$', caseSensitive: false), '')
+        .trim()
+        .replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
+    final String initialStem = rawStem.isEmpty ? 'split_doc' : rawStem;
+    final (String stem, int pagesPerChunk)? cfg =
+        await showDialog<(String, int)>(
+      context: context,
+      builder: (BuildContext ctx) => _SplitPdfDialog(
+        docTitle: doc.title,
+        initialStem: initialStem,
+        totalPages: doc.pageCount,
+      ),
+    );
+    if (!mounted || cfg == null) {
+      return;
+    }
+    final String? saveAnchor =
+        await ref.read(filePickerServiceProvider).pickExportSavePath(
+              suggestedName: '${cfg.$1}_part_001.pdf',
+              extension: 'pdf',
+            );
+    if (!mounted || saveAnchor == null || saveAnchor.trim().isEmpty) {
+      return;
+    }
+    final String dstDir = File(saveAnchor.trim()).parent.path;
+    await ref.read(libraryControllerProvider.notifier).splitPdfDocument(
+          doc: doc,
+          dstDir: dstDir,
+          fileStem: cfg.$1,
+          pagesPerChunk: cfg.$2,
+        );
+  }
+
   void _openDocumentInViewer({
     required String path,
     required String displayName,
@@ -374,6 +439,20 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                               onPressed: lib.isBusy ? null : _selectDocuments,
                               icon: const Icon(Icons.file_open_outlined),
                               label: const Text('Select Local Document'),
+                            ),
+                            OutlinedButton.icon(
+                              key: const Key('library-merge-pdfs-button'),
+                              onPressed: !lib.isBusy &&
+                                      lib.documents
+                                              .where((FfiLibraryDocument d) =>
+                                                  d.mimeType ==
+                                                  'application/pdf')
+                                              .length >=
+                                          2
+                                  ? () => _promptAndMergePdfs(lib.documents)
+                                  : null,
+                              icon: const Icon(Icons.merge_type_outlined),
+                              label: const Text('Merge PDFs'),
                             ),
                             Chip(
                               key: const Key('library-index-summary-chip'),
@@ -776,6 +855,17 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                                             ),
                                             label: const Text('Searchable PDF'),
                                           ),
+                                        if (doc.mimeType == 'application/pdf')
+                                          OutlinedButton.icon(
+                                            key: Key('split-pdf-${doc.id}'),
+                                            onPressed: lib.isBusy
+                                                ? null
+                                                : () => _promptAndSplitPdf(doc),
+                                            icon: const Icon(
+                                              Icons.call_split_outlined,
+                                            ),
+                                            label: const Text('Split PDF'),
+                                          ),
                                         OutlinedButton.icon(
                                           key: Key('edit-tags-${doc.id}'),
                                           onPressed: lib.isBusy
@@ -929,6 +1019,200 @@ class _EditTagsDialogState extends State<_EditTagsDialog> {
           key: Key('save-tags-${widget.doc.id}'),
           onPressed: () => Navigator.of(context).pop(_parseCsv(_controller.text)),
           child: const Text('Save Tags'),
+        ),
+      ],
+    );
+  }
+}
+
+class _MergePdfsDialog extends StatefulWidget {
+  const _MergePdfsDialog({required this.pdfDocs});
+
+  final List<FfiLibraryDocument> pdfDocs;
+
+  @override
+  State<_MergePdfsDialog> createState() => _MergePdfsDialogState();
+}
+
+class _MergePdfsDialogState extends State<_MergePdfsDialog> {
+  late final List<FfiLibraryDocument> _orderedDocs;
+  late final Set<String> _selectedIds;
+  bool _importMerged = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _orderedDocs = List<FfiLibraryDocument>.from(widget.pdfDocs);
+    _selectedIds = _orderedDocs.map((FfiLibraryDocument d) => d.id).toSet();
+  }
+
+  void _move(int index, int delta) {
+    final int next = index + delta;
+    if (next < 0 || next >= _orderedDocs.length) {
+      return;
+    }
+    setState(() {
+      final FfiLibraryDocument item = _orderedDocs.removeAt(index);
+      _orderedDocs.insert(next, item);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final List<FfiLibraryDocument> chosen = _orderedDocs
+        .where((FfiLibraryDocument d) => _selectedIds.contains(d.id))
+        .toList(growable: false);
+    return AlertDialog(
+      key: const Key('library-merge-dialog'),
+      title: const Text('Merge Local PDFs'),
+      content: SizedBox(
+        width: 420,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              for (int i = 0; i < _orderedDocs.length; i++)
+                CheckboxListTile(
+                  key: Key('merge-select-${_orderedDocs[i].id}'),
+                  value: _selectedIds.contains(_orderedDocs[i].id),
+                  title: Text(_orderedDocs[i].title),
+                  subtitle: Text('${_orderedDocs[i].pageCount} pages'),
+                  secondary: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      IconButton(
+                        tooltip: 'Move earlier',
+                        onPressed: i > 0 ? () => _move(i, -1) : null,
+                        icon: const Icon(Icons.arrow_upward, size: 18),
+                      ),
+                      IconButton(
+                        tooltip: 'Move later',
+                        onPressed: i + 1 < _orderedDocs.length
+                            ? () => _move(i, 1)
+                            : null,
+                        icon: const Icon(Icons.arrow_downward, size: 18),
+                      ),
+                    ],
+                  ),
+                  onChanged: (bool? v) {
+                    setState(() {
+                      if (v == true) {
+                        _selectedIds.add(_orderedDocs[i].id);
+                      } else {
+                        _selectedIds.remove(_orderedDocs[i].id);
+                      }
+                    });
+                  },
+                ),
+              CheckboxListTile(
+                key: const Key('merge-import-checkbox'),
+                value: _importMerged,
+                title: const Text('Import merged PDF into Library'),
+                onChanged: (bool? v) =>
+                    setState(() => _importMerged = v ?? true),
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          key: const Key('confirm-merge-pdfs-button'),
+          onPressed: chosen.length >= 2
+              ? () => Navigator.of(context).pop((chosen, _importMerged))
+              : null,
+          child: Text('Merge (${chosen.length})'),
+        ),
+      ],
+    );
+  }
+}
+
+class _SplitPdfDialog extends StatefulWidget {
+  const _SplitPdfDialog({
+    required this.docTitle,
+    required this.initialStem,
+    required this.totalPages,
+  });
+
+  final String docTitle;
+  final String initialStem;
+  final int totalPages;
+
+  @override
+  State<_SplitPdfDialog> createState() => _SplitPdfDialogState();
+}
+
+class _SplitPdfDialogState extends State<_SplitPdfDialog> {
+  late final TextEditingController _stemCtrl;
+  late final TextEditingController _chunkCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _stemCtrl = TextEditingController(text: widget.initialStem);
+    _chunkCtrl = TextEditingController(text: '2');
+  }
+
+  @override
+  void dispose() {
+    _stemCtrl.dispose();
+    _chunkCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final int? chunk = int.tryParse(_chunkCtrl.text.trim());
+    final bool valid = _stemCtrl.text.trim().isNotEmpty &&
+        chunk != null &&
+        chunk > 0;
+    return AlertDialog(
+      key: const Key('library-split-dialog'),
+      title: Text('Split ${widget.docTitle} (${widget.totalPages}p)'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          TextField(
+            key: const Key('split-stem-input'),
+            controller: _stemCtrl,
+            decoration: const InputDecoration(
+              labelText: 'Output file prefix',
+              border: OutlineInputBorder(),
+            ),
+            onChanged: (_) => setState(() {}),
+          ),
+          const SizedBox(height: AppTokens.spaceSm),
+          TextField(
+            key: const Key('split-chunk-input'),
+            controller: _chunkCtrl,
+            keyboardType: TextInputType.number,
+            decoration: const InputDecoration(
+              labelText: 'Pages per chunk',
+              border: OutlineInputBorder(),
+            ),
+            onChanged: (_) => setState(() {}),
+          ),
+        ],
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          key: const Key('confirm-split-pdf-button'),
+          onPressed: valid
+              ? () => Navigator.of(context).pop(
+                    (_stemCtrl.text.trim(), int.parse(_chunkCtrl.text.trim())),
+                  )
+              : null,
+          child: const Text('Split'),
         ),
       ],
     );

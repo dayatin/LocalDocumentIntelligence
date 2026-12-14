@@ -13,11 +13,17 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 class _TestFileSelectorBackend implements FileSelectorBackend {
-  _TestFileSelectorBackend(this.pickedPath, this.pickedName, {this.savePath});
+  _TestFileSelectorBackend(
+    this.pickedPath,
+    this.pickedName, {
+    this.savePath,
+    this.extraFiles,
+  });
 
   final String pickedPath;
   final String pickedName;
   final String? savePath;
+  final List<XFile>? extraFiles;
 
   @override
   Future<FileSaveLocation?> getSaveLocation({
@@ -30,7 +36,10 @@ class _TestFileSelectorBackend implements FileSelectorBackend {
   Future<List<XFile>> openFiles({
     required List<XTypeGroup> acceptedTypeGroups,
   }) async {
-    return <XFile>[XFile(pickedPath, name: pickedName)];
+    return <XFile>[
+      XFile(pickedPath, name: pickedName),
+      ...?extraFiles,
+    ];
   }
 }
 
@@ -44,6 +53,9 @@ class _FakeLibraryFfiService extends DocIntelFfiService {
   bool hangOcrUntilCancel = false;
   String? lastCancelledJobId;
   String? lastSearchableDstPath;
+  List<String>? lastMergeSrcPaths;
+  String? lastMergeDstPath;
+  (String, String, int)? lastSplitCall;
   final Set<String> _cancelledJobs = <String>{};
 
   @override
@@ -330,6 +342,51 @@ class _FakeLibraryFfiService extends DocIntelFfiService {
       elapsedMs: 18.0,
     );
   }
+
+  @override
+  Future<FfiPdfMergeResult> mergePdfDocumentsFfi({
+    required List<String> srcPaths,
+    required String dstPath,
+    FfiDeviceTier? tier,
+  }) async {
+    lastMergeSrcPaths = srcPaths;
+    lastMergeDstPath = dstPath;
+    return FfiPdfMergeResult(
+      outputPath: dstPath,
+      pageCount: srcPaths.length * simulatedImportPageCount,
+      inputCount: srcPaths.length,
+      outputBytes: BigInt.from(8192),
+    );
+  }
+
+  @override
+  Future<FfiPdfSplitResult> splitPdfDocumentFfi({
+    required String srcPath,
+    required String dstDir,
+    required String fileStem,
+    required int pagesPerChunk,
+    FfiDeviceTier? tier,
+  }) async {
+    lastSplitCall = (dstDir, fileStem, pagesPerChunk);
+    return FfiPdfSplitResult(
+      outputDir: dstDir,
+      totalParts: 2,
+      parts: <FfiPdfSplitChunk>[
+        FfiPdfSplitChunk(
+          partIndex: 1,
+          outputPath: '$dstDir/${fileStem}_part_001.pdf',
+          pageCount: pagesPerChunk,
+          outputBytes: BigInt.from(2048),
+        ),
+        FfiPdfSplitChunk(
+          partIndex: 2,
+          outputPath: '$dstDir/${fileStem}_part_002.pdf',
+          pageCount: 1,
+          outputBytes: BigInt.from(1024),
+        ),
+      ],
+    );
+  }
 }
 
 void main() {
@@ -553,6 +610,85 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(fakeFfi.lastSearchableDstPath, searchableOut);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'LibraryScreen merges multiple PDFs and splits a PDF via offline FFI dialogs (v2-4.2.1)',
+      (WidgetTester tester) async {
+    final Directory tempDir =
+        Directory.systemTemp.createTempSync('docintel_library_merge_split_');
+    addTearDown(() {
+      if (tempDir.existsSync()) {
+        tempDir.deleteSync(recursive: true);
+      }
+    });
+    final File pdfOne = File('${tempDir.path}${Platform.pathSeparator}part_a.pdf')
+      ..writeAsBytesSync(<int>[0x25, 0x50, 0x44, 0x46]);
+    final File pdfTwo = File('${tempDir.path}${Platform.pathSeparator}part_b.pdf')
+      ..writeAsBytesSync(<int>[0x25, 0x50, 0x44, 0x46]);
+    final String mergeOut =
+        '${tempDir.path}${Platform.pathSeparator}merged_documents.pdf';
+    File(mergeOut).writeAsBytesSync(<int>[0x25, 0x50, 0x44, 0x46]);
+
+    final _FakeLibraryFfiService fakeFfi = _FakeLibraryFfiService()
+      ..simulatedImportPageCount = 3
+      ..simulatedInitialIndexedPages = 3;
+
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        key: const ValueKey<String>('library-merge-split-scope'),
+        overrides: [
+          docIntelFfiProvider.overrideWithValue(fakeFfi),
+          fileSelectorBackendProvider.overrideWithValue(
+            _TestFileSelectorBackend(
+              pdfOne.path,
+              'part_a.pdf',
+              savePath: mergeOut,
+              extraFiles: <XFile>[XFile(pdfTwo.path, name: 'part_b.pdf')],
+            ),
+          ),
+          libraryWorkspaceDirOverrideProvider.overrideWithValue(tempDir.path),
+          modelsDirOverrideProvider.overrideWithValue('${tempDir.path}/models'),
+        ],
+        child: const MaterialApp(home: Scaffold(body: LibraryScreen())),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Import 2 PDFs.
+    await tester.tap(find.byKey(const Key('library-select-document-button')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('library-doc-card-doc-lib-1')), findsOneWidget);
+    expect(find.byKey(const Key('library-doc-card-doc-lib-2')), findsOneWidget);
+
+    // Trigger Merge PDFs dialog & confirm merge.
+    await tester.tap(find.byKey(const Key('library-merge-pdfs-button')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('library-merge-dialog')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('confirm-merge-pdfs-button')));
+    await tester.pumpAndSettle();
+
+    expect(fakeFfi.lastMergeDstPath, mergeOut);
+    expect(fakeFfi.lastMergeSrcPaths?.length, 2);
+    expect(find.byKey(const Key('library-doc-card-doc-lib-3')), findsOneWidget);
+
+    // Trigger Split PDF dialog on first document.
+    final Finder splitBtn = find.byKey(const Key('split-pdf-doc-lib-1'));
+    await tester.ensureVisible(splitBtn);
+    await tester.tap(splitBtn);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('library-split-dialog')), findsOneWidget);
+    await tester.enterText(find.byKey(const Key('split-chunk-input')), '1');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('confirm-split-pdf-button')));
+    await tester.pumpAndSettle();
+
+    expect(fakeFfi.lastSplitCall?.$3, 1);
     expect(tester.takeException(), isNull);
   });
 }

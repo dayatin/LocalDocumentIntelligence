@@ -105,6 +105,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  FfiTranslationReport dco_decode_box_autoadd_ffi_translation_report(
+    dynamic raw,
+  );
+
+  @protected
   int dco_decode_box_autoadd_u_32(dynamic raw);
 
   @protected
@@ -137,6 +142,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FfiBufferEcho dco_decode_ffi_buffer_echo(dynamic raw);
 
   @protected
+  FfiCategoryScore dco_decode_ffi_category_score(dynamic raw);
+
+  @protected
   FfiComparisonQualityMetrics dco_decode_ffi_comparison_quality_metrics(
     dynamic raw,
   );
@@ -149,6 +157,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FfiExportedFile dco_decode_ffi_exported_file(dynamic raw);
+
+  @protected
+  FfiExtractedKeyValue dco_decode_ffi_extracted_key_value(dynamic raw);
 
   @protected
   FfiHardwareCapabilityReport dco_decode_ffi_hardware_capability_report(
@@ -183,6 +194,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FfiLibraryWorkspaceOverview dco_decode_ffi_library_workspace_overview(
     dynamic raw,
   );
+
+  @protected
+  FfiLocalAiReport dco_decode_ffi_local_ai_report(dynamic raw);
 
   @protected
   FfiMetadataFieldPatch dco_decode_ffi_metadata_field_patch(dynamic raw);
@@ -265,6 +279,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FfiPdfInkStroke dco_decode_ffi_pdf_ink_stroke(dynamic raw);
 
   @protected
+  FfiPdfMergeResult dco_decode_ffi_pdf_merge_result(dynamic raw);
+
+  @protected
   FfiPdfMetadata dco_decode_ffi_pdf_metadata(dynamic raw);
 
   @protected
@@ -272,6 +289,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FfiPdfPageSizePt dco_decode_ffi_pdf_page_size_pt(dynamic raw);
+
+  @protected
+  FfiPdfSplitChunk dco_decode_ffi_pdf_split_chunk(dynamic raw);
+
+  @protected
+  FfiPdfSplitResult dco_decode_ffi_pdf_split_result(dynamic raw);
 
   @protected
   FfiReconstructExportResult dco_decode_ffi_reconstruct_export_result(
@@ -328,7 +351,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FfiSubsystemInfo dco_decode_ffi_subsystem_info(dynamic raw);
 
   @protected
+  FfiSummarySentence dco_decode_ffi_summary_sentence(dynamic raw);
+
+  @protected
   FfiTileCacheStats dco_decode_ffi_tile_cache_stats(dynamic raw);
+
+  @protected
+  FfiTranslatedSegment dco_decode_ffi_translated_segment(dynamic raw);
+
+  @protected
+  FfiTranslationReport dco_decode_ffi_translation_report(dynamic raw);
 
   @protected
   FfiUncertaintyIndicator dco_decode_ffi_uncertainty_indicator(dynamic raw);
@@ -360,12 +392,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<FfiBatchImageSpec> dco_decode_list_ffi_batch_image_spec(dynamic raw);
 
   @protected
+  List<FfiCategoryScore> dco_decode_list_ffi_category_score(dynamic raw);
+
+  @protected
   List<FfiCuratedStarterPack> dco_decode_list_ffi_curated_starter_pack(
     dynamic raw,
   );
 
   @protected
   List<FfiExportedFile> dco_decode_list_ffi_exported_file(dynamic raw);
+
+  @protected
+  List<FfiExtractedKeyValue> dco_decode_list_ffi_extracted_key_value(
+    dynamic raw,
+  );
 
   @protected
   List<FfiInspectorOverlayBlock> dco_decode_list_ffi_inspector_overlay_block(
@@ -411,6 +451,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<FfiPdfPageSizePt> dco_decode_list_ffi_pdf_page_size_pt(dynamic raw);
 
   @protected
+  List<FfiPdfSplitChunk> dco_decode_list_ffi_pdf_split_chunk(dynamic raw);
+
+  @protected
   List<FfiReconstructHighlightSpan>
   dco_decode_list_ffi_reconstruct_highlight_span(dynamic raw);
 
@@ -424,6 +467,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<FfiSubsystemInfo> dco_decode_list_ffi_subsystem_info(dynamic raw);
+
+  @protected
+  List<FfiSummarySentence> dco_decode_list_ffi_summary_sentence(dynamic raw);
+
+  @protected
+  List<FfiTranslatedSegment> dco_decode_list_ffi_translated_segment(
+    dynamic raw,
+  );
 
   @protected
   List<FfiUncertaintyIndicator> dco_decode_list_ffi_uncertainty_indicator(
@@ -459,6 +510,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FfiRestorationTuning? dco_decode_opt_box_autoadd_ffi_restoration_tuning(
+    dynamic raw,
+  );
+
+  @protected
+  FfiTranslationReport? dco_decode_opt_box_autoadd_ffi_translation_report(
     dynamic raw,
   );
 
@@ -587,6 +643,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  FfiTranslationReport sse_decode_box_autoadd_ffi_translation_report(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   int sse_decode_box_autoadd_u_32(SseDeserializer deserializer);
 
   @protected
@@ -625,6 +686,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FfiBufferEcho sse_decode_ffi_buffer_echo(SseDeserializer deserializer);
 
   @protected
+  FfiCategoryScore sse_decode_ffi_category_score(SseDeserializer deserializer);
+
+  @protected
   FfiComparisonQualityMetrics sse_decode_ffi_comparison_quality_metrics(
     SseDeserializer deserializer,
   );
@@ -639,6 +703,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FfiExportedFile sse_decode_ffi_exported_file(SseDeserializer deserializer);
+
+  @protected
+  FfiExtractedKeyValue sse_decode_ffi_extracted_key_value(
+    SseDeserializer deserializer,
+  );
 
   @protected
   FfiHardwareCapabilityReport sse_decode_ffi_hardware_capability_report(
@@ -687,6 +756,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FfiLibraryWorkspaceOverview sse_decode_ffi_library_workspace_overview(
     SseDeserializer deserializer,
   );
+
+  @protected
+  FfiLocalAiReport sse_decode_ffi_local_ai_report(SseDeserializer deserializer);
 
   @protected
   FfiMetadataFieldPatch sse_decode_ffi_metadata_field_patch(
@@ -803,6 +875,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FfiPdfInkStroke sse_decode_ffi_pdf_ink_stroke(SseDeserializer deserializer);
 
   @protected
+  FfiPdfMergeResult sse_decode_ffi_pdf_merge_result(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   FfiPdfMetadata sse_decode_ffi_pdf_metadata(SseDeserializer deserializer);
 
   @protected
@@ -812,6 +889,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FfiPdfPageSizePt sse_decode_ffi_pdf_page_size_pt(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiPdfSplitChunk sse_decode_ffi_pdf_split_chunk(SseDeserializer deserializer);
+
+  @protected
+  FfiPdfSplitResult sse_decode_ffi_pdf_split_result(
     SseDeserializer deserializer,
   );
 
@@ -894,7 +979,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FfiSubsystemInfo sse_decode_ffi_subsystem_info(SseDeserializer deserializer);
 
   @protected
+  FfiSummarySentence sse_decode_ffi_summary_sentence(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   FfiTileCacheStats sse_decode_ffi_tile_cache_stats(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiTranslatedSegment sse_decode_ffi_translated_segment(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiTranslationReport sse_decode_ffi_translation_report(
     SseDeserializer deserializer,
   );
 
@@ -938,12 +1038,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<FfiCategoryScore> sse_decode_list_ffi_category_score(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<FfiCuratedStarterPack> sse_decode_list_ffi_curated_starter_pack(
     SseDeserializer deserializer,
   );
 
   @protected
   List<FfiExportedFile> sse_decode_list_ffi_exported_file(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<FfiExtractedKeyValue> sse_decode_list_ffi_extracted_key_value(
     SseDeserializer deserializer,
   );
 
@@ -1009,6 +1119,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<FfiPdfSplitChunk> sse_decode_list_ffi_pdf_split_chunk(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<FfiReconstructHighlightSpan>
   sse_decode_list_ffi_reconstruct_highlight_span(SseDeserializer deserializer);
 
@@ -1024,6 +1139,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<FfiSubsystemInfo> sse_decode_list_ffi_subsystem_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<FfiSummarySentence> sse_decode_list_ffi_summary_sentence(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<FfiTranslatedSegment> sse_decode_list_ffi_translated_segment(
     SseDeserializer deserializer,
   );
 
@@ -1063,6 +1188,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FfiRestorationTuning? sse_decode_opt_box_autoadd_ffi_restoration_tuning(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiTranslationReport? sse_decode_opt_box_autoadd_ffi_translation_report(
     SseDeserializer deserializer,
   );
 
@@ -1210,6 +1340,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_ffi_translation_report(
+    FfiTranslationReport self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer);
 
   @protected
@@ -1255,6 +1391,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_ffi_buffer_echo(FfiBufferEcho self, SseSerializer serializer);
 
   @protected
+  void sse_encode_ffi_category_score(
+    FfiCategoryScore self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_ffi_comparison_quality_metrics(
     FfiComparisonQualityMetrics self,
     SseSerializer serializer,
@@ -1272,6 +1414,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_ffi_exported_file(
     FfiExportedFile self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_extracted_key_value(
+    FfiExtractedKeyValue self,
     SseSerializer serializer,
   );
 
@@ -1329,6 +1477,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_ffi_library_workspace_overview(
     FfiLibraryWorkspaceOverview self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_local_ai_report(
+    FfiLocalAiReport self,
     SseSerializer serializer,
   );
 
@@ -1483,6 +1637,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_ffi_pdf_merge_result(
+    FfiPdfMergeResult self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_ffi_pdf_metadata(
     FfiPdfMetadata self,
     SseSerializer serializer,
@@ -1497,6 +1657,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_ffi_pdf_page_size_pt(
     FfiPdfPageSizePt self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_pdf_split_chunk(
+    FfiPdfSplitChunk self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_pdf_split_result(
+    FfiPdfSplitResult self,
     SseSerializer serializer,
   );
 
@@ -1597,8 +1769,26 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_ffi_summary_sentence(
+    FfiSummarySentence self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_ffi_tile_cache_stats(
     FfiTileCacheStats self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_translated_segment(
+    FfiTranslatedSegment self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_translation_report(
+    FfiTranslationReport self,
     SseSerializer serializer,
   );
 
@@ -1648,6 +1838,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_ffi_category_score(
+    List<FfiCategoryScore> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_ffi_curated_starter_pack(
     List<FfiCuratedStarterPack> self,
     SseSerializer serializer,
@@ -1656,6 +1852,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_ffi_exported_file(
     List<FfiExportedFile> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_ffi_extracted_key_value(
+    List<FfiExtractedKeyValue> self,
     SseSerializer serializer,
   );
 
@@ -1738,6 +1940,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_ffi_pdf_split_chunk(
+    List<FfiPdfSplitChunk> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_ffi_reconstruct_highlight_span(
     List<FfiReconstructHighlightSpan> self,
     SseSerializer serializer,
@@ -1758,6 +1966,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_ffi_subsystem_info(
     List<FfiSubsystemInfo> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_ffi_summary_sentence(
+    List<FfiSummarySentence> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_ffi_translated_segment(
+    List<FfiTranslatedSegment> self,
     SseSerializer serializer,
   );
 
@@ -1809,6 +2029,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_ffi_restoration_tuning(
     FfiRestorationTuning? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_ffi_translation_report(
+    FfiTranslationReport? self,
     SseSerializer serializer,
   );
 

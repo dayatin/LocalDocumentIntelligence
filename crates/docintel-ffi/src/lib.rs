@@ -1,5 +1,6 @@
 //! Panic-safe `flutter_rust_bridge` v2 FFI layer exposing `docintel-core` and `docintel-models` to Flutter (`ADR-002`).
 
+mod ai_bridge;
 pub mod api;
 pub mod guard;
 mod ocr_bridge;

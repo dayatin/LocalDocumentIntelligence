@@ -19,10 +19,12 @@ export 'generated/api.dart'
         FfiBatchStreamEvent_Resumed,
         FfiBatchStreamEvent_Started,
         FfiBufferEcho,
+        FfiCategoryScore,
         FfiComparisonQualityMetrics,
         FfiCuratedStarterPack,
         FfiDeviceTier,
         FfiExportedFile,
+        FfiExtractedKeyValue,
         FfiHardwareCapabilityReport,
         FfiImageComparisonResult,
         FfiInstalledModelRecord,
@@ -37,6 +39,7 @@ export 'generated/api.dart'
         FfiLibraryDocument,
         FfiLibrarySearchHit,
         FfiLibraryWorkspaceOverview,
+        FfiLocalAiReport,
         FfiMetadataFieldPatch,
         FfiMetadataFieldPatch_Clear,
         FfiMetadataFieldPatch_Preserve,
@@ -74,9 +77,12 @@ export 'generated/api.dart'
         FfiPdfExportOptions,
         FfiPdfGridInfo,
         FfiPdfInkStroke,
+        FfiPdfMergeResult,
         FfiPdfMetadata,
         FfiPdfMetadataPatch,
         FfiPdfPageSizePt,
+        FfiPdfSplitChunk,
+        FfiPdfSplitResult,
         FfiReconstructExportResult,
         FfiReconstructFormat,
         FfiReconstructHighlightSpan,
@@ -93,7 +99,10 @@ export 'generated/api.dart'
         FfiSearchablePdfExportResult,
         FfiStageTimingsReport,
         FfiSubsystemInfo,
+        FfiSummarySentence,
         FfiTileCacheStats,
+        FfiTranslatedSegment,
+        FfiTranslationReport,
         FfiUncertaintyIndicator,
         FfiUncertaintyReason,
         FfiUncertaintyReport,
@@ -929,6 +938,61 @@ class DocIntelFfiService {
       pageIndices: pageIndices == null ? null : Uint32List.fromList(pageIndices),
       languages: languages,
       options: options,
+      tier: tier ?? effectiveDeviceTier,
+    );
+  }
+
+  Future<ffi_api.FfiLocalAiReport> analyzeDocumentLocalAi({
+    required String srcPath,
+    String? workspaceDir,
+    String? docId,
+    String? modelsDir,
+    List<int>? pageIndices,
+    int maxSummarySentences = 4,
+    String? translateSourceLang,
+    String? translateTargetLang,
+    ffi_api.FfiDeviceTier? tier,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.analyzeDocumentLocalAi(
+      srcPath: srcPath,
+      workspaceDir: workspaceDir,
+      docId: docId,
+      modelsDir: modelsDir,
+      pageIndices: pageIndices == null ? null : Uint32List.fromList(pageIndices),
+      maxSummarySentences: maxSummarySentences,
+      translateSourceLang: translateSourceLang,
+      translateTargetLang: translateTargetLang,
+      tier: tier ?? effectiveDeviceTier,
+    );
+  }
+
+  Future<ffi_api.FfiPdfMergeResult> mergePdfDocumentsFfi({
+    required List<String> srcPaths,
+    required String dstPath,
+    ffi_api.FfiDeviceTier? tier,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.mergePdfDocumentsFfi(
+      srcPaths: srcPaths,
+      dstPath: dstPath,
+      tier: tier ?? effectiveDeviceTier,
+    );
+  }
+
+  Future<ffi_api.FfiPdfSplitResult> splitPdfDocumentFfi({
+    required String srcPath,
+    required String dstDir,
+    required String fileStem,
+    required int pagesPerChunk,
+    ffi_api.FfiDeviceTier? tier,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.splitPdfDocumentFfi(
+      srcPath: srcPath,
+      dstDir: dstDir,
+      fileStem: fileStem,
+      pagesPerChunk: pagesPerChunk,
       tier: tier ?? effectiveDeviceTier,
     );
   }

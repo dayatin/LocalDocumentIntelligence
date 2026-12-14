@@ -282,6 +282,79 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
     );
   }
 
+  Future<void> _toggleLocalAiPanel(DocumentViewerState viewState) async {
+    final DocumentViewerController controller =
+        ref.read(documentViewerProvider.notifier);
+    final bool opening = !viewState.showLocalAiPanel;
+    controller.toggleLocalAiPanel();
+    if (!opening ||
+        viewState.filePath == null ||
+        (viewState.document == null && !viewState.isImageDocument) ||
+        viewState.localAiReport != null ||
+        viewState.isAnalyzingLocalAi) {
+      return;
+    }
+    final String modelsDir =
+        await ref.read(libraryControllerProvider.notifier).resolveModelsDir();
+    if (!mounted) {
+      return;
+    }
+    await controller.runLocalAiAnalysis(modelsDir: modelsDir);
+  }
+
+  Future<void> _refreshLocalAiAnalysis() async {
+    final String modelsDir =
+        await ref.read(libraryControllerProvider.notifier).resolveModelsDir();
+    if (!mounted) {
+      return;
+    }
+    await ref
+        .read(documentViewerProvider.notifier)
+        .runLocalAiAnalysis(modelsDir: modelsDir);
+  }
+
+  Future<void> _promptAndSplitCurrentPdf(
+    DocumentViewerState viewState,
+    int pagesPerChunk,
+  ) async {
+    if (viewState.filePath == null ||
+        viewState.isImageDocument ||
+        viewState.document == null) {
+      return;
+    }
+    final String rawBase = viewState.displayName.replaceAll(
+      RegExp(r'\.pdf$', caseSensitive: false),
+      '',
+    );
+    final String cleanStem =
+        (rawBase.trim().isEmpty ? 'document' : rawBase.trim())
+            .replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
+    final String? saveAnchor =
+        await ref.read(filePickerServiceProvider).pickExportSavePath(
+              suggestedName: '${cleanStem}_part_001.pdf',
+              extension: 'pdf',
+            );
+    if (!mounted || saveAnchor == null || saveAnchor.trim().isEmpty) {
+      return;
+    }
+    final String dstDir = File(saveAnchor.trim()).parent.path;
+    final FfiPdfSplitResult? res = await ref
+        .read(documentViewerProvider.notifier)
+        .splitCurrentPdf(
+          dstDir: dstDir,
+          fileStem: cleanStem,
+          pagesPerChunk: pagesPerChunk,
+        );
+    if (!mounted || res == null) {
+      return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Split into ${res.totalParts} PDF chunk(s)'),
+      ),
+    );
+  }
+
   Future<void> _promptAndExport(DocumentViewerState viewState) async {
     final String? srcPath = viewState.filePath;
     if (srcPath == null || viewState.document == null) {
@@ -606,6 +679,16 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                         icon: const Icon(Icons.difference_outlined),
                       ),
                       IconButton(
+                        key: const Key('viewer-toggle-local-ai-button'),
+                        tooltip: 'Local AI summary, KV, translation & split',
+                        isSelected: viewState.showLocalAiPanel,
+                        onPressed: viewState.document != null ||
+                                viewState.isImageDocument
+                            ? () => _toggleLocalAiPanel(viewState)
+                            : null,
+                        icon: const Icon(Icons.auto_awesome_outlined),
+                      ),
+                      IconButton(
                         key: const Key('viewer-rotate-left-button'),
                         tooltip: 'Rotate page 90° counter-clockwise',
                         onPressed: viewState.document != null &&
@@ -823,7 +906,8 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                 viewState.isSavingAnnotation ||
                 viewState.isInspectingPage ||
                 viewState.isRunningOcr ||
-                viewState.isReconstructing)
+                viewState.isReconstructing ||
+                viewState.isAnalyzingLocalAi)
               const LinearProgressIndicator(minHeight: 2),
             Expanded(
               child: viewState.errorMessage != null
@@ -946,6 +1030,25 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                                   _promptAndExportReconstructed(
                                 viewState,
                                 format,
+                              ),
+                            ),
+                          ),
+                        ] else if (viewState.showLocalAiPanel) ...<Widget>[
+                          const VerticalDivider(width: 1),
+                          SizedBox(
+                            width: isCompact ? 188 : 320,
+                            child: _LocalAiAndSplitPanel(
+                              viewState: viewState,
+                              onRunAnalysis: _refreshLocalAiAnalysis,
+                              onSelectSummaryCount:
+                                  controller.setLocalAiSummarySentences,
+                              onSelectTranslationPair:
+                                  controller.setLocalAiTranslationPair,
+                              onJumpToPage: controller.goToPage,
+                              onSplitPdf: (int pagesPerChunk) =>
+                                  _promptAndSplitCurrentPdf(
+                                viewState,
+                                pagesPerChunk,
                               ),
                             ),
                           ),
@@ -3322,6 +3425,433 @@ class _ReconstructAndDiffPanelState extends State<_ReconstructAndDiffPanel> {
                         ],
                       ],
                     ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _LocalAiAndSplitPanel extends StatefulWidget {
+  const _LocalAiAndSplitPanel({
+    required this.viewState,
+    required this.onRunAnalysis,
+    required this.onSelectSummaryCount,
+    required this.onSelectTranslationPair,
+    required this.onJumpToPage,
+    required this.onSplitPdf,
+  });
+
+  final DocumentViewerState viewState;
+  final VoidCallback onRunAnalysis;
+  final ValueChanged<int> onSelectSummaryCount;
+  final void Function(String? sourceLang, String? targetLang)
+      onSelectTranslationPair;
+  final Future<void> Function(int pageIndex) onJumpToPage;
+  final Future<void> Function(int pagesPerChunk) onSplitPdf;
+
+  @override
+  State<_LocalAiAndSplitPanel> createState() => _LocalAiAndSplitPanelState();
+}
+
+class _LocalAiAndSplitPanelState extends State<_LocalAiAndSplitPanel> {
+  int _splitPagesPerChunk = 2;
+
+  @override
+  Widget build(BuildContext context) {
+    final DocumentViewerState viewState = widget.viewState;
+    final FfiLocalAiReport? report = viewState.localAiReport;
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    final TextTheme text = Theme.of(context).textTheme;
+    final bool canAnalyze =
+        viewState.document != null || viewState.isImageDocument;
+    final String activePairKey = (viewState.localAiTranslateSource == null ||
+            viewState.localAiTranslateTarget == null)
+        ? 'none'
+        : '${viewState.localAiTranslateSource}->${viewState.localAiTranslateTarget}';
+
+    return Container(
+      key: const Key('viewer-local-ai-panel'),
+      color: colors.surfaceContainerLow,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+              AppTokens.spaceSm,
+              AppTokens.spaceSm,
+              AppTokens.spaceXs,
+              AppTokens.spaceXs,
+            ),
+            child: Row(
+              children: <Widget>[
+                Expanded(
+                  child: Text(
+                    'Local AI & Split',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: text.titleSmall,
+                  ),
+                ),
+                IconButton(
+                  key: const Key('local-ai-run-button'),
+                  tooltip: 'Run offline summarization, classification, KV & translation',
+                  onPressed: canAnalyze && !viewState.isAnalyzingLocalAi
+                      ? widget.onRunAnalysis
+                      : null,
+                  icon: const Icon(Icons.refresh, size: 18),
+                ),
+              ],
+            ),
+          ),
+          const Divider(height: 1),
+          Expanded(
+            child: SingleChildScrollView(
+              key: const Key('local-ai-panel-scroll'),
+              padding: const EdgeInsets.all(AppTokens.spaceSm),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  if (viewState.localAiStatusMessage != null) ...<Widget>[
+                    Container(
+                      key: const Key('local-ai-status-banner'),
+                      padding: const EdgeInsets.all(AppTokens.spaceXs),
+                      decoration: BoxDecoration(
+                        color: colors.secondaryContainer,
+                        borderRadius: BorderRadius.circular(AppTokens.radiusSm),
+                      ),
+                      child: Text(
+                        viewState.localAiStatusMessage!,
+                        style: text.bodySmall?.copyWith(
+                          color: colors.onSecondaryContainer,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: AppTokens.spaceXs),
+                  ],
+                  Text(
+                    'Summary Depth',
+                    style: text.labelMedium?.copyWith(
+                      color: colors.onSurfaceVariant,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: <Widget>[
+                      for (final int n in <int>[3, 5])
+                        ChoiceChip(
+                          key: Key('local-ai-sentences-$n'),
+                          label: Text('$n sentences'),
+                          selected: viewState.localAiSummarySentences == n,
+                          onSelected: viewState.isAnalyzingLocalAi
+                              ? null
+                              : (_) => widget.onSelectSummaryCount(n),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: AppTokens.spaceXs),
+                  Text(
+                    'Offline Glossary Translation',
+                    style: text.labelMedium?.copyWith(
+                      color: colors.onSurfaceVariant,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: <Widget>[
+                      for (final (String key, String label, String? s, String? t)
+                          in <(String, String, String?, String?)>[
+                        ('none', 'Off', null, null),
+                        ('es->en', 'ES→EN', 'es', 'en'),
+                        ('fr->en', 'FR→EN', 'fr', 'en'),
+                        ('de->en', 'DE→EN', 'de', 'en'),
+                      ])
+                        ChoiceChip(
+                          key: Key('local-ai-translate-$key'),
+                          label: Text(label),
+                          selected: activePairKey == key,
+                          onSelected: viewState.isAnalyzingLocalAi
+                              ? null
+                              : (_) => widget.onSelectTranslationPair(s, t),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: AppTokens.spaceXs),
+                  FilledButton.tonalIcon(
+                    key: const Key('local-ai-analyze-action'),
+                    onPressed: canAnalyze && !viewState.isAnalyzingLocalAi
+                        ? widget.onRunAnalysis
+                        : null,
+                    icon: const Icon(Icons.auto_awesome, size: 16),
+                    label: const Text('Analyze Offline'),
+                  ),
+                  const SizedBox(height: AppTokens.spaceSm),
+                  if (report != null) ...<Widget>[
+                    Card(
+                      key: const Key('local-ai-category-card'),
+                      margin: EdgeInsets.zero,
+                      child: Padding(
+                        padding: const EdgeInsets.all(AppTokens.spaceSm),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 4,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: <Widget>[
+                                Chip(
+                                  label: Text(
+                                    '${report.primaryCategoryLabel} (${(report.categoryConfidence * 100).round()}%)',
+                                  ),
+                                ),
+                                if (report.categoryUncertain)
+                                  const Chip(
+                                    label: Text('Uncertain'),
+                                    visualDensity: VisualDensity.compact,
+                                  ),
+                              ],
+                            ),
+                            if (report.matchedCues.isNotEmpty) ...<Widget>[
+                              const SizedBox(height: 4),
+                              Wrap(
+                                spacing: 4,
+                                runSpacing: 4,
+                                children: <Widget>[
+                                  for (final String cue in report.matchedCues)
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 6,
+                                        vertical: 2,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: colors.surfaceContainerHighest,
+                                        borderRadius: BorderRadius.circular(4),
+                                      ),
+                                      child: Text(cue, style: text.labelSmall),
+                                    ),
+                                ],
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: AppTokens.spaceXs),
+                    Card(
+                      key: const Key('local-ai-summary-card'),
+                      margin: EdgeInsets.zero,
+                      child: Padding(
+                        padding: const EdgeInsets.all(AppTokens.spaceSm),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Text('Extractive Summary', style: text.labelLarge),
+                            const SizedBox(height: 4),
+                            Text(report.summaryText, style: text.bodySmall),
+                            if (report.summarySentences.isNotEmpty) ...<Widget>[
+                              const SizedBox(height: 6),
+                              for (final FfiSummarySentence sent
+                                  in report.summarySentences)
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 4),
+                                  child: InkWell(
+                                    key: Key(
+                                      'local-ai-summary-page-${sent.pageIndex}',
+                                    ),
+                                    onTap: () =>
+                                        widget.onJumpToPage(sent.pageIndex),
+                                    child: Text(
+                                      'P.${sent.pageIndex + 1} (${(sent.salienceScore * 100).round()}%): ${sent.text}',
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: text.labelSmall?.copyWith(
+                                        color: colors.primary,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                            ],
+                            if (report.keyPhrases.isNotEmpty) ...<Widget>[
+                              const SizedBox(height: 6),
+                              Wrap(
+                                spacing: 4,
+                                runSpacing: 4,
+                                children: <Widget>[
+                                  for (final String kp
+                                      in report.keyPhrases.take(8))
+                                    Chip(
+                                      label: Text(kp),
+                                      visualDensity: VisualDensity.compact,
+                                    ),
+                                ],
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: AppTokens.spaceXs),
+                    Card(
+                      key: const Key('local-ai-kv-card'),
+                      margin: EdgeInsets.zero,
+                      child: Padding(
+                        padding: const EdgeInsets.all(AppTokens.spaceSm),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Text(
+                              'Structured Fields (${report.keyValues.length})',
+                              style: text.labelLarge,
+                            ),
+                            const SizedBox(height: 4),
+                            if (report.keyValues.isEmpty)
+                              Text(
+                                'No structured key-value fields detected.',
+                                style: text.bodySmall?.copyWith(
+                                  color: colors.onSurfaceVariant,
+                                ),
+                              )
+                            else
+                              for (final FfiExtractedKeyValue kv
+                                  in report.keyValues)
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 6),
+                                  child: InkWell(
+                                    onTap: () =>
+                                        widget.onJumpToPage(kv.pageIndex),
+                                    child: Container(
+                                      padding: const EdgeInsets.all(6),
+                                      decoration: BoxDecoration(
+                                        color: colors.surface,
+                                        borderRadius: BorderRadius.circular(6),
+                                        border: Border.all(
+                                          color: kv.uncertain
+                                              ? const Color(0xFFD97706)
+                                              : colors.outlineVariant,
+                                        ),
+                                      ),
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: <Widget>[
+                                          Text(
+                                            '${kv.rawLabel} (${kv.key}) · P.${kv.pageIndex + 1} · ${(kv.confidence * 100).round()}%',
+                                            style: text.labelSmall?.copyWith(
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 2),
+                                          Text(
+                                            kv.normalizedValue ?? kv.value,
+                                            style: text.bodySmall,
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    if (report.translation != null) ...<Widget>[
+                      const SizedBox(height: AppTokens.spaceXs),
+                      Card(
+                        key: const Key('local-ai-translation-card'),
+                        margin: EdgeInsets.zero,
+                        child: Padding(
+                          padding: const EdgeInsets.all(AppTokens.spaceSm),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
+                              Text(
+                                'Translation (${report.translation!.sourceLang.toUpperCase()}→${report.translation!.targetLang.toUpperCase()} · ${(report.translation!.overallConfidence * 100).round()}%)',
+                                style: text.labelLarge,
+                              ),
+                              const SizedBox(height: 4),
+                              for (final FfiTranslatedSegment seg
+                                  in report.translation!.segments.take(12))
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 6),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: <Widget>[
+                                      Text(
+                                        seg.sourceText,
+                                        style: text.labelSmall?.copyWith(
+                                          color: colors.onSurfaceVariant,
+                                        ),
+                                      ),
+                                      Text(
+                                        seg.translatedText,
+                                        style: text.bodySmall,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                  if (!viewState.isImageDocument &&
+                      viewState.document != null) ...<Widget>[
+                    const SizedBox(height: AppTokens.spaceSm),
+                    Card(
+                      key: const Key('local-ai-split-pdf-card'),
+                      margin: EdgeInsets.zero,
+                      child: Padding(
+                        padding: const EdgeInsets.all(AppTokens.spaceSm),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: <Widget>[
+                            Text('Split PDF into Chunks', style: text.labelLarge),
+                            const SizedBox(height: 4),
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 6,
+                              children: <Widget>[
+                                for (final int c in <int>[1, 2, 5])
+                                  ChoiceChip(
+                                    key: Key('viewer-split-chunk-$c'),
+                                    label: Text('$c p'),
+                                    selected: _splitPagesPerChunk == c,
+                                    onSelected: viewState.isAnalyzingLocalAi
+                                        ? null
+                                        : (_) => setState(
+                                              () => _splitPagesPerChunk = c,
+                                            ),
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(height: AppTokens.spaceXs),
+                            OutlinedButton.icon(
+                              key: const Key('viewer-split-pdf-button'),
+                              onPressed: viewState.isAnalyzingLocalAi
+                                  ? null
+                                  : () => widget.onSplitPdf(
+                                        _splitPagesPerChunk,
+                                      ),
+                              icon: const Icon(Icons.call_split_outlined, size: 16),
+                              label: Text('Split PDF ($_splitPagesPerChunk p/part)'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
             ),
           ),
         ],
