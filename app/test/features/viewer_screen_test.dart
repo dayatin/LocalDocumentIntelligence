@@ -270,6 +270,7 @@ class _TestPdfViewerBackend implements PdfViewerBackend {
   }
 
   final List<int> inspectedPages = <int>[];
+  bool simulateScannedPendingOcr = false;
 
   @override
   Future<FfiPageProcessingInspection> inspectPageProcessing({
@@ -277,6 +278,40 @@ class _TestPdfViewerBackend implements PdfViewerBackend {
     required int pageIndex,
   }) async {
     inspectedPages.add(pageIndex);
+    if (simulateScannedPendingOcr) {
+      return FfiPageProcessingInspection(
+        pageIndex: pageIndex,
+        blocks: const <FfiInspectorOverlayBlock>[
+          FfiInspectorOverlayBlock(
+            readingOrder: 1,
+            kind: FfiInspectorBlockKind.figure,
+            provenance: FfiInspectorProvenance.recoveredDirect,
+            confidence: 1.0,
+            uncertain: false,
+            isHandwritten: false,
+            x0: 0.0,
+            y0: 0.0,
+            x1: 1.0,
+            y1: 1.0,
+            textPreview: 'Scanned page — OCR pending (no embedded text layer)',
+          ),
+        ],
+        recoveredDirectCount: 1,
+        recoveredOcrCount: 0,
+        inferredCount: 0,
+        uncertainCount: 0,
+        handwritingCount: 0,
+        meanConfidence: 1.0,
+        uncertaintyReport: const FfiUncertaintyReport(
+          totalWords: 0,
+          uncertainWordCount: 0,
+          handwrittenWordCount: 0,
+          abstainedLineCount: 0,
+          handwritingSuspected: false,
+          indicators: <FfiUncertaintyIndicator>[],
+        ),
+      );
+    }
     final List<FfiInspectorOverlayBlock> blocks = <FfiInspectorOverlayBlock>[
       FfiInspectorOverlayBlock(
         readingOrder: 1,
@@ -841,6 +876,45 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('viewer-inspector-panel')), findsOneWidget);
     expect(find.byKey(const Key('viewer-overlay-block-1')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'Processing inspector shows scanned-page OCR pending banner without false handwriting (v2-1.1.1)',
+      (WidgetTester tester) async {
+    final _TestPdfViewerBackend backend = _TestPdfViewerBackend()
+      ..simulateScannedPendingOcr = true;
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          pdfViewerBackendProvider.overrideWithValue(backend),
+          rgbaImageDecoderProvider.overrideWithValue(_testSyncImageDecoder),
+        ],
+        child: const MaterialApp(
+          home: Scaffold(
+            body: DocumentViewerScreen(
+              filePath: 'C:/docs/scanned_book.pdf',
+              displayName: 'scanned_book.pdf',
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('viewer-toggle-inspector-button')));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const Key('inspector-scanned-pending-ocr-banner')),
+      findsOneWidget,
+    );
+    expect(find.text('Scanned page — OCR pending'), findsOneWidget);
+    expect(find.textContaining('Handwriting suspected'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 }

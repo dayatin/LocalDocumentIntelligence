@@ -1992,16 +1992,63 @@ class _ProcessingInspectorPanel extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
                 if (inspection != null) ...<Widget>[
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: FittedBox(
-                      fit: BoxFit.scaleDown,
+                  if (inspection.blocks.isNotEmpty &&
+                      inspection.blocks.every(
+                        (FfiInspectorOverlayBlock b) =>
+                            b.kind == FfiInspectorBlockKind.figure &&
+                            b.textPreview.startsWith('Scanned page'),
+                      ))
+                    Container(
+                      key: const Key('inspector-scanned-pending-ocr-banner'),
+                      padding: const EdgeInsets.all(AppTokens.spaceSm),
+                      decoration: BoxDecoration(
+                        color: colors.secondaryContainer,
+                        borderRadius: BorderRadius.circular(AppTokens.radiusSm),
+                      ),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Icon(
+                            Icons.document_scanner_outlined,
+                            size: 18,
+                            color: colors.onSecondaryContainer,
+                          ),
+                          const SizedBox(width: AppTokens.spaceXs),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: <Widget>[
+                                Text(
+                                  'Scanned page — OCR pending',
+                                  style: text.labelMedium?.copyWith(
+                                    color: colors.onSecondaryContainer,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  'No embedded text layer found. Local OCR is needed to extract text, layout, and tables.',
+                                  style: text.bodySmall?.copyWith(
+                                    color: colors.onSecondaryContainer,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    )
+                  else
+                    Align(
                       alignment: Alignment.centerLeft,
-                      child: OcrUncertaintyBadge(
-                        report: inspection.uncertaintyReport,
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: OcrUncertaintyBadge(
+                          report: inspection.uncertaintyReport,
+                        ),
                       ),
                     ),
-                  ),
                   const SizedBox(height: AppTokens.spaceXs),
                   Wrap(
                     spacing: AppTokens.spaceXs,

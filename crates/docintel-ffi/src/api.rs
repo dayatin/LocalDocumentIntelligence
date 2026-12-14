@@ -2365,6 +2365,8 @@ pub fn inspect_pdf_page_processing(
         let target_idx = PageIndex(page_index);
         let text_page = extract_page_text(&engine, &handle, target_idx, &cancel)?;
         let image_objs = extract_page_images(&engine, &handle, target_idx, &cancel)?;
+        let has_native_text = !text_page.spans.is_empty();
+        let has_embedded_images = !image_objs.is_empty();
         let size = handle.page_sizes_pt().get(page_index as usize).copied();
         let w_pt = size.map_or(595.0, |s| s.width_pt);
         let h_pt = size.map_or(842.0, |s| s.height_pt);
@@ -2398,39 +2400,46 @@ pub fn inspect_pdf_page_processing(
         )?
         .document;
 
-        // Render page at 96 DPI and run handwriting / low-contrast stroke morphology check offline.
-        let rendered = engine.render_page(
-            &handle,
-            &RenderRequest {
-                page_index: target_idx,
-                dpi: 96,
-                max_width_px: Some(1024),
-                max_height_px: Some(1440),
-            },
-            &cancel,
-        )?;
-        let img_buf = ImageBuffer {
-            width: rendered.width,
-            height: rendered.height,
-            format: PixelFormat::Rgba8,
-            data: rendered.pixels_rgba,
-            header: None,
-        };
-
         let page_ir_opt = semantic_ir.pages.first();
-        let mut norm_regions: Vec<NormalizedBBox> = page_ir_opt
-            .map(|p| p.blocks.iter().map(|b| b.bbox).collect())
+        // Only run single-line handwriting stroke morphology on text-bearing blocks — never on
+        // full-page scanned `Figure` rasters or diagrams (`v2-1.1.1`).
+        let text_regions: Vec<NormalizedBBox> = page_ir_opt
+            .map(|p| {
+                p.blocks
+                    .iter()
+                    .filter(|b| !matches!(b.kind, BlockKind::Figure { .. }))
+                    .map(|b| b.bbox)
+                    .collect()
+            })
             .unwrap_or_default();
-        if norm_regions.is_empty() {
-            norm_regions.push(NormalizedBBox::new(0.05, 0.05, 0.95, 0.95)?);
-        }
 
-        let hw_report = inspect_image_handwriting_regions(
-            &img_buf,
-            &norm_regions,
-            &HandwritingConfig::default(),
-            &cancel,
-        )?;
+        let hw_report = if text_regions.is_empty() {
+            docintel_core::ocr::UncertaintyReport::default()
+        } else {
+            let rendered = engine.render_page(
+                &handle,
+                &RenderRequest {
+                    page_index: target_idx,
+                    dpi: 96,
+                    max_width_px: Some(1024),
+                    max_height_px: Some(1440),
+                },
+                &cancel,
+            )?;
+            let img_buf = ImageBuffer {
+                width: rendered.width,
+                height: rendered.height,
+                format: PixelFormat::Rgba8,
+                data: rendered.pixels_rgba,
+                header: None,
+            };
+            inspect_image_handwriting_regions(
+                &img_buf,
+                &text_regions,
+                &HandwritingConfig::default(),
+                &cancel,
+            )?
+        };
 
         let mut overlay_blocks = Vec::new();
         let mut recovered_direct_count = 0u32;
@@ -2442,6 +2451,7 @@ pub fn inspect_pdf_page_processing(
 
         if let Some(page) = page_ir_opt {
             for blk in &page.blocks {
+                let is_figure = matches!(&blk.kind, BlockKind::Figure { .. });
                 let kind = match &blk.kind {
                     BlockKind::Heading { .. } => FfiInspectorBlockKind::Heading,
                     BlockKind::Paragraph { .. } => FfiInspectorBlockKind::Paragraph,
@@ -2459,10 +2469,14 @@ pub fn inspect_pdf_page_processing(
                     | FfiInspectorProvenance::InferredTypography => inferred_count += 1,
                 }
 
-                let overlapping_ind = hw_report
-                    .indicators
-                    .iter()
-                    .find(|ind| boxes_overlap(&blk.bbox, &ind.bbox));
+                let overlapping_ind = if is_figure {
+                    None
+                } else {
+                    hw_report
+                        .indicators
+                        .iter()
+                        .find(|ind| boxes_overlap(&blk.bbox, &ind.bbox))
+                };
                 let span_handwritten = match &blk.kind {
                     BlockKind::Paragraph { spans }
                     | BlockKind::Heading { spans, .. }
@@ -2472,8 +2486,9 @@ pub fn inspect_pdf_page_processing(
                     }
                     _ => false,
                 };
-                let is_handwritten = span_handwritten
-                    || overlapping_ind.is_some_and(|ind| ind.handwriting_suspected);
+                let is_handwritten = !is_figure
+                    && (span_handwritten
+                        || overlapping_ind.is_some_and(|ind| ind.handwriting_suspected));
                 let conf = if let Some(ind) = overlapping_ind {
                     blk.confidence.value().min(ind.confidence.value())
                 } else {
@@ -2496,11 +2511,24 @@ pub fn inspect_pdf_page_processing(
                 }
                 conf_sum += conf;
 
-                let raw_txt = extract_block_plain_text(&blk.kind);
-                let preview: String = if raw_txt.is_empty() {
-                    format!("{kind:?} block")
+                let block_area = (blk.bbox.x1 - blk.bbox.x0) * (blk.bbox.y1 - blk.bbox.y0);
+                let preview: String = if is_figure {
+                    if !has_native_text && has_embedded_images && block_area >= 0.45 {
+                        "Scanned page — OCR pending (no embedded text layer)".to_string()
+                    } else {
+                        format!(
+                            "Embedded figure ({:.0}% × {:.0}%)",
+                            (blk.bbox.x1 - blk.bbox.x0) * 100.0,
+                            (blk.bbox.y1 - blk.bbox.y0) * 100.0
+                        )
+                    }
                 } else {
-                    raw_txt.chars().take(120).collect()
+                    let raw_txt = extract_block_plain_text(&blk.kind);
+                    if raw_txt.is_empty() {
+                        format!("{kind:?} block")
+                    } else {
+                        raw_txt.chars().take(120).collect()
+                    }
                 };
 
                 overlay_blocks.push(FfiInspectorOverlayBlock {
@@ -4255,6 +4283,77 @@ mod tests {
                 assert!(blk.y1 > blk.y0 && blk.y1 <= 1.0);
             }
         }
+    }
+
+    #[test]
+    fn inspect_scanned_image_only_pdf_reports_ocr_pending_without_false_handwriting() {
+        let dir =
+            std::env::temp_dir().join(format!("docintel_ffi_scanned_insp_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+
+        // Build a realistic image-only scanned book page (dense printed text-like rows + diagram,
+        // zero embedded PDF text layer) that previously triggered false `Handwriting suspected`.
+        let w = 240u32;
+        let h = 320u32;
+        let mut rgb = vec![232u8; (w * h * 3) as usize];
+        for row in 0..18u32 {
+            let y0 = 24 + row * 15;
+            for y in y0..(y0 + 5).min(h) {
+                for x in 20..(w - 20) {
+                    if (x + row * 3) % 7 != 0 {
+                        let off = ((y * w + x) * 3) as usize;
+                        rgb[off] = 28;
+                        rgb[off + 1] = 28;
+                        rgb[off + 2] = 30;
+                    }
+                }
+            }
+        }
+
+        let pdf_bytes = docintel_core::pdf::build_searchable_pdf_from_rgb_pages(
+            &[docintel_core::pdf::SearchableRasterPage {
+                rgb_bytes: &rgb,
+                width_px: w,
+                height_px: h,
+                dpi: 150.0,
+                words: &[],
+            }],
+            &CancelToken::new(),
+        );
+        assert!(pdf_bytes.is_ok(), "failed creating scanned PDF fixture");
+        let Ok(bytes) = pdf_bytes else {
+            return;
+        };
+        let scanned_pdf = dir.join("scanned_book_page.pdf");
+        assert!(std::fs::write(&scanned_pdf, &bytes).is_ok());
+
+        let insp = inspect_pdf_page_processing(
+            scanned_pdf.to_string_lossy().to_string(),
+            0,
+            FfiDeviceTier::StandardMobileOrLaptop,
+        );
+        assert!(insp.is_ok(), "scanned page inspection failed: {insp:?}");
+        if let Ok(report) = insp {
+            assert_eq!(report.page_index, 0);
+            assert_eq!(
+                report.handwriting_count, 0,
+                "full-page scanned figure must not trigger false handwriting"
+            );
+            assert!(!report.uncertainty_report.handwriting_suspected);
+            assert!(report.uncertainty_report.indicators.is_empty());
+            assert_eq!(report.blocks.len(), 1);
+            let blk = &report.blocks[0];
+            assert_eq!(blk.kind, FfiInspectorBlockKind::Figure);
+            assert!(!blk.is_handwritten);
+            assert!(
+                blk.text_preview.contains("Scanned page — OCR pending"),
+                "expected scanned-page OCR pending label, got: {}",
+                blk.text_preview
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

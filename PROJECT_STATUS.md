@@ -6,11 +6,11 @@
 
 ## Current State
 
-- **Active Stage:** Stage `v2-0` — Production Hardening & UX Modernization (**Phase `v2-0.1` Exit**)
-- **Active Phase:** Phase `v2-0.1` — Governance, Antigravity Environment & v2 Roadmap Alignment
-- **Latest Completed Subphase:** `10.8.1` (`APPROVED` — **All 95 v1.0 Subphases Complete**, `v1.0.0-rc.10` @ `112de70`)
-- **Current Subphase:** `v2-0.1.1` (`VERIFIED` — awaiting user approval; **Stage `v2-0` Complete**)
-- **Repository Baseline:** Local & remote Git on `main` (`origin -> https://github.com/dayatin/LocalDocumentIntelligence.git`); v1.0 Stages `0–10` (`95/95` subphases) & `87/87` `REQ-*` `APPROVED`; Stage `v2-0` multi-agent audit complete (`15` v2 subphases tracked below for live scanned-PDF fixes, FFI/UI end-to-end workflows, UX modernization, and 5-platform native bundling hardening).
+- **Active Stage:** Stage `v2-1` — Critical Live Bug Fixes & Large-PDF Performance
+- **Active Phase:** Phase `v2-1.1` — Scanned-PDF Inspector Fix (**Phase `v2-1.1` Exit**)
+- **Latest Completed Subphase:** `v2-0.1.1` (`APPROVED` — **Stage `v2-0` Complete**, commit `280b021`)
+- **Current Subphase:** `v2-1.1.1` (`VERIFIED` — awaiting user approval; **Phase `v2-1.1` Complete**)
+- **Repository Baseline:** Local & remote Git on `main`; v1.0 (`0.1.1`..`10.8.1`) & `v2-0.1.1` (`280b021`) `APPROVED`; `v2-1.1.1` (`VERIFIED` — fixed false `Handwriting suspected` on full-page scanned `BlockKind::Figure` blocks in `crates/docintel-ffi/src/api.rs::inspect_pdf_page_processing`, added `Scanned page — OCR pending` banner in `DocumentViewerScreen`, and verified `191/191` Rust + `66/66` Flutter tests).
 
 ---
 
@@ -200,8 +200,8 @@
 
 | Stage | Phase | Subphase | Status | Estimated Time | Actual Time | Token Budget | Evidence |
 |---|---|---|---|---|---|---|---|
-| `v2-0` | `v2-0.1` Governance & v2 alignment | `v2-0.1.1` Governance, Antigravity env & v2 tracker/roadmap alignment | `VERIFIED` | 12m (max 16m) | ~8m AI / ~35s cmd | 14k / 19k (est.) (~10k est. used) | Aligned `AGENT_GUIDE.md` (`Research & Requirements Analyst`) and `GEMINI.md`, appended 15-subphase `v2-0`..`v2-7` roadmap to `ROADMAP.md`, added 8-column v2 tracker to `PROJECT_STATUS.md` preserving v1 history, appended P0/P1/P2 audit backlog to `TODO.md` & `CHANGELOG.md`; verified `0` broken links across `54` `.md` files, `verify_requirements_traceability.py` (`87/87`), `cargo deny --offline check` ok, `cargo test --workspace --locked` (`190/190`), `flutter analyze` (`0`), and `flutter test --timeout 30s` (`65/65`). |
-| `v2-1` | `v2-1.1` Scanned-PDF Inspector fix | `v2-1.1.1` Fix false handwriting on full-page `Figure` & scanned-page status | `NOT_STARTED` | 16m (max 22m) | — | 19k / 25k (est.) | Pending approval |
+| `v2-0` | `v2-0.1` Governance & v2 alignment | `v2-0.1.1` Governance, Antigravity env & v2 tracker/roadmap alignment | `APPROVED` (`280b021`) | 12m (max 16m) | ~8m AI / ~48s cmd | 14k / 19k (est.) (~10k est. used) | Aligned `AGENT_GUIDE.md` (`Research & Requirements Analyst`) and `GEMINI.md`, appended 15-subphase `v2-0`..`v2-7` roadmap to `ROADMAP.md`, added 8-column v2 tracker to `PROJECT_STATUS.md` preserving v1 history, appended P0/P1/P2 audit backlog to `TODO.md` & `CHANGELOG.md`; verified `0` broken links across `54` `.md` files, `verify_requirements_traceability.py` (`87/87`), `cargo deny --offline check` ok, `cargo test --workspace --locked` (`190/190`), `flutter analyze` (`0`), and `flutter test --timeout 30s` (`65/65`). |
+| `v2-1` | `v2-1.1` Scanned-PDF Inspector fix | `v2-1.1.1` Fix false handwriting on full-page `Figure` & scanned-page status | `VERIFIED` | 16m (max 22m) | ~10m AI / ~52s cmd | 19k / 25k (est.) (~13k est. used) | Filtered `BlockKind::Figure` out of `inspect_image_handwriting_regions` in `crates/docintel-ffi/src/api.rs::inspect_pdf_page_processing` (eliminating wasted 96 DPI renders & false `Handwriting suspected` on scanned book pages), surfaced explicit `"Scanned page — OCR pending (no embedded text layer)"` preview + Material 3 banner in `app/lib/features/viewer/document_viewer_screen.dart`, and added Rust (`inspect_scanned_image_only_pdf_reports_ocr_pending_without_false_handwriting`) + Flutter (`inspector-scanned-pending-ocr-banner`) regression tests; verified `cargo fmt`/`clippy -D warnings`/`cargo deny --offline`/`cargo test --workspace --locked` (`191/191` across `27` suites), `docintel-ffi` build, `flutter analyze` (`0`), `flutter test --timeout 30s` (`66/66`), and `verify_requirements_traceability.py` (`87/87`). |
 | `v2-1` | `v2-1.2` Large-PDF memory & speed | `v2-1.2.1` Eliminate PDF memory duplication & `O(N)` PDFium re-opens + `DeviceTier` limits/cache | `NOT_STARTED` | 22m (max 30m) | — | 24k / 32k (est.) | Pending `v2-1.1.1` |
 | `v2-1` | `v2-1.3` Desktop chrome & Library/Export fixes | `v2-1.3.1` Window title `DocIntel`, shell `AppBar`/chrome, Library dedup/chips/search jump/image viewer & Export save picker | `NOT_STARTED` | 20m (max 28m) | — | 22k / 29k (est.) | Pending `v2-1.1.1` |
 | `v2-2` | `v2-2.1` OCR FFI & FTS5 bridge | `v2-2.1.1` Bridge `docintel-models` ↔ `docintel-ocr`, expose OCR/streaming OCR/searchable PDF/FTS5 over FFI | `NOT_STARTED` | 24m (max 32m) | — | 26k / 34k (est.) | Pending `v2-1.2.1` |

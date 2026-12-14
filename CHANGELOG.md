@@ -639,3 +639,12 @@
   - `TODO.md`: Strictly appended `[V2-P0-1]`..`[V2-P1-2]` audit backlog entries mapped to owning `v2` subphases.
 - **Verification:**
   - Repo-wide markdown link scan (`0` broken links), `verify_requirements_traceability.py` (`87/87` `APPROVED`), `cargo deny --offline check --hide-inclusion-graph` ok, `cargo test --workspace --locked` (`190/190`), `flutter analyze` (`0` issues), and `flutter test --timeout 30s` (`65/65`).
+
+## [Subphase v2-1.1.1] - Scanned-PDF Inspector False Handwriting Fix (VERIFIED — Completes Phase `v2-1.1`)
+- **Objective:** Stop single-line handwriting stroke morphology from falsely flagging full-page scanned `BlockKind::Figure` rasters as `Handwriting suspected` and surface an explicit scanned-page OCR-pending status.
+- **Changes:**
+  - `crates/docintel-ffi/src/api.rs` (`inspect_pdf_page_processing`): Filtered `BlockKind::Figure` out of `inspect_image_handwriting_regions`, skipped unnecessary 96 DPI raster renders when a page has zero text blocks, formatted full-page zero-text figures as `"Scanned page — OCR pending (no embedded text layer)"` (and embedded digital figures as dimensions instead of raw `[Figure:pdf:N:img_0]`), and added Rust regression test `inspect_scanned_image_only_pdf_reports_ocr_pending_without_false_handwriting`.
+  - `app/lib/features/viewer/document_viewer_screen.dart` & `app/test/features/viewer_screen_test.dart`: Added `Scanned page — OCR pending` Material 3 info banner (`Key('inspector-scanned-pending-ocr-banner')`) in Processing Inspector when a page contains only scanned-page figure blocks, plus widget regression test.
+  - `PROJECT_STATUS.md` & `TODO.md`: Promoted `v2-0.1.1` (`280b021`) to `APPROVED`, marked `v2-1.1.1` `VERIFIED`, and appended `[V2-P0-1]` closure.
+- **Verification:**
+  - `cargo fmt --all -- --check` ok, `cargo clippy --workspace --all-targets -- -D warnings` ok, `cargo deny --offline check --hide-inclusion-graph` ok, `cargo test --workspace --locked` (`191/191` passed across `27` suites), `cargo build -p docintel-ffi` ok, `flutter analyze` (`0` issues), `flutter test --timeout 30s` (`66/66` passed), and `verify_requirements_traceability.py` (`87/87` `APPROVED`).

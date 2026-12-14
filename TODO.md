@@ -45,3 +45,7 @@
 - [ ] `[V2-P0-6]` Fix macOS/iOS executable-relative `Frameworks/` discovery (`docintel-pdf`, `docintel-ai`, `docintel_ffi_service.dart`) and Xcode `libdocintel_ffi.a` / `pdfium.framework` embedding (`v2-6.1.1`).
 - [ ] `[V2-P1-1]` Modernize Viewer toolbar (single grouped row, editable `[Page]/N` jump, Fit Width/Page, `Ctrl+F`, compact rail, macOS `Cmd` shortcuts), responsive Library grid/thumbnails, and expanded `SettingsScreen` (`v2-5.1.1`, `v2-5.2.1`).
 - [ ] `[V2-P1-2]` Resolve Android `x86_64` ABI/lockfile parity, pin extracted Linux/macOS ORT SHA-256s, expand `deny.toml` lower-level net bans, enforce ORT sidecar CI checks, record Android/macOS sandbox vs opt-in download ADR, and align `1.0.0` manifests + `--build-name`/`--build-number` (`v2-6.2.1`).
+
+## 2026-12-14 — Subphase `v2-1.1.1`
+
+- [x] `[V2-P0-1]` Resolved in Subphase `v2-1.1.1`: `inspect_pdf_page_processing` now skips `BlockKind::Figure` regions during handwriting morphology analysis and reports `"Scanned page — OCR pending (no embedded text layer)"` cleanly in Rust FFI and `DocumentViewerScreen`.
