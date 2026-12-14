@@ -351,11 +351,15 @@ jobs:
       - name: Fetch pinned Windows binaries & compile docintel_ffi.dll
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           python scripts/fetch_native_deps.py --platform windows-x86_64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           foreach ($f in @("pdfium.dll", "onnxruntime.dll", "onnxruntime_providers_shared.dll")) {
             if (-not (Test-Path "native_libs/windows-x86_64/$f")) { throw "Missing fetched Windows binary: native_libs/windows-x86_64/$f" }
           }
           cargo build -p docintel-ffi --release --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Setup pinned Flutter SDK
         uses: subosito/flutter-action@835556bdbcaad4a6dc140fd68af2662b10a53df4 # v2
@@ -367,11 +371,15 @@ jobs:
       - name: Build Windows Release bundle & standalone Inno Setup installer (.exe)
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           $ver = ("${{ inputs.version_label || '1.1.0' }}").TrimStart('v')
           $buildNum = "${{ github.run_number || '1' }}"
           Set-Location app
           flutter pub get
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           flutter build windows --release --build-name="$ver" --build-number="$buildNum"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Set-Location ..
           New-Item -ItemType Directory -Force -Path dist/windows | Out-Null
           $outDir = (Resolve-Path "dist/windows").Path
@@ -413,6 +421,7 @@ jobs:
           )
           Set-Content -Path dist/docintel.iss -Value $issLines -Encoding UTF8
           iscc dist/docintel.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem dist/windows
 
       - name: Authenticode sign Windows binaries & installer (with unsigned fallback)

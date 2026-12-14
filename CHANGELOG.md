@@ -924,3 +924,7 @@
 - Fixed 1-character typo (`2bd2...484ea...` -> 64-char `2bd2...4844ea...`) on `onnxruntime.windows-x86_64.sidecar_sha256` in `native_deps.lock.json` and added strict 64-char SHA-256 hex validation across all lockfile digest fields in `scripts/fetch_native_deps.py`.
 - Updated `install_onnxruntime` in `scripts/fetch_native_deps.py` to automatically re-install from the verified archive when a cached library is missing its required sidecar instead of aborting on partial cache state.
 - Added fail-fast `native_libs/windows-x86_64/{pdfium.dll,onnxruntime.dll,onnxruntime_providers_shared.dll}` pre-build check in `.github/workflows/build-platforms.yml` (`build-windows`) and synchronized `THIRD_PARTY_NOTICES.md` (`generate_sbom.py --check-policy --write-notices`: `384` components, `0` violations).
+
+
+## [2026-12-14 CI Hotfix 2] - Strict Windows PowerShell Native Exit-Code Propagation (`ci.yml`, `build-platforms.yml`)
+- Added `$ErrorActionPreference = 'Stop'`, `$PSNativeCommandUseErrorActionPreference = $true`, and explicit `$LASTEXITCODE` checks across multi-command `pwsh` steps in `.github/workflows/build-platforms.yml` (`build-windows`) and `.github/workflows/ci.yml` (`offline-isolation-gate`) so non-zero exit codes from `python`, `cargo`, `flutter`, or `iscc` terminate immediately instead of being masked by subsequent commands.

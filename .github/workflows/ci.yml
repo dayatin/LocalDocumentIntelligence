@@ -326,6 +326,16 @@ jobs:
         run: python scripts/fetch_native_deps.py --platform ${{ matrix.target_name }}
 
       - name: Pre-fetch locked crates and advisory DB prior to offline isolation
+        shell: pwsh
+        if: matrix.os == 'windows-latest'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo fetch --locked
+          cargo deny fetch db
+
+      - name: Pre-fetch locked crates and advisory DB prior to offline isolation
+        if: matrix.os != 'windows-latest'
         run: |
           cargo fetch --locked
           cargo deny fetch db
