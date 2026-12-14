@@ -626,3 +626,6 @@
 
 ## [2026-12-14 — CI HTTP 429 Retry & Mirror Fallback (`v1.0.0-rc.9`)]
 - **`scripts/fetch_native_deps.py` & `.github/workflows/build-platforms.yml`:** Added exponential `Retry-After` backoff on HTTP `429`/`5xx`, SHA-256-verified Maven Central GCS mirror fallback (`https://maven-central.storage-download.googleapis.com/maven2/...`), and `actions/cache@v4` caching of `native_libs/android-arm64-v8a`.
+
+## [2026-12-14 — Linux `unshare -n` Namespace Verification Fix (`v1.0.0-rc.10`)]
+- **`crates/docintel-core/tests/offline_network_isolation.rs`:** Switched `DOCINTEL_EXPECT_UNSHARE_NET=1` network-interface verification from `/sys/class/net` (which stays bound to the parent mount namespace unless `sysfs` is remounted) to `/proc/net/dev` (which reads the active kernel `net_ns` directly and confirms only `lo` exists inside `unshare -n`).

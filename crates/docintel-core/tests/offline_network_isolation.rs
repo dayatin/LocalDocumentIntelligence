@@ -443,17 +443,23 @@ fn full_e2e_document_pipeline_executes_offline_with_zero_os_sockets() -> DocInte
     // When running inside Linux `unshare -n`, verify network namespace isolation directly.
     #[cfg(target_os = "linux")]
     if std::env::var("DOCINTEL_EXPECT_UNSHARE_NET").as_deref() == Ok("1") {
-        if let Ok(entries) = fs::read_dir("/sys/class/net") {
-            let non_lo: Vec<String> = entries
-                .flatten()
-                .filter_map(|e| e.file_name().into_string().ok())
-                .filter(|name| name != "lo")
-                .collect();
-            assert!(
-                non_lo.is_empty(),
-                "expected isolated unshare -n namespace with no external NICs, found: {non_lo:?}"
-            );
-        }
+        // `/proc/net/dev` dynamically reads the current process's `net_ns`, whereas an
+        // un-remounted `/sys` mount keeps `/sys/class/net` bound to the initial namespace.
+        let proc_net_dev = fs::read_to_string("/proc/net/dev")
+            .map_err(|e| DocIntelError::invalid_input("OFFLINE_PROC_NET", format!("{e}")))?;
+        let non_lo: Vec<String> = proc_net_dev
+            .lines()
+            .skip(2)
+            .filter_map(|line| {
+                line.split_once(':')
+                    .map(|(iface, _)| iface.trim().to_string())
+            })
+            .filter(|name| !name.is_empty() && name != "lo")
+            .collect();
+        assert!(
+            non_lo.is_empty(),
+            "expected isolated unshare -n namespace with no external NICs in /proc/net/dev, found: {non_lo:?}"
+        );
     }
 
     // Snapshot OS sockets owned by this PID before E2E workflow
