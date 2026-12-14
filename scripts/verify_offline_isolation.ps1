@@ -5,8 +5,8 @@ $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
 Push-Location $Root
 try {
-    Write-Host "[1/3] Running compile-time network ban & license audit (cargo deny check)..."
-    cargo deny check --hide-inclusion-graph
+    Write-Host "[1/3] Running compile-time network ban & license audit (cargo deny --offline check)..."
+    cargo deny --offline check --hide-inclusion-graph
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     Write-Host "[2/3] Executing offline E2E pipeline with live Win32 PID socket audit (--offline)..."
