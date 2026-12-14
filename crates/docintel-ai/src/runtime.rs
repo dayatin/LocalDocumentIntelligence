@@ -12,15 +12,18 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use docintel_types::{CancelToken, DeviceTier, DocIntelError, DocIntelResult};
 use ort::environment::Environment;
-use ort::ep::CPU;
-use ort::session::builder::GraphOptimizationLevel;
-use ort::session::{Session, SessionInputValue};
-use ort::value::{Outlet, TensorElementType, TensorRef, ValueType};
+use ort::session::Session;
+use ort::value::{Outlet, TensorElementType, ValueType};
 
+use crate::ep::{
+    benchmark_session_median_ns, commit_session_for_ep, evaluate_parity_and_speed_gate,
+    plan_ep_candidates, probe_loaded_ort_providers, run_session_once,
+    validate_inputs_against_specs, EpAttemptRecord, EpFallbackReason, EpLoadOutcome,
+    EpParityReport, EpWarmupSpec, RuntimeProviderSupport,
+};
 use crate::types::{
     ExecutionProviderKind, ExecutionProviderPref, HardwareProfile, OrtSessionOptions,
-    SessionDescriptor, SessionId, TensorDataType, TensorMap, TensorSpec, TensorValue,
-    VerifiedModelRef,
+    SessionDescriptor, SessionId, TensorDataType, TensorMap, TensorSpec, VerifiedModelRef,
 };
 
 static ORT_ENV_SINGLETON: OnceLock<Environment> = OnceLock::new();
@@ -65,6 +68,8 @@ struct ActiveSession {
 pub struct OrtRuntime {
     env: Environment,
     profile: HardwareProfile,
+    provider_support: RuntimeProviderSupport,
+    disabled_providers: Mutex<HashMap<ExecutionProviderKind, EpFallbackReason>>,
     default_options: OrtSessionOptions,
     sessions: Mutex<HashMap<SessionId, Arc<Mutex<ActiveSession>>>>,
     next_id: AtomicU64,
@@ -150,15 +155,59 @@ impl OrtRuntime {
 
         let env = init_ort_environment(library_path)?;
         let profile = crate::hardware::probe_hardware(&CancelToken::new())?;
+        let provider_support = probe_loaded_ort_providers();
 
         Ok(Self {
             env,
             profile,
+            provider_support,
+            disabled_providers: Mutex::new(HashMap::new()),
             default_options,
             sessions: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
             library_path: library_path.to_path_buf(),
         })
+    }
+
+    /// Returns compiled execution-provider capabilities queried directly from the loaded ONNX Runtime binary.
+    pub fn provider_support(&self) -> RuntimeProviderSupport {
+        self.provider_support
+    }
+
+    /// Lists execution providers currently auto-disabled after initialization, parity, or warmup failures.
+    pub fn disabled_providers(&self) -> Vec<(ExecutionProviderKind, EpFallbackReason)> {
+        self.disabled_providers
+            .lock()
+            .map(|g| g.iter().map(|(&k, v)| (k, v.clone())).collect())
+            .unwrap_or_default()
+    }
+
+    /// Manually disables or re-enables a hardware execution provider for diagnostic testing or policy control.
+    pub fn set_provider_disabled(
+        &self,
+        provider: ExecutionProviderKind,
+        reason: Option<EpFallbackReason>,
+    ) {
+        if provider == ExecutionProviderKind::Cpu {
+            return;
+        }
+        if let Ok(mut guard) = self.disabled_providers.lock() {
+            match reason {
+                Some(r) => {
+                    guard.insert(provider, r);
+                }
+                None => {
+                    guard.remove(&provider);
+                }
+            }
+        }
+    }
+
+    /// Clears all auto-disabled provider flags.
+    pub fn reset_disabled_providers(&self) {
+        if let Ok(mut guard) = self.disabled_providers.lock() {
+            guard.clear();
+        }
     }
 
     /// Returns the filesystem path of the bound ONNX Runtime shared library.
@@ -173,6 +222,25 @@ impl OrtRuntime {
         ep_pref: ExecutionProviderPref,
         options: &OrtSessionOptions,
     ) -> DocIntelResult<SessionId> {
+        let outcome =
+            self.load_session_with_ep_outcome(model, ep_pref, options, None, &CancelToken::new())?;
+        Ok(outcome.session_id)
+    }
+
+    /// Loads an ONNX model with explicit EP routing policy, optional warmup parity/latency verification,
+    /// deterministic CPU fallback, and full attempt audit trail (`REQ-AI-003`, `REQ-PERF-003`).
+    pub fn load_session_with_ep_outcome(
+        &self,
+        model: &VerifiedModelRef,
+        ep_pref: ExecutionProviderPref,
+        options: &OrtSessionOptions,
+        warmup: Option<&EpWarmupSpec>,
+        cancel: &CancelToken,
+    ) -> DocIntelResult<EpLoadOutcome> {
+        cancel.check("ort_load_ep_start")?;
+        if let Some(spec) = warmup {
+            spec.validate()?;
+        }
         if model.model_id.trim().is_empty() {
             return Err(DocIntelError::invalid_input(
                 "EMPTY_MODEL_ID",
@@ -227,44 +295,238 @@ impl OrtRuntime {
             options.intra_threads
         };
 
-        // Always configure deterministic CPU fallback; hardware EPs register cleanly in 6.3.1.
-        let active_provider = match ep_pref {
-            ExecutionProviderPref::Auto
-            | ExecutionProviderPref::CpuOnly
-            | ExecutionProviderPref::DirectML
-            | ExecutionProviderPref::CoreML
-            | ExecutionProviderPref::Xnnpack => ExecutionProviderKind::Cpu,
+        let disabled_now: Vec<ExecutionProviderKind> = self
+            .disabled_providers
+            .lock()
+            .map(|g| g.keys().copied().collect())
+            .unwrap_or_default();
+
+        let plan = plan_ep_candidates(
+            ep_pref,
+            &self.profile,
+            self.provider_support,
+            &disabled_now,
+            options.auto_fallback_to_cpu,
+        );
+        let mut attempts = plan.preflight_skips;
+
+        if !options.auto_fallback_to_cpu
+            && plan.accelerator_desired
+            && !plan
+                .candidates
+                .iter()
+                .any(|ep| *ep != ExecutionProviderKind::Cpu)
+        {
+            let reason_detail = attempts
+                .iter()
+                .map(|a| format!("{:?}: {:?}", a.provider, a.reason))
+                .collect::<Vec<_>>()
+                .join("; ");
+            return Err(ai_err(
+                "ORT_EP_UNAVAILABLE",
+                format!(
+                    "requested execution provider {ep_pref:?} unavailable and auto_fallback_to_cpu=false ({reason_detail})"
+                ),
+            ));
+        }
+
+        let mut selected: Option<(ExecutionProviderKind, Session, Option<EpParityReport>)> = None;
+        let mut last_error: Option<DocIntelError> = None;
+        let mut last_parity_report: Option<EpParityReport> = None;
+        let mut cached_cpu_baseline: Option<(Session, TensorMap, u64)> = None;
+
+        for ep in plan.candidates {
+            cancel.check("ort_ep_attempt")?;
+            let cand_session_res = if ep == ExecutionProviderKind::Cpu {
+                if let Some((cpu_sess, _, _)) = cached_cpu_baseline.take() {
+                    Ok(cpu_sess)
+                } else {
+                    commit_session_for_ep(
+                        &self.env,
+                        &model.model_path,
+                        ep,
+                        &self.profile,
+                        intra_threads,
+                        options,
+                    )
+                }
+            } else {
+                commit_session_for_ep(
+                    &self.env,
+                    &model.model_path,
+                    ep,
+                    &self.profile,
+                    intra_threads,
+                    options,
+                )
+            };
+
+            match cand_session_res {
+                Ok(mut candidate_session) => {
+                    let cand_in: Vec<TensorSpec> = candidate_session
+                        .inputs()
+                        .iter()
+                        .map(outlet_to_spec)
+                        .collect();
+                    let cand_out: Vec<TensorSpec> = candidate_session
+                        .outputs()
+                        .iter()
+                        .map(outlet_to_spec)
+                        .collect();
+
+                    if ep != ExecutionProviderKind::Cpu {
+                        if let Some(spec) = warmup {
+                            let (cand_outputs, cand_ns) = benchmark_session_median_ns(
+                                &mut candidate_session,
+                                &cand_in,
+                                &cand_out,
+                                &spec.reference_inputs,
+                                spec.warmup_runs,
+                                spec.bench_runs,
+                                cancel,
+                            )?;
+
+                            if cached_cpu_baseline.is_none() {
+                                let mut cpu_session = commit_session_for_ep(
+                                    &self.env,
+                                    &model.model_path,
+                                    ExecutionProviderKind::Cpu,
+                                    &self.profile,
+                                    intra_threads,
+                                    options,
+                                )?;
+                                let cpu_in: Vec<TensorSpec> =
+                                    cpu_session.inputs().iter().map(outlet_to_spec).collect();
+                                let cpu_out: Vec<TensorSpec> =
+                                    cpu_session.outputs().iter().map(outlet_to_spec).collect();
+                                let (cpu_outputs, cpu_ns) = benchmark_session_median_ns(
+                                    &mut cpu_session,
+                                    &cpu_in,
+                                    &cpu_out,
+                                    &spec.reference_inputs,
+                                    spec.warmup_runs,
+                                    spec.bench_runs,
+                                    cancel,
+                                )?;
+                                cached_cpu_baseline = Some((cpu_session, cpu_outputs, cpu_ns));
+                            }
+
+                            let report = {
+                                let Some((_, ref cpu_outputs, cpu_ns)) = cached_cpu_baseline else {
+                                    return Err(ai_err(
+                                        "ORT_CPU_BASELINE_MISSING",
+                                        "internal CPU baseline session unavailable",
+                                    ));
+                                };
+                                evaluate_parity_and_speed_gate(
+                                    ep,
+                                    &cand_outputs,
+                                    cpu_outputs,
+                                    cand_ns,
+                                    cpu_ns,
+                                    spec.max_abs_diff_f32,
+                                    spec.max_slowdown_ratio,
+                                )?
+                            };
+
+                            if report.parity_passed && report.faster_than_cpu_gate_passed {
+                                attempts.push(EpAttemptRecord {
+                                    provider: ep,
+                                    selected: true,
+                                    reason: None,
+                                });
+                                selected = Some((ep, candidate_session, Some(report)));
+                                break;
+                            }
+
+                            let reason = if !report.parity_passed {
+                                EpFallbackReason::ParityMismatch {
+                                    provider: ep,
+                                    max_abs_diff_milli: (report
+                                        .max_abs_diff
+                                        .clamp(0.0, 1_000_000.0)
+                                        * 1000.0)
+                                        .round()
+                                        as u64,
+                                    detail: format!(
+                                        "mismatched outputs: {}",
+                                        report.mismatched_outputs.join(", ")
+                                    ),
+                                }
+                            } else {
+                                EpFallbackReason::SlowerThanCpu {
+                                    provider: ep,
+                                    ep_median_ns: report.candidate_median_ns,
+                                    cpu_median_ns: report.cpu_median_ns,
+                                }
+                            };
+                            self.set_provider_disabled(ep, Some(reason.clone()));
+                            attempts.push(EpAttemptRecord {
+                                provider: ep,
+                                selected: false,
+                                reason: Some(reason),
+                            });
+                            last_parity_report = Some(report);
+                            drop(candidate_session);
+
+                            if !options.auto_fallback_to_cpu {
+                                return Err(ai_err(
+                                    "ORT_EP_GATE_FAILED",
+                                    format!("provider {ep:?} failed parity/latency warmup gate"),
+                                ));
+                            }
+                            continue;
+                        }
+                    }
+
+                    attempts.push(EpAttemptRecord {
+                        provider: ep,
+                        selected: true,
+                        reason: None,
+                    });
+                    selected = Some((
+                        ep,
+                        candidate_session,
+                        if ep == ExecutionProviderKind::Cpu {
+                            last_parity_report.take()
+                        } else {
+                            None
+                        },
+                    ));
+                    break;
+                }
+                Err(err) => {
+                    if ep != ExecutionProviderKind::Cpu {
+                        let reason = EpFallbackReason::RegistrationOrInitFailed {
+                            provider: ep,
+                            detail: err.to_string(),
+                        };
+                        self.set_provider_disabled(ep, Some(reason.clone()));
+                        attempts.push(EpAttemptRecord {
+                            provider: ep,
+                            selected: false,
+                            reason: Some(reason),
+                        });
+                    }
+                    last_error = Some(err);
+                    if !options.auto_fallback_to_cpu {
+                        break;
+                    }
+                }
+            }
+        }
+
+        let (active_provider, session, parity_report) = match selected {
+            Some(found) => found,
+            None => {
+                return Err(last_error.unwrap_or_else(|| {
+                    ai_err(
+                        "ORT_EP_NONE_SELECTED",
+                        "no ONNX execution provider succeeded",
+                    )
+                }));
+            }
         };
-
-        let model_path = model.model_path.clone();
-        let opt_level = if options.enable_graph_optimizations {
-            GraphOptimizationLevel::Level3
-        } else {
-            GraphOptimizationLevel::Disable
-        };
-
-        let session = panic::catch_unwind(AssertUnwindSafe(|| -> DocIntelResult<Session> {
-            let mut builder = Session::builder(&self.env)
-                .map_err(|e| ai_err("ORT_SESSION_BUILDER", e.to_string()))?
-                .with_optimization_level(opt_level)
-                .map_err(|e| ai_err("ORT_OPT_LEVEL", e.to_string()))?
-                .with_intra_threads(intra_threads.max(1))
-                .map_err(|e| ai_err("ORT_INTRA_THREADS", e.to_string()))?
-                .with_inter_threads(options.inter_threads.max(1))
-                .map_err(|e| ai_err("ORT_INTER_THREADS", e.to_string()))?
-                .with_execution_providers([CPU::default().build()])
-                .map_err(|e| ai_err("ORT_EP_BIND", e.to_string()))?;
-
-            builder
-                .commit_from_file(&model_path)
-                .map_err(|e| ai_err("ORT_LOAD_MODEL", e.to_string()))
-        }))
-        .map_err(|_| {
-            ai_err(
-                "ORT_LOAD_PANIC",
-                "ONNX Runtime panicked while loading model",
-            )
-        })??;
 
         let input_specs: Vec<TensorSpec> = session.inputs().iter().map(outlet_to_spec).collect();
         let output_specs: Vec<TensorSpec> = session.outputs().iter().map(outlet_to_spec).collect();
@@ -283,7 +545,86 @@ impl OrtRuntime {
             .lock()
             .map_err(|_| ai_err("SESSION_LOCK_POISONED", "AI session registry lock poisoned"))?;
         guard.insert(session_id, active);
-        Ok(session_id)
+
+        let fell_back_to_cpu =
+            plan.accelerator_desired && active_provider == ExecutionProviderKind::Cpu;
+
+        Ok(EpLoadOutcome {
+            session_id,
+            active_provider,
+            fell_back_to_cpu,
+            attempts,
+            parity_report,
+        })
+    }
+
+    /// Benchmarks an already-loaded session against an isolated deterministic CPU session on the same
+    /// model and returns numerical parity + median latency telemetry (`REQ-AI-003`, `REQ-PERF-003`).
+    pub fn verify_session_parity(
+        &self,
+        session_id: SessionId,
+        model: &VerifiedModelRef,
+        warmup: &EpWarmupSpec,
+        cancel: &CancelToken,
+    ) -> DocIntelResult<EpParityReport> {
+        cancel.check("ort_parity_start")?;
+        warmup.validate()?;
+        if !model.model_path.is_file() {
+            return Err(DocIntelError::ModelUnavailable {
+                model_id: model.model_id.clone(),
+            });
+        }
+
+        let session_arc = self.get_session_arc(session_id)?;
+        let (candidate_provider, cand_outputs, cand_ns, cand_in, cand_out) = {
+            let mut active = session_arc
+                .lock()
+                .map_err(|_| ai_err("SESSION_LOCK_POISONED", "session mutex poisoned"))?;
+            let cand_in = active.input_specs.clone();
+            let cand_out = active.output_specs.clone();
+            let (out, ns) = benchmark_session_median_ns(
+                &mut active.session,
+                &cand_in,
+                &cand_out,
+                &warmup.reference_inputs,
+                warmup.warmup_runs,
+                warmup.bench_runs,
+                cancel,
+            )?;
+            (active.active_provider, out, ns, cand_in, cand_out)
+        };
+
+        let intra_threads = self
+            .profile
+            .device_tier
+            .max_page_workers(self.profile.logical_cores) as usize;
+        let mut cpu_session = commit_session_for_ep(
+            &self.env,
+            &model.model_path,
+            ExecutionProviderKind::Cpu,
+            &self.profile,
+            intra_threads,
+            &self.default_options,
+        )?;
+        let (cpu_outputs, cpu_ns) = benchmark_session_median_ns(
+            &mut cpu_session,
+            &cand_in,
+            &cand_out,
+            &warmup.reference_inputs,
+            warmup.warmup_runs,
+            warmup.bench_runs,
+            cancel,
+        )?;
+
+        evaluate_parity_and_speed_gate(
+            candidate_provider,
+            &cand_outputs,
+            &cpu_outputs,
+            cand_ns,
+            cpu_ns,
+            warmup.max_abs_diff_f32,
+            warmup.max_slowdown_ratio,
+        )
     }
 
     /// Returns metadata descriptors (inputs, outputs, active EP) for a loaded session.
@@ -356,34 +697,11 @@ impl InferenceRuntime for OrtRuntime {
             .lock()
             .map_err(|_| ai_err("SESSION_LOCK_POISONED", "session mutex poisoned"))?;
 
-        for name in inputs.keys() {
-            if !active.input_specs.iter().any(|s| s.name == *name) {
-                return Err(DocIntelError::invalid_input(
-                    "UNKNOWN_INPUT_TENSOR",
-                    format!("model does not declare input tensor '{name}'"),
-                ));
-            }
-        }
-
-        let output_specs = active.output_specs.clone();
-        let ort_inputs = build_ort_inputs(&inputs)?;
+        validate_inputs_against_specs(&inputs, &active.input_specs)?;
 
         cancel.check("ort_before_session_run")?;
-        let outputs_map = panic::catch_unwind(AssertUnwindSafe(|| -> DocIntelResult<TensorMap> {
-            let outputs = active
-                .session
-                .run(ort_inputs)
-                .map_err(|e| ai_err("ORT_RUN_FAILED", e.to_string()))?;
-
-            let mut result = TensorMap::new();
-            for spec in &output_specs {
-                let dyn_val = &outputs[spec.name.as_str()];
-                let extracted = extract_tensor_value(dyn_val, spec.element_type)?;
-                result.insert(spec.name.clone(), extracted);
-            }
-            Ok(result)
-        }))
-        .map_err(|_| ai_err("ORT_RUN_PANIC", "ONNX Runtime panicked during inference"))??;
+        let output_specs = active.output_specs.clone();
+        let outputs_map = run_session_once(&mut active.session, &output_specs, &inputs)?;
 
         cancel.check("ort_run_complete")?;
         Ok(outputs_map)
@@ -431,59 +749,6 @@ fn init_ort_environment(library_path: &Path) -> DocIntelResult<Environment> {
 
     let _ = ORT_ENV_SINGLETON.set(created.clone());
     Ok(ORT_ENV_SINGLETON.get().cloned().unwrap_or(created))
-}
-
-fn build_ort_inputs(inputs: &TensorMap) -> DocIntelResult<Vec<(String, SessionInputValue<'_>)>> {
-    let mut pairs = Vec::with_capacity(inputs.len());
-    for (name, val) in inputs {
-        let sess_val = match val {
-            TensorValue::Float32(arr) => TensorRef::from_array_view(arr.view())
-                .map_err(|e| ai_err("ORT_TENSOR_VIEW", e.to_string()))?
-                .into_dyn()
-                .into(),
-            TensorValue::Int64(arr) => TensorRef::from_array_view(arr.view())
-                .map_err(|e| ai_err("ORT_TENSOR_VIEW", e.to_string()))?
-                .into_dyn()
-                .into(),
-            TensorValue::Uint8(arr) => TensorRef::from_array_view(arr.view())
-                .map_err(|e| ai_err("ORT_TENSOR_VIEW", e.to_string()))?
-                .into_dyn()
-                .into(),
-        };
-        pairs.push((name.clone(), sess_val));
-    }
-    Ok(pairs)
-}
-
-fn extract_tensor_value(
-    dyn_val: &ort::value::DynValue,
-    hint: Option<TensorDataType>,
-) -> DocIntelResult<TensorValue> {
-    let inferred = match dyn_val.dtype() {
-        ValueType::Tensor { ty, .. } => map_ort_element_type(*ty),
-        _ => hint,
-    };
-
-    match inferred {
-        Some(TensorDataType::Float32) | None => {
-            let view = dyn_val
-                .try_extract_array::<f32>()
-                .map_err(|e| ai_err("ORT_EXTRACT_F32", e.to_string()))?;
-            Ok(TensorValue::Float32(view.to_owned()))
-        }
-        Some(TensorDataType::Int64) => {
-            let view = dyn_val
-                .try_extract_array::<i64>()
-                .map_err(|e| ai_err("ORT_EXTRACT_I64", e.to_string()))?;
-            Ok(TensorValue::Int64(view.to_owned()))
-        }
-        Some(TensorDataType::Uint8) => {
-            let view = dyn_val
-                .try_extract_array::<u8>()
-                .map_err(|e| ai_err("ORT_EXTRACT_U8", e.to_string()))?;
-            Ok(TensorValue::Uint8(view.to_owned()))
-        }
-    }
 }
 
 fn outlet_to_spec(outlet: &Outlet) -> TensorSpec {
@@ -572,7 +837,7 @@ fn ai_err(code: &str, detail: impl Into<String>) -> DocIntelError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::ModelTierPref;
+    use crate::types::{ModelTierPref, TensorValue};
     use tempfile::tempdir;
 
     // Minimal deterministic ONNX Protobuf encoder generating a genuine opset-17 `Mul -> Add`
@@ -701,10 +966,15 @@ mod tests {
             model_tier: Some(ModelTierPref::Tiny),
         };
 
-        // DirectML pref falls back deterministically to CPU when hardware EP is absent.
+        // DirectML pref selects DirectML when both host + ORT binary support it, otherwise falls back cleanly to CPU.
         let session_id = runtime.load_session(&model_ref, ExecutionProviderPref::DirectML)?;
         let desc = runtime.session_descriptor(session_id)?;
-        assert_eq!(desc.active_provider, ExecutionProviderKind::Cpu);
+        let expected_dml = cfg!(target_os = "windows")
+            && profile.accelerators.directml_supported
+            && runtime.provider_support().directml;
+        if !expected_dml {
+            assert_eq!(desc.active_provider, ExecutionProviderKind::Cpu);
+        }
         assert_eq!(desc.inputs.len(), 1);
         assert_eq!(desc.inputs[0].name, "X");
         assert_eq!(desc.inputs[0].element_type, Some(TensorDataType::Float32));
@@ -845,6 +1115,170 @@ mod tests {
             runtime.load_session_with_options(&model, ExecutionProviderPref::CpuOnly, &cap_one)?;
         runtime.unload_session(s2)?;
         assert_eq!(runtime.active_session_count(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn ort_runtime_routes_all_ep_preferences_verifies_parity_and_executes_fallback(
+    ) -> DocIntelResult<()> {
+        let runtime = OrtRuntime::discover()?;
+        let support = runtime.provider_support();
+        assert!(support.cpu, "CPU EP must always be reported available");
+
+        let dir = tempdir().map_err(|e| ai_err("TEST_TEMPDIR", format!("{e}")))?;
+        let model_path = dir.path().join("ep_parity.onnx");
+        fs::write(&model_path, build_affine_mul_add_onnx())
+            .map_err(|e| ai_err("TEST_WRITE_ONNX", format!("{e}")))?;
+
+        let model = VerifiedModelRef {
+            model_id: "docintel-ep-parity".to_string(),
+            version: "1.0.0".to_string(),
+            model_path,
+            expected_sha256: None,
+            model_tier: Some(ModelTierPref::Standard),
+        };
+
+        let mut ref_inputs = TensorMap::new();
+        ref_inputs.insert(
+            "X".to_string(),
+            TensorValue::from_f32(&[1, 2], vec![3.5, -1.5])?,
+        );
+        let warmup = EpWarmupSpec::with_inputs(ref_inputs.clone())?;
+        let cancel = CancelToken::new();
+
+        for pref in [
+            ExecutionProviderPref::CpuOnly,
+            ExecutionProviderPref::Auto,
+            ExecutionProviderPref::DirectML,
+            ExecutionProviderPref::CoreML,
+            ExecutionProviderPref::Xnnpack,
+        ] {
+            let outcome = runtime.load_session_with_ep_outcome(
+                &model,
+                pref,
+                &OrtSessionOptions::default(),
+                Some(&warmup),
+                &cancel,
+            )?;
+
+            // Verify every selected EP matches CPU within parity tolerance via standalone check too.
+            let parity =
+                runtime.verify_session_parity(outcome.session_id, &model, &warmup, &cancel)?;
+            assert!(
+                parity.parity_passed,
+                "parity failed for {pref:?}: {parity:?}"
+            );
+            assert!(
+                parity.max_abs_diff < 1e-4,
+                "unexpected drift {} for {pref:?}",
+                parity.max_abs_diff
+            );
+
+            let out = runtime.run(outcome.session_id, ref_inputs.clone(), &cancel)?;
+            let arr = out
+                .get("Y")
+                .and_then(TensorValue::as_f32)
+                .ok_or_else(|| ai_err("TEST_MISSING_Y", "missing Y"))?;
+            let vals: Vec<f32> = arr.iter().copied().collect();
+            assert!((vals[0] - 8.5).abs() < 1e-4);
+            assert!((vals[1] - 8.5).abs() < 1e-4);
+
+            runtime.unload_session(outcome.session_id)?;
+        }
+
+        // Strict mode (`auto_fallback_to_cpu = false`) must refuse unavailable non-CPU EP rather than silently switching.
+        let unavailable_pref = if cfg!(not(any(target_os = "macos", target_os = "ios"))) {
+            ExecutionProviderPref::CoreML
+        } else {
+            ExecutionProviderPref::DirectML
+        };
+        let strict_opts = OrtSessionOptions {
+            auto_fallback_to_cpu: false,
+            ..OrtSessionOptions::default()
+        };
+        assert!(runtime
+            .load_session_with_ep_outcome(&model, unavailable_pref, &strict_opts, None, &cancel)
+            .is_err());
+
+        Ok(())
+    }
+
+    #[test]
+    fn ort_runtime_auto_disables_broken_or_disabled_ep_and_recovers_on_cpu() -> DocIntelResult<()> {
+        let runtime = OrtRuntime::discover()?;
+        let dir = tempdir().map_err(|e| ai_err("TEST_TEMPDIR", format!("{e}")))?;
+        let model_path = dir.path().join("ep_disabled.onnx");
+        fs::write(&model_path, build_affine_mul_add_onnx())
+            .map_err(|e| ai_err("TEST_WRITE_ONNX", format!("{e}")))?;
+
+        let model = VerifiedModelRef {
+            model_id: "docintel-ep-disable".to_string(),
+            version: "1.0.0".to_string(),
+            model_path,
+            expected_sha256: None,
+            model_tier: Some(ModelTierPref::Tiny),
+        };
+
+        runtime.set_provider_disabled(
+            ExecutionProviderKind::DirectML,
+            Some(EpFallbackReason::SlowerThanCpu {
+                provider: ExecutionProviderKind::DirectML,
+                ep_median_ns: 2_000_000,
+                cpu_median_ns: 500_000,
+            }),
+        );
+        runtime.set_provider_disabled(
+            ExecutionProviderKind::Xnnpack,
+            Some(EpFallbackReason::ParityMismatch {
+                provider: ExecutionProviderKind::Xnnpack,
+                max_abs_diff_milli: 25,
+                detail: "synthetic parity mismatch test".to_string(),
+            }),
+        );
+
+        assert_eq!(runtime.disabled_providers().len(), 2);
+
+        let cancel = CancelToken::new();
+        let outcome = runtime.load_session_with_ep_outcome(
+            &model,
+            ExecutionProviderPref::DirectML,
+            &OrtSessionOptions::default(),
+            None,
+            &cancel,
+        )?;
+        assert_eq!(outcome.active_provider, ExecutionProviderKind::Cpu);
+        assert!(outcome.fell_back_to_cpu);
+        assert!(outcome.attempts.iter().any(|a| {
+            matches!(
+                a.reason,
+                Some(EpFallbackReason::PreviouslyDisabled {
+                    provider: ExecutionProviderKind::DirectML
+                })
+            )
+        }));
+
+        runtime.unload_session(outcome.session_id)?;
+        runtime.reset_disabled_providers();
+        assert!(runtime.disabled_providers().is_empty());
+
+        // Direct commit against an unsupported EP on this host returns explicit registration Err (never silent CPU swap).
+        let foreign_ep = if cfg!(target_os = "macos") || cfg!(target_os = "ios") {
+            ExecutionProviderKind::DirectML
+        } else {
+            ExecutionProviderKind::CoreML
+        };
+        let err_commit = commit_session_for_ep(
+            &runtime.env,
+            &model.model_path,
+            foreign_ep,
+            &runtime.profile,
+            1,
+            &OrtSessionOptions::default(),
+        );
+        assert!(
+            err_commit.is_err(),
+            "foreign EP {foreign_ep:?} must error cleanly rather than silently succeeding"
+        );
         Ok(())
     }
 }

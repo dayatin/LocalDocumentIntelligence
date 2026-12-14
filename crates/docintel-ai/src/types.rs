@@ -11,11 +11,11 @@ use serde::{Deserialize, Serialize};
 use crate::hardware::{AcceleratorCapabilities, CpuCapabilities, MemoryCapabilities};
 
 /// Opaque session identifier issued by [`crate::InferenceRuntime`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SessionId(pub u64);
 
 /// Preferred hardware execution provider order passed when loading an ONNX session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ExecutionProviderPref {
     /// Automatically choose the best available hardware provider, falling back cleanly to CPU.
     Auto,
@@ -30,7 +30,7 @@ pub enum ExecutionProviderPref {
 }
 
 /// Concrete execution provider active for a loaded session or detected by the probe.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ExecutionProviderKind {
     /// Deterministic ONNX Runtime CPU execution provider.
     Cpu,
@@ -96,7 +96,7 @@ pub struct VerifiedModelRef {
 }
 
 /// Element scalar type supported across our ONNX tensor boundaries.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TensorDataType {
     /// 32-bit IEEE floating point (`float32`).
     Float32,
@@ -107,7 +107,7 @@ pub enum TensorDataType {
 }
 
 /// Metadata descriptor for a single ONNX session input or output tensor.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TensorSpec {
     /// Graph tensor name.
     pub name: String,
@@ -118,7 +118,7 @@ pub struct TensorSpec {
 }
 
 /// Active loaded ONNX session inspection summary.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionDescriptor {
     /// Assigned runtime session ID.
     pub session_id: SessionId,
@@ -218,7 +218,7 @@ impl TensorValue {
 pub type TensorMap = BTreeMap<String, TensorValue>;
 
 /// Session creation & safety options for [`crate::OrtRuntime`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrtSessionOptions {
     /// Number of intra-op execution threads (`0` = derived from `DeviceTier`).
     pub intra_threads: usize,
@@ -230,6 +230,8 @@ pub struct OrtSessionOptions {
     pub enable_graph_optimizations: bool,
     /// Maximum simultaneous loaded sessions before rejecting additional loads (`0` = tier default).
     pub max_loaded_sessions: usize,
+    /// Automatically fall back to deterministic CPU execution when an accelerated EP fails or is disabled (`true` default).
+    pub auto_fallback_to_cpu: bool,
 }
 
 impl Default for OrtSessionOptions {
@@ -240,6 +242,7 @@ impl Default for OrtSessionOptions {
             max_model_bytes: 512 * 1024 * 1024,
             enable_graph_optimizations: true,
             max_loaded_sessions: 0,
+            auto_fallback_to_cpu: true,
         }
     }
 }

@@ -2,10 +2,16 @@
 //!
 //! Zero network dependencies permitted (`REQ-AI-001`, `REQ-SEC-001`).
 
+pub mod ep;
 pub mod hardware;
 pub mod runtime;
 pub mod types;
 
+pub use ep::{
+    compare_tensor_maps, evaluate_parity_and_speed_gate, plan_ep_candidates,
+    probe_loaded_ort_providers, EpAttemptRecord, EpCandidatePlan, EpFallbackReason, EpLoadOutcome,
+    EpParityReport, EpWarmupSpec, RuntimeProviderSupport,
+};
 pub use hardware::{
     classify_hardware_snapshot, probe_accelerator_capabilities, probe_cpu_capabilities,
     probe_hardware, probe_system_memory, AcceleratorCapabilities, CpuCapabilities,

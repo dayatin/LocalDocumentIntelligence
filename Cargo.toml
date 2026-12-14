@@ -55,7 +55,7 @@ aes-gcm = "0.10"
 zeroize = { version = "1.8", features = ["derive"] }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 pdfium-render = { version = "0.9.7", default-features = false, features = ["pdfium_8179", "thread_safe"] }
-ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "load-dynamic", "api-23"] }
+ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "load-dynamic", "api-23", "directml", "coreml", "xnnpack"] }
 ndarray = "0.17"
 lopdf = { version = "0.48", default-features = false }
 pdf-writer = "0.15"
