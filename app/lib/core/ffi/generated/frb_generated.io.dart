@@ -95,6 +95,17 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FfiJobEvent dco_decode_ffi_job_event(dynamic raw);
 
   @protected
+  FfiLibraryDocument dco_decode_ffi_library_document(dynamic raw);
+
+  @protected
+  FfiLibrarySearchHit dco_decode_ffi_library_search_hit(dynamic raw);
+
+  @protected
+  FfiLibraryWorkspaceOverview dco_decode_ffi_library_workspace_overview(
+    dynamic raw,
+  );
+
+  @protected
   FfiMetadataFieldPatch dco_decode_ffi_metadata_field_patch(dynamic raw);
 
   @protected
@@ -191,6 +202,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int dco_decode_i_32(dynamic raw);
 
   @protected
+  PlatformInt64 dco_decode_i_64(dynamic raw);
+
+  @protected
   List<String> dco_decode_list_String(dynamic raw);
 
   @protected
@@ -208,6 +222,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<FfiInstalledModelRecord> dco_decode_list_ffi_installed_model_record(
     dynamic raw,
   );
+
+  @protected
+  List<FfiLibraryDocument> dco_decode_list_ffi_library_document(dynamic raw);
+
+  @protected
+  List<FfiLibrarySearchHit> dco_decode_list_ffi_library_search_hit(dynamic raw);
 
   @protected
   List<FfiNewPdfAnnotation> dco_decode_list_ffi_new_pdf_annotation(dynamic raw);
@@ -365,6 +385,21 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FfiJobEvent sse_decode_ffi_job_event(SseDeserializer deserializer);
 
   @protected
+  FfiLibraryDocument sse_decode_ffi_library_document(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiLibrarySearchHit sse_decode_ffi_library_search_hit(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiLibraryWorkspaceOverview sse_decode_ffi_library_workspace_overview(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   FfiMetadataFieldPatch sse_decode_ffi_metadata_field_patch(
     SseDeserializer deserializer,
   );
@@ -509,6 +544,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int sse_decode_i_32(SseDeserializer deserializer);
 
   @protected
+  PlatformInt64 sse_decode_i_64(SseDeserializer deserializer);
+
+  @protected
   List<String> sse_decode_list_String(SseDeserializer deserializer);
 
   @protected
@@ -528,6 +566,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<FfiInstalledModelRecord> sse_decode_list_ffi_installed_model_record(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<FfiLibraryDocument> sse_decode_list_ffi_library_document(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<FfiLibrarySearchHit> sse_decode_list_ffi_library_search_hit(
     SseDeserializer deserializer,
   );
 
@@ -725,6 +773,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_ffi_job_event(FfiJobEvent self, SseSerializer serializer);
 
   @protected
+  void sse_encode_ffi_library_document(
+    FfiLibraryDocument self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_library_search_hit(
+    FfiLibrarySearchHit self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_library_workspace_overview(
+    FfiLibraryWorkspaceOverview self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_ffi_metadata_field_patch(
     FfiMetadataFieldPatch self,
     SseSerializer serializer,
@@ -914,6 +980,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_i_32(int self, SseSerializer serializer);
 
   @protected
+  void sse_encode_i_64(PlatformInt64 self, SseSerializer serializer);
+
+  @protected
   void sse_encode_list_String(List<String> self, SseSerializer serializer);
 
   @protected
@@ -937,6 +1006,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_ffi_installed_model_record(
     List<FfiInstalledModelRecord> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_ffi_library_document(
+    List<FfiLibraryDocument> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_ffi_library_search_hit(
+    List<FfiLibrarySearchHit> self,
     SseSerializer serializer,
   );
 

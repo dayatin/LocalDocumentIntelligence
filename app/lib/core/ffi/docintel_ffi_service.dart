@@ -22,6 +22,9 @@ export 'generated/api.dart'
         FfiJobEvent_Completed,
         FfiJobEvent_Progress,
         FfiJobEvent_Started,
+        FfiLibraryDocument,
+        FfiLibrarySearchHit,
+        FfiLibraryWorkspaceOverview,
         FfiModelInstallSource,
         FfiModelPackageKind,
         FfiModelPackageTier,
@@ -450,6 +453,71 @@ class DocIntelFfiService {
       modelsDir: modelsDir,
       packageId: packageId,
       targetVersion: targetVersion,
+    );
+  }
+
+  Future<ffi_api.FfiLibraryWorkspaceOverview> getLibraryWorkspace({
+    required String workspaceDir,
+    String? tagFilter,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.getLibraryWorkspace(
+      workspaceDir: workspaceDir,
+      tagFilter: tagFilter,
+    );
+  }
+
+  Future<ffi_api.FfiLibraryDocument> importLibraryDocument({
+    required String workspaceDir,
+    required String srcPath,
+    String? title,
+    List<String> tags = const <String>[],
+  }) async {
+    await ensureInitialized();
+    return ffi_api.importLibraryDocument(
+      workspaceDir: workspaceDir,
+      srcPath: srcPath,
+      title: title,
+      tags: tags,
+    );
+  }
+
+  Future<ffi_api.FfiLibraryDocument> updateLibraryDocumentTags({
+    required String workspaceDir,
+    required String docId,
+    required List<String> tags,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.updateLibraryDocumentTags(
+      workspaceDir: workspaceDir,
+      docId: docId,
+      tags: tags,
+    );
+  }
+
+  Future<List<ffi_api.FfiLibrarySearchHit>> searchLibraryFts({
+    required String workspaceDir,
+    required String query,
+    String? tagFilter,
+    int limit = 50,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.searchLibraryFts(
+      workspaceDir: workspaceDir,
+      query: query,
+      tagFilter: tagFilter,
+      limit: limit,
+    );
+  }
+
+  Future<bool> deleteLibraryDocument({
+    required String workspaceDir,
+    required String docId,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.deleteLibraryDocument(
+      workspaceDir: workspaceDir,
+      docId: docId,
     );
   }
 }

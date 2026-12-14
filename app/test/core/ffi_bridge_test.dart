@@ -542,4 +542,74 @@ void main() {
         await service.listInstalledModels(modelsDir: modelsRoot.path);
     expect(afterRemove, isEmpty);
   });
+
+  test('SQLite/FTS5 library workspace import, tagging, search, and delete work end-to-end via FFI',
+      () async {
+    final Directory tmp =
+        Directory.systemTemp.createTempSync('docintel_ffi_lib_ws_');
+    addTearDown(() {
+      if (tmp.existsSync()) {
+        tmp.deleteSync(recursive: true);
+      }
+    });
+
+    final String? samplePath = <String>[
+      '../tests/corpus/clean/sample_3page.pdf',
+      'tests/corpus/clean/sample_3page.pdf',
+    ].where((String p) => File(p).existsSync()).map((String p) => File(p).absolute.path).firstOrNull;
+    expect(samplePath, isNotNull);
+
+    final FfiLibraryDocument imported = await service.importLibraryDocument(
+      workspaceDir: tmp.path,
+      srcPath: samplePath!,
+      tags: const <String>['Corpus', 'Finance'],
+    );
+    expect(imported.pageCount, 3);
+    expect(imported.title, 'Corpus Clean 3-Page');
+    expect(imported.tags, <String>['Corpus', 'Finance']);
+    expect(File(imported.absoluteBlobPath).existsSync(), isTrue);
+
+    final FfiLibraryWorkspaceOverview ov1 = await service.getLibraryWorkspace(
+      workspaceDir: tmp.path,
+    );
+    expect(ov1.documents, hasLength(1));
+    expect(ov1.indexedPageCount, greaterThanOrEqualTo(1));
+    expect(ov1.availableTags, <String>['Corpus', 'Finance']);
+
+    final FfiLibraryDocument retagged = await service.updateLibraryDocumentTags(
+      workspaceDir: tmp.path,
+      docId: imported.id,
+      tags: const <String>['Verified', 'Finance'],
+    );
+    expect(retagged.tags, <String>['Verified', 'Finance']);
+
+    final List<FfiLibrarySearchHit> hits = await service.searchLibraryFts(
+      workspaceDir: tmp.path,
+      query: 'Corpus',
+      tagFilter: 'Verified',
+    );
+    expect(hits, isNotEmpty);
+    expect(hits.first.docId, imported.id);
+
+    final List<FfiLibrarySearchHit> wrongTagHits =
+        await service.searchLibraryFts(
+      workspaceDir: tmp.path,
+      query: 'Corpus',
+      tagFilter: 'MissingTag',
+    );
+    expect(wrongTagHits, isEmpty);
+
+    final bool deleted = await service.deleteLibraryDocument(
+      workspaceDir: tmp.path,
+      docId: imported.id,
+    );
+    expect(deleted, isTrue);
+    expect(File(imported.absoluteBlobPath).existsSync(), isFalse);
+
+    final FfiLibraryWorkspaceOverview afterDel = await service.getLibraryWorkspace(
+      workspaceDir: tmp.path,
+    );
+    expect(afterDel.documents, isEmpty);
+    expect(afterDel.indexedPageCount, 0);
+  });
 }

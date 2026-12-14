@@ -15,19 +15,23 @@ use docintel_core::ocr::{
     inspect_image_handwriting_regions, HandwritingConfig, UncertaintyReason, UncertaintyReport,
 };
 use docintel_core::pdf::{
-    delete_pdf_annotation_atomic, export_pdf_to_path, read_pdf_annotations_from_file,
-    write_pdf_annotations_atomic, write_pdf_with_metadata_atomic, ExportedArtifact,
-    MetadataFieldPatch, NewPdfAnnotation, PdfAnnotationColor, PdfAnnotationKind,
+    delete_pdf_annotation_atomic, export_pdf_to_path, extract_document_text,
+    read_pdf_annotations_from_file, write_pdf_annotations_atomic, write_pdf_with_metadata_atomic,
+    ExportedArtifact, MetadataFieldPatch, NewPdfAnnotation, PdfAnnotationColor, PdfAnnotationKind,
     PdfAnnotationRecord, PdfEngine, PdfExportFormat, PdfExportOptions, PdfHandle, PdfInkStroke,
     PdfMetadata, PdfMetadataPatch, PdfNormalizedPoint, PdfiumEngine, RenderRequest, TileCache,
     TileCacheStats, TiledPdfRenderer,
+};
+use docintel_core::storage::{
+    encode_tags_json, normalize_tags, parse_tags_json, BlobStore, DocumentRecord, LocalDatabase,
+    PageRecord,
 };
 use docintel_models::{
     DownloadPolicy, InstallSource, InstalledModelRecord, LocalModelCatalog, ModelPackageKind,
     ModelPackageTier, OfflineSingleFileSpec, OptInHttpsDownloader,
 };
 use docintel_types::{
-    CancelToken, DeviceTier, DocIntelError, NormalizedBBox, PageIndex, ResourceLimits,
+    CancelToken, DeviceTier, DocIntelError, DocumentId, NormalizedBBox, PageIndex, ResourceLimits,
 };
 
 use crate::frb_generated::StreamSink;
@@ -2034,6 +2038,446 @@ pub fn download_verified_model_bundle(
     })
 }
 
+/// FFI-safe persisted library document record (`REQ-UX-001`, Stage 7.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FfiLibraryDocument {
+    /// Stable local document identifier (`doc-<sha256_prefix16>`).
+    pub id: String,
+    /// User-visible document title.
+    pub title: String,
+    /// SHA-256 hex digest of the stored source bytes.
+    pub source_hash_sha256: String,
+    /// Relative blob store path (`sha256/<prefix>/<hash>.blob`).
+    pub blob_path: String,
+    /// Resolved local filesystem path to the persisted immutable source file.
+    pub absolute_blob_path: String,
+    /// Total page count.
+    pub page_count: u32,
+    /// Detected MIME type (`application/pdf`, `image/png`, etc.).
+    pub mime_type: String,
+    /// Unix epoch seconds created.
+    pub created_at: i64,
+    /// Unix epoch seconds last updated.
+    pub updated_at: i64,
+    /// Normalized workspace tags assigned to this document.
+    pub tags: Vec<String>,
+}
+
+/// FFI-safe local SQLite FTS5 search hit enriched with document metadata (`REQ-UX-001`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FfiLibrarySearchHit {
+    /// Matched document identifier.
+    pub doc_id: String,
+    /// Document title for display.
+    pub title: String,
+    /// Zero-based page index where the match occurred.
+    pub page_index: u32,
+    /// Highlighted FTS5 snippet or metadata match context.
+    pub snippet: String,
+    /// SQLite FTS5 BM25 relevance score (lower is stronger match).
+    pub bm25_score: f64,
+    /// Document workspace tags.
+    pub tags: Vec<String>,
+}
+
+/// Snapshot summary of the local library SQLite + FTS5 workspace (`REQ-UX-001`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FfiLibraryWorkspaceOverview {
+    /// Filtered or full document list ordered most-recently updated first.
+    pub documents: Vec<FfiLibraryDocument>,
+    /// Sorted unique workspace tags across all persisted documents.
+    pub available_tags: Vec<String>,
+    /// Cumulative number of pages indexed inside FTS5 (`ocr_fts`).
+    pub indexed_page_count: u32,
+}
+
+fn open_library_stores(
+    workspace_dir: &str,
+) -> Result<(LocalDatabase, BlobStore, PathBuf), DocIntelError> {
+    let trimmed = workspace_dir.trim();
+    if trimmed.is_empty() {
+        return Err(DocIntelError::invalid_input(
+            "EMPTY_WORKSPACE_DIR",
+            "workspace_dir must not be empty",
+        ));
+    }
+    let root = PathBuf::from(trimmed);
+    std::fs::create_dir_all(&root).map_err(|err| DocIntelError::IoFailure {
+        code: format!("WORKSPACE_MKDIR_{:?}", err.kind()),
+    })?;
+    let db = LocalDatabase::open(&root.join("library.db"))?;
+    let blobs_root = root.join("blobs");
+    let blobs = BlobStore::open(&blobs_root)?;
+    Ok((db, blobs, blobs_root))
+}
+
+fn now_epoch_secs_i64() -> i64 {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    i64::try_from(secs).unwrap_or(i64::MAX)
+}
+
+fn to_ffi_library_doc(doc: DocumentRecord, blobs_root: &Path) -> FfiLibraryDocument {
+    let tags = parse_tags_json(&doc.tags_json);
+    let abs = blobs_root
+        .join(&doc.blob_path)
+        .to_string_lossy()
+        .to_string();
+    FfiLibraryDocument {
+        id: doc.id.0,
+        title: doc.title,
+        source_hash_sha256: doc.source_hash_sha256,
+        blob_path: doc.blob_path,
+        absolute_blob_path: abs,
+        page_count: doc.page_count,
+        mime_type: doc.mime_type,
+        created_at: doc.created_at,
+        updated_at: doc.updated_at,
+        tags,
+    }
+}
+
+/// Lists persisted library documents, normalized tags, and FTS5 index coverage from `workspace_dir`.
+pub fn get_library_workspace(
+    workspace_dir: String,
+    tag_filter: Option<String>,
+) -> Result<FfiLibraryWorkspaceOverview, String> {
+    ffi_boundary("storage", || {
+        let (db, _blobs, blobs_root) = open_library_stores(&workspace_dir)?;
+        let available_tags = db.list_all_tags()?;
+        let indexed_page_count = db.count_indexed_pages()?;
+        let records = match tag_filter.as_deref().map(str::trim) {
+            Some(tag) if !tag.is_empty() => db.list_documents_by_tag(tag)?,
+            _ => db.list_documents()?,
+        };
+        let documents = records
+            .into_iter()
+            .map(|d| to_ffi_library_doc(d, &blobs_root))
+            .collect();
+        Ok(FfiLibraryWorkspaceOverview {
+            documents,
+            available_tags,
+            indexed_page_count,
+        })
+    })
+}
+
+/// Imports a local PDF or image into `workspace_dir`'s content-addressed [`BlobStore`] and
+/// SQLite + FTS5 repository (`library.db`), indexing PDF embedded text immediately offline.
+pub fn import_library_document(
+    workspace_dir: String,
+    src_path: String,
+    title: Option<String>,
+    tags: Vec<String>,
+) -> Result<FfiLibraryDocument, String> {
+    ffi_boundary("storage", || {
+        let src = PathBuf::from(src_path.trim());
+        if !src.is_file() {
+            return Err(DocIntelError::invalid_input(
+                "IMPORT_SOURCE_NOT_FOUND",
+                "import source path does not exist or is not a file",
+            ));
+        }
+
+        let limits = ResourceLimits::default();
+        let meta = std::fs::metadata(&src).map_err(|err| DocIntelError::IoFailure {
+            code: format!("IMPORT_STAT_{:?}", err.kind()),
+        })?;
+        if meta.len() > limits.max_pdf_file_bytes {
+            return Err(DocIntelError::limit_exceeded(
+                "max_pdf_file_bytes",
+                meta.len(),
+                limits.max_pdf_file_bytes,
+            ));
+        }
+
+        let bytes = std::fs::read(&src).map_err(|err| DocIntelError::IoFailure {
+            code: format!("IMPORT_READ_{:?}", err.kind()),
+        })?;
+        let cancel = CancelToken::new();
+        let (mut db, blobs, blobs_root) = open_library_stores(&workspace_dir)?;
+        let blob_ref = blobs.put_bytes(&bytes, &limits)?;
+        let doc_id = DocumentId(format!("doc-{}", &blob_ref.sha256[..16]));
+        let now = now_epoch_secs_i64();
+
+        let ext_lower = src
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_default();
+        let is_pdf = bytes.starts_with(b"%PDF-") || ext_lower == "pdf";
+
+        let fallback_title = src
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Untitled Document")
+            .to_string();
+
+        let existing = db.get_document(&doc_id)?;
+        let mut merged_tags = existing
+            .as_ref()
+            .map(|d| parse_tags_json(&d.tags_json))
+            .unwrap_or_default();
+        merged_tags.extend(tags);
+        let tags_json = encode_tags_json(&normalize_tags(&merged_tags));
+
+        let (resolved_title, mime_type, page_count, pages_and_text): (
+            String,
+            String,
+            u32,
+            Vec<(PageRecord, String)>,
+        ) = if is_pdf {
+            let engine = with_pdf_runtime(|rt| Ok(Arc::clone(&rt.engine)))?;
+            let blob_abs = blobs_root.join(&blob_ref.relative_path);
+            let handle = engine.open(&blob_abs, &limits)?;
+            let pdf_meta = engine.extract_metadata(&handle)?;
+            let extracted_pages = extract_document_text(&engine, &handle, &cancel)?;
+            let sizes_pt = handle.page_sizes_pt();
+
+            let doc_title = title
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| {
+                    pdf_meta
+                        .title
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                })
+                .unwrap_or_else(|| fallback_title.clone());
+
+            let count = sizes_pt
+                .len()
+                .try_into()
+                .unwrap_or(pdf_meta.page_count)
+                .max(1);
+            let mut per_page = Vec::with_capacity(extracted_pages.len());
+            for (idx, p) in extracted_pages.into_iter().enumerate() {
+                let sz = sizes_pt.get(idx).copied();
+                let w_pt = f64::from(sz.map_or(595.0, |s| s.width_pt));
+                let h_pt = f64::from(sz.map_or(842.0, |s| s.height_pt));
+                let status = if p.total_chars > 0 {
+                    "embedded_text"
+                } else {
+                    "pending"
+                };
+                let rec = PageRecord {
+                    doc_id: doc_id.clone(),
+                    page_index: p.page_index,
+                    width_pt: w_pt,
+                    height_pt: h_pt,
+                    rotation: 0,
+                    ocr_status: status.to_string(),
+                    ir_blob_path: None,
+                    avg_confidence: None,
+                };
+                let index_txt = if p.full_text.trim().is_empty() && idx == 0 {
+                    doc_title.clone()
+                } else {
+                    p.full_text
+                };
+                per_page.push((rec, index_txt));
+            }
+            (doc_title, "application/pdf".to_string(), count, per_page)
+        } else {
+            let decoded =
+                decode_image_from_file(&src, &ImageDecodeOptions::default(), &limits, &cancel)?;
+            let mime = match decoded.header.as_ref().map(|h| h.format) {
+                Some(ImageFormatKind::Png) => "image/png",
+                Some(ImageFormatKind::Jpeg) => "image/jpeg",
+                Some(ImageFormatKind::Tiff) => "image/tiff",
+                Some(ImageFormatKind::WebP) => "image/webp",
+                None => "application/octet-stream",
+            };
+            let doc_title = title
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| fallback_title.clone());
+            let rec = PageRecord {
+                doc_id: doc_id.clone(),
+                page_index: PageIndex(0),
+                width_pt: f64::from(decoded.width) * 72.0 / 150.0,
+                height_pt: f64::from(decoded.height) * 72.0 / 150.0,
+                rotation: 0,
+                ocr_status: "pending".to_string(),
+                ir_blob_path: None,
+                avg_confidence: None,
+            };
+            (
+                doc_title.clone(),
+                mime.to_string(),
+                1,
+                vec![(rec, doc_title)],
+            )
+        };
+
+        let record = DocumentRecord {
+            id: doc_id.clone(),
+            title: resolved_title,
+            source_hash_sha256: blob_ref.sha256,
+            blob_path: blob_ref.relative_path,
+            page_count,
+            mime_type,
+            created_at: existing.as_ref().map_or(now, |d| d.created_at),
+            updated_at: now,
+            tags_json,
+        };
+        db.upsert_document(&record)?;
+
+        for (page_rec, text) in pages_and_text {
+            db.upsert_page(&page_rec)?;
+            if !text.trim().is_empty() {
+                db.index_page_text(&doc_id, page_rec.page_index, &text)?;
+            }
+        }
+
+        let persisted = db
+            .get_document(&doc_id)?
+            .ok_or_else(|| DocIntelError::StorageFailure {
+                code: "DOC_FETCH_AFTER_IMPORT".to_string(),
+                detail: "failed to reload newly imported document".to_string(),
+            })?;
+        Ok(to_ffi_library_doc(persisted, &blobs_root))
+    })
+}
+
+/// Replaces and persists workspace tags for `doc_id` inside `workspace_dir`.
+pub fn update_library_document_tags(
+    workspace_dir: String,
+    doc_id: String,
+    tags: Vec<String>,
+) -> Result<FfiLibraryDocument, String> {
+    ffi_boundary("storage", || {
+        let (db, _blobs, blobs_root) = open_library_stores(&workspace_dir)?;
+        let id = DocumentId(doc_id.trim().to_string());
+        let now = now_epoch_secs_i64();
+        let found = db.update_document_tags(&id, &tags, now)?;
+        if !found {
+            return Err(DocIntelError::invalid_input(
+                "DOC_NOT_FOUND",
+                format!("document '{}' was not found in workspace", id.0),
+            ));
+        }
+        let doc = db
+            .get_document(&id)?
+            .ok_or_else(|| DocIntelError::StorageFailure {
+                code: "DOC_FETCH_AFTER_TAG".to_string(),
+                detail: "failed to reload document after tag update".to_string(),
+            })?;
+        Ok(to_ffi_library_doc(doc, &blobs_root))
+    })
+}
+
+/// Searches local library FTS5 index (`ocr_fts`) + document titles/tags inside `workspace_dir`.
+pub fn search_library_fts(
+    workspace_dir: String,
+    query: String,
+    tag_filter: Option<String>,
+    limit: u32,
+) -> Result<Vec<FfiLibrarySearchHit>, String> {
+    ffi_boundary("storage", || {
+        let trimmed = query.trim();
+        if trimmed.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let (db, _blobs, _blobs_root) = open_library_stores(&workspace_dir)?;
+        let capped = (limit as usize).clamp(1, 200);
+        let tag_needle = tag_filter
+            .as_deref()
+            .map(|t| t.trim().to_ascii_lowercase())
+            .filter(|t| !t.is_empty());
+
+        let fts_hits = db.search_fts_safe(trimmed, capped)?;
+        let mut results = Vec::new();
+        let mut matched_doc_ids = std::collections::HashSet::new();
+
+        for hit in fts_hits {
+            if let Some(doc) = db.get_document(&hit.doc_id)? {
+                let doc_tags = parse_tags_json(&doc.tags_json);
+                if let Some(ref tn) = tag_needle {
+                    if !doc_tags.iter().any(|t| t.to_ascii_lowercase() == *tn) {
+                        continue;
+                    }
+                }
+                matched_doc_ids.insert(doc.id.0.clone());
+                results.push(FfiLibrarySearchHit {
+                    doc_id: doc.id.0,
+                    title: doc.title,
+                    page_index: hit.page_index.0,
+                    snippet: hit.snippet,
+                    bm25_score: hit.bm25_score,
+                    tags: doc_tags,
+                });
+            }
+        }
+
+        if results.len() < capped {
+            let needle_lower = trimmed.to_ascii_lowercase();
+            for doc in db.list_documents()? {
+                if matched_doc_ids.contains(&doc.id.0) {
+                    continue;
+                }
+                let doc_tags = parse_tags_json(&doc.tags_json);
+                if let Some(ref tn) = tag_needle {
+                    if !doc_tags.iter().any(|t| t.to_ascii_lowercase() == *tn) {
+                        continue;
+                    }
+                }
+                let title_hit = doc.title.to_ascii_lowercase().contains(&needle_lower);
+                let tag_hit = doc_tags
+                    .iter()
+                    .any(|t| t.to_ascii_lowercase().contains(&needle_lower));
+                if title_hit || tag_hit {
+                    results.push(FfiLibrarySearchHit {
+                        doc_id: doc.id.0,
+                        title: doc.title,
+                        page_index: 0,
+                        snippet: if title_hit {
+                            "[Title match] Matched document metadata".to_string()
+                        } else {
+                            "[Tag match] Matched document tag".to_string()
+                        },
+                        bm25_score: 0.0,
+                        tags: doc_tags,
+                    });
+                    if results.len() >= capped {
+                        break;
+                    }
+                }
+            }
+        }
+
+        Ok(results)
+    })
+}
+
+/// Deletes `doc_id` from SQLite (`documents`, cascaded `pages`, `ocr_fts`) and removes its
+/// local blob file when no remaining document references the same content hash.
+pub fn delete_library_document(workspace_dir: String, doc_id: String) -> Result<bool, String> {
+    ffi_boundary("storage", || {
+        let (mut db, blobs, _blobs_root) = open_library_stores(&workspace_dir)?;
+        let id = DocumentId(doc_id.trim().to_string());
+        let existing = db.get_document(&id)?;
+        let Some(doc) = existing else {
+            return Ok(false);
+        };
+        let deleted = db.delete_document(&id)?;
+        if deleted && db.count_documents_referencing_blob(&doc.blob_path)? == 0 {
+            let _ = blobs.delete(&doc.source_hash_sha256)?;
+        }
+        Ok(deleted)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2715,6 +3159,97 @@ mod tests {
             assert_eq!(r.version, "1.0.0");
             assert!(r.signature_verified);
         }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn library_workspace_import_tag_fts5_search_and_delete_ffi_work() {
+        let dir = std::env::temp_dir().join(format!("docintel_ffi_lib_ws_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(std::fs::create_dir_all(&dir).is_ok());
+
+        let ws = dir.join("workspace");
+        let ws_str = ws.to_string_lossy().to_string();
+
+        let pdf_bytes = docintel_core::pdf::corpus::build_clean_multipage_pdf(
+            2,
+            "Quarterly Procurement Ledger",
+            "Offline Studio",
+        );
+        let src_pdf = dir.join("procurement_q3.pdf");
+        assert!(std::fs::write(&src_pdf, &pdf_bytes).is_ok());
+
+        let imported = import_library_document(
+            ws_str.clone(),
+            src_pdf.to_string_lossy().to_string(),
+            None,
+            vec!["Finance".to_string(), "Q3".to_string()],
+        );
+        assert!(
+            imported.is_ok(),
+            "import_library_document failed: {imported:?}"
+        );
+        let Ok(doc) = imported else {
+            return;
+        };
+        assert_eq!(doc.page_count, 2);
+        assert_eq!(doc.title, "Quarterly Procurement Ledger");
+        assert_eq!(doc.mime_type, "application/pdf");
+        assert_eq!(doc.tags, vec!["Finance".to_string(), "Q3".to_string()]);
+        assert!(Path::new(&doc.absolute_blob_path).is_file());
+
+        let overview = get_library_workspace(ws_str.clone(), None);
+        assert!(overview.is_ok());
+        if let Ok(ov) = overview {
+            assert_eq!(ov.documents.len(), 1);
+            assert!(ov.indexed_page_count >= 1);
+            assert_eq!(
+                ov.available_tags,
+                vec!["Finance".to_string(), "Q3".to_string()]
+            );
+        }
+
+        let retagged = update_library_document_tags(
+            ws_str.clone(),
+            doc.id.clone(),
+            vec!["Audited".to_string(), "Finance".to_string()],
+        );
+        assert!(retagged.is_ok());
+        if let Ok(updated) = retagged {
+            assert_eq!(
+                updated.tags,
+                vec!["Audited".to_string(), "Finance".to_string()]
+            );
+        }
+
+        let hits = search_library_fts(
+            ws_str.clone(),
+            "Page".to_string(),
+            Some("Audited".to_string()),
+            20,
+        );
+        assert!(hits.is_ok(), "FTS5 search failed: {hits:?}");
+        if let Ok(h) = hits {
+            assert!(!h.is_empty());
+            assert_eq!(h[0].doc_id, doc.id);
+        }
+
+        let miss_tag = search_library_fts(
+            ws_str.clone(),
+            "Page".to_string(),
+            Some("NonExistentTag".to_string()),
+            20,
+        );
+        assert_eq!(miss_tag.map(|v| v.len()), Ok(0));
+
+        let deleted = delete_library_document(ws_str.clone(), doc.id.clone());
+        assert_eq!(deleted, Ok(true));
+        assert!(!Path::new(&doc.absolute_blob_path).exists());
+        assert_eq!(
+            get_library_workspace(ws_str, None).map(|o| (o.documents.len(), o.indexed_page_count)),
+            Ok((0, 0))
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -10,7 +10,10 @@ pub mod migrations;
 pub mod temp;
 
 pub use blob_store::{sha256_hex, BlobRef, BlobStore};
-pub use db::{DocumentRecord, FtsSearchHit, JobRecord, LocalDatabase, ModelRecord, PageRecord};
+pub use db::{
+    encode_tags_json, normalize_tags, parse_tags_json, sanitize_fts5_query, DocumentRecord,
+    FtsSearchHit, JobRecord, LocalDatabase, ModelRecord, PageRecord,
+};
 pub use encryption::{
     seal_bytes, unseal_bytes, DatabaseCipherKey, InMemoryKeyStore, SealedDatabaseSession,
     SecureKeyProvider,

@@ -1,11 +1,16 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/config/app_info.dart';
+import '../../core/ffi/docintel_ffi_service.dart';
 import '../../core/layout/breakpoints.dart';
 import '../../core/platform/file_picker_service.dart';
 import '../../core/theme/app_tokens.dart';
+import 'library_controller.dart';
 
 class SelectedDocumentsNotifier extends Notifier<List<SelectedDocumentFile>> {
   @override
@@ -22,20 +27,75 @@ final NotifierProvider<SelectedDocumentsNotifier, List<SelectedDocumentFile>>
   SelectedDocumentsNotifier.new,
 );
 
-/// Local document library workspace (connected to SQLite/FTS5 in Stage 1.5 / 7.1).
-class LibraryScreen extends ConsumerWidget {
+/// Local document library, SQLite/FTS5 search, tagging, and workspace manager (`REQ-UX-001`, `7.1.1`).
+class LibraryScreen extends ConsumerStatefulWidget {
   const LibraryScreen({super.key});
 
-  Future<void> _selectDocuments(WidgetRef ref) async {
+  @override
+  ConsumerState<LibraryScreen> createState() => _LibraryScreenState();
+}
+
+class _LibraryScreenState extends ConsumerState<LibraryScreen> {
+  final TextEditingController _searchController = TextEditingController();
+  final FocusNode _searchFocusNode = FocusNode();
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        ref.read(libraryControllerProvider.notifier).refresh(quiet: true);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    _searchFocusNode.dispose();
+    super.dispose();
+  }
+
+  Future<void> _selectDocuments() async {
     final List<SelectedDocumentFile> files =
         await ref.read(filePickerServiceProvider).pickDocuments();
     if (files.isNotEmpty) {
       ref.read(selectedDocumentsProvider.notifier).setFiles(files);
+      await ref
+          .read(libraryControllerProvider.notifier)
+          .importPickedFiles(files);
     }
   }
 
+  Future<void> _showEditTagsDialog(FfiLibraryDocument doc) async {
+    final List<String>? result = await showDialog<List<String>>(
+      context: context,
+      builder: (BuildContext ctx) => _EditTagsDialog(doc: doc),
+    );
+    if (result != null && mounted) {
+      await ref.read(libraryControllerProvider.notifier).updateTags(doc.id, result);
+    }
+  }
+
+  void _openDocumentInViewer({
+    required String path,
+    required String displayName,
+    int? sizeBytes,
+  }) {
+    final int bytes = sizeBytes ??
+        (File(path).existsSync() ? File(path).lengthSync() : 0);
+    context.goNamed(
+      'viewer',
+      extra: SelectedDocumentFile(
+        name: displayName,
+        path: path,
+        sizeBytes: bytes,
+      ),
+    );
+  }
+
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     final WindowSizeClass sizeClass = AdaptiveLayout.of(context);
     final ColorScheme colors = Theme.of(context).colorScheme;
     final TextTheme text = Theme.of(context).textTheme;
@@ -44,97 +104,466 @@ class LibraryScreen extends ConsumerWidget {
             DocIntelSemanticColors.light;
     final List<SelectedDocumentFile> selected =
         ref.watch(selectedDocumentsProvider);
+    final LibraryState lib = ref.watch(libraryControllerProvider);
+    final LibraryController ctrl = ref.read(libraryControllerProvider.notifier);
 
-    return SingleChildScrollView(
-      padding: AdaptiveLayout.contentPadding(sizeClass),
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 880),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: <Widget>[
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(AppTokens.spaceLg),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Row(
-                        children: <Widget>[
-                          Icon(
-                            Icons.shield_outlined,
-                            color: semantic.offlineVerified,
-                            semanticLabel: 'Local-first privacy shield',
-                          ),
-                          const SizedBox(width: AppTokens.spaceSm),
-                          Expanded(
-                            child: Text(
-                              AppInfo.appSubtitle,
-                              style: text.titleLarge,
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: AppTokens.spaceMd),
-                      Text(
-                        'Your local document workspace is ready. All PDF rendering, image restoration, OCR, and AI inference execute 100% locally with zero document-data egress.',
-                        style: text.bodyMedium?.copyWith(
-                          color: colors.onSurfaceVariant,
-                        ),
-                      ),
-                      const SizedBox(height: AppTokens.spaceMd),
-                      Wrap(
-                        spacing: AppTokens.spaceSm,
-                        runSpacing: AppTokens.spaceSm,
-                        children: AppInfo.targetPlatforms
-                            .map((String platform) => Chip(label: Text(platform)))
-                            .toList(growable: false),
-                      ),
-                      const SizedBox(height: AppTokens.spaceMd),
-                      FilledButton.icon(
-                        key: const Key('library-select-document-button'),
-                        onPressed: () => _selectDocuments(ref),
-                        icon: const Icon(Icons.file_open_outlined),
-                        label: const Text('Select Local Document'),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              if (selected.isNotEmpty) ...<Widget>[
-                const SizedBox(height: AppTokens.spaceMd),
+    return CallbackShortcuts(
+      bindings: <ShortcutActivator, VoidCallback>{
+        const SingleActivator(LogicalKeyboardKey.keyF, control: true): () {
+          _searchFocusNode.requestFocus();
+        },
+      },
+      child: SingleChildScrollView(
+        padding: AdaptiveLayout.contentPadding(sizeClass),
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 960),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
                 Card(
-                  key: const Key('library-selected-files-card'),
                   child: Padding(
                     padding: const EdgeInsets.all(AppTokens.spaceLg),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: <Widget>[
-                        Text('Selected Local Documents', style: text.titleMedium),
-                        const SizedBox(height: AppTokens.spaceSm),
-                        for (final SelectedDocumentFile file in selected)
-                          ListTile(
-                            contentPadding: EdgeInsets.zero,
-                            leading: const Icon(Icons.description_outlined),
-                            title: Text(file.name),
-                            subtitle: Text('${file.sizeBytes} bytes'),
-                            trailing: FilledButton.tonalIcon(
-                              key: Key('open-viewer-${file.name}'),
-                              onPressed: () =>
-                                  context.goNamed('viewer', extra: file),
-                              icon: const Icon(Icons.visibility_outlined),
-                              label: const Text('Open Viewer'),
+                        Row(
+                          children: <Widget>[
+                            Icon(
+                              Icons.shield_outlined,
+                              color: semantic.offlineVerified,
+                              semanticLabel: 'Local-first privacy shield',
                             ),
+                            const SizedBox(width: AppTokens.spaceSm),
+                            Expanded(
+                              child: Text(
+                                AppInfo.appSubtitle,
+                                style: text.titleLarge,
+                              ),
+                            ),
+                            Tooltip(
+                              message: 'Refresh local workspace index',
+                              child: IconButton(
+                                key: const Key('library-refresh-button'),
+                                onPressed: lib.isBusy || lib.isLoading
+                                    ? null
+                                    : () => ctrl.refresh(),
+                                icon: const Icon(Icons.refresh_outlined),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: AppTokens.spaceMd),
+                        Text(
+                          'Your local document workspace is ready. All PDF rendering, image restoration, OCR, FTS5 search, and AI inference execute 100% locally with zero document-data egress.',
+                          style: text.bodyMedium?.copyWith(
+                            color: colors.onSurfaceVariant,
                           ),
+                        ),
+                        const SizedBox(height: AppTokens.spaceMd),
+                        Wrap(
+                          spacing: AppTokens.spaceSm,
+                          runSpacing: AppTokens.spaceSm,
+                          children: AppInfo.targetPlatforms
+                              .map((String platform) => Chip(label: Text(platform)))
+                              .toList(growable: false),
+                        ),
+                        const SizedBox(height: AppTokens.spaceMd),
+                        Wrap(
+                          spacing: AppTokens.spaceSm,
+                          runSpacing: AppTokens.spaceSm,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: <Widget>[
+                            FilledButton.icon(
+                              key: const Key('library-select-document-button'),
+                              onPressed: lib.isBusy ? null : _selectDocuments,
+                              icon: const Icon(Icons.file_open_outlined),
+                              label: const Text('Select Local Document'),
+                            ),
+                            Chip(
+                              avatar: const Icon(Icons.storage_outlined, size: 18),
+                              label: Text(
+                                '${lib.documents.length} docs · ${lib.indexedPageCount} indexed pages',
+                              ),
+                            ),
+                          ],
+                        ),
                       ],
                     ),
                   ),
                 ),
+                const SizedBox(height: AppTokens.spaceMd),
+                Card(
+                  key: const Key('library-search-workspace-card'),
+                  child: Padding(
+                    padding: const EdgeInsets.all(AppTokens.spaceLg),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        Text('Workspace & Local FTS5 Search', style: text.titleMedium),
+                        const SizedBox(height: AppTokens.spaceSm),
+                        Row(
+                          children: <Widget>[
+                            Expanded(
+                              child: Semantics(
+                                label: 'Search local FTS5 document index',
+                                child: TextField(
+                                  key: const Key('library-search-input'),
+                                  controller: _searchController,
+                                  focusNode: _searchFocusNode,
+                                  textInputAction: TextInputAction.search,
+                                  decoration: const InputDecoration(
+                                    prefixIcon: Icon(Icons.search),
+                                    hintText: 'Search indexed text, titles, or tags offline (Ctrl+F)...',
+                                    border: OutlineInputBorder(),
+                                    isDense: true,
+                                  ),
+                                  onSubmitted: (String value) => ctrl.searchFts(value),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: AppTokens.spaceSm),
+                            FilledButton(
+                              key: const Key('library-search-submit-button'),
+                              onPressed: lib.isLoading
+                                  ? null
+                                  : () => ctrl.searchFts(_searchController.text),
+                              child: const Text('Search'),
+                            ),
+                            if (_searchController.text.isNotEmpty ||
+                                lib.searchQuery.isNotEmpty) ...<Widget>[
+                              const SizedBox(width: AppTokens.spaceXs),
+                              IconButton(
+                                key: const Key('library-clear-search-button'),
+                                tooltip: 'Clear search',
+                                onPressed: () {
+                                  _searchController.clear();
+                                  ctrl.searchFts('');
+                                },
+                                icon: const Icon(Icons.close),
+                              ),
+                            ],
+                          ],
+                        ),
+                        if (lib.availableTags.isNotEmpty) ...<Widget>[
+                          const SizedBox(height: AppTokens.spaceMd),
+                          Wrap(
+                            spacing: AppTokens.spaceSm,
+                            runSpacing: AppTokens.spaceXs,
+                            children: <Widget>[
+                              FilterChip(
+                                key: const Key('library-tag-filter-all'),
+                                label: const Text('All Tags'),
+                                selected: lib.selectedTagFilter == null,
+                                onSelected: (_) => ctrl.setTagFilter(null),
+                              ),
+                              for (final String tag in lib.availableTags)
+                                FilterChip(
+                                  key: Key('library-tag-chip-$tag'),
+                                  label: Text(tag),
+                                  selected: lib.selectedTagFilter?.toLowerCase() ==
+                                      tag.toLowerCase(),
+                                  onSelected: (_) => ctrl.setTagFilter(
+                                    lib.selectedTagFilter?.toLowerCase() ==
+                                            tag.toLowerCase()
+                                        ? null
+                                        : tag,
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ],
+                        if (lib.statusMessage != null) ...<Widget>[
+                          const SizedBox(height: AppTokens.spaceSm),
+                          Text(
+                            lib.statusMessage!,
+                            style: text.bodySmall?.copyWith(
+                              color: semantic.offlineVerified,
+                            ),
+                          ),
+                        ],
+                        if (lib.errorMessage != null) ...<Widget>[
+                          const SizedBox(height: AppTokens.spaceSm),
+                          Text(
+                            lib.errorMessage!,
+                            style: text.bodySmall?.copyWith(color: colors.error),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+                if (lib.searchQuery.trim().isNotEmpty) ...<Widget>[
+                  const SizedBox(height: AppTokens.spaceMd),
+                  Card(
+                    key: const Key('library-search-hits-card'),
+                    child: Padding(
+                      padding: const EdgeInsets.all(AppTokens.spaceLg),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(
+                            'FTS5 Search Results (${lib.searchHits.length})',
+                            style: text.titleMedium,
+                          ),
+                          const SizedBox(height: AppTokens.spaceSm),
+                          if (lib.searchHits.isEmpty)
+                            Text(
+                              'No local pages matched "${lib.searchQuery.trim()}".',
+                              style: text.bodyMedium?.copyWith(
+                                color: colors.onSurfaceVariant,
+                              ),
+                            )
+                          else
+                            for (final FfiLibrarySearchHit hit in lib.searchHits)
+                              ListTile(
+                                contentPadding: EdgeInsets.zero,
+                                leading: const Icon(Icons.find_in_page_outlined),
+                                title: Text('${hit.title} — Page ${hit.pageIndex + 1}'),
+                                subtitle: Text(hit.snippet),
+                                trailing: FilledButton.tonalIcon(
+                                  key: Key(
+                                    'open-hit-viewer-${hit.docId}-${hit.pageIndex}',
+                                  ),
+                                  onPressed: () {
+                                    final FfiLibraryDocument? doc = lib.documents
+                                        .cast<FfiLibraryDocument?>()
+                                        .firstWhere(
+                                          (FfiLibraryDocument? d) =>
+                                              d?.id == hit.docId,
+                                          orElse: () => null,
+                                        );
+                                    if (doc != null) {
+                                      _openDocumentInViewer(
+                                        path: doc.absoluteBlobPath,
+                                        displayName: doc.title,
+                                      );
+                                    }
+                                  },
+                                  icon: const Icon(Icons.visibility_outlined),
+                                  label: const Text('Open'),
+                                ),
+                              ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+                if (lib.documents.isNotEmpty) ...<Widget>[
+                  const SizedBox(height: AppTokens.spaceMd),
+                  Card(
+                    key: const Key('library-workspace-documents-card'),
+                    child: Padding(
+                      padding: const EdgeInsets.all(AppTokens.spaceLg),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text('Workspace Documents', style: text.titleMedium),
+                          const SizedBox(height: AppTokens.spaceSm),
+                          for (final FfiLibraryDocument doc in lib.documents)
+                            Card(
+                              key: Key('library-doc-card-${doc.id}'),
+                              margin: const EdgeInsets.only(
+                                bottom: AppTokens.spaceSm,
+                              ),
+                              color: colors.surfaceContainerLow,
+                              child: Padding(
+                                padding: const EdgeInsets.all(AppTokens.spaceMd),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: <Widget>[
+                                    Row(
+                                      children: <Widget>[
+                                        Icon(
+                                          doc.mimeType == 'application/pdf'
+                                              ? Icons.picture_as_pdf_outlined
+                                              : Icons.image_outlined,
+                                        ),
+                                        const SizedBox(width: AppTokens.spaceSm),
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: <Widget>[
+                                              Text(
+                                                doc.title,
+                                                style: text.titleSmall,
+                                              ),
+                                              Text(
+                                                '${doc.pageCount} page${doc.pageCount == 1 ? '' : 's'} · ${doc.mimeType} · ${doc.sourceHashSha256.substring(0, 12)}',
+                                                style: text.bodySmall?.copyWith(
+                                                  color: colors.onSurfaceVariant,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                    if (doc.tags.isNotEmpty) ...<Widget>[
+                                      const SizedBox(height: AppTokens.spaceSm),
+                                      Wrap(
+                                        spacing: AppTokens.spaceXs,
+                                        runSpacing: AppTokens.spaceXs,
+                                        children: <Widget>[
+                                          for (final String t in doc.tags)
+                                            Chip(
+                                              label: Text(t),
+                                              visualDensity:
+                                                  VisualDensity.compact,
+                                            ),
+                                        ],
+                                      ),
+                                    ],
+                                    const SizedBox(height: AppTokens.spaceSm),
+                                    Wrap(
+                                      spacing: AppTokens.spaceSm,
+                                      runSpacing: AppTokens.spaceXs,
+                                      children: <Widget>[
+                                        FilledButton.tonalIcon(
+                                          key: Key('open-doc-viewer-${doc.id}'),
+                                          onPressed: () => _openDocumentInViewer(
+                                            path: doc.absoluteBlobPath,
+                                            displayName: doc.title,
+                                          ),
+                                          icon: const Icon(
+                                            Icons.visibility_outlined,
+                                          ),
+                                          label: const Text('Open Viewer'),
+                                        ),
+                                        OutlinedButton.icon(
+                                          key: Key('edit-tags-${doc.id}'),
+                                          onPressed: lib.isBusy
+                                              ? null
+                                              : () => _showEditTagsDialog(doc),
+                                          icon: const Icon(Icons.sell_outlined),
+                                          label: const Text('Tags'),
+                                        ),
+                                        TextButton.icon(
+                                          key: Key('delete-doc-${doc.id}'),
+                                          onPressed: lib.isBusy
+                                              ? null
+                                              : () =>
+                                                  ctrl.deleteDocument(doc.id),
+                                          icon: Icon(
+                                            Icons.delete_outline,
+                                            color: colors.error,
+                                          ),
+                                          label: Text(
+                                            'Delete',
+                                            style: TextStyle(color: colors.error),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+                if (selected.isNotEmpty) ...<Widget>[
+                  const SizedBox(height: AppTokens.spaceMd),
+                  Card(
+                    key: const Key('library-selected-files-card'),
+                    child: Padding(
+                      padding: const EdgeInsets.all(AppTokens.spaceLg),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text('Selected Local Documents', style: text.titleMedium),
+                          const SizedBox(height: AppTokens.spaceSm),
+                          for (final SelectedDocumentFile file in selected)
+                            ListTile(
+                              contentPadding: EdgeInsets.zero,
+                              leading: const Icon(Icons.description_outlined),
+                              title: Text(file.name),
+                              subtitle: Text('${file.sizeBytes} bytes'),
+                              trailing: FilledButton.tonalIcon(
+                                key: Key('open-viewer-${file.name}'),
+                                onPressed: () =>
+                                    context.goNamed('viewer', extra: file),
+                                icon: const Icon(Icons.visibility_outlined),
+                                label: const Text('Open Viewer'),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
               ],
-            ],
+            ),
           ),
         ),
       ),
+    );
+  }
+}
+
+class _EditTagsDialog extends StatefulWidget {
+  const _EditTagsDialog({required this.doc});
+
+  final FfiLibraryDocument doc;
+
+  @override
+  State<_EditTagsDialog> createState() => _EditTagsDialogState();
+}
+
+class _EditTagsDialogState extends State<_EditTagsDialog> {
+  late final TextEditingController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.doc.tags.join(', '));
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  List<String> _parseCsv(String raw) {
+    return raw
+        .split(',')
+        .map((String s) => s.trim())
+        .where((String s) => s.isNotEmpty)
+        .toList(growable: false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text('Tags — ${widget.doc.title}'),
+      content: TextField(
+        key: Key('edit-tags-input-${widget.doc.id}'),
+        controller: _controller,
+        autofocus: true,
+        decoration: const InputDecoration(
+          labelText: 'Comma-separated tags',
+          hintText: 'Invoice, Finance, Confidential',
+          border: OutlineInputBorder(),
+        ),
+        onSubmitted: (String val) {
+          Navigator.of(context).pop(_parseCsv(val));
+        },
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          key: Key('save-tags-${widget.doc.id}'),
+          onPressed: () => Navigator.of(context).pop(_parseCsv(_controller.text)),
+          child: const Text('Save Tags'),
+        ),
+      ],
     );
   }
 }

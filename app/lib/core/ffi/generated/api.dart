@@ -8,9 +8,9 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'api.freezed.dart';
 
-// These functions are ignored because they are not marked as `pub`: `clone_pdf_session`, `emit_event`, `fnv1a_hash`, `register`, `with_pdf_runtime`
+// These functions are ignored because they are not marked as `pub`: `clone_pdf_session`, `emit_event`, `fnv1a_hash`, `now_epoch_secs_i64`, `open_library_stores`, `register`, `to_ffi_library_doc`, `with_pdf_runtime`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `JobRegistrationGuard`, `PdfSessionRuntime`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`
 
 /// Returns workspace runtime topology confirming offline isolation outside `docintel-models`.
 Future<List<FfiSubsystemInfo>> getRuntimeTopology() =>
@@ -327,6 +327,63 @@ Future<FfiInstalledModelRecord> downloadVerifiedModelBundle({
   manifestUrl: manifestUrl,
   offlineLockEnabled: offlineLockEnabled,
   userOptInConfirmed: userOptInConfirmed,
+);
+
+/// Lists persisted library documents, normalized tags, and FTS5 index coverage from `workspace_dir`.
+Future<FfiLibraryWorkspaceOverview> getLibraryWorkspace({
+  required String workspaceDir,
+  String? tagFilter,
+}) => RustLib.instance.api.crateApiGetLibraryWorkspace(
+  workspaceDir: workspaceDir,
+  tagFilter: tagFilter,
+);
+
+/// Imports a local PDF or image into `workspace_dir`'s content-addressed [`BlobStore`] and
+/// SQLite + FTS5 repository (`library.db`), indexing PDF embedded text immediately offline.
+Future<FfiLibraryDocument> importLibraryDocument({
+  required String workspaceDir,
+  required String srcPath,
+  String? title,
+  required List<String> tags,
+}) => RustLib.instance.api.crateApiImportLibraryDocument(
+  workspaceDir: workspaceDir,
+  srcPath: srcPath,
+  title: title,
+  tags: tags,
+);
+
+/// Replaces and persists workspace tags for `doc_id` inside `workspace_dir`.
+Future<FfiLibraryDocument> updateLibraryDocumentTags({
+  required String workspaceDir,
+  required String docId,
+  required List<String> tags,
+}) => RustLib.instance.api.crateApiUpdateLibraryDocumentTags(
+  workspaceDir: workspaceDir,
+  docId: docId,
+  tags: tags,
+);
+
+/// Searches local library FTS5 index (`ocr_fts`) + document titles/tags inside `workspace_dir`.
+Future<List<FfiLibrarySearchHit>> searchLibraryFts({
+  required String workspaceDir,
+  required String query,
+  String? tagFilter,
+  required int limit,
+}) => RustLib.instance.api.crateApiSearchLibraryFts(
+  workspaceDir: workspaceDir,
+  query: query,
+  tagFilter: tagFilter,
+  limit: limit,
+);
+
+/// Deletes `doc_id` from SQLite (`documents`, cascaded `pages`, `ocr_fts`) and removes its
+/// local blob file when no remaining document references the same content hash.
+Future<bool> deleteLibraryDocument({
+  required String workspaceDir,
+  required String docId,
+}) => RustLib.instance.api.crateApiDeleteLibraryDocument(
+  workspaceDir: workspaceDir,
+  docId: docId,
 );
 
 /// Per-item outcome returned from [`run_image_batch_restoration`].
@@ -857,6 +914,163 @@ sealed class FfiJobEvent with _$FfiJobEvent {
     /// Job identifier.
     required String jobId,
   }) = FfiJobEvent_Cancelled;
+}
+
+/// FFI-safe persisted library document record (`REQ-UX-001`, Stage 7.1).
+class FfiLibraryDocument {
+  /// Stable local document identifier (`doc-<sha256_prefix16>`).
+  final String id;
+
+  /// User-visible document title.
+  final String title;
+
+  /// SHA-256 hex digest of the stored source bytes.
+  final String sourceHashSha256;
+
+  /// Relative blob store path (`sha256/<prefix>/<hash>.blob`).
+  final String blobPath;
+
+  /// Resolved local filesystem path to the persisted immutable source file.
+  final String absoluteBlobPath;
+
+  /// Total page count.
+  final int pageCount;
+
+  /// Detected MIME type (`application/pdf`, `image/png`, etc.).
+  final String mimeType;
+
+  /// Unix epoch seconds created.
+  final PlatformInt64 createdAt;
+
+  /// Unix epoch seconds last updated.
+  final PlatformInt64 updatedAt;
+
+  /// Normalized workspace tags assigned to this document.
+  final List<String> tags;
+
+  const FfiLibraryDocument({
+    required this.id,
+    required this.title,
+    required this.sourceHashSha256,
+    required this.blobPath,
+    required this.absoluteBlobPath,
+    required this.pageCount,
+    required this.mimeType,
+    required this.createdAt,
+    required this.updatedAt,
+    required this.tags,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      title.hashCode ^
+      sourceHashSha256.hashCode ^
+      blobPath.hashCode ^
+      absoluteBlobPath.hashCode ^
+      pageCount.hashCode ^
+      mimeType.hashCode ^
+      createdAt.hashCode ^
+      updatedAt.hashCode ^
+      tags.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiLibraryDocument &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          title == other.title &&
+          sourceHashSha256 == other.sourceHashSha256 &&
+          blobPath == other.blobPath &&
+          absoluteBlobPath == other.absoluteBlobPath &&
+          pageCount == other.pageCount &&
+          mimeType == other.mimeType &&
+          createdAt == other.createdAt &&
+          updatedAt == other.updatedAt &&
+          tags == other.tags;
+}
+
+/// FFI-safe local SQLite FTS5 search hit enriched with document metadata (`REQ-UX-001`).
+class FfiLibrarySearchHit {
+  /// Matched document identifier.
+  final String docId;
+
+  /// Document title for display.
+  final String title;
+
+  /// Zero-based page index where the match occurred.
+  final int pageIndex;
+
+  /// Highlighted FTS5 snippet or metadata match context.
+  final String snippet;
+
+  /// SQLite FTS5 BM25 relevance score (lower is stronger match).
+  final double bm25Score;
+
+  /// Document workspace tags.
+  final List<String> tags;
+
+  const FfiLibrarySearchHit({
+    required this.docId,
+    required this.title,
+    required this.pageIndex,
+    required this.snippet,
+    required this.bm25Score,
+    required this.tags,
+  });
+
+  @override
+  int get hashCode =>
+      docId.hashCode ^
+      title.hashCode ^
+      pageIndex.hashCode ^
+      snippet.hashCode ^
+      bm25Score.hashCode ^
+      tags.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiLibrarySearchHit &&
+          runtimeType == other.runtimeType &&
+          docId == other.docId &&
+          title == other.title &&
+          pageIndex == other.pageIndex &&
+          snippet == other.snippet &&
+          bm25Score == other.bm25Score &&
+          tags == other.tags;
+}
+
+/// Snapshot summary of the local library SQLite + FTS5 workspace (`REQ-UX-001`).
+class FfiLibraryWorkspaceOverview {
+  /// Filtered or full document list ordered most-recently updated first.
+  final List<FfiLibraryDocument> documents;
+
+  /// Sorted unique workspace tags across all persisted documents.
+  final List<String> availableTags;
+
+  /// Cumulative number of pages indexed inside FTS5 (`ocr_fts`).
+  final int indexedPageCount;
+
+  const FfiLibraryWorkspaceOverview({
+    required this.documents,
+    required this.availableTags,
+    required this.indexedPageCount,
+  });
+
+  @override
+  int get hashCode =>
+      documents.hashCode ^ availableTags.hashCode ^ indexedPageCount.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiLibraryWorkspaceOverview &&
+          runtimeType == other.runtimeType &&
+          documents == other.documents &&
+          availableTags == other.availableTags &&
+          indexedPageCount == other.indexedPageCount;
 }
 
 @freezed

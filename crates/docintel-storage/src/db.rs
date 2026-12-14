@@ -386,6 +386,94 @@ impl LocalDatabase {
         Ok(hits)
     }
 
+    /// Searches indexed text locally via FTS5 after escaping punctuation into safe quoted tokens
+    /// with prefix matching (`"token"*`), preventing SQLite FTS5 syntax errors on arbitrary UI input.
+    pub fn search_fts_safe(
+        &self,
+        raw_query: &str,
+        limit: usize,
+    ) -> DocIntelResult<Vec<FtsSearchHit>> {
+        let escaped = sanitize_fts5_query(raw_query);
+        if escaped.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        self.search_fts(&escaped, limit)
+    }
+
+    /// Replaces the normalized tags list (`tags_json`) and updates `updated_at` for `id`.
+    pub fn update_document_tags(
+        &self,
+        id: &DocumentId,
+        tags: &[String],
+        updated_at: i64,
+    ) -> DocIntelResult<bool> {
+        let encoded = encode_tags_json(tags);
+        let updated = self
+            .conn
+            .execute(
+                "UPDATE documents SET tags_json = ?1, updated_at = ?2 WHERE id = ?3",
+                params![encoded, updated_at, id.0],
+            )
+            .map_err(|err| map_sqlite_err("DOC_UPDATE_TAGS", err))?;
+        Ok(updated > 0)
+    }
+
+    /// Lists all persisted documents containing `tag` (case-insensitive trimmed tag match).
+    pub fn list_documents_by_tag(&self, tag: &str) -> DocIntelResult<Vec<DocumentRecord>> {
+        let needle = tag.trim().to_ascii_lowercase();
+        if needle.is_empty() {
+            return self.list_documents();
+        }
+        let docs = self.list_documents()?;
+        Ok(docs
+            .into_iter()
+            .filter(|doc| {
+                parse_tags_json(&doc.tags_json)
+                    .iter()
+                    .any(|t| t.to_ascii_lowercase() == needle)
+            })
+            .collect())
+    }
+
+    /// Returns all unique normalized tags across all documents sorted alphabetically.
+    pub fn list_all_tags(&self) -> DocIntelResult<Vec<String>> {
+        let docs = self.list_documents()?;
+        let mut seen = std::collections::HashSet::new();
+        let mut unique = Vec::new();
+        for doc in docs {
+            for tag in parse_tags_json(&doc.tags_json) {
+                let key = tag.to_ascii_lowercase();
+                if seen.insert(key) {
+                    unique.push(tag);
+                }
+            }
+        }
+        unique.sort_by_key(|a| a.to_ascii_lowercase());
+        Ok(unique)
+    }
+
+    /// Returns total number of FTS5-indexed page entries across the library.
+    pub fn count_indexed_pages(&self) -> DocIntelResult<u32> {
+        let count: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM ocr_fts", [], |row| row.get(0))
+            .map_err(|err| map_sqlite_err("FTS_COUNT", err))?;
+        Ok(u32::try_from(count.max(0)).unwrap_or(u32::MAX))
+    }
+
+    /// Returns number of document rows currently referencing `blob_path`.
+    pub fn count_documents_referencing_blob(&self, blob_path: &str) -> DocIntelResult<u64> {
+        let count: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM documents WHERE blob_path = ?1",
+                params![blob_path],
+                |row| row.get(0),
+            )
+            .map_err(|err| map_sqlite_err("DOC_BLOB_REFCOUNT", err))?;
+        Ok(u64::try_from(count.max(0)).unwrap_or(0))
+    }
+
     /// Inserts or updates a background processing job row.
     pub fn upsert_job(&self, job: &JobRecord) -> DocIntelResult<()> {
         self.conn
@@ -551,6 +639,110 @@ impl LocalDatabase {
     }
 }
 
+/// Normalizes document workspace tags: trims whitespace, drops empty items, caps each tag at
+/// `48` chars, deduplicates case-insensitively, and bounds total tags per document at `32`.
+pub fn normalize_tags(tags: &[String]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for raw in tags {
+        let trimmed: String = raw.trim().chars().take(48).collect();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let key = trimmed.to_ascii_lowercase();
+        if seen.insert(key) {
+            out.push(trimmed);
+            if out.len() >= 32 {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Serializes normalized tags cleanly to a compact JSON array string (`["tag1","tag2"]`).
+pub fn encode_tags_json(tags: &[String]) -> String {
+    let norm = normalize_tags(tags);
+    let mut out = String::from("[");
+    for (idx, tag) in norm.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        out.push('"');
+        for ch in tag.chars() {
+            match ch {
+                '\\' => out.push_str("\\\\"),
+                '"' => out.push_str("\\\""),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\t' => out.push_str("\\t"),
+                c if !c.is_control() => out.push(c),
+                _ => {}
+            }
+        }
+        out.push('"');
+    }
+    out.push(']');
+    out
+}
+
+/// Parses a `tags_json` string array into clean normalized tag strings.
+pub fn parse_tags_json(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '"' {
+            let mut item = String::new();
+            let mut escaped = false;
+            for inner in chars.by_ref() {
+                if escaped {
+                    match inner {
+                        'n' => item.push('\n'),
+                        'r' => item.push('\r'),
+                        't' => item.push('\t'),
+                        other => item.push(other),
+                    }
+                    escaped = false;
+                } else if inner == '\\' {
+                    escaped = true;
+                } else if inner == '"' {
+                    break;
+                } else {
+                    item.push(inner);
+                }
+            }
+            out.push(item);
+        }
+    }
+    normalize_tags(&out)
+}
+
+/// Sanitizes arbitrary user search input into safe quoted FTS5 terms (`"tok"` / `"tok"*`),
+/// avoiding FTS5 parser errors on operators or punctuation (`-`, `:`, `(`, `)`, `*`).
+pub fn sanitize_fts5_query(raw: &str) -> String {
+    let mut parts = Vec::new();
+    let mut cur = String::new();
+    for ch in raw.chars() {
+        if ch.is_alphanumeric() {
+            cur.push(ch);
+        } else if !cur.is_empty() {
+            parts.push(std::mem::take(&mut cur));
+        }
+    }
+    if !cur.is_empty() {
+        parts.push(cur);
+    }
+    let mut query_terms = Vec::with_capacity(parts.len());
+    for part in parts.into_iter().take(16) {
+        if part.chars().count() >= 2 {
+            query_terms.push(format!("\"{part}\"*"));
+        } else {
+            query_terms.push(format!("\"{part}\""));
+        }
+    }
+    query_terms.join(" ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -703,5 +895,73 @@ mod tests {
         assert_eq!(db.get_document(&doc_a.id), Ok(None));
         assert_eq!(db.get_pages(&doc_a.id), Ok(Vec::new()));
         assert_eq!(db.search_fts("reconciliation", 10), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn library_tags_safe_fts5_search_and_blob_refcount_work() {
+        let db = LocalDatabase::open_in_memory();
+        assert!(db.is_ok());
+        let Ok(mut db) = db else {
+            return;
+        };
+
+        let mut doc_1 = sample_doc("doc-tag-1", "INV-2026-01", 100);
+        doc_1.tags_json = encode_tags_json(&["Invoice".to_string(), "Finance".to_string()]);
+        let mut doc_2 = sample_doc("doc-tag-2", "NDA Agreement", 200);
+        doc_2.blob_path = "sha256/bb/unique_b.blob".to_string();
+        doc_2.tags_json = encode_tags_json(&["Legal".to_string()]);
+
+        assert!(db.upsert_document(&doc_1).is_ok());
+        assert!(db.upsert_document(&doc_2).is_ok());
+        assert!(db
+            .index_page_text(
+                &doc_1.id,
+                PageIndex(0),
+                "Invoice INV-2026-01 payable NET-30 vendor total"
+            )
+            .is_ok());
+
+        assert_eq!(
+            db.list_all_tags(),
+            Ok(vec![
+                "Finance".to_string(),
+                "Invoice".to_string(),
+                "Legal".to_string()
+            ])
+        );
+        assert_eq!(db.list_documents_by_tag("finance").map(|v| v.len()), Ok(1));
+        assert_eq!(db.count_indexed_pages(), Ok(1));
+        assert_eq!(db.count_documents_referencing_blob(&doc_1.blob_path), Ok(1));
+
+        // Update tags cleanly with deduplication
+        assert_eq!(
+            db.update_document_tags(
+                &doc_1.id,
+                &[
+                    "  Urgent ".to_string(),
+                    "urgent".to_string(),
+                    "Invoice".to_string(),
+                ],
+                300,
+            ),
+            Ok(true)
+        );
+        let refreshed = db.get_document(&doc_1.id);
+        assert!(
+            matches!(refreshed, Ok(Some(ref d)) if parse_tags_json(&d.tags_json) == vec!["Urgent", "Invoice"])
+        );
+
+        // Safe FTS5 search with hyphenated/punctuated user query never throws syntax errors
+        let hits = db.search_fts_safe("INV-2026 (NET-30)", 10);
+        assert!(hits.is_ok());
+        if let Ok(rows) = hits {
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].doc_id, doc_1.id);
+        }
+
+        // Delete removes document & indexed pages
+        assert_eq!(db.delete_document(&doc_1.id), Ok(true));
+        assert_eq!(db.count_indexed_pages(), Ok(0));
+        assert_eq!(db.count_documents_referencing_blob(&doc_1.blob_path), Ok(0));
     }
 }
