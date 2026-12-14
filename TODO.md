@@ -24,3 +24,8 @@
 ## 2026-12-13 — Subphase `2.4.1`
 
 - [ ] `[ENV-006]` Enable `cargo-llvm-cov` coverage enforcement on Linux/macOS/Windows-MSVC CI runners in Stage `9.3` (local Windows `stable-x86_64-pc-windows-gnu` toolchain lacks `profiler_builtins`).
+
+
+## 2026-12-14 — Subphase `10.3.1`
+
+- [ ] `[SBOM-001]` Update `scripts/generate_sbom.py::load_native_components()` to read `native_deps.lock.json` under `artifacts.{pdfium,onnxruntime}.targets` (`sha256` / `archive_sha256`) and re-sync `THIRD_PARTY_NOTICES.md` during Subphase `10.7.1`.

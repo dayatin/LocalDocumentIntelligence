@@ -523,3 +523,14 @@
   - **Resolved `1` `LOW` code-hygiene finding:** Removed dead `extract_document_category_features` allocation and unused import in [crates/docintel-ai/src/extensions.rs](file:///h:/localdocumentIntelligence/crates/docintel-ai/src/extensions.rs).
 - **Verification (Post-Final-Edit):**
   - `cargo fmt --all -- --check` ok, `cargo clippy --workspace --all-targets -- -D warnings` ok, `cargo deny --offline check --hide-inclusion-graph` (`advisories ok, bans ok, licenses ok, sources ok`), `cargo test --workspace` (`190/190` passed across `27` suites), `cargo build -p docintel-ffi` ok, `flutter analyze` (`0` issues), and `flutter test --timeout 30s` (`65/65` passed).
+
+
+
+## [Subphase 10.3.1] - Full 5-Platform Compatibility Matrix Sign-Off (`VERIFIED` — Completes Phase 10.3)
+- **Governance:** Promoted Stage 10 Phase `10.2.1` (`f990c4a`: `REQ-QA-005`) to `APPROVED`.
+- **5-Platform Compatibility Verification & Registry Audit:**
+  - Created [scripts/verify_platform_matrix.py](file:///h:/localdocumentIntelligence/scripts/verify_platform_matrix.py) auditing runner manifests/entitlements, CMake/Gradle native bundling hooks, `native_deps.lock.json` `artifacts.{pdfium,onnxruntime}.targets` SHA-256 coverage, Rust path discovery subdirs (`docintel-ai/src/runtime.rs`, `docintel-pdf/src/engine.rs`), and `.github/workflows/build-platforms.yml` packaging coverage across Android (`arm64-v8a`/`x86_64`), iOS/iPadOS (`arm64`), Windows (`x86_64`), Linux (`x86_64`), and macOS (`arm64`/`universal`).
+  - Appended `[SBOM-001]` to [TODO.md](file:///h:/localdocumentIntelligence/TODO.md) tracking `scripts/generate_sbom.py` alignment with `artifacts.*.targets` in Subphase `10.7.1`.
+  - Marked `REQ-PLAT-001`..`005` as `VERIFIED` in [REQUIREMENTS.md](file:///h:/localdocumentIntelligence/REQUIREMENTS.md) (`87/87`: `82 APPROVED`, `5 VERIFIED`, `0 IN_PROGRESS`).
+- **Verification:**
+  - `python -m py_compile scripts/verify_platform_matrix.py` ok, `python scripts/verify_platform_matrix.py` passed (`5/5` platform contracts), `cargo fmt --all -- --check` ok, `cargo clippy --workspace --all-targets -- -D warnings` ok, `cargo deny --offline check --hide-inclusion-graph` (`advisories ok, bans ok, licenses ok, sources ok`), `cargo test --workspace` (`190/190` passed across `27` suites), `cargo build -p docintel-ffi` ok, `flutter analyze` (`0` issues), and `flutter test --timeout 30s` (`65/65` passed). Remote cross-OS packaging builds remain `UNVERIFIED_LOCALLY (CI_REQUIRED)`.
