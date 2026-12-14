@@ -1,0 +1,185 @@
+name: GitHub Release Automation
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+*'
+  workflow_dispatch:
+    inputs:
+      version_label:
+        description: Semver release label without or with leading v (e.g. 0.1.0)
+        required: true
+        default: '0.1.0'
+        type: string
+      prerelease:
+        description: Mark GitHub Release as prerelease
+        required: true
+        default: true
+        type: boolean
+      publish_draft:
+        description: Create as draft release on manual dispatch
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  preflight-gates:
+    name: release-preflight (SBOM + signing contract + deny)
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      tag: ${{ steps.ver.outputs.tag }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Resolve release version and tag
+        id: ver
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "push" ]; then
+            RAW="${GITHUB_REF_NAME}"
+          else
+            RAW="${{ inputs.version_label }}"
+          fi
+          CLEAN="${RAW#v}"
+          echo "version=${CLEAN}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${CLEAN}" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+
+      - name: Install PyYAML for workflow verification
+        run: python -m pip install --no-input pyyaml==6.0.2
+
+      - name: Setup pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: '1.100.1'
+
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
+        with:
+          tool: cargo-deny
+
+      - name: Cache Cargo registry and advisory DB
+        uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+        with:
+          shared-key: release-preflight
+
+      - name: Setup pinned Flutter SDK for Dart lockfile notice verification
+        uses: subosito/flutter-action@835556bdbcaad4a6dc140fd68af2662b10a53df4 # v2
+        with:
+          flutter-version: '3.44.6'
+          channel: 'stable'
+          cache: true
+
+      - name: Fetch locked metadata, advisory DB & Dart pub package_config
+        run: |
+          cargo fetch --locked
+          cargo deny fetch db
+          (cd app && flutter pub get)
+
+      - name: Verify signing contracts, cargo-deny & SBOM/notices
+        run: |
+          python scripts/verify_signing_workflow.py
+          cargo deny --offline check --hide-inclusion-graph
+          python scripts/generate_sbom.py --out-dir dist/sbom --check-policy --check-notices
+
+      - name: Upload verified SBOM & notices
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-sbom-notices
+          path: |
+            dist/sbom/sbom.cdx.json
+            dist/sbom/sbom.spdx.json
+            THIRD_PARTY_NOTICES.md
+          if-no-files-found: error
+
+  build-all-platforms:
+    name: build-all-standalone-platforms
+    needs: preflight-gates
+    uses: ./.github/workflows/build-platforms.yml
+    with:
+      target: all
+      version_label: ${{ needs.preflight-gates.outputs.version }}
+    secrets: inherit
+
+  publish-release:
+    name: publish-github-release
+    needs: [preflight-gates, build-all-platforms]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+
+      - name: Download all standalone platform & SBOM artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: staging
+
+      - name: Flatten standalone artifacts & generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          VER="${{ needs.preflight-gates.outputs.version }}"
+          python scripts/prepare_release_assets.py \
+            --staging-dir staging \
+            --out-dir dist/release \
+            --version "$VER"
+          python scripts/prepare_release_assets.py --verify-dir dist/release
+          (cd dist/release && sha256sum -c SHA256SUMS.txt)
+          ls -lh dist/release
+
+      - name: Publish standalone artifacts + SHA256SUMS.txt to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.preflight-gates.outputs.tag }}
+        run: |
+          FLAGS=()
+          if [ "${{ github.event_name }}" = "push" ]; then
+            if [[ "$TAG" == *-* ]]; then FLAGS+=(--prerelease); fi
+          else
+            if [ "${{ inputs.prerelease }}" = "true" ]; then FLAGS+=(--prerelease); fi
+            if [ "${{ inputs.publish_draft }}" = "true" ]; then FLAGS+=(--draft); fi
+          fi
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" \
+              --title "DocIntel $TAG" \
+              --notes-file dist/release/RELEASE_NOTES.md \
+              "${FLAGS[@]}"
+          fi
+          shopt -s nullglob
+          UPLOAD_FILES=(
+            dist/release/*.apk
+            dist/release/*.aab
+            dist/release/*.ipa
+            dist/release/*.xcarchive.tar.gz
+            dist/release/*.exe
+            dist/release/*.deb
+            dist/release/*.deb.asc
+            dist/release/*.dmg
+            dist/release/*.cdx.json
+            dist/release/*.spdx.json
+            dist/release/THIRD_PARTY_NOTICES.md
+            dist/release/SHA256SUMS.txt
+          )
+          gh release upload "$TAG" "${UPLOAD_FILES[@]}" --clobber
