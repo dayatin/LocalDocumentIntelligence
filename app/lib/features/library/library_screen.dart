@@ -306,6 +306,24 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
         );
   }
 
+  Future<void> _promptAndQueueBatchOcr(List<FfiLibraryDocument> allDocs) async {
+    if (allDocs.isEmpty) {
+      return;
+    }
+    final (List<FfiLibraryDocument> chosen, bool skipEmbedded)? selection =
+        await showDialog<(List<FfiLibraryDocument>, bool)>(
+      context: context,
+      builder: (BuildContext ctx) => _BatchOcrQueueDialog(docs: allDocs),
+    );
+    if (!mounted || selection == null || selection.$1.isEmpty) {
+      return;
+    }
+    await ref.read(libraryControllerProvider.notifier).enqueueBatchOcr(
+          selection.$1,
+          skipPagesWithEmbeddedText: selection.$2,
+        );
+  }
+
   Future<void> _promptAndSplitPdf(FfiLibraryDocument doc) async {
     final String rawStem = doc.title
         .replaceAll(RegExp(r'\.pdf$', caseSensitive: false), '')
@@ -641,6 +659,14 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                               icon: const Icon(Icons.merge_type_outlined),
                               label: const Text('Merge PDFs'),
                             ),
+                            OutlinedButton.icon(
+                              key: const Key('library-batch-ocr-button'),
+                              onPressed: lib.isBusy || lib.documents.isEmpty
+                                  ? null
+                                  : () => _promptAndQueueBatchOcr(lib.documents),
+                              icon: const Icon(Icons.playlist_add_check_outlined),
+                              label: const Text('Batch OCR Queue'),
+                            ),
                             Chip(
                               key: const Key('library-index-summary-chip'),
                               avatar: const Icon(Icons.storage_outlined, size: 18),
@@ -785,6 +811,16 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                     ),
                   ),
                 ),
+                if (lib.batchOcrQueue.isNotEmpty) ...<Widget>[
+                  const SizedBox(height: AppTokens.spaceMd),
+                  _buildBatchOcrQueueCard(
+                    context: context,
+                    colors: colors,
+                    text: text,
+                    lib: lib,
+                    ctrl: ctrl,
+                  ),
+                ],
                 if (lib.activeOcrJobId != null) ...<Widget>[
                   const SizedBox(height: AppTokens.spaceMd),
                   Card(
@@ -1295,6 +1331,242 @@ class _SplitPdfDialogState extends State<_SplitPdfDialog> {
                   )
               : null,
           child: const Text('Split'),
+        ),
+      ],
+    );
+  }
+}
+
+Widget _buildBatchOcrQueueCard({
+  required BuildContext context,
+  required ColorScheme colors,
+  required TextTheme text,
+  required LibraryState lib,
+  required LibraryController ctrl,
+}) {
+  final int total = lib.batchOcrQueue.length;
+  final int completed = lib.batchOcrCompletedDocs.clamp(0, total);
+  final double progress =
+      total > 0 ? (completed / total).clamp(0.0, 1.0) : 0.0;
+
+  return Card(
+    key: const Key('library-batch-ocr-queue-card'),
+    color: colors.secondaryContainer,
+    child: Padding(
+      padding: const EdgeInsets.all(AppTokens.spaceMd),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Icon(
+                Icons.playlist_add_check_outlined,
+                color: colors.onSecondaryContainer,
+              ),
+              const SizedBox(width: AppTokens.spaceSm),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      lib.isBatchOcrRunning
+                          ? 'Batch OCR Queue running ($completed/$total docs)'
+                          : 'Batch OCR Queue summary ($completed/$total docs)',
+                      style: text.titleSmall?.copyWith(
+                        color: colors.onSecondaryContainer,
+                      ),
+                    ),
+                    Text(
+                      lib.batchOcrEngineId == null
+                          ? 'Queued via BoundedJobScheduler (100% offline)'
+                          : 'Engine: ${lib.batchOcrEngineId} · Indexed pages: ${lib.indexedPageCount}',
+                      style: text.bodySmall?.copyWith(
+                        color: colors.onSecondaryContainer,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (lib.isBatchOcrRunning)
+                OutlinedButton.icon(
+                  key: const Key('library-batch-ocr-cancel-button'),
+                  onPressed: ctrl.cancelBatchOcr,
+                  icon: const Icon(Icons.cancel_outlined, size: 18),
+                  label: const Text('Cancel Queue'),
+                )
+              else
+                TextButton.icon(
+                  key: const Key('library-batch-ocr-dismiss-button'),
+                  onPressed: ctrl.clearBatchOcrQueue,
+                  icon: const Icon(Icons.close, size: 18),
+                  label: const Text('Dismiss'),
+                ),
+            ],
+          ),
+          const SizedBox(height: AppTokens.spaceSm),
+          LinearProgressIndicator(
+            value: lib.isBatchOcrRunning && completed == 0 ? null : progress,
+          ),
+          const SizedBox(height: AppTokens.spaceSm),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: <Widget>[
+              for (final BatchOcrQueueItem item in lib.batchOcrQueue)
+                Container(
+                  key: Key('batch-ocr-item-${item.docId}'),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: colors.surface,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: colors.outlineVariant),
+                  ),
+                  child: Text(
+                    _formatBatchItemLabel(item),
+                    style: text.labelMedium,
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+String _formatBatchItemLabel(BatchOcrQueueItem item) {
+  final String statusTag = switch (item.status) {
+    BatchOcrItemStatus.queued => 'Queued',
+    BatchOcrItemStatus.running => 'Running',
+    BatchOcrItemStatus.completed =>
+      'Indexed (${item.processedPages} OCR, ${item.skippedPages} kept)',
+    BatchOcrItemStatus.failed =>
+      item.errorMessage == null ? 'Failed' : 'Failed (${item.failedPages}p)',
+    BatchOcrItemStatus.cancelled => 'Cancelled',
+  };
+  return '${item.docTitle} · $statusTag';
+}
+
+class _BatchOcrQueueDialog extends StatefulWidget {
+  const _BatchOcrQueueDialog({required this.docs});
+
+  final List<FfiLibraryDocument> docs;
+
+  @override
+  State<_BatchOcrQueueDialog> createState() => _BatchOcrQueueDialogState();
+}
+
+class _BatchOcrQueueDialogState extends State<_BatchOcrQueueDialog> {
+  final Set<String> _selectedIds = <String>{};
+  bool _skipEmbedded = true;
+
+  @override
+  void initState() {
+    super.initState();
+    for (final FfiLibraryDocument doc in widget.docs) {
+      _selectedIds.add(doc.id);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final List<FfiLibraryDocument> orderedSelected = widget.docs
+        .where((FfiLibraryDocument d) => _selectedIds.contains(d.id))
+        .toList();
+
+    return AlertDialog(
+      key: const Key('library-batch-ocr-dialog'),
+      title: const Text('Queue Multi-Document Batch OCR'),
+      content: SizedBox(
+        width: 440,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: <Widget>[
+                ActionChip(
+                  key: const Key('batch-ocr-select-all-btn'),
+                  label: const Text('Select All'),
+                  onPressed: () {
+                    setState(() {
+                      _selectedIds.addAll(
+                        widget.docs.map((FfiLibraryDocument d) => d.id),
+                      );
+                    });
+                  },
+                ),
+                ActionChip(
+                  key: const Key('batch-ocr-clear-btn'),
+                  label: const Text('Clear'),
+                  onPressed: () {
+                    setState(() {
+                      _selectedIds.clear();
+                    });
+                  },
+                ),
+              ],
+            ),
+            const SizedBox(height: AppTokens.spaceXs),
+            Flexible(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 240),
+                child: ListView.builder(
+                  shrinkWrap: true,
+                  itemCount: widget.docs.length,
+                  itemBuilder: (BuildContext ctx, int idx) {
+                    final FfiLibraryDocument doc = widget.docs[idx];
+                    final bool checked = _selectedIds.contains(doc.id);
+                    return CheckboxListTile(
+                      key: Key('batch-ocr-select-${doc.id}'),
+                      value: checked,
+                      dense: true,
+                      title: Text(doc.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+                      subtitle: Text(
+                        '${doc.pageCount} page${doc.pageCount == 1 ? '' : 's'} · ${doc.mimeType}',
+                      ),
+                      onChanged: (bool? v) {
+                        setState(() {
+                          if (v == true) {
+                            _selectedIds.add(doc.id);
+                          } else {
+                            _selectedIds.remove(doc.id);
+                          }
+                        });
+                      },
+                    );
+                  },
+                ),
+              ),
+            ),
+            SwitchListTile(
+              key: const Key('batch-ocr-skip-embedded-switch'),
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Skip pages with embedded text'),
+              value: _skipEmbedded,
+              onChanged: (bool v) => setState(() => _skipEmbedded = v),
+            ),
+          ],
+        ),
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          key: const Key('confirm-batch-ocr-button'),
+          onPressed: orderedSelected.isEmpty
+              ? null
+              : () => Navigator.of(context).pop(
+                    (orderedSelected, _skipEmbedded),
+                  ),
+          child: Text('Start Batch OCR (${orderedSelected.length})'),
         ),
       ],
     );

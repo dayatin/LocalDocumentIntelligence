@@ -11,6 +11,58 @@ import '../../core/platform/file_picker_service.dart';
 import '../../core/settings/app_settings_controller.dart';
 import '../viewer/rgba_image_decoder.dart';
 
+/// Status of an individual document inside a multi-document Batch OCR Queue (`v1.1-2.2.1`).
+enum BatchOcrItemStatus {
+  queued,
+  running,
+  completed,
+  failed,
+  cancelled,
+}
+
+/// Immutable progress snapshot for one document in `LibraryState.batchOcrQueue`.
+@immutable
+class BatchOcrQueueItem {
+  const BatchOcrQueueItem({
+    required this.docId,
+    required this.docTitle,
+    required this.pageCount,
+    this.status = BatchOcrItemStatus.queued,
+    this.processedPages = 0,
+    this.skippedPages = 0,
+    this.failedPages = 0,
+    this.errorMessage,
+  });
+
+  final String docId;
+  final String docTitle;
+  final int pageCount;
+  final BatchOcrItemStatus status;
+  final int processedPages;
+  final int skippedPages;
+  final int failedPages;
+  final String? errorMessage;
+
+  BatchOcrQueueItem copyWith({
+    BatchOcrItemStatus? status,
+    int? processedPages,
+    int? skippedPages,
+    int? failedPages,
+    String? errorMessage,
+  }) {
+    return BatchOcrQueueItem(
+      docId: docId,
+      docTitle: docTitle,
+      pageCount: pageCount,
+      status: status ?? this.status,
+      processedPages: processedPages ?? this.processedPages,
+      skippedPages: skippedPages ?? this.skippedPages,
+      failedPages: failedPages ?? this.failedPages,
+      errorMessage: errorMessage ?? this.errorMessage,
+    );
+  }
+}
+
 /// Immutable UI state for local SQLite/FTS5 library management (`REQ-UX-001`, Stage 7.1).
 @immutable
 class LibraryState {
@@ -32,6 +84,11 @@ class LibraryState {
     this.activeOcrCompleted = 0,
     this.activeOcrTotal = 0,
     this.activeOcrEngineId,
+    this.batchOcrJobId,
+    this.batchOcrQueue = const <BatchOcrQueueItem>[],
+    this.batchOcrCompletedDocs = 0,
+    this.batchOcrEngineId,
+    this.isBatchOcrRunning = false,
     this.statusMessage,
     this.errorMessage,
     this.coverThumbnails = const <String, ui.Image>{},
@@ -54,6 +111,11 @@ class LibraryState {
   final int activeOcrCompleted;
   final int activeOcrTotal;
   final String? activeOcrEngineId;
+  final String? batchOcrJobId;
+  final List<BatchOcrQueueItem> batchOcrQueue;
+  final int batchOcrCompletedDocs;
+  final String? batchOcrEngineId;
+  final bool isBatchOcrRunning;
   final String? statusMessage;
   final String? errorMessage;
   final Map<String, ui.Image> coverThumbnails;
@@ -86,6 +148,12 @@ class LibraryState {
     int? activeOcrTotal,
     String? activeOcrEngineId,
     bool clearActiveOcrJob = false,
+    String? batchOcrJobId,
+    List<BatchOcrQueueItem>? batchOcrQueue,
+    int? batchOcrCompletedDocs,
+    String? batchOcrEngineId,
+    bool? isBatchOcrRunning,
+    bool clearBatchOcr = false,
     String? statusMessage,
     String? errorMessage,
     bool clearMessages = false,
@@ -119,6 +187,19 @@ class LibraryState {
       activeOcrEngineId: clearActiveOcrJob
           ? null
           : (activeOcrEngineId ?? this.activeOcrEngineId),
+      batchOcrJobId:
+          clearBatchOcr ? null : (batchOcrJobId ?? this.batchOcrJobId),
+      batchOcrQueue: clearBatchOcr
+          ? const <BatchOcrQueueItem>[]
+          : (batchOcrQueue ?? this.batchOcrQueue),
+      batchOcrCompletedDocs: clearBatchOcr
+          ? 0
+          : (batchOcrCompletedDocs ?? this.batchOcrCompletedDocs),
+      batchOcrEngineId: clearBatchOcr
+          ? null
+          : (batchOcrEngineId ?? this.batchOcrEngineId),
+      isBatchOcrRunning:
+          clearBatchOcr ? false : (isBatchOcrRunning ?? this.isBatchOcrRunning),
       statusMessage:
           clearMessages ? statusMessage : (statusMessage ?? this.statusMessage),
       errorMessage:
@@ -139,6 +220,7 @@ final Provider<String?> modelsDirOverrideProvider =
 /// Coordinates local document workspace import, tagging, FTS5 search, OCR indexing, and deletion via `docintel-ffi`.
 class LibraryController extends Notifier<LibraryState> {
   StreamSubscription<FfiOcrStreamEvent>? _ocrSub;
+  StreamSubscription<FfiBatchOcrStreamEvent>? _batchOcrSub;
   bool _disposed = false;
   final Set<String> _loadingCoverThumbs = <String>{};
   final Set<String> _failedCoverThumbs = <String>{};
@@ -151,6 +233,8 @@ class LibraryController extends Notifier<LibraryState> {
       _disposed = true;
       unawaited(_ocrSub?.cancel());
       _ocrSub = null;
+      unawaited(_batchOcrSub?.cancel());
+      _batchOcrSub = null;
       for (final ui.Image img in _ownedThumbnails.values) {
         img.dispose();
       }
@@ -531,7 +615,7 @@ class LibraryController extends Notifier<LibraryState> {
     List<String>? languages,
     bool skipPagesWithEmbeddedText = true,
   }) async {
-    if (state.activeOcrJobId != null) {
+    if (state.activeOcrJobId != null || state.isBatchOcrRunning) {
       return;
     }
     final AppSettingsState appSettings = ref.read(appSettingsProvider);
@@ -686,6 +770,252 @@ class LibraryController extends Notifier<LibraryState> {
     } catch (_) {
       // Cooperative cancel best-effort if job just terminated.
     }
+  }
+
+  /// Queues and runs multi-document offline Batch OCR via `BoundedJobScheduler` (`v1.1-2.2.1`).
+  Future<void> enqueueBatchOcr(
+    List<FfiLibraryDocument> docs, {
+    int? dpi,
+    List<String>? languages,
+    bool skipPagesWithEmbeddedText = true,
+  }) async {
+    if (state.activeOcrJobId != null || state.isBatchOcrRunning) {
+      return;
+    }
+    final Map<String, FfiLibraryDocument> uniqueById =
+        <String, FfiLibraryDocument>{};
+    for (final FfiLibraryDocument doc in docs) {
+      uniqueById.putIfAbsent(doc.id, () => doc);
+    }
+    final List<FfiLibraryDocument> targetDocs = uniqueById.values.toList();
+    if (targetDocs.isEmpty) {
+      return;
+    }
+
+    final AppSettingsState appSettings = ref.read(appSettingsProvider);
+    final int resolvedDpi = dpi ?? appSettings.defaultOcrDpi;
+    final List<String> resolvedLangs =
+        languages ?? appSettings.defaultOcrLanguages;
+    final String jobId =
+        'batch_ocr_${DateTime.now().microsecondsSinceEpoch}';
+
+    final List<BatchOcrQueueItem> initialQueue = targetDocs
+        .map(
+          (FfiLibraryDocument d) => BatchOcrQueueItem(
+            docId: d.id,
+            docTitle: d.title,
+            pageCount: d.pageCount,
+            status: BatchOcrItemStatus.queued,
+          ),
+        )
+        .toList();
+
+    state = state.copyWith(
+      isBusy: true,
+      isBatchOcrRunning: true,
+      batchOcrJobId: jobId,
+      batchOcrQueue: initialQueue,
+      batchOcrCompletedDocs: 0,
+      batchOcrEngineId: null,
+      clearMessages: true,
+    );
+
+    try {
+      final String wsDir = await _ensureWorkspaceDir();
+      final String modelsDir = await _ensureModelsDir();
+      final DocIntelFfiService ffi = ref.read(docIntelFfiProvider);
+
+      final FfiOcrEngineStatus status =
+          await ffi.getOcrEngineStatus(modelsDir: modelsDir);
+      state = state.copyWith(
+        workspaceDirPath: wsDir,
+        modelsDirPath: modelsDir,
+        ocrEngineStatus: status,
+      );
+      if (!status.ready) {
+        state = state.copyWith(
+          isBusy: false,
+          clearBatchOcr: true,
+          errorMessage: status.diagnosticMessage ??
+              'No verified OCR model bundle installed. Import an OCR bundle in Models or install Tesseract.',
+        );
+        return;
+      }
+
+      final Completer<void> done = Completer<void>();
+      FfiBatchOcrSummary? terminalSummary;
+      Object? streamErr;
+
+      await _batchOcrSub?.cancel();
+      _batchOcrSub = ffi
+          .streamBatchOcrLibraryDocuments(
+            jobId: jobId,
+            workspaceDir: wsDir,
+            modelsDir: modelsDir,
+            docIds: targetDocs.map((FfiLibraryDocument d) => d.id).toList(),
+            languages: resolvedLangs,
+            dpi: resolvedDpi,
+            skipPagesWithEmbeddedText: skipPagesWithEmbeddedText,
+          )
+          .listen(
+            (FfiBatchOcrStreamEvent event) {
+              if (_disposed) {
+                return;
+              }
+              switch (event) {
+                case FfiBatchOcrStreamEvent_Started(
+                    :final String engineId,
+                  ):
+                  state = state.copyWith(
+                    batchOcrEngineId: engineId,
+                    batchOcrQueue: state.batchOcrQueue
+                        .map(
+                          (BatchOcrQueueItem item) =>
+                              item.status == BatchOcrItemStatus.queued
+                                  ? item.copyWith(
+                                      status: BatchOcrItemStatus.running,
+                                    )
+                                  : item,
+                        )
+                        .toList(),
+                  );
+                case FfiBatchOcrStreamEvent_DocCompleted(
+                    :final int completed,
+                    :final String docId,
+                    :final bool succeeded,
+                    :final int processedPages,
+                    :final int skippedPages,
+                    :final int failedPages,
+                    :final int indexedPageCount,
+                    :final String? errorMessage,
+                  ):
+                  final List<BatchOcrQueueItem> updated = state.batchOcrQueue
+                      .map((BatchOcrQueueItem item) {
+                    if (item.docId != docId) {
+                      return item;
+                    }
+                    return item.copyWith(
+                      status: succeeded
+                          ? BatchOcrItemStatus.completed
+                          : BatchOcrItemStatus.failed,
+                      processedPages: processedPages,
+                      skippedPages: skippedPages,
+                      failedPages: failedPages,
+                      errorMessage: errorMessage,
+                    );
+                  }).toList();
+                  state = state.copyWith(
+                    batchOcrCompletedDocs: completed,
+                    batchOcrQueue: updated,
+                    indexedPageCount: indexedPageCount,
+                  );
+                case FfiBatchOcrStreamEvent_Finished(:final summary):
+                  terminalSummary = summary;
+                  if (summary.cancelled) {
+                    state = state.copyWith(
+                      batchOcrQueue: state.batchOcrQueue
+                          .map((BatchOcrQueueItem item) {
+                        if (item.status == BatchOcrItemStatus.queued ||
+                            item.status == BatchOcrItemStatus.running) {
+                          return item.copyWith(
+                            status: BatchOcrItemStatus.cancelled,
+                          );
+                        }
+                        return item;
+                      }).toList(),
+                    );
+                  }
+              }
+            },
+            onError: (Object err) {
+              _batchOcrSub = null;
+              streamErr = err;
+              if (!done.isCompleted) {
+                done.complete();
+              }
+            },
+            onDone: () {
+              _batchOcrSub = null;
+              if (!done.isCompleted) {
+                done.complete();
+              }
+            },
+          );
+
+      await done.future;
+      if (_disposed) {
+        return;
+      }
+      if (streamErr != null) {
+        state = state.copyWith(
+          isBusy: false,
+          isBatchOcrRunning: false,
+          errorMessage: 'Batch OCR failed: $streamErr',
+        );
+        return;
+      }
+
+      final FfiLibraryWorkspaceOverview overview = await ffi.getLibraryWorkspace(
+        workspaceDir: wsDir,
+        tagFilter: state.selectedTagFilter,
+      );
+      List<FfiLibrarySearchHit> hits = state.searchHits;
+      if (state.searchQuery.trim().isNotEmpty) {
+        hits = await ffi.searchLibraryFts(
+          workspaceDir: wsDir,
+          query: state.searchQuery,
+          tagFilter: state.selectedTagFilter,
+        );
+      }
+
+      final FfiBatchOcrSummary? s = terminalSummary;
+      final String msg = s == null
+          ? 'Finished batch OCR across ${targetDocs.length} document(s).'
+          : (s.cancelled
+              ? 'Batch OCR cancelled after ${s.completedDocs}/${s.totalDocs} document(s); ${s.indexedPageCount} indexed pages stored.'
+              : 'Batch OCR finished: ${s.succeededDocs}/${s.totalDocs} succeeded${s.failedDocs > 0 ? ', ${s.failedDocs} failed' : ''} (${s.indexedPageCount} indexed pages).');
+
+      state = state.copyWith(
+        workspaceDirPath: wsDir,
+        modelsDirPath: modelsDir,
+        documents: overview.documents,
+        availableTags: overview.availableTags,
+        indexedPageCount: overview.indexedPageCount,
+        searchHits: hits,
+        isBusy: false,
+        isBatchOcrRunning: false,
+        statusMessage: msg,
+      );
+    } catch (err) {
+      if (!_disposed) {
+        state = state.copyWith(
+          isBusy: false,
+          isBatchOcrRunning: false,
+          errorMessage: 'Batch OCR failed: $err',
+        );
+      }
+    }
+  }
+
+  /// Requests cooperative cancellation of the running Batch OCR Queue.
+  Future<void> cancelBatchOcr() async {
+    final String? jobId = state.batchOcrJobId;
+    if (jobId == null || jobId.isEmpty || !state.isBatchOcrRunning) {
+      return;
+    }
+    try {
+      await ref.read(docIntelFfiProvider).cancelJob(jobId);
+    } catch (_) {
+      // Cooperative cancel best-effort if job just terminated.
+    }
+  }
+
+  /// Dismisses the finished/cancelled Batch OCR Queue summary card.
+  void clearBatchOcrQueue() {
+    if (state.isBatchOcrRunning) {
+      return;
+    }
+    state = state.copyWith(clearBatchOcr: true);
   }
 
   /// Exports [doc] as a searchable PDF with aligned hidden `3 Tr` OCR text layers atomically.

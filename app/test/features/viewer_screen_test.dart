@@ -585,6 +585,7 @@ class _TestPdfViewerBackend extends PdfViewerBackend {
       ocrBlocksCount: 1,
       inferredBlocksCount: 1,
       uncertainSpansCount: 1,
+      tableCount: 1,
       pages: <FfiReconstructPageDiff>[
         FfiReconstructPageDiff(
           pageIndex: 0,
@@ -1660,6 +1661,7 @@ void main() {
     expect(find.text('Direct 4'), findsOneWidget);
     expect(find.text('OCR 1'), findsOneWidget);
     expect(find.text('Inferred 1'), findsOneWidget);
+    expect(find.text('Tables 1'), findsOneWidget);
     expect(find.text('Uncertain 1'), findsOneWidget);
 
     // Clicking highlighted diff span jumps from Page 1 to Page 2 and shows canvas overlay.
@@ -1723,6 +1725,21 @@ void main() {
         const Key('reconstruct-export-json-btn'),
         FfiReconstructFormat.diffJson,
         'annual_report_diff.json',
+      ),
+      (
+        const Key('reconstruct-export-csv-btn'),
+        FfiReconstructFormat.csvTables,
+        'annual_report_tables.csv',
+      ),
+      (
+        const Key('reconstruct-export-tsv-btn'),
+        FfiReconstructFormat.tsvTables,
+        'annual_report_tables.tsv',
+      ),
+      (
+        const Key('reconstruct-export-xlsx-btn'),
+        FfiReconstructFormat.xlsxTables,
+        'annual_report_tables.xlsx',
       ),
     ]) {
       final Finder btn = find.byKey(btnKey);
@@ -2004,6 +2021,68 @@ void main() {
     expect(backend.lastRedactionCall!.$3.first.pageIndex, 0);
     expect(find.byKey(const Key('viewer-staged-redaction-box-0')), findsNothing);
     expect(find.byKey(const Key('viewer-redaction-status')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'DocumentViewerScreen Local AI panel exposes Structured Table CSV and XLSX exports cleanly (v1.1-2.2.1)',
+      (WidgetTester tester) async {
+    final _TestPdfViewerBackend backend = _TestPdfViewerBackend();
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        key: const ValueKey<String>('viewer-local-ai-table-export-scope'),
+        overrides: [
+          pdfViewerBackendProvider.overrideWithValue(backend),
+          rgbaImageDecoderProvider.overrideWithValue(_testSyncImageDecoder),
+          libraryWorkspaceDirOverrideProvider.overrideWithValue('C:/tmp/ws'),
+          modelsDirOverrideProvider.overrideWithValue('C:/tmp/models'),
+          filePickerServiceProvider.overrideWithValue(
+            const _FakeFilePickerService(
+              <SelectedDocumentFile>[],
+              useSuggestedName: true,
+            ),
+          ),
+        ],
+        child: const MaterialApp(
+          home: Scaffold(
+            body: DocumentViewerScreen(
+              filePath: 'C:/docs/annual_ledger.pdf',
+              displayName: 'annual_ledger.pdf',
+              docId: 'doc-ledger-1',
+              workspaceDirPath: 'C:/tmp/ws',
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('viewer-toggle-local-ai-button')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('local-ai-table-export-card')), findsOneWidget);
+
+    final Finder csvBtn = find.byKey(const Key('local-ai-export-csv-btn'));
+    await tester.ensureVisible(csvBtn);
+    await tester.tap(csvBtn);
+    await tester.pumpAndSettle();
+    expect(
+      backend.reconstructExportCalls,
+      contains((FfiReconstructFormat.csvTables, 'C:/tmp/annual_ledger_tables.csv')),
+    );
+
+    final Finder xlsxBtn = find.byKey(const Key('local-ai-export-xlsx-btn'));
+    await tester.ensureVisible(xlsxBtn);
+    await tester.tap(xlsxBtn);
+    await tester.pumpAndSettle();
+    expect(
+      backend.reconstructExportCalls,
+      contains((FfiReconstructFormat.xlsxTables, 'C:/tmp/annual_ledger_tables.xlsx')),
+    );
     expect(tester.takeException(), isNull);
   });
 }

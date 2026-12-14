@@ -62,6 +62,11 @@ export 'generated/api.dart'
         FfiOcrEngineStatus,
         FfiOcrPageProgress,
         FfiOcrPageResult,
+        FfiBatchOcrStreamEvent,
+        FfiBatchOcrStreamEvent_DocCompleted,
+        FfiBatchOcrStreamEvent_Finished,
+        FfiBatchOcrStreamEvent_Started,
+        FfiBatchOcrSummary,
         FfiOcrStreamEvent,
         FfiOcrStreamEvent_Finished,
         FfiOcrStreamEvent_PageCompleted,
@@ -929,6 +934,30 @@ class DocIntelFfiService {
       workspaceDir: workspaceDir,
       modelsDir: modelsDir,
       docId: docId,
+      languages: languages,
+      dpi: dpi,
+      skipPagesWithEmbeddedText: skipPagesWithEmbeddedText,
+      tier: tier ?? effectiveDeviceTier,
+    );
+  }
+
+  /// Queued multi-document offline OCR stream backed by `BoundedJobScheduler` (`v1.1-2.2.1`).
+  Stream<ffi_api.FfiBatchOcrStreamEvent> streamBatchOcrLibraryDocuments({
+    required String jobId,
+    required String workspaceDir,
+    required String modelsDir,
+    required List<String> docIds,
+    List<String> languages = const <String>['en'],
+    int dpi = 150,
+    bool skipPagesWithEmbeddedText = true,
+    ffi_api.FfiDeviceTier? tier,
+  }) async* {
+    await ensureInitialized();
+    yield* ffi_api.streamBatchOcrLibraryDocuments(
+      jobId: jobId,
+      workspaceDir: workspaceDir,
+      modelsDir: modelsDir,
+      docIds: docIds,
       languages: languages,
       dpi: dpi,
       skipPagesWithEmbeddedText: skipPagesWithEmbeddedText,

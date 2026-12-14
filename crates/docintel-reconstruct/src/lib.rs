@@ -8,6 +8,7 @@ pub mod ir_builder;
 pub mod media_tables;
 pub mod page_layout;
 pub mod pdf_emitter;
+pub mod table_export;
 pub mod text_blocks;
 pub mod typography;
 
@@ -36,6 +37,10 @@ pub use page_layout::{
     SolvedPageLayout, EMUS_PER_PT, TWIPS_PER_PT,
 };
 pub use pdf_emitter::{emit_reconstructed_pdf, EmittedPdfArtifact, PdfEmitConfig};
+pub use table_export::{
+    column_index_to_excel_letters, export_document_tables_delimited, export_document_tables_xlsx,
+    extract_document_table_sheets, ExtractedTableSheet, TableExportFormat, TableMergeSpan,
+};
 pub use text_blocks::{
     extract_block_plain_text, extract_document_outline, parse_list_marker,
     reconstruct_semantic_text, HeadingOutlineEntry, ParsedListMarker, ReconstructTextConfig,

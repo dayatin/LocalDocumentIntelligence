@@ -383,6 +383,10 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
         ('_editable.pdf', 'pdf', 'Editable PDF'),
       FfiReconstructFormat.markdown => ('_reconstructed.md', 'md', 'Markdown'),
       FfiReconstructFormat.diffJson => ('_diff.json', 'json', 'Diff JSON'),
+      FfiReconstructFormat.csvTables => ('_tables.csv', 'csv', 'CSV Tables'),
+      FfiReconstructFormat.tsvTables => ('_tables.tsv', 'tsv', 'TSV Tables'),
+      FfiReconstructFormat.xlsxTables =>
+        ('_tables.xlsx', 'xlsx', 'XLSX Workbook'),
     };
     final String? dstPath =
         await ref.read(filePickerServiceProvider).pickExportSavePath(
@@ -1454,6 +1458,11 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                                   _promptAndSplitCurrentPdf(
                                 viewState,
                                 pagesPerChunk,
+                              ),
+                              onExportTables: (FfiReconstructFormat format) =>
+                                  _promptAndExportReconstructed(
+                                viewState,
+                                format,
                               ),
                             ),
                           ),
@@ -3732,6 +3741,36 @@ class _ReconstructAndDiffPanelState extends State<_ReconstructAndDiffPanel> {
                               icon: const Icon(Icons.data_object_outlined, size: 16),
                               label: const Text('Diff JSON'),
                             ),
+                            OutlinedButton.icon(
+                              key: const Key('reconstruct-export-csv-btn'),
+                              onPressed: canRun && !viewState.isReconstructing
+                                  ? () => widget.onExportFormat(
+                                        FfiReconstructFormat.csvTables,
+                                      )
+                                  : null,
+                              icon: const Icon(Icons.table_chart_outlined, size: 16),
+                              label: const Text('CSV'),
+                            ),
+                            OutlinedButton.icon(
+                              key: const Key('reconstruct-export-tsv-btn'),
+                              onPressed: canRun && !viewState.isReconstructing
+                                  ? () => widget.onExportFormat(
+                                        FfiReconstructFormat.tsvTables,
+                                      )
+                                  : null,
+                              icon: const Icon(Icons.view_column_outlined, size: 16),
+                              label: const Text('TSV'),
+                            ),
+                            OutlinedButton.icon(
+                              key: const Key('reconstruct-export-xlsx-btn'),
+                              onPressed: canRun && !viewState.isReconstructing
+                                  ? () => widget.onExportFormat(
+                                        FfiReconstructFormat.xlsxTables,
+                                      )
+                                  : null,
+                              icon: const Icon(Icons.grid_on_outlined, size: 16),
+                              label: const Text('XLSX'),
+                            ),
                           ],
                         ),
                         const SizedBox(height: AppTokens.spaceSm),
@@ -3817,6 +3856,10 @@ class _ReconstructAndDiffPanelState extends State<_ReconstructAndDiffPanel> {
                               _buildMetricPill(
                                 context,
                                 label: 'Inferred ${report.inferredBlocksCount}',
+                              ),
+                              _buildMetricPill(
+                                context,
+                                label: 'Tables ${report.tableCount}',
                               ),
                               _buildMetricPill(
                                 context,
@@ -4081,6 +4124,7 @@ class _LocalAiAndSplitPanel extends StatefulWidget {
     required this.onSelectTranslationPair,
     required this.onJumpToPage,
     required this.onSplitPdf,
+    required this.onExportTables,
   });
 
   final DocumentViewerState viewState;
@@ -4090,6 +4134,7 @@ class _LocalAiAndSplitPanel extends StatefulWidget {
       onSelectTranslationPair;
   final Future<void> Function(int pageIndex) onJumpToPage;
   final Future<void> Function(int pagesPerChunk) onSplitPdf;
+  final ValueChanged<FfiReconstructFormat> onExportTables;
 
   @override
   State<_LocalAiAndSplitPanel> createState() => _LocalAiAndSplitPanelState();
@@ -4446,6 +4491,56 @@ class _LocalAiAndSplitPanelState extends State<_LocalAiAndSplitPanel> {
                   ],
                   if (!viewState.isImageDocument &&
                       viewState.document != null) ...<Widget>[
+                    const SizedBox(height: AppTokens.spaceSm),
+                    Card(
+                      key: const Key('local-ai-table-export-card'),
+                      margin: EdgeInsets.zero,
+                      child: Padding(
+                        padding: const EdgeInsets.all(AppTokens.spaceSm),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: <Widget>[
+                            Text('Structured Table Export', style: text.labelLarge),
+                            const SizedBox(height: 4),
+                            Text(
+                              'Extract detected ledger/invoice tables offline with merged headers.',
+                              style: text.bodySmall?.copyWith(
+                                color: colors.onSurfaceVariant,
+                              ),
+                            ),
+                            const SizedBox(height: AppTokens.spaceXs),
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 6,
+                              children: <Widget>[
+                                OutlinedButton.icon(
+                                  key: const Key('local-ai-export-csv-btn'),
+                                  onPressed: viewState.isAnalyzingLocalAi ||
+                                          viewState.isReconstructing
+                                      ? null
+                                      : () => widget.onExportTables(
+                                            FfiReconstructFormat.csvTables,
+                                          ),
+                                  icon: const Icon(Icons.table_chart_outlined, size: 16),
+                                  label: const Text('Export CSV'),
+                                ),
+                                OutlinedButton.icon(
+                                  key: const Key('local-ai-export-xlsx-btn'),
+                                  onPressed: viewState.isAnalyzingLocalAi ||
+                                          viewState.isReconstructing
+                                      ? null
+                                      : () => widget.onExportTables(
+                                            FfiReconstructFormat.xlsxTables,
+                                          ),
+                                  icon: const Icon(Icons.grid_on_outlined, size: 16),
+                                  label: const Text('Export XLSX'),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
                     const SizedBox(height: AppTokens.spaceSm),
                     Card(
                       key: const Key('local-ai-split-pdf-card'),

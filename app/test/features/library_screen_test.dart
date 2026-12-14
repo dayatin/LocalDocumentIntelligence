@@ -337,6 +337,86 @@ class _FakeLibraryFfiService extends DocIntelFfiService {
     );
   }
 
+  int batchStreamCalls = 0;
+  List<String> lastBatchDocIds = <String>[];
+
+  int _totalIndexed() => _indexedLines.values.fold<int>(
+        0,
+        (int acc, List<String> pages) => acc + pages.length,
+      );
+
+  @override
+  Stream<FfiBatchOcrStreamEvent> streamBatchOcrLibraryDocuments({
+    required String jobId,
+    required String workspaceDir,
+    required String modelsDir,
+    required List<String> docIds,
+    List<String> languages = const <String>['en'],
+    int dpi = 150,
+    bool skipPagesWithEmbeddedText = true,
+    FfiDeviceTier? tier,
+  }) async* {
+    batchStreamCalls += 1;
+    lastBatchDocIds = List<String>.from(docIds);
+    yield FfiBatchOcrStreamEvent.started(
+      jobId: jobId,
+      totalDocs: docIds.length,
+      engineId: 'paddle_ort_v1',
+    );
+    if (hangOcrUntilCancel) {
+      while (!_cancelledJobs.contains(jobId)) {
+        await Future<void>.delayed(const Duration(milliseconds: 15));
+      }
+      yield FfiBatchOcrStreamEvent.finished(
+        summary: FfiBatchOcrSummary(
+          jobId: jobId,
+          totalDocs: docIds.length,
+          completedDocs: 0,
+          succeededDocs: 0,
+          failedDocs: 0,
+          cancelled: true,
+          indexedPageCount: _totalIndexed(),
+          totalElapsedMs: 20.0,
+        ),
+      );
+      return;
+    }
+
+    int completed = 0;
+    for (final String did in docIds) {
+      final FfiLibraryDocument doc = _docs.firstWhere((FfiLibraryDocument d) => d.id == did);
+      completed += 1;
+      _indexedLines[did] = List<String>.generate(
+        doc.pageCount,
+        (int i) => 'Batch OCR page ${i + 1} content for ${doc.title}',
+      );
+      yield FfiBatchOcrStreamEvent.docCompleted(
+        jobId: jobId,
+        completed: completed,
+        totalDocs: docIds.length,
+        docId: did,
+        docTitle: doc.title,
+        succeeded: true,
+        processedPages: doc.pageCount,
+        skippedPages: 0,
+        failedPages: 0,
+        indexedPageCount: _totalIndexed(),
+      );
+    }
+    yield FfiBatchOcrStreamEvent.finished(
+      summary: FfiBatchOcrSummary(
+        jobId: jobId,
+        totalDocs: docIds.length,
+        completedDocs: completed,
+        succeededDocs: completed,
+        failedDocs: 0,
+        cancelled: false,
+        indexedPageCount: _totalIndexed(),
+        totalElapsedMs: 32.0,
+      ),
+    );
+  }
+
   @override
   Future<FfiSearchablePdfExportResult> exportSearchablePdf({
     required String srcPath,
@@ -802,6 +882,100 @@ void main() {
     tester.view.physicalSize = const Size(420, 800);
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('library-doc-grid-cols-1')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'LibraryScreen Batch OCR Queue selects pending docs, updates workspace FTS5 index, and supports cancel & dismiss (v1.1-2.2.1)',
+      (WidgetTester tester) async {
+    final Directory tempDir =
+        Directory.systemTemp.createTempSync('docintel_lib_batch_ocr_');
+    addTearDown(() {
+      if (tempDir.existsSync()) {
+        tempDir.deleteSync(recursive: true);
+      }
+    });
+
+    final String sep = Platform.pathSeparator;
+    final String pathA = '${tempDir.path}${sep}invoice_one.pdf';
+    final String pathB = '${tempDir.path}${sep}invoice_two.pdf';
+    File(pathA).writeAsBytesSync(<int>[0x25, 0x50, 0x44, 0x46]);
+    File(pathB).writeAsBytesSync(<int>[0x25, 0x50, 0x44, 0x46]);
+
+    final _FakeLibraryFfiService fakeFfi = _FakeLibraryFfiService();
+    tester.view.physicalSize = const Size(1280, 840);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        key: const ValueKey<String>('library-batch-ocr-scope'),
+        overrides: [
+          docIntelFfiProvider.overrideWithValue(fakeFfi),
+          fileSelectorBackendProvider.overrideWithValue(
+            _TestFileSelectorBackend(
+              pathA,
+              'invoice_one.pdf',
+              extraFiles: <XFile>[
+                XFile(pathB, name: 'invoice_two.pdf'),
+              ],
+            ),
+          ),
+          libraryWorkspaceDirOverrideProvider.overrideWithValue(tempDir.path),
+          modelsDirOverrideProvider.overrideWithValue('${tempDir.path}${sep}models'),
+        ],
+        child: const MaterialApp(home: Scaffold(body: LibraryScreen())),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Button disabled with empty library; enabled after importing 2 documents.
+    expect(
+      tester.widget<OutlinedButton>(
+        find.byKey(const Key('library-batch-ocr-button')),
+      ).onPressed,
+      isNull,
+    );
+
+    await tester.tap(find.byKey(const Key('library-select-document-button')));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('library-batch-ocr-button')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('library-batch-ocr-dialog')), findsOneWidget);
+    expect(find.text('Start Batch OCR (2)'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('confirm-batch-ocr-button')));
+    await tester.pumpAndSettle();
+
+    expect(fakeFfi.batchStreamCalls, 1);
+    expect(fakeFfi.lastBatchDocIds, equals(<String>['doc-lib-1', 'doc-lib-2']));
+    expect(find.byKey(const Key('library-batch-ocr-queue-card')), findsOneWidget);
+    expect(find.textContaining('Batch OCR Queue summary (2/2 docs)'), findsOneWidget);
+    expect(find.byKey(const Key('batch-ocr-item-doc-lib-1')), findsOneWidget);
+    expect(find.byKey(const Key('batch-ocr-item-doc-lib-2')), findsOneWidget);
+
+    // Dismiss finished queue summary cleanly.
+    await tester.tap(find.byKey(const Key('library-batch-ocr-dismiss-button')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('library-batch-ocr-queue-card')), findsNothing);
+
+    // Verify cooperative cancellation path on a hanging batch stream.
+    fakeFfi.hangOcrUntilCancel = true;
+    await tester.tap(find.byKey(const Key('library-batch-ocr-button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('batch-ocr-select-all-btn')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('confirm-batch-ocr-button')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 20));
+
+    expect(find.byKey(const Key('library-batch-ocr-cancel-button')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('library-batch-ocr-cancel-button')));
+    await tester.pumpAndSettle();
+
+    expect(fakeFfi.lastCancelledJobId, isNotNull);
+    expect(find.textContaining('Batch OCR cancelled'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

@@ -38,7 +38,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.12.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -594166673;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1602826163;
 
 // Section: executor
 
@@ -2409,6 +2409,60 @@ fn wire__crate__api__split_pdf_document_ffi_impl(
         },
     )
 }
+fn wire__crate__api__stream_batch_ocr_library_documents_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "stream_batch_ocr_library_documents",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_job_id = <String>::sse_decode(&mut deserializer);
+            let api_workspace_dir = <String>::sse_decode(&mut deserializer);
+            let api_models_dir = <String>::sse_decode(&mut deserializer);
+            let api_doc_ids = <Vec<String>>::sse_decode(&mut deserializer);
+            let api_languages = <Vec<String>>::sse_decode(&mut deserializer);
+            let api_dpi = <u32>::sse_decode(&mut deserializer);
+            let api_skip_pages_with_embedded_text = <bool>::sse_decode(&mut deserializer);
+            let api_tier = <crate::api::FfiDeviceTier>::sse_decode(&mut deserializer);
+            let api_sink = <StreamSink<
+                crate::api::FfiBatchOcrStreamEvent,
+                flutter_rust_bridge::for_generated::SseCodec,
+            >>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, String>((move || {
+                    let output_ok = crate::api::stream_batch_ocr_library_documents(
+                        api_job_id,
+                        api_workspace_dir,
+                        api_models_dir,
+                        api_doc_ids,
+                        api_languages,
+                        api_dpi,
+                        api_skip_pages_with_embedded_text,
+                        api_tier,
+                        api_sink,
+                    )?;
+                    Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
 fn wire__crate__api__stream_download_verified_model_bundle_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -2829,6 +2883,16 @@ impl SseDecode for flutter_rust_bridge::for_generated::anyhow::Error {
 }
 
 impl SseDecode
+    for StreamSink<crate::api::FfiBatchOcrStreamEvent, flutter_rust_bridge::for_generated::SseCodec>
+{
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <String>::sse_decode(deserializer);
+        return StreamSink::deserialize(inner);
+    }
+}
+
+impl SseDecode
     for StreamSink<crate::api::FfiBatchStreamEvent, flutter_rust_bridge::for_generated::SseCodec>
 {
     // Codec=Sse (Serialization based), see doc to use other codecs
@@ -2950,6 +3014,84 @@ impl SseDecode for crate::api::FfiBatchImageSpec {
             id: var_id,
             input_path: var_inputPath,
             output_path: var_outputPath,
+        };
+    }
+}
+
+impl SseDecode for crate::api::FfiBatchOcrStreamEvent {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut tag_ = <i32>::sse_decode(deserializer);
+        match tag_ {
+            0 => {
+                let mut var_jobId = <String>::sse_decode(deserializer);
+                let mut var_totalDocs = <u32>::sse_decode(deserializer);
+                let mut var_engineId = <String>::sse_decode(deserializer);
+                return crate::api::FfiBatchOcrStreamEvent::Started {
+                    job_id: var_jobId,
+                    total_docs: var_totalDocs,
+                    engine_id: var_engineId,
+                };
+            }
+            1 => {
+                let mut var_jobId = <String>::sse_decode(deserializer);
+                let mut var_completed = <u32>::sse_decode(deserializer);
+                let mut var_totalDocs = <u32>::sse_decode(deserializer);
+                let mut var_docId = <String>::sse_decode(deserializer);
+                let mut var_docTitle = <String>::sse_decode(deserializer);
+                let mut var_succeeded = <bool>::sse_decode(deserializer);
+                let mut var_processedPages = <u32>::sse_decode(deserializer);
+                let mut var_skippedPages = <u32>::sse_decode(deserializer);
+                let mut var_failedPages = <u32>::sse_decode(deserializer);
+                let mut var_indexedPageCount = <u32>::sse_decode(deserializer);
+                let mut var_errorMessage = <Option<String>>::sse_decode(deserializer);
+                return crate::api::FfiBatchOcrStreamEvent::DocCompleted {
+                    job_id: var_jobId,
+                    completed: var_completed,
+                    total_docs: var_totalDocs,
+                    doc_id: var_docId,
+                    doc_title: var_docTitle,
+                    succeeded: var_succeeded,
+                    processed_pages: var_processedPages,
+                    skipped_pages: var_skippedPages,
+                    failed_pages: var_failedPages,
+                    indexed_page_count: var_indexedPageCount,
+                    error_message: var_errorMessage,
+                };
+            }
+            2 => {
+                let mut var_summary = <crate::api::FfiBatchOcrSummary>::sse_decode(deserializer);
+                return crate::api::FfiBatchOcrStreamEvent::Finished {
+                    summary: var_summary,
+                };
+            }
+            _ => {
+                unimplemented!("");
+            }
+        }
+    }
+}
+
+impl SseDecode for crate::api::FfiBatchOcrSummary {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_jobId = <String>::sse_decode(deserializer);
+        let mut var_totalDocs = <u32>::sse_decode(deserializer);
+        let mut var_completedDocs = <u32>::sse_decode(deserializer);
+        let mut var_succeededDocs = <u32>::sse_decode(deserializer);
+        let mut var_failedDocs = <u32>::sse_decode(deserializer);
+        let mut var_cancelled = <bool>::sse_decode(deserializer);
+        let mut var_indexedPageCount = <u32>::sse_decode(deserializer);
+        let mut var_totalElapsedMs = <f64>::sse_decode(deserializer);
+        return crate::api::FfiBatchOcrSummary {
+            job_id: var_jobId,
+            total_docs: var_totalDocs,
+            completed_docs: var_completedDocs,
+            succeeded_docs: var_succeededDocs,
+            failed_docs: var_failedDocs,
+            cancelled: var_cancelled,
+            indexed_page_count: var_indexedPageCount,
+            total_elapsed_ms: var_totalElapsedMs,
         };
     }
 }
@@ -4283,6 +4425,9 @@ impl SseDecode for crate::api::FfiReconstructFormat {
             1 => crate::api::FfiReconstructFormat::ReconstructedPdf,
             2 => crate::api::FfiReconstructFormat::Markdown,
             3 => crate::api::FfiReconstructFormat::DiffJson,
+            4 => crate::api::FfiReconstructFormat::CsvTables,
+            5 => crate::api::FfiReconstructFormat::TsvTables,
+            6 => crate::api::FfiReconstructFormat::XlsxTables,
             _ => unreachable!("Invalid variant for FfiReconstructFormat: {}", inner),
         };
     }
@@ -4374,6 +4519,7 @@ impl SseDecode for crate::api::FfiReconstructionReport {
         let mut var_ocrBlocksCount = <u32>::sse_decode(deserializer);
         let mut var_inferredBlocksCount = <u32>::sse_decode(deserializer);
         let mut var_uncertainSpansCount = <u32>::sse_decode(deserializer);
+        let mut var_tableCount = <u32>::sse_decode(deserializer);
         let mut var_pages = <Vec<crate::api::FfiReconstructPageDiff>>::sse_decode(deserializer);
         let mut var_highlightedSpans =
             <Vec<crate::api::FfiReconstructHighlightSpan>>::sse_decode(deserializer);
@@ -4398,6 +4544,7 @@ impl SseDecode for crate::api::FfiReconstructionReport {
             ocr_blocks_count: var_ocrBlocksCount,
             inferred_blocks_count: var_inferredBlocksCount,
             uncertain_spans_count: var_uncertainSpansCount,
+            table_count: var_tableCount,
             pages: var_pages,
             highlighted_spans: var_highlightedSpans,
             elapsed_ms: var_elapsedMs,
@@ -5436,32 +5583,38 @@ fn pde_ffi_dispatcher_primary_impl(
         59 => wire__crate__api__search_library_fts_impl(port, ptr, rust_vec_len, data_len),
         60 => wire__crate__api__search_pdf_document_text_impl(port, ptr, rust_vec_len, data_len),
         61 => wire__crate__api__split_pdf_document_ffi_impl(port, ptr, rust_vec_len, data_len),
-        62 => wire__crate__api__stream_download_verified_model_bundle_impl(
+        62 => wire__crate__api__stream_batch_ocr_library_documents_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        63 => {
+        63 => wire__crate__api__stream_download_verified_model_bundle_impl(
+            port,
+            ptr,
+            rust_vec_len,
+            data_len,
+        ),
+        64 => {
             wire__crate__api__stream_image_batch_restoration_impl(port, ptr, rust_vec_len, data_len)
         }
-        64 => wire__crate__api__stream_image_batch_restoration_tuned_impl(
+        65 => wire__crate__api__stream_image_batch_restoration_tuned_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        65 => wire__crate__api__stream_ocr_library_document_impl(port, ptr, rust_vec_len, data_len),
-        66 => wire__crate__api__strip_pdf_metadata_impl(port, ptr, rust_vec_len, data_len),
-        67 => {
+        66 => wire__crate__api__stream_ocr_library_document_impl(port, ptr, rust_vec_len, data_len),
+        67 => wire__crate__api__strip_pdf_metadata_impl(port, ptr, rust_vec_len, data_len),
+        68 => {
             wire__crate__api__update_library_document_tags_impl(port, ptr, rust_vec_len, data_len)
         }
-        68 => wire__crate__api__update_pdf_metadata_impl(port, ptr, rust_vec_len, data_len),
-        69 => {
+        69 => wire__crate__api__update_pdf_metadata_impl(port, ptr, rust_vec_len, data_len),
+        70 => {
             wire__crate__api__validate_image_dimensions_ffi_impl(port, ptr, rust_vec_len, data_len)
         }
-        70 => wire__crate__api__validate_relative_path_ffi_impl(port, ptr, rust_vec_len, data_len),
-        71 => wire__crate__api__verify_installed_model_impl(port, ptr, rust_vec_len, data_len),
+        71 => wire__crate__api__validate_relative_path_ffi_impl(port, ptr, rust_vec_len, data_len),
+        72 => wire__crate__api__verify_installed_model_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -5542,6 +5695,95 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::FfiBatchImageSpec>
     for crate::api::FfiBatchImageSpec
 {
     fn into_into_dart(self) -> crate::api::FfiBatchImageSpec {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::FfiBatchOcrStreamEvent {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            crate::api::FfiBatchOcrStreamEvent::Started {
+                job_id,
+                total_docs,
+                engine_id,
+            } => [
+                0.into_dart(),
+                job_id.into_into_dart().into_dart(),
+                total_docs.into_into_dart().into_dart(),
+                engine_id.into_into_dart().into_dart(),
+            ]
+            .into_dart(),
+            crate::api::FfiBatchOcrStreamEvent::DocCompleted {
+                job_id,
+                completed,
+                total_docs,
+                doc_id,
+                doc_title,
+                succeeded,
+                processed_pages,
+                skipped_pages,
+                failed_pages,
+                indexed_page_count,
+                error_message,
+            } => [
+                1.into_dart(),
+                job_id.into_into_dart().into_dart(),
+                completed.into_into_dart().into_dart(),
+                total_docs.into_into_dart().into_dart(),
+                doc_id.into_into_dart().into_dart(),
+                doc_title.into_into_dart().into_dart(),
+                succeeded.into_into_dart().into_dart(),
+                processed_pages.into_into_dart().into_dart(),
+                skipped_pages.into_into_dart().into_dart(),
+                failed_pages.into_into_dart().into_dart(),
+                indexed_page_count.into_into_dart().into_dart(),
+                error_message.into_into_dart().into_dart(),
+            ]
+            .into_dart(),
+            crate::api::FfiBatchOcrStreamEvent::Finished { summary } => {
+                [2.into_dart(), summary.into_into_dart().into_dart()].into_dart()
+            }
+            _ => {
+                unimplemented!("");
+            }
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::FfiBatchOcrStreamEvent
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::FfiBatchOcrStreamEvent>
+    for crate::api::FfiBatchOcrStreamEvent
+{
+    fn into_into_dart(self) -> crate::api::FfiBatchOcrStreamEvent {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::FfiBatchOcrSummary {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.job_id.into_into_dart().into_dart(),
+            self.total_docs.into_into_dart().into_dart(),
+            self.completed_docs.into_into_dart().into_dart(),
+            self.succeeded_docs.into_into_dart().into_dart(),
+            self.failed_docs.into_into_dart().into_dart(),
+            self.cancelled.into_into_dart().into_dart(),
+            self.indexed_page_count.into_into_dart().into_dart(),
+            self.total_elapsed_ms.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::FfiBatchOcrSummary
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::FfiBatchOcrSummary>
+    for crate::api::FfiBatchOcrSummary
+{
+    fn into_into_dart(self) -> crate::api::FfiBatchOcrSummary {
         self
     }
 }
@@ -7065,6 +7307,9 @@ impl flutter_rust_bridge::IntoDart for crate::api::FfiReconstructFormat {
             Self::ReconstructedPdf => 1.into_dart(),
             Self::Markdown => 2.into_dart(),
             Self::DiffJson => 3.into_dart(),
+            Self::CsvTables => 4.into_dart(),
+            Self::TsvTables => 5.into_dart(),
+            Self::XlsxTables => 6.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -7182,6 +7427,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::FfiReconstructionReport {
             self.ocr_blocks_count.into_into_dart().into_dart(),
             self.inferred_blocks_count.into_into_dart().into_dart(),
             self.uncertain_spans_count.into_into_dart().into_dart(),
+            self.table_count.into_into_dart().into_dart(),
             self.pages.into_into_dart().into_dart(),
             self.highlighted_spans.into_into_dart().into_dart(),
             self.elapsed_ms.into_into_dart().into_dart(),
@@ -7702,6 +7948,15 @@ impl SseEncode for flutter_rust_bridge::for_generated::anyhow::Error {
 }
 
 impl SseEncode
+    for StreamSink<crate::api::FfiBatchOcrStreamEvent, flutter_rust_bridge::for_generated::SseCodec>
+{
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        unimplemented!("")
+    }
+}
+
+impl SseEncode
     for StreamSink<crate::api::FfiBatchStreamEvent, flutter_rust_bridge::for_generated::SseCodec>
 {
     // Codec=Sse (Serialization based), see doc to use other codecs
@@ -7796,6 +8051,71 @@ impl SseEncode for crate::api::FfiBatchImageSpec {
         <String>::sse_encode(self.id, serializer);
         <String>::sse_encode(self.input_path, serializer);
         <String>::sse_encode(self.output_path, serializer);
+    }
+}
+
+impl SseEncode for crate::api::FfiBatchOcrStreamEvent {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        match self {
+            crate::api::FfiBatchOcrStreamEvent::Started {
+                job_id,
+                total_docs,
+                engine_id,
+            } => {
+                <i32>::sse_encode(0, serializer);
+                <String>::sse_encode(job_id, serializer);
+                <u32>::sse_encode(total_docs, serializer);
+                <String>::sse_encode(engine_id, serializer);
+            }
+            crate::api::FfiBatchOcrStreamEvent::DocCompleted {
+                job_id,
+                completed,
+                total_docs,
+                doc_id,
+                doc_title,
+                succeeded,
+                processed_pages,
+                skipped_pages,
+                failed_pages,
+                indexed_page_count,
+                error_message,
+            } => {
+                <i32>::sse_encode(1, serializer);
+                <String>::sse_encode(job_id, serializer);
+                <u32>::sse_encode(completed, serializer);
+                <u32>::sse_encode(total_docs, serializer);
+                <String>::sse_encode(doc_id, serializer);
+                <String>::sse_encode(doc_title, serializer);
+                <bool>::sse_encode(succeeded, serializer);
+                <u32>::sse_encode(processed_pages, serializer);
+                <u32>::sse_encode(skipped_pages, serializer);
+                <u32>::sse_encode(failed_pages, serializer);
+                <u32>::sse_encode(indexed_page_count, serializer);
+                <Option<String>>::sse_encode(error_message, serializer);
+            }
+            crate::api::FfiBatchOcrStreamEvent::Finished { summary } => {
+                <i32>::sse_encode(2, serializer);
+                <crate::api::FfiBatchOcrSummary>::sse_encode(summary, serializer);
+            }
+            _ => {
+                unimplemented!("");
+            }
+        }
+    }
+}
+
+impl SseEncode for crate::api::FfiBatchOcrSummary {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.job_id, serializer);
+        <u32>::sse_encode(self.total_docs, serializer);
+        <u32>::sse_encode(self.completed_docs, serializer);
+        <u32>::sse_encode(self.succeeded_docs, serializer);
+        <u32>::sse_encode(self.failed_docs, serializer);
+        <bool>::sse_encode(self.cancelled, serializer);
+        <u32>::sse_encode(self.indexed_page_count, serializer);
+        <f64>::sse_encode(self.total_elapsed_ms, serializer);
     }
 }
 
@@ -8743,6 +9063,9 @@ impl SseEncode for crate::api::FfiReconstructFormat {
                 crate::api::FfiReconstructFormat::ReconstructedPdf => 1,
                 crate::api::FfiReconstructFormat::Markdown => 2,
                 crate::api::FfiReconstructFormat::DiffJson => 3,
+                crate::api::FfiReconstructFormat::CsvTables => 4,
+                crate::api::FfiReconstructFormat::TsvTables => 5,
+                crate::api::FfiReconstructFormat::XlsxTables => 6,
                 _ => {
                     unimplemented!("");
                 }
@@ -8812,6 +9135,7 @@ impl SseEncode for crate::api::FfiReconstructionReport {
         <u32>::sse_encode(self.ocr_blocks_count, serializer);
         <u32>::sse_encode(self.inferred_blocks_count, serializer);
         <u32>::sse_encode(self.uncertain_spans_count, serializer);
+        <u32>::sse_encode(self.table_count, serializer);
         <Vec<crate::api::FfiReconstructPageDiff>>::sse_encode(self.pages, serializer);
         <Vec<crate::api::FfiReconstructHighlightSpan>>::sse_encode(
             self.highlighted_spans,

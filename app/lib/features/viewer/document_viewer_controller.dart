@@ -1647,6 +1647,9 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
         FfiReconstructFormat.reconstructedPdf => 'Editable PDF',
         FfiReconstructFormat.markdown => 'Markdown',
         FfiReconstructFormat.diffJson => 'Diff JSON',
+        FfiReconstructFormat.csvTables => 'CSV Tables',
+        FfiReconstructFormat.tsvTables => 'TSV Tables',
+        FfiReconstructFormat.xlsxTables => 'XLSX Workbook',
       };
       state = state.copyWith(
         isReconstructing: false,

@@ -1528,6 +1528,95 @@ void main() {
       isEmpty,
     );
   });
+
+  test('Live FFI streamBatchOcrLibraryDocuments processes queued docs sequentially and updates workspace FTS5 (v1.1-2.2.1)', () async {
+    final Directory tempDir =
+        Directory.systemTemp.createTempSync('docintel_ffi_batch_ocr_v11_');
+    addTearDown(() {
+      if (tempDir.existsSync()) {
+        tempDir.deleteSync(recursive: true);
+      }
+    });
+    final ProviderContainer container = ProviderContainer();
+    addTearDown(container.dispose);
+    final DocIntelFfiService service = container.read(docIntelFfiProvider);
+    await service.ensureInitialized();
+
+    final String sep = Platform.pathSeparator;
+    final String wsDir = '${tempDir.path}${sep}ws';
+    final String modelsDir = '${tempDir.path}${sep}models';
+    final String bundleSrc = '${tempDir.path}${sep}bundle_src';
+    Directory(wsDir).createSync(recursive: true);
+    Directory(modelsDir).createSync(recursive: true);
+    Directory(bundleSrc).createSync(recursive: true);
+
+    final Uint8List detBytes = _buildDartTestDetOnnx();
+    final Uint8List recBytes = _buildDartTestRecOnnx();
+    final Uint8List dictBytes = Uint8List.fromList('O\nK\n'.codeUnits);
+    File('$bundleSrc${sep}det.onnx').writeAsBytesSync(detBytes, flush: true);
+    File('$bundleSrc${sep}rec.onnx').writeAsBytesSync(recBytes, flush: true);
+    File('$bundleSrc${sep}dict.txt').writeAsBytesSync(dictBytes, flush: true);
+    final String manifestJson =
+        '{"schema_version":1,"package_id":"ppocr-batch-en","version":"4.0.0",'
+        '"kind":"ocr_bundle","tier":"tiny","license":"Apache-2.0","languages":["en"],'
+        '"files":['
+        '{"relative_path":"det.onnx","sha256":"${_sha256Hex(detBytes)}","size_bytes":${detBytes.length}},'
+        '{"relative_path":"rec.onnx","sha256":"${_sha256Hex(recBytes)}","size_bytes":${recBytes.length}},'
+        '{"relative_path":"dict.txt","sha256":"${_sha256Hex(dictBytes)}","size_bytes":${dictBytes.length}}'
+        ']}';
+    File('$bundleSrc${sep}manifest.json')
+        .writeAsStringSync(manifestJson, flush: true);
+    await service.importOfflineModelBundle(
+      modelsDir: modelsDir,
+      bundleDir: bundleSrc,
+    );
+
+    final String pdf1 = '${tempDir.path}${sep}batch_doc_1.pdf';
+    final String pdf2 = '${tempDir.path}${sep}batch_doc_2.pdf';
+    File(pdf1).writeAsBytesSync(_buildDartScannedOnePagePdf(), flush: true);
+    File(pdf2).writeAsBytesSync(
+      _buildDartSinglePageTextPdf(
+        'BT\n/F1 12 Tf\n72 740 Td\n(Batch Queue Document Beta) Tj\nET\n',
+      ),
+      flush: true,
+    );
+
+    final FfiLibraryDocument doc1 = await service.importLibraryDocument(
+      workspaceDir: wsDir,
+      srcPath: pdf1,
+      title: 'Batch Alpha',
+    );
+    final FfiLibraryDocument doc2 = await service.importLibraryDocument(
+      workspaceDir: wsDir,
+      srcPath: pdf2,
+      title: 'Batch Beta',
+    );
+
+    final List<FfiBatchOcrStreamEvent> events = await service
+        .streamBatchOcrLibraryDocuments(
+          jobId: 'ffi_batch_test_1',
+          workspaceDir: wsDir,
+          modelsDir: modelsDir,
+          docIds: <String>[doc1.id, doc2.id],
+          skipPagesWithEmbeddedText: true,
+        )
+        .toList();
+
+    expect(events.whereType<FfiBatchOcrStreamEvent_Started>().length, equals(1));
+    final List<FfiBatchOcrStreamEvent_DocCompleted> completedEvents =
+        events.whereType<FfiBatchOcrStreamEvent_DocCompleted>().toList();
+    expect(completedEvents.length, equals(2));
+    expect(completedEvents.every((e) => e.succeeded), isTrue);
+
+    final FfiBatchOcrStreamEvent_Finished finished =
+        events.whereType<FfiBatchOcrStreamEvent_Finished>().single;
+    expect(finished.summary.totalDocs, equals(2));
+    expect(finished.summary.completedDocs, equals(2));
+    expect(finished.summary.succeededDocs, equals(2));
+    expect(finished.summary.failedDocs, equals(0));
+    expect(finished.summary.cancelled, isFalse);
+    expect(finished.summary.indexedPageCount, greaterThanOrEqualTo(2));
+  });
 }
 
 Uint8List _buildDartSinglePageTextPdf(String stream) {

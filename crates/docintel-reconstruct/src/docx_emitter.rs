@@ -988,7 +988,7 @@ fn build_content_types_xml(
     xml
 }
 
-fn escape_xml(s: &str) -> String {
+pub(crate) fn escape_xml(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
         match ch {
@@ -1004,7 +1004,7 @@ fn escape_xml(s: &str) -> String {
     out
 }
 
-fn verify_xml_tag_balance(xml: &str) -> bool {
+pub(crate) fn verify_xml_tag_balance(xml: &str) -> bool {
     let trimmed = xml.trim();
     if trimmed.is_empty() {
         return false;
@@ -1103,7 +1103,7 @@ struct ZipEntryMeta {
     local_offset: u32,
 }
 
-fn build_pkzip_archive(entries: &[(&str, Vec<u8>)]) -> DocIntelResult<Vec<u8>> {
+pub(crate) fn build_pkzip_archive(entries: &[(&str, Vec<u8>)]) -> DocIntelResult<Vec<u8>> {
     let mut out = Vec::new();
     let mut metas = Vec::with_capacity(entries.len());
 

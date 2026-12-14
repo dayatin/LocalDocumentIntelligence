@@ -22,6 +22,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   AnyhowException dco_decode_AnyhowException(dynamic raw);
 
   @protected
+  RustStreamSink<FfiBatchOcrStreamEvent>
+  dco_decode_StreamSink_ffi_batch_ocr_stream_event_Sse(dynamic raw);
+
+  @protected
   RustStreamSink<FfiBatchStreamEvent>
   dco_decode_StreamSink_ffi_batch_stream_event_Sse(dynamic raw);
 
@@ -54,6 +58,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FfiBatchImageOutcome dco_decode_box_autoadd_ffi_batch_image_outcome(
     dynamic raw,
   );
+
+  @protected
+  FfiBatchOcrSummary dco_decode_box_autoadd_ffi_batch_ocr_summary(dynamic raw);
 
   @protected
   FfiBatchRestorationSummary
@@ -137,6 +144,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FfiBatchImageSpec dco_decode_ffi_batch_image_spec(dynamic raw);
+
+  @protected
+  FfiBatchOcrStreamEvent dco_decode_ffi_batch_ocr_stream_event(dynamic raw);
+
+  @protected
+  FfiBatchOcrSummary dco_decode_ffi_batch_ocr_summary(dynamic raw);
 
   @protected
   FfiBatchRestorationSummary dco_decode_ffi_batch_restoration_summary(
@@ -580,6 +593,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   AnyhowException sse_decode_AnyhowException(SseDeserializer deserializer);
 
   @protected
+  RustStreamSink<FfiBatchOcrStreamEvent>
+  sse_decode_StreamSink_ffi_batch_ocr_stream_event_Sse(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   RustStreamSink<FfiBatchStreamEvent>
   sse_decode_StreamSink_ffi_batch_stream_event_Sse(
     SseDeserializer deserializer,
@@ -616,6 +635,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FfiBatchImageOutcome sse_decode_box_autoadd_ffi_batch_image_outcome(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiBatchOcrSummary sse_decode_box_autoadd_ffi_batch_ocr_summary(
     SseDeserializer deserializer,
   );
 
@@ -711,6 +735,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FfiBatchImageSpec sse_decode_ffi_batch_image_spec(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiBatchOcrStreamEvent sse_decode_ffi_batch_ocr_stream_event(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiBatchOcrSummary sse_decode_ffi_batch_ocr_summary(
     SseDeserializer deserializer,
   );
 
@@ -1309,6 +1343,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_StreamSink_ffi_batch_ocr_stream_event_Sse(
+    RustStreamSink<FfiBatchOcrStreamEvent> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_StreamSink_ffi_batch_stream_event_Sse(
     RustStreamSink<FfiBatchStreamEvent> self,
     SseSerializer serializer,
@@ -1350,6 +1390,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_ffi_batch_image_outcome(
     FfiBatchImageOutcome self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_ffi_batch_ocr_summary(
+    FfiBatchOcrSummary self,
     SseSerializer serializer,
   );
 
@@ -1461,6 +1507,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_ffi_batch_image_spec(
     FfiBatchImageSpec self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_batch_ocr_stream_event(
+    FfiBatchOcrStreamEvent self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_batch_ocr_summary(
+    FfiBatchOcrSummary self,
     SseSerializer serializer,
   );
 

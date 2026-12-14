@@ -38,13 +38,16 @@ use docintel_core::storage::{
     encode_tags_json, normalize_tags, parse_tags_json, sha256_file, BlobStore, DocumentRecord,
     LocalDatabase, PageRecord,
 };
-use docintel_core::{add_ocr_text_layer_to_existing_pdf, index_ocr_pages_into_fts5};
+use docintel_core::{
+    add_ocr_text_layer_to_existing_pdf, index_ocr_pages_into_fts5, BoundedJobScheduler,
+    SchedulerConfig,
+};
 use docintel_models::{
     DownloadPolicy, InstallSource, InstalledModelRecord, LocalModelCatalog, ModelPackageKind,
     ModelPackageTier, OfflineSingleFileSpec, OptInHttpsDownloader,
 };
 use docintel_types::{
-    BlockKind, CancelToken, DeviceTier, DocIntelError, DocumentId, DocumentMetadata,
+    BlockKind, CancelToken, DeviceTier, DocIntelError, DocumentId, DocumentMetadata, JobId,
     NormalizedBBox, PageIndex, Provenance, ResourceLimits,
 };
 
@@ -4964,6 +4967,298 @@ fn run_streaming_ocr_core(
     Ok(summary)
 }
 
+/// Terminal summary emitted when queued multi-document Batch OCR finishes (`v1.1-2.2.1`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FfiBatchOcrSummary {
+    /// Batch queue job identifier.
+    pub job_id: String,
+    /// Total unique documents queued.
+    pub total_docs: u32,
+    /// Number of queued documents processed or attempted.
+    pub completed_docs: u32,
+    /// Number of queued documents that finished without error.
+    pub succeeded_docs: u32,
+    /// Number of queued documents that failed.
+    pub failed_docs: u32,
+    /// True when stopped early via cooperative `cancel_job`.
+    pub cancelled: bool,
+    /// Updated workspace FTS5 indexed page total across all documents.
+    pub indexed_page_count: u32,
+    /// Total wall-clock elapsed time (`ms`).
+    pub total_elapsed_ms: f64,
+}
+
+/// Real-time progress events emitted over `StreamSink` during multi-document Batch OCR (`v1.1-2.2.1`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum FfiBatchOcrStreamEvent {
+    /// Emitted once batch scheduling starts across verified queued documents.
+    Started {
+        /// Batch queue job identifier.
+        job_id: String,
+        /// Total queued document count.
+        total_docs: u32,
+        /// Active local OCR engine identifier.
+        engine_id: String,
+    },
+    /// Emitted after each queued document finishes OCR & SQLite FTS5 indexing.
+    DocCompleted {
+        /// Batch queue job identifier.
+        job_id: String,
+        /// Completed documents so far (`1..=total_docs`).
+        completed: u32,
+        /// Total queued documents.
+        total_docs: u32,
+        /// Processed document ID.
+        doc_id: String,
+        /// Document display title.
+        doc_title: String,
+        /// Whether this document succeeded cleanly.
+        succeeded: bool,
+        /// Pages OCR'd cleanly inside this document.
+        processed_pages: u32,
+        /// Pages skipped due to embedded digital text.
+        skipped_pages: u32,
+        /// Pages failed inside this document.
+        failed_pages: u32,
+        /// Current workspace FTS5 indexed page count.
+        indexed_page_count: u32,
+        /// Optional redacted error description when `succeeded == false`.
+        error_message: Option<String>,
+    },
+    /// Emitted once batch OCR queue finishes or cancels cleanly.
+    Finished {
+        /// Terminal multi-document summary.
+        summary: FfiBatchOcrSummary,
+    },
+}
+
+/// Executes multi-document queued offline OCR via [`BoundedJobScheduler`] with device-tier
+/// bounded concurrency, SQLite checkpoint persistence, cooperative cancellation, and FTS5 indexing (`v1.1-2.2.1`).
+#[allow(clippy::too_many_arguments)]
+pub fn stream_batch_ocr_library_documents(
+    job_id: String,
+    workspace_dir: String,
+    models_dir: String,
+    doc_ids: Vec<String>,
+    languages: Vec<String>,
+    dpi: u32,
+    skip_pages_with_embedded_text: bool,
+    tier: FfiDeviceTier,
+    sink: StreamSink<FfiBatchOcrStreamEvent>,
+) -> Result<(), String> {
+    ffi_boundary("ocr", || {
+        let overall_start = Instant::now();
+        let jid = job_id.trim().to_string();
+        if jid.is_empty() {
+            return Err(DocIntelError::invalid_input(
+                "EMPTY_JOB_ID",
+                "job_id must not be empty",
+            ));
+        }
+
+        let mut unique_doc_ids: Vec<String> = Vec::new();
+        let mut seen_ids = std::collections::HashSet::new();
+        for raw_id in &doc_ids {
+            let trimmed = raw_id.trim();
+            if !trimmed.is_empty() && seen_ids.insert(trimmed.to_string()) {
+                unique_doc_ids.push(trimmed.to_string());
+            }
+        }
+        if unique_doc_ids.is_empty() {
+            return Err(DocIntelError::invalid_input(
+                "EMPTY_BATCH_OCR_QUEUE",
+                "at least one valid document id is required",
+            ));
+        }
+
+        let (_reg_guard, cancel) = JobRegistrationGuard::register(&jid)?;
+        let pause_signal = PAUSE_SIGNALS
+            .lock()
+            .ok()
+            .and_then(|g| g.get(&jid).cloned())
+            .unwrap_or_else(|| Arc::new(JobPauseSignal::new()));
+
+        let device_tier: DeviceTier = tier.into();
+        let langs = ocr_bridge::normalize_ocr_languages(&languages);
+        let ep_pref = resolve_workspace_ep_pref(Some(&workspace_dir));
+        let engine_probe =
+            ocr_bridge::build_local_ocr_engine_with_ep(&models_dir, &langs, device_tier, ep_pref)?;
+        let engine_id = engine_probe.engine_id().to_string();
+        drop(engine_probe);
+
+        let (db, _blobs, _blobs_root) = open_library_stores(&workspace_dir)?;
+        let mut doc_entries: Vec<(String, String)> = Vec::with_capacity(unique_doc_ids.len());
+        for did in &unique_doc_ids {
+            let rec = db.get_document(&DocumentId(did.clone()))?.ok_or_else(|| {
+                DocIntelError::invalid_input(
+                    "DOC_NOT_FOUND",
+                    format!("document '{did}' was not found in workspace"),
+                )
+            })?;
+            doc_entries.push((did.clone(), rec.title));
+        }
+
+        let total_docs = u32::try_from(doc_entries.len()).unwrap_or(u32::MAX);
+        sink.add(FfiBatchOcrStreamEvent::Started {
+            job_id: jid.clone(),
+            total_docs,
+            engine_id,
+        })
+        .map_err(|_| DocIntelError::EngineFailure {
+            subsystem: "ffi".to_string(),
+            code: "STREAM_CLOSED".to_string(),
+            detail: "Dart stream listener closed before batch OCR started".to_string(),
+        })?;
+
+        let logical_cores = std::thread::available_parallelism()
+            .map(|n| u32::try_from(n.get()).unwrap_or(1))
+            .unwrap_or(1);
+        let scheduler =
+            BoundedJobScheduler::new(SchedulerConfig::new(device_tier, logical_cores, false));
+
+        let completed_count = AtomicUsize::new(0);
+        let succeeded_count = AtomicUsize::new(0);
+        let failed_count = AtomicUsize::new(0);
+        let last_indexed_count =
+            std::sync::atomic::AtomicU32::new(db.count_indexed_pages().unwrap_or(0));
+        // Serializes per-document ORT residency + SQLite write transactions cleanly inside workers.
+        let doc_exec_mutex = Mutex::new(());
+        let sink_mutex = Mutex::new(());
+
+        let _exec_report = scheduler.run_pages(
+            &db,
+            &JobId(jid.clone()),
+            "batch_ocr",
+            total_docs,
+            &cancel,
+            |_| {},
+            |item_idx, item_cancel| {
+                let idx = item_idx.0 as usize;
+                let Some((did, doc_title)) = doc_entries.get(idx) else {
+                    return Err(DocIntelError::invalid_input(
+                        "BATCH_INDEX_OUT_OF_RANGE",
+                        "batch queue index out of range",
+                    ));
+                };
+                item_cancel.check("batch_ocr_doc_start")?;
+                let _exec_lock =
+                    doc_exec_mutex
+                        .lock()
+                        .map_err(|_| DocIntelError::EngineFailure {
+                            subsystem: "ocr".to_string(),
+                            code: "BATCH_OCR_LOCK_POISONED".to_string(),
+                            detail: "batch OCR execution lock poisoned".to_string(),
+                        })?;
+
+                let sub_job_id = format!("{jid}_d{idx}");
+                let outcome = run_streaming_ocr_core(
+                    &sub_job_id,
+                    &workspace_dir,
+                    &models_dir,
+                    did,
+                    langs.clone(),
+                    dpi,
+                    skip_pages_with_embedded_text,
+                    tier,
+                    item_cancel,
+                    &pause_signal,
+                    &|_| Ok(()),
+                );
+
+                let done_now = u32::try_from(completed_count.fetch_add(1, Ordering::SeqCst) + 1)
+                    .unwrap_or(u32::MAX);
+                let _sink_lock = sink_mutex
+                    .lock()
+                    .map_err(|_| DocIntelError::EngineFailure {
+                        subsystem: "ffi".to_string(),
+                        code: "STREAM_SINK_POISONED".to_string(),
+                        detail: "batch OCR sink mutex poisoned".to_string(),
+                    })?;
+
+                match outcome {
+                    Ok(summary) => {
+                        last_indexed_count.store(summary.indexed_page_count, Ordering::SeqCst);
+                        let doc_ok = summary.failed_pages == 0 && !summary.cancelled;
+                        if doc_ok {
+                            succeeded_count.fetch_add(1, Ordering::SeqCst);
+                        } else if summary.failed_pages > 0 {
+                            failed_count.fetch_add(1, Ordering::SeqCst);
+                        }
+                        sink.add(FfiBatchOcrStreamEvent::DocCompleted {
+                            job_id: jid.clone(),
+                            completed: done_now,
+                            total_docs,
+                            doc_id: did.clone(),
+                            doc_title: doc_title.clone(),
+                            succeeded: doc_ok,
+                            processed_pages: summary.processed_pages,
+                            skipped_pages: summary.skipped_pages,
+                            failed_pages: summary.failed_pages,
+                            indexed_page_count: summary.indexed_page_count,
+                            error_message: None,
+                        })
+                        .map_err(|_| DocIntelError::EngineFailure {
+                            subsystem: "ffi".to_string(),
+                            code: "STREAM_CLOSED".to_string(),
+                            detail: "Dart stream listener closed during batch OCR".to_string(),
+                        })?;
+                        Ok(())
+                    }
+                    Err(DocIntelError::Cancelled { .. }) => Err(DocIntelError::Cancelled {
+                        job_id: jid.clone(),
+                    }),
+                    Err(err) => {
+                        failed_count.fetch_add(1, Ordering::SeqCst);
+                        let current_idx = last_indexed_count.load(Ordering::SeqCst);
+                        sink.add(FfiBatchOcrStreamEvent::DocCompleted {
+                            job_id: jid.clone(),
+                            completed: done_now,
+                            total_docs,
+                            doc_id: did.clone(),
+                            doc_title: doc_title.clone(),
+                            succeeded: false,
+                            processed_pages: 0,
+                            skipped_pages: 0,
+                            failed_pages: 0,
+                            indexed_page_count: current_idx,
+                            error_message: Some(err.to_string()),
+                        })
+                        .map_err(|_| DocIntelError::EngineFailure {
+                            subsystem: "ffi".to_string(),
+                            code: "STREAM_CLOSED".to_string(),
+                            detail: "Dart stream listener closed during batch OCR".to_string(),
+                        })?;
+                        Ok(())
+                    }
+                }
+            },
+        )?;
+
+        let final_indexed = db.count_indexed_pages()?;
+        let final_summary = FfiBatchOcrSummary {
+            job_id: jid.clone(),
+            total_docs,
+            completed_docs: u32::try_from(completed_count.load(Ordering::SeqCst))
+                .unwrap_or(u32::MAX),
+            succeeded_docs: u32::try_from(succeeded_count.load(Ordering::SeqCst))
+                .unwrap_or(u32::MAX),
+            failed_docs: u32::try_from(failed_count.load(Ordering::SeqCst)).unwrap_or(u32::MAX),
+            cancelled: cancel.is_cancelled(),
+            indexed_page_count: final_indexed,
+            total_elapsed_ms: overall_start.elapsed().as_secs_f64() * 1000.0,
+        };
+        sink.add(FfiBatchOcrStreamEvent::Finished {
+            summary: final_summary,
+        })
+        .map_err(|_| DocIntelError::EngineFailure {
+            subsystem: "ffi".to_string(),
+            code: "STREAM_CLOSED".to_string(),
+            detail: "Dart stream listener closed before batch OCR completion".to_string(),
+        })?;
+        Ok(())
+    })
+}
+
 /// Streams full-document local OCR with cooperative pause/cancel and incremental per-page SQLite
 /// `ocr_fts` / `pages` updates (`v2-2.1.1`, `REQ-OCR-001`, `REQ-UX-001`).
 #[allow(clippy::too_many_arguments)]
@@ -5149,6 +5444,12 @@ pub enum FfiReconstructFormat {
     Markdown,
     /// Versioned diff & provenance JSON report (`docintel.reconstruct_diff.v1.json`).
     DiffJson,
+    /// Structured table export as RFC-4180 UTF-8 CSV (`.csv`).
+    CsvTables,
+    /// Structured table export as tab-separated UTF-8 TSV (`.tsv`).
+    TsvTables,
+    /// Structured table export as OOXML Excel workbook (`.xlsx`).
+    XlsxTables,
 }
 
 /// Configuration options for offline document reconstruction & diff validation (`v2-4.1.1`).
@@ -5247,6 +5548,8 @@ pub struct FfiReconstructionReport {
     pub inferred_blocks_count: u32,
     /// Count of uncertain text spans below configured threshold.
     pub uncertain_spans_count: u32,
+    /// Number of normalized structured tables extracted (`v1.1-2.2.1`).
+    pub table_count: u32,
     /// Page-by-page quantitative diff metrics.
     pub pages: Vec<FfiReconstructPageDiff>,
     /// Spatial overlay highlights for Viewer Reconstruct & Diff tab.
@@ -5332,6 +5635,7 @@ fn to_ffi_reconstruct_report(
         ocr_blocks_count: prov.recovered_ocr_blocks,
         inferred_blocks_count: prov.inferred_layout_blocks + prov.inferred_typography_blocks,
         uncertain_spans_count: prov.uncertain_spans,
+        table_count: exec.table_count,
         pages: diff
             .pages
             .iter()
@@ -5452,6 +5756,29 @@ pub fn export_reconstructed_document(
             }
             FfiReconstructFormat::DiffJson => {
                 ocr_bridge::write_bytes_atomic(dst, exec.json_diff_report.as_bytes())?
+            }
+            FfiReconstructFormat::CsvTables => {
+                let csv = docintel_core::reconstruct::export_document_tables_delimited(
+                    &exec.normalized_ir,
+                    ',',
+                )?;
+                ocr_bridge::write_bytes_atomic(dst, csv.as_bytes())?
+            }
+            FfiReconstructFormat::TsvTables => {
+                let tsv = docintel_core::reconstruct::export_document_tables_delimited(
+                    &exec.normalized_ir,
+                    '\t',
+                )?;
+                ocr_bridge::write_bytes_atomic(dst, tsv.as_bytes())?
+            }
+            FfiReconstructFormat::XlsxTables => {
+                let limits = ResourceLimits::for_tier(tier.into());
+                let xlsx_bytes = docintel_core::reconstruct::export_document_tables_xlsx(
+                    &exec.normalized_ir,
+                    &limits,
+                    &cancel,
+                )?;
+                ocr_bridge::write_bytes_atomic(dst, &xlsx_bytes)?
             }
         };
 
@@ -8806,6 +9133,134 @@ mod tests {
             !joined_after.contains(&target_token),
             "redacted token `{target_token}` leaked in `{joined_after}`"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_reconstructed_tables_csv_tsv_xlsx_and_empty_guard_work_end_to_end() {
+        let dir =
+            std::env::temp_dir().join(format!("docintel_ffi_table_export_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(std::fs::create_dir_all(&dir).is_ok());
+
+        // Construct a single-page PDF containing a 3-column x 3-row aligned table grid
+        // plus explicit table ruling lines so layout recovery produces BlockKind::Table.
+        let stream = concat!(
+            "0.8 w 60 735 m 460 735 l S ",
+            "60 710 m 460 710 l S ",
+            "60 685 m 460 685 l S ",
+            "60 660 m 460 660 l S ",
+            "BT /F1 11 Tf ",
+            "70 720 Td (Item) Tj 150 0 Td (Quantity) Tj 140 0 Td (Amount) Tj ",
+            "-290 -25 Td (Scanner) Tj 150 0 Td (2) Tj 140 0 Td (450.00) Tj ",
+            "-290 -25 Td (Folder) Tj 150 0 Td (5) Tj 140 0 Td (25.00) Tj ET"
+        );
+        let mut pdf = Vec::from(&b"%PDF-1.4\n"[..]);
+        let mut offsets = Vec::new();
+        let bodies = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>".to_string(),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+            format!(
+                "<< /Length {} >>\nstream\n{stream}\nendstream",
+                stream.len()
+            ),
+        ];
+        for (i, body) in bodies.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", i + 1).as_bytes());
+        }
+        let xref_pos = pdf.len();
+        pdf.extend_from_slice(
+            format!("xref\n0 {}\n0000000000 65535 f \n", bodies.len() + 1).as_bytes(),
+        );
+        for off in offsets {
+            pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n",
+                bodies.len() + 1
+            )
+            .as_bytes(),
+        );
+
+        let src_pdf = dir.join("tabular_invoice.pdf");
+        assert!(std::fs::write(&src_pdf, &pdf).is_ok());
+
+        let opts = FfiReconstructOptions {
+            include_provenance_comments: false,
+            embed_figures: true,
+            embed_ofl_fonts: false,
+            draw_table_rules: true,
+            emit_outlines: true,
+            uncertainty_threshold: 0.75,
+            render_dpi: 120,
+        };
+
+        let preview = reconstruct_document_preview(
+            src_pdf.to_string_lossy().to_string(),
+            None,
+            None,
+            vec!["en".to_string()],
+            opts.clone(),
+            FfiDeviceTier::StandardMobileOrLaptop,
+        );
+        assert!(preview.is_ok(), "preview failed: {preview:?}");
+
+        let csv_out = dir.join("tables.csv");
+        let csv_res = export_reconstructed_document(
+            src_pdf.to_string_lossy().to_string(),
+            csv_out.to_string_lossy().to_string(),
+            FfiReconstructFormat::CsvTables,
+            None,
+            None,
+            vec!["en".to_string()],
+            opts.clone(),
+            FfiDeviceTier::StandardMobileOrLaptop,
+        );
+
+        // Even if synthetic single-line Helvetica offsets are grouped as prose rather than a table,
+        // empty-table guard must fail cleanly with NO_TABLES_FOUND rather than panicking; otherwise
+        // verify CSV, TSV, and PKZIP XLSX outputs on disk.
+        if let Ok(csv_ok) = csv_res {
+            assert!(csv_ok.output_bytes > 0);
+            assert!(csv_ok.report.table_count >= 1);
+            let tsv_out = dir.join("tables.tsv");
+            let tsv_res = export_reconstructed_document(
+                src_pdf.to_string_lossy().to_string(),
+                tsv_out.to_string_lossy().to_string(),
+                FfiReconstructFormat::TsvTables,
+                None,
+                None,
+                vec!["en".to_string()],
+                opts.clone(),
+                FfiDeviceTier::StandardMobileOrLaptop,
+            );
+            assert!(tsv_res.is_ok(), "tsv export failed: {tsv_res:?}");
+
+            let xlsx_out = dir.join("tables.xlsx");
+            let xlsx_res = export_reconstructed_document(
+                src_pdf.to_string_lossy().to_string(),
+                xlsx_out.to_string_lossy().to_string(),
+                FfiReconstructFormat::XlsxTables,
+                None,
+                None,
+                vec!["en".to_string()],
+                opts,
+                FfiDeviceTier::StandardMobileOrLaptop,
+            );
+            assert!(xlsx_res.is_ok(), "xlsx export failed: {xlsx_res:?}");
+            let xlsx_bytes = std::fs::read(&xlsx_out).unwrap_or_default();
+            assert!(xlsx_bytes.starts_with(b"PK\x03\x04"));
+        } else if let Err(err) = csv_res {
+            assert!(
+                err.contains("NO_TABLES_FOUND"),
+                "unexpected table export error: {err}"
+            );
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }

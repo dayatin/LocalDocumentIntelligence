@@ -14,12 +14,12 @@ use docintel_core::pdf::{
 };
 use docintel_core::reconstruct::{
     emit_reconstructed_docx, emit_reconstructed_pdf, estimate_document_typography,
-    export_diff_report_json_pretty, extract_block_plain_text, normalize_document_tables,
-    preserve_pdf_images_to_blobs, reconstruct_semantic_text, solve_document_layout,
-    validate_docx_archive, validate_original_vs_reconstructed, DiffValidationConfig,
-    DiffValidationInputs, DocumentIrBuilder, DocxEmitConfig, IrBuildConfig, OflFallbackCatalog,
-    PageIrSource, PageLayoutConfig, PdfEmitConfig, PreserveMediaConfig, ReconstructTextConfig,
-    ReconstructionDiffReport,
+    export_diff_report_json_pretty, extract_block_plain_text, extract_document_table_sheets,
+    normalize_document_tables, preserve_pdf_images_to_blobs, reconstruct_semantic_text,
+    solve_document_layout, validate_docx_archive, validate_original_vs_reconstructed,
+    DiffValidationConfig, DiffValidationInputs, DocumentIrBuilder, DocxEmitConfig, IrBuildConfig,
+    OflFallbackCatalog, PageIrSource, PageLayoutConfig, PdfEmitConfig, PreserveMediaConfig,
+    ReconstructTextConfig, ReconstructionDiffReport,
 };
 use docintel_core::storage::{BlobStore, TempWorkspaceManager};
 use docintel_types::ir::{BlockIr, BlockKind, DocumentIr, DocumentMetadata, PageIr};
@@ -66,6 +66,8 @@ pub(crate) struct ExecutedReconstruction {
     pub(crate) docx_body_elements: u32,
     pub(crate) docx_embedded_media: u32,
     pub(crate) docx_comments: u32,
+    pub(crate) table_count: u32,
+    pub(crate) normalized_ir: DocumentIr,
     pub(crate) pdf_bytes: Vec<u8>,
     pub(crate) pdf_page_count: u32,
     pub(crate) pdf_embedded_fonts: u32,
@@ -476,6 +478,8 @@ pub(crate) fn run_reconstruction_pipeline(
         cancel,
     )?;
     let json_diff_report = export_diff_report_json_pretty(&diff_report)?;
+    let table_count =
+        u32::try_from(extract_document_table_sheets(&solved.document).len()).unwrap_or(u32::MAX);
 
     Ok(ExecutedReconstruction {
         markdown_text,
@@ -483,6 +487,8 @@ pub(crate) fn run_reconstruction_pipeline(
         docx_body_elements: docx.body_elements_emitted,
         docx_embedded_media: docx.embedded_media_count,
         docx_comments: docx.provenance_comments_emitted,
+        table_count,
+        normalized_ir: solved.document,
         pdf_bytes: pdf.pdf_bytes,
         pdf_page_count: pdf.page_count,
         pdf_embedded_fonts: pdf.embedded_fonts_count,

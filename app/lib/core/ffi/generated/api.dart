@@ -10,7 +10,7 @@ part 'api.freezed.dart';
 
 // These functions are ignored because they are not marked as `pub`: `apply_restoration_tuning`, `boxes_overlap`, `build_search_snippet`, `build_tuned_restoration_config`, `canonicalize_best_effort`, `clone_pdf_session`, `dir_bytes_and_files`, `emit_event`, `finalize_comparison_and_persist`, `fnv1a_hash`, `format_diff_reason_label`, `format_provenance_label`, `invalidate_cached_pdf_path`, `is_paused`, `new`, `normalize_export_format`, `normalize_preferred_ep`, `normalize_theme_mode`, `now_epoch_secs_i64`, `ocr_block_kind_label`, `open_library_stores`, `open_or_reuse_pdf_for_path`, `page_ocr_to_ffi`, `parse_execution_provider_pref`, `probed_host_device_tier`, `register`, `resolve_workspace_ep_pref`, `run_streaming_batch_core`, `run_streaming_model_download_core`, `run_streaming_ocr_core`, `set_paused`, `to_ffi_library_doc`, `to_ffi_reconstruct_report`, `to_run_config`, `verify_offline_subsystems`, `wait_while_paused`, `wake`, `with_pdf_runtime`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `JobPauseSignal`, `JobRegistrationGuard`, `PdfSessionEntry`, `PdfSessionRuntime`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`
 
 /// Returns workspace runtime topology confirming offline isolation outside `docintel-models`.
 Future<List<FfiSubsystemInfo>> getRuntimeTopology() =>
@@ -629,6 +629,28 @@ Future<FfiOcrPageResult> ocrPdfPage({
   tier: tier,
 );
 
+/// Executes multi-document queued offline OCR via [`BoundedJobScheduler`] with device-tier
+/// bounded concurrency, SQLite checkpoint persistence, cooperative cancellation, and FTS5 indexing (`v1.1-2.2.1`).
+Stream<FfiBatchOcrStreamEvent> streamBatchOcrLibraryDocuments({
+  required String jobId,
+  required String workspaceDir,
+  required String modelsDir,
+  required List<String> docIds,
+  required List<String> languages,
+  required int dpi,
+  required bool skipPagesWithEmbeddedText,
+  required FfiDeviceTier tier,
+}) => RustLib.instance.api.crateApiStreamBatchOcrLibraryDocuments(
+  jobId: jobId,
+  workspaceDir: workspaceDir,
+  modelsDir: modelsDir,
+  docIds: docIds,
+  languages: languages,
+  dpi: dpi,
+  skipPagesWithEmbeddedText: skipPagesWithEmbeddedText,
+  tier: tier,
+);
+
 /// Streams full-document local OCR with cooperative pause/cancel and incremental per-page SQLite
 /// `ocr_fts` / `pages` updates (`v2-2.1.1`, `REQ-OCR-001`, `REQ-UX-001`).
 Stream<FfiOcrStreamEvent> streamOcrLibraryDocument({
@@ -956,6 +978,128 @@ class FfiBatchImageSpec {
           id == other.id &&
           inputPath == other.inputPath &&
           outputPath == other.outputPath;
+}
+
+@freezed
+sealed class FfiBatchOcrStreamEvent with _$FfiBatchOcrStreamEvent {
+  const FfiBatchOcrStreamEvent._();
+
+  /// Emitted once batch scheduling starts across verified queued documents.
+  const factory FfiBatchOcrStreamEvent.started({
+    /// Batch queue job identifier.
+    required String jobId,
+
+    /// Total queued document count.
+    required int totalDocs,
+
+    /// Active local OCR engine identifier.
+    required String engineId,
+  }) = FfiBatchOcrStreamEvent_Started;
+
+  /// Emitted after each queued document finishes OCR & SQLite FTS5 indexing.
+  const factory FfiBatchOcrStreamEvent.docCompleted({
+    /// Batch queue job identifier.
+    required String jobId,
+
+    /// Completed documents so far (`1..=total_docs`).
+    required int completed,
+
+    /// Total queued documents.
+    required int totalDocs,
+
+    /// Processed document ID.
+    required String docId,
+
+    /// Document display title.
+    required String docTitle,
+
+    /// Whether this document succeeded cleanly.
+    required bool succeeded,
+
+    /// Pages OCR'd cleanly inside this document.
+    required int processedPages,
+
+    /// Pages skipped due to embedded digital text.
+    required int skippedPages,
+
+    /// Pages failed inside this document.
+    required int failedPages,
+
+    /// Current workspace FTS5 indexed page count.
+    required int indexedPageCount,
+
+    /// Optional redacted error description when `succeeded == false`.
+    String? errorMessage,
+  }) = FfiBatchOcrStreamEvent_DocCompleted;
+
+  /// Emitted once batch OCR queue finishes or cancels cleanly.
+  const factory FfiBatchOcrStreamEvent.finished({
+    /// Terminal multi-document summary.
+    required FfiBatchOcrSummary summary,
+  }) = FfiBatchOcrStreamEvent_Finished;
+}
+
+/// Terminal summary emitted when queued multi-document Batch OCR finishes (`v1.1-2.2.1`).
+class FfiBatchOcrSummary {
+  /// Batch queue job identifier.
+  final String jobId;
+
+  /// Total unique documents queued.
+  final int totalDocs;
+
+  /// Number of queued documents processed or attempted.
+  final int completedDocs;
+
+  /// Number of queued documents that finished without error.
+  final int succeededDocs;
+
+  /// Number of queued documents that failed.
+  final int failedDocs;
+
+  /// True when stopped early via cooperative `cancel_job`.
+  final bool cancelled;
+
+  /// Updated workspace FTS5 indexed page total across all documents.
+  final int indexedPageCount;
+
+  /// Total wall-clock elapsed time (`ms`).
+  final double totalElapsedMs;
+
+  const FfiBatchOcrSummary({
+    required this.jobId,
+    required this.totalDocs,
+    required this.completedDocs,
+    required this.succeededDocs,
+    required this.failedDocs,
+    required this.cancelled,
+    required this.indexedPageCount,
+    required this.totalElapsedMs,
+  });
+
+  @override
+  int get hashCode =>
+      jobId.hashCode ^
+      totalDocs.hashCode ^
+      completedDocs.hashCode ^
+      succeededDocs.hashCode ^
+      failedDocs.hashCode ^
+      cancelled.hashCode ^
+      indexedPageCount.hashCode ^
+      totalElapsedMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiBatchOcrSummary &&
+          runtimeType == other.runtimeType &&
+          jobId == other.jobId &&
+          totalDocs == other.totalDocs &&
+          completedDocs == other.completedDocs &&
+          succeededDocs == other.succeededDocs &&
+          failedDocs == other.failedDocs &&
+          cancelled == other.cancelled &&
+          indexedPageCount == other.indexedPageCount &&
+          totalElapsedMs == other.totalElapsedMs;
 }
 
 /// Summary of a completed or cancelled streaming batch restoration run.
@@ -3823,6 +3967,15 @@ enum FfiReconstructFormat {
 
   /// Versioned diff & provenance JSON report (`docintel.reconstruct_diff.v1.json`).
   diffJson,
+
+  /// Structured table export as RFC-4180 UTF-8 CSV (`.csv`).
+  csvTables,
+
+  /// Structured table export as tab-separated UTF-8 TSV (`.tsv`).
+  tsvTables,
+
+  /// Structured table export as OOXML Excel workbook (`.xlsx`).
+  xlsxTables,
 }
 
 /// Normalized overlay highlight describing inferred or uncertain content for Viewer inspection (`v2-4.1.1`).
@@ -4049,6 +4202,9 @@ class FfiReconstructionReport {
   /// Count of uncertain text spans below configured threshold.
   final int uncertainSpansCount;
 
+  /// Number of normalized structured tables extracted (`v1.1-2.2.1`).
+  final int tableCount;
+
   /// Page-by-page quantitative diff metrics.
   final List<FfiReconstructPageDiff> pages;
 
@@ -4078,6 +4234,7 @@ class FfiReconstructionReport {
     required this.ocrBlocksCount,
     required this.inferredBlocksCount,
     required this.uncertainSpansCount,
+    required this.tableCount,
     required this.pages,
     required this.highlightedSpans,
     required this.elapsedMs,
@@ -4104,6 +4261,7 @@ class FfiReconstructionReport {
       ocrBlocksCount.hashCode ^
       inferredBlocksCount.hashCode ^
       uncertainSpansCount.hashCode ^
+      tableCount.hashCode ^
       pages.hashCode ^
       highlightedSpans.hashCode ^
       elapsedMs.hashCode;
@@ -4132,6 +4290,7 @@ class FfiReconstructionReport {
           ocrBlocksCount == other.ocrBlocksCount &&
           inferredBlocksCount == other.inferredBlocksCount &&
           uncertainSpansCount == other.uncertainSpansCount &&
+          tableCount == other.tableCount &&
           pages == other.pages &&
           highlightedSpans == other.highlightedSpans &&
           elapsedMs == other.elapsedMs;
