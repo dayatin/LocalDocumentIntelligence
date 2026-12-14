@@ -28,6 +28,43 @@ on:
       version_label:
         type: string
         default: '0.1.0'
+    secrets:
+      ANDROID_KEYSTORE_BASE64:
+        required: false
+      ANDROID_KEY_ALIAS:
+        required: false
+      ANDROID_KEY_PASSWORD:
+        required: false
+      ANDROID_STORE_PASSWORD:
+        required: false
+      IOS_CERTIFICATE_P12_BASE64:
+        required: false
+      IOS_CERTIFICATE_PASSWORD:
+        required: false
+      IOS_PROVISIONING_PROFILE_BASE64:
+        required: false
+      IOS_EXPORT_OPTIONS_PLIST_BASE64:
+        required: false
+      WINDOWS_CODESIGN_PFX_BASE64:
+        required: false
+      WINDOWS_CODESIGN_PASSWORD:
+        required: false
+      WINDOWS_TIMESTAMP_URL:
+        required: false
+      LINUX_GPG_PRIVATE_KEY:
+        required: false
+      LINUX_GPG_PASSPHRASE:
+        required: false
+      MACOS_CERTIFICATE_P12_BASE64:
+        required: false
+      MACOS_CERTIFICATE_PASSWORD:
+        required: false
+      APPLE_NOTARY_KEY_ID:
+        required: false
+      APPLE_NOTARY_ISSUER_ID:
+        required: false
+      APPLE_NOTARY_KEY_P8_BASE64:
+        required: false
 
 permissions:
   contents: read
@@ -91,6 +128,28 @@ jobs:
           channel: 'stable'
           cache: true
 
+      - name: Configure secret-gated Android release keystore (with debug fallback)
+        id: android_sign
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          STORE_PASS: ${{ secrets.ANDROID_STORE_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ] && [ -n "$STORE_PASS" ]; then
+            printf '%s' "$KEYSTORE_B64" | base64 -d > app/android/upload-keystore.jks
+            printf '%s\n' \
+              "storePassword=${STORE_PASS}" \
+              "keyPassword=${KEY_PASS}" \
+              "keyAlias=${KEY_ALIAS}" \
+              "storeFile=upload-keystore.jks" \
+              > app/android/key.properties
+            echo "mode=signed-release" >> "$GITHUB_OUTPUT"
+          else
+            echo "UNSIGNED_FALLBACK: Android signing secrets absent; building debug-signed release APK/AAB."
+            echo "mode=unsigned-fallback" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Build standalone Android APK (arm64-v8a) & AAB
         working-directory: app
         run: |
@@ -98,13 +157,19 @@ jobs:
           flutter build apk --release --target-platform android-arm64
           flutter build appbundle --release --target-platform android-arm64
 
+      - name: Cleanup ephemeral Android keystore & key.properties
+        if: always()
+        run: rm -f app/android/upload-keystore.jks app/android/key.properties
+
       - name: Prepare standalone Android release files (zero nested ZIPs)
         shell: bash
         run: |
           VER="${{ inputs.version_label || '0.1.0' }}"
+          VER="${VER#v}"
           mkdir -p dist/android
           cp app/build/app/outputs/flutter-apk/app-release.apk "dist/android/docintel-${VER}-android-arm64.apk"
           cp app/build/app/outputs/bundle/release/app-release.aab "dist/android/docintel-${VER}-android.aab"
+          printf 'platform=android\nsigning=%s\n' "${{ steps.android_sign.outputs.mode }}" > dist/android/SIGNING_MODE.txt
           ls -lh dist/android
 
       - name: Upload standalone Android APK
@@ -162,17 +227,69 @@ jobs:
           channel: 'stable'
           cache: true
 
-      - name: Build unsigned iOS runner & package standalone .xcarchive
+      - name: Configure secret-gated iOS signing keychain & profile (with unsigned fallback)
+        id: ios_sign
+        env:
+          P12_B64: ${{ secrets.IOS_CERTIFICATE_P12_BASE64 }}
+          P12_PASS: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+          PROF_B64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
+          EXP_B64: ${{ secrets.IOS_EXPORT_OPTIONS_PLIST_BASE64 }}
+        run: |
+          if [ -n "$P12_B64" ] && [ -n "$P12_PASS" ] && [ -n "$PROF_B64" ] && [ -n "$EXP_B64" ]; then
+            KC_PASS="$(openssl rand -hex 24)"
+            security create-keychain -p "$KC_PASS" build-ios.keychain-db
+            security default-keychain -s build-ios.keychain-db
+            security unlock-keychain -p "$KC_PASS" build-ios.keychain-db
+            printf '%s' "$P12_B64" | base64 -d > ios-cert.p12
+            security import ios-cert.p12 -k build-ios.keychain-db -P "$P12_PASS" -T /usr/bin/codesign
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PASS" build-ios.keychain-db
+            mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+            printf '%s' "$PROF_B64" | base64 -d > "$HOME/Library/MobileDevice/Provisioning Profiles/docintel.mobileprovision"
+            printf '%s' "$EXP_B64" | base64 -d > ExportOptions.plist
+            rm -f ios-cert.p12
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "UNSIGNED_FALLBACK: iOS distribution secrets absent; producing unsigned .xcarchive (--no-codesign)."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build iOS archive and export signed .ipa (when secrets present) or unsigned .xcarchive
         run: |
           VER="${{ inputs.version_label || '0.1.0' }}"
+          VER="${VER#v}"
+          mkdir -p dist/ios
           cd app
           flutter pub get
-          flutter build ios --release --no-codesign
-          mkdir -p ../dist/ios
-          xcodebuild -workspace ios/Runner.xcworkspace -scheme Runner -configuration Release \
-            -archivePath "../dist/ios/docintel-${VER}-ios-arm64.xcarchive" \
-            CODE_SIGNING_ALLOWED=NO archive
+          if [ "${{ steps.ios_sign.outputs.signed }}" = "true" ]; then
+            flutter build ios --release
+            xcodebuild -workspace ios/Runner.xcworkspace -scheme Runner -configuration Release \
+              -archivePath "../dist/ios/docintel-${VER}-ios-arm64.xcarchive" archive
+            xcodebuild -exportArchive \
+              -archivePath "../dist/ios/docintel-${VER}-ios-arm64.xcarchive" \
+              -exportOptionsPlist "../ExportOptions.plist" \
+              -exportPath "../dist/ios/export"
+            cp ../dist/ios/export/*.ipa "../dist/ios/docintel-${VER}-ios-arm64.ipa"
+          else
+            flutter build ios --release --no-codesign
+            xcodebuild -workspace ios/Runner.xcworkspace -scheme Runner -configuration Release \
+              -archivePath "../dist/ios/docintel-${VER}-ios-arm64.xcarchive" \
+              CODE_SIGNING_ALLOWED=NO archive
+          fi
           ls -lh ../dist/ios
+
+      - name: Cleanup ephemeral iOS signing keychain & provisioning profile
+        if: always()
+        run: |
+          security delete-keychain build-ios.keychain-db 2>/dev/null || true
+          rm -f ios-cert.p12 ExportOptions.plist "$HOME/Library/MobileDevice/Provisioning Profiles/docintel.mobileprovision"
+
+      - name: Upload standalone signed iOS IPA (if signed)
+        if: steps.ios_sign.outputs.signed == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: docintel-ios-arm64-ipa
+          path: dist/ios/docintel-*-ios-arm64.ipa
+          if-no-files-found: error
 
       - name: Upload standalone iOS xcarchive
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -249,6 +366,32 @@ jobs:
           Set-Content -Path dist/docintel.iss -Value $issLines -Encoding UTF8
           iscc dist/docintel.iss
           Get-ChildItem dist/windows
+
+      - name: Authenticode sign Windows binaries & installer (with unsigned fallback)
+        shell: pwsh
+        env:
+          PFX_B64: ${{ secrets.WINDOWS_CODESIGN_PFX_BASE64 }}
+          PFX_PASS: ${{ secrets.WINDOWS_CODESIGN_PASSWORD }}
+          TS_URL: ${{ secrets.WINDOWS_TIMESTAMP_URL }}
+        run: |
+          if (-not [string]::IsNullOrEmpty($env:PFX_B64) -and -not [string]::IsNullOrEmpty($env:PFX_PASS)) {
+            $ts = if ([string]::IsNullOrEmpty($env:TS_URL)) { "http://timestamp.digicert.com" } else { $env:TS_URL }
+            [IO.File]::WriteAllBytes("dist/codesign.pfx", [Convert]::FromBase64String($env:PFX_B64))
+            $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+            if (-not $signtool) { throw "signtool.exe not found on runner" }
+            $setupExe = (Get-ChildItem "dist/windows/docintel-*-windows-x64-setup.exe" | Select-Object -First 1).FullName
+            & $signtool sign /f dist/codesign.pfx /p $env:PFX_PASS /fd SHA256 /tr $ts /td SHA256 $setupExe
+            if ($LASTEXITCODE -ne 0) { throw "signtool failed" }
+            & $signtool verify /pa /all $setupExe
+            if ($LASTEXITCODE -ne 0) { throw "signtool verify failed" }
+          } else {
+            Write-Host "UNSIGNED_FALLBACK: Windows Authenticode certificate secrets absent; shipping unsigned installer."
+          }
+
+      - name: Cleanup ephemeral Windows PFX certificate
+        if: always()
+        shell: pwsh
+        run: Remove-Item -Force -ErrorAction SilentlyContinue dist/codesign.pfx
 
       - name: Upload standalone Windows setup executable
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -332,11 +475,37 @@ jobs:
           dpkg-deb --build "$PKG" "dist/linux/docintel-${DEB_VER}-linux-x64.deb"
           dpkg-deb --info "dist/linux/docintel-${DEB_VER}-linux-x64.deb"
 
+      - name: Secret-gated GPG detached signature for Linux .deb (with unsigned fallback)
+        id: linux_sign
+        env:
+          GPG_PRIV: ${{ secrets.LINUX_GPG_PRIVATE_KEY }}
+          GPG_PASS: ${{ secrets.LINUX_GPG_PASSPHRASE }}
+        run: |
+          if [ -n "$GPG_PRIV" ]; then
+            export GNUPGHOME="$(mktemp -d)"
+            trap 'rm -rf "$GNUPGHOME"' EXIT
+            printf '%s\n' "$GPG_PRIV" | gpg --batch --import
+            DEB_FILE="$(ls dist/linux/docintel-*-linux-x64.deb | head -n 1)"
+            if [ -n "$GPG_PASS" ]; then
+              printf '%s' "$GPG_PASS" | gpg --batch --yes --pinentry-mode loopback --passphrase-fd 0 --detach-sign --armor "$DEB_FILE"
+            else
+              gpg --batch --yes --detach-sign --armor "$DEB_FILE"
+            fi
+            rm -rf "$GNUPGHOME"
+            trap - EXIT
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "UNSIGNED_FALLBACK: Linux GPG signing secret absent; producing unsigned .deb package."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Upload standalone Linux .deb package
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: docintel-linux-x64-deb
-          path: dist/linux/docintel-*-linux-x64.deb
+          path: |
+            dist/linux/docintel-*-linux-x64.deb
+            dist/linux/docintel-*-linux-x64.deb.asc
           if-no-files-found: error
 
   build-macos:
@@ -379,10 +548,17 @@ jobs:
           channel: 'stable'
           cache: true
 
-      - name: Build macOS .app bundle & package standalone .dmg (ad-hoc signed)
+      - name: Build macOS .app bundle, apply Developer ID signing & notarization (or ad-hoc fallback), and package .dmg
         shell: bash
+        env:
+          P12_B64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          P12_PASS: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+          NOTARY_KEY_P8_B64: ${{ secrets.APPLE_NOTARY_KEY_P8_BASE64 }}
         run: |
           VER="${{ inputs.version_label || '0.1.0' }}"
+          VER="${VER#v}"
           cd app
           flutter pub get
           flutter build macos --release
@@ -392,11 +568,43 @@ jobs:
           mkdir -p "$APP_PATH/Contents/Frameworks"
           cp target/release/libdocintel_ffi.dylib "$APP_PATH/Contents/Frameworks/"
           cp native_libs/macos-universal/*.dylib "$APP_PATH/Contents/Frameworks/"
-          codesign --force --deep --sign - "$APP_PATH"
           mkdir -p dist/macos
-          hdiutil create -volname "DocIntel" -srcfolder "$APP_PATH" -ov -format UDZO \
-            "dist/macos/docintel-${VER}-macos-arm64.dmg"
-          hdiutil verify "dist/macos/docintel-${VER}-macos-arm64.dmg"
+          DMG_PATH="dist/macos/docintel-${VER}-macos-arm64.dmg"
+
+          if [ -n "$P12_B64" ] && [ -n "$P12_PASS" ]; then
+            KC_PASS="$(openssl rand -hex 24)"
+            security create-keychain -p "$KC_PASS" build-macos.keychain-db
+            security default-keychain -s build-macos.keychain-db
+            security unlock-keychain -p "$KC_PASS" build-macos.keychain-db
+            printf '%s' "$P12_B64" | base64 -d > macos-devid.p12
+            security import macos-devid.p12 -k build-macos.keychain-db -P "$P12_PASS" -T /usr/bin/codesign
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PASS" build-macos.keychain-db
+            SIGN_ID="$(security find-identity -v -p codesigning build-macos.keychain-db | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -n 1)"
+            test -n "$SIGN_ID"
+            codesign --force --options runtime --timestamp --deep --sign "$SIGN_ID" "$APP_PATH"
+            codesign --verify --deep --strict "$APP_PATH"
+            hdiutil create -volname "DocIntel" -srcfolder "$APP_PATH" -ov -format UDZO "$DMG_PATH"
+            codesign --force --timestamp --sign "$SIGN_ID" "$DMG_PATH"
+            if [ -n "$NOTARY_KEY_ID" ] && [ -n "$NOTARY_ISSUER_ID" ] && [ -n "$NOTARY_KEY_P8_B64" ]; then
+              printf '%s' "$NOTARY_KEY_P8_B64" | base64 -d > notary.p8
+              xcrun notarytool submit "$DMG_PATH" --key notary.p8 --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER_ID" --wait
+              xcrun stapler staple "$DMG_PATH"
+              spctl --assess --type open --context context:primary-signature -v "$DMG_PATH"
+            else
+              echo "UNSIGNED_FALLBACK: Developer ID signed without Apple notary credentials; skipping notarization."
+            fi
+          else
+            echo "UNSIGNED_FALLBACK: macOS Developer ID secrets absent; creating ad-hoc signed .dmg."
+            codesign --force --deep --sign - "$APP_PATH"
+            hdiutil create -volname "DocIntel" -srcfolder "$APP_PATH" -ov -format UDZO "$DMG_PATH"
+          fi
+          hdiutil verify "$DMG_PATH"
+
+      - name: Cleanup ephemeral macOS keychain & notary key
+        if: always()
+        run: |
+          security delete-keychain build-macos.keychain-db 2>/dev/null || true
+          rm -f macos-devid.p12 notary.p8
 
       - name: Upload standalone macOS .dmg installer
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
