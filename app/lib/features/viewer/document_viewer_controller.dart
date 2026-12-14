@@ -75,6 +75,37 @@ abstract class PdfViewerBackend {
     required String fileStem,
     required FfiPdfExportOptions options,
   });
+  Future<int> rotatePage({
+    required String srcPath,
+    required String dstPath,
+    required int pageIndex,
+    required int deltaDegrees,
+  });
+  Future<int> deletePage({
+    required String srcPath,
+    required String dstPath,
+    required int pageIndex,
+  });
+  Future<int> reorderPages({
+    required String srcPath,
+    required String dstPath,
+    required List<int> newOrder,
+  });
+  Future<int> extractPages({
+    required String srcPath,
+    required String dstPath,
+    required int startPage,
+    required int endPage,
+  });
+  Future<FfiPdfMetadata> updateMetadata({
+    required String srcPath,
+    required String dstPath,
+    required FfiPdfMetadataPatch patch,
+  });
+  Future<FfiPdfMetadata> stripMetadata({
+    required String srcPath,
+    required String dstPath,
+  });
 }
 
 /// Production FFI backend wired to [DocIntelFfiService] + PDFium.
@@ -165,6 +196,80 @@ class FfiPdfViewerBackend implements PdfViewerBackend {
         dstPathOrDir: dstPathOrDir,
         fileStem: fileStem,
         options: options,
+      );
+
+  @override
+  Future<int> rotatePage({
+    required String srcPath,
+    required String dstPath,
+    required int pageIndex,
+    required int deltaDegrees,
+  }) =>
+      _ffi.rotatePdfPage(
+        srcPath: srcPath,
+        dstPath: dstPath,
+        pageIndex: pageIndex,
+        deltaDegrees: deltaDegrees,
+      );
+
+  @override
+  Future<int> deletePage({
+    required String srcPath,
+    required String dstPath,
+    required int pageIndex,
+  }) =>
+      _ffi.deletePdfPage(
+        srcPath: srcPath,
+        dstPath: dstPath,
+        pageIndex: pageIndex,
+      );
+
+  @override
+  Future<int> reorderPages({
+    required String srcPath,
+    required String dstPath,
+    required List<int> newOrder,
+  }) =>
+      _ffi.reorderPdfPages(
+        srcPath: srcPath,
+        dstPath: dstPath,
+        newOrder: newOrder,
+      );
+
+  @override
+  Future<int> extractPages({
+    required String srcPath,
+    required String dstPath,
+    required int startPage,
+    required int endPage,
+  }) =>
+      _ffi.extractPdfPages(
+        srcPath: srcPath,
+        dstPath: dstPath,
+        startPage: startPage,
+        endPage: endPage,
+      );
+
+  @override
+  Future<FfiPdfMetadata> updateMetadata({
+    required String srcPath,
+    required String dstPath,
+    required FfiPdfMetadataPatch patch,
+  }) =>
+      _ffi.updatePdfMetadata(
+        srcPath: srcPath,
+        dstPath: dstPath,
+        patch: patch,
+      );
+
+  @override
+  Future<FfiPdfMetadata> stripMetadata({
+    required String srcPath,
+    required String dstPath,
+  }) =>
+      _ffi.stripPdfMetadata(
+        srcPath: srcPath,
+        dstPath: dstPath,
       );
 }
 
@@ -644,6 +749,170 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
     }
   }
 
+  /// Rotates the active page clockwise by `deltaDegrees` (`-90` or `90`), persists atomically,
+  /// and reloads the document session.
+  Future<void> rotateCurrentPage(int deltaDegrees) async {
+    final String? path = state.filePath;
+    if (path == null || state.document == null) {
+      return;
+    }
+    state = state.copyWith(isSavingAnnotation: true, clearError: true);
+    try {
+      await _backend.rotatePage(
+        srcPath: path,
+        dstPath: path,
+        pageIndex: state.currentPageIndex,
+        deltaDegrees: deltaDegrees,
+      );
+      final List<FfiPdfAnnotation> refreshedAnnots =
+          await _backend.listAnnotations(path: path);
+      await _reloadPdfSessionAfterMutation(path, refreshedAnnots);
+    } catch (err) {
+      state = state.copyWith(
+        isSavingAnnotation: false,
+        errorMessage: 'Unable to rotate page: $err',
+      );
+    }
+  }
+
+  /// Moves the active page earlier (`delta == -1`) or later (`delta == 1`) and reloads.
+  Future<void> moveCurrentPage(int delta) async {
+    final String? path = state.filePath;
+    final FfiOpenedPdfDocument? doc = state.document;
+    if (path == null || doc == null || doc.pageCount < 2) {
+      return;
+    }
+    final int cur = state.currentPageIndex;
+    final int target = cur + delta;
+    if (target < 0 || target >= doc.pageCount) {
+      return;
+    }
+    final List<int> order = List<int>.generate(doc.pageCount, (int i) => i);
+    final int moved = order.removeAt(cur);
+    order.insert(target, moved);
+
+    state = state.copyWith(isSavingAnnotation: true, clearError: true);
+    try {
+      await _backend.reorderPages(
+        srcPath: path,
+        dstPath: path,
+        newOrder: order,
+      );
+      final List<FfiPdfAnnotation> refreshedAnnots =
+          await _backend.listAnnotations(path: path);
+      await _reloadPdfSessionAfterMutation(
+        path,
+        refreshedAnnots,
+        targetPageIndex: target,
+      );
+    } catch (err) {
+      state = state.copyWith(
+        isSavingAnnotation: false,
+        errorMessage: 'Unable to reorder pages: $err',
+      );
+    }
+  }
+
+  /// Deletes the active page from the multi-page PDF atomically and reloads on adjacent page.
+  Future<void> deleteCurrentPage() async {
+    final String? path = state.filePath;
+    final FfiOpenedPdfDocument? doc = state.document;
+    if (path == null || doc == null || doc.pageCount <= 1) {
+      return;
+    }
+    final int cur = state.currentPageIndex;
+    final int nextIdx = cur >= doc.pageCount - 1 ? doc.pageCount - 2 : cur;
+    state = state.copyWith(isSavingAnnotation: true, clearError: true);
+    try {
+      await _backend.deletePage(
+        srcPath: path,
+        dstPath: path,
+        pageIndex: cur,
+      );
+      final List<FfiPdfAnnotation> refreshedAnnots =
+          await _backend.listAnnotations(path: path);
+      await _reloadPdfSessionAfterMutation(
+        path,
+        refreshedAnnots,
+        targetPageIndex: nextIdx,
+      );
+    } catch (err) {
+      state = state.copyWith(
+        isSavingAnnotation: false,
+        errorMessage: 'Unable to delete page: $err',
+      );
+    }
+  }
+
+  /// Extracts an inclusive zero-based page range into `dstPath` atomically.
+  Future<int> extractPageRange({
+    required String dstPath,
+    required int startPage,
+    required int endPage,
+  }) async {
+    final String? path = state.filePath;
+    if (path == null || state.document == null) {
+      return 0;
+    }
+    state = state.copyWith(isSavingAnnotation: true, clearError: true);
+    try {
+      final int extractedPages = await _backend.extractPages(
+        srcPath: path,
+        dstPath: dstPath,
+        startPage: startPage,
+        endPage: endPage,
+      );
+      state = state.copyWith(isSavingAnnotation: false);
+      return extractedPages;
+    } catch (err) {
+      state = state.copyWith(
+        isSavingAnnotation: false,
+        errorMessage: 'Unable to extract pages: $err',
+      );
+      return 0;
+    }
+  }
+
+  /// Applies PDF `/Info` + XMP metadata edits atomically and reloads the viewer session.
+  Future<void> updateMetadata(FfiPdfMetadataPatch patch) async {
+    final String? path = state.filePath;
+    if (path == null || state.document == null) {
+      return;
+    }
+    state = state.copyWith(isSavingAnnotation: true, clearError: true);
+    try {
+      await _backend.updateMetadata(srcPath: path, dstPath: path, patch: patch);
+      final List<FfiPdfAnnotation> refreshedAnnots =
+          await _backend.listAnnotations(path: path);
+      await _reloadPdfSessionAfterMutation(path, refreshedAnnots);
+    } catch (err) {
+      state = state.copyWith(
+        isSavingAnnotation: false,
+        errorMessage: 'Unable to update metadata: $err',
+      );
+    }
+  }
+
+  /// Strips PDF `/Info` and XMP metadata atomically for privacy-safe sharing and reloads.
+  Future<void> stripMetadata() async {
+    final String? path = state.filePath;
+    if (path == null || state.document == null) {
+      return;
+    }
+    state = state.copyWith(isSavingAnnotation: true, clearError: true);
+    try {
+      await _backend.stripMetadata(srcPath: path, dstPath: path);
+      final List<FfiPdfAnnotation> refreshedAnnots =
+          await _backend.listAnnotations(path: path);
+      await _reloadPdfSessionAfterMutation(path, refreshedAnnots);
+    } catch (err) {
+      state = state.copyWith(
+        isSavingAnnotation: false,
+        errorMessage: 'Unable to strip metadata: $err',
+      );
+    }
+  }
+
   Future<void> _persistAnnotations(
     String path,
     List<FfiNewPdfAnnotation> batch,
@@ -666,10 +935,11 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
 
   Future<void> _reloadPdfSessionAfterMutation(
     String path,
-    List<FfiPdfAnnotation> updatedAnnotations,
-  ) async {
+    List<FfiPdfAnnotation> updatedAnnotations, {
+    int? targetPageIndex,
+  }) async {
     final int epoch = ++_renderEpoch;
-    final int preservedPage = state.currentPageIndex;
+    final int preservedPage = targetPageIndex ?? state.currentPageIndex;
     final String? prevDocId = _openDocId;
     _openDocId = null;
     for (final ui.Image img in _liveImages) {

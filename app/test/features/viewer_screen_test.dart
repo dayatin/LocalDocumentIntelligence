@@ -33,23 +33,26 @@ class _TestPdfViewerBackend implements PdfViewerBackend {
   String? lastClosedDocId;
   int _nextAnnotNum = 1;
   final List<FfiPdfAnnotation> _storedAnnots = <FfiPdfAnnotation>[];
+  final List<FfiPdfPageSizePt> _pageSizes = <FfiPdfPageSizePt>[
+    const FfiPdfPageSizePt(widthPt: 595.0, heightPt: 842.0),
+    const FfiPdfPageSizePt(widthPt: 595.0, heightPt: 842.0),
+    const FfiPdfPageSizePt(widthPt: 595.0, heightPt: 842.0),
+  ];
+  FfiPdfMetadata _metadata = const FfiPdfMetadata(
+    title: 'Viewer Handbook',
+    author: 'DocIntel QA',
+  );
   FfiPdfExportOptions? lastExportOptions;
   String? lastExportStem;
+  (int, int, String)? lastExtractCall;
 
   @override
   Future<FfiOpenedPdfDocument> openDocument(String path) async {
     return FfiOpenedPdfDocument(
       docId: 'test-doc-1',
-      pageCount: 3,
-      pageSizesPt: const <FfiPdfPageSizePt>[
-        FfiPdfPageSizePt(widthPt: 595.0, heightPt: 842.0),
-        FfiPdfPageSizePt(widthPt: 595.0, heightPt: 842.0),
-        FfiPdfPageSizePt(widthPt: 595.0, heightPt: 842.0),
-      ],
-      metadata: const FfiPdfMetadata(
-        title: 'Viewer Handbook',
-        author: 'DocIntel QA',
-      ),
+      pageCount: _pageSizes.length,
+      pageSizesPt: List<FfiPdfPageSizePt>.from(_pageSizes),
+      metadata: _metadata,
       bookmarks: const <FfiPdfBookmark>[
         FfiPdfBookmark(title: 'Chapter 1', pageIndex: 0, depth: 0),
         FfiPdfBookmark(title: 'Section 3.1', pageIndex: 2, depth: 1),
@@ -181,6 +184,89 @@ class _TestPdfViewerBackend implements PdfViewerBackend {
         heightPx: null,
       ),
     ];
+  }
+
+  @override
+  Future<int> rotatePage({
+    required String srcPath,
+    required String dstPath,
+    required int pageIndex,
+    required int deltaDegrees,
+  }) async {
+    final FfiPdfPageSizePt cur = _pageSizes[pageIndex];
+    if ((deltaDegrees ~/ 90).abs() % 2 == 1) {
+      _pageSizes[pageIndex] =
+          FfiPdfPageSizePt(widthPt: cur.heightPt, heightPt: cur.widthPt);
+    }
+    return _pageSizes.length;
+  }
+
+  @override
+  Future<int> deletePage({
+    required String srcPath,
+    required String dstPath,
+    required int pageIndex,
+  }) async {
+    _pageSizes.removeAt(pageIndex);
+    return _pageSizes.length;
+  }
+
+  @override
+  Future<int> reorderPages({
+    required String srcPath,
+    required String dstPath,
+    required List<int> newOrder,
+  }) async {
+    final List<FfiPdfPageSizePt> reordered = <FfiPdfPageSizePt>[
+      for (final int i in newOrder) _pageSizes[i],
+    ];
+    _pageSizes
+      ..clear()
+      ..addAll(reordered);
+    return _pageSizes.length;
+  }
+
+  @override
+  Future<int> extractPages({
+    required String srcPath,
+    required String dstPath,
+    required int startPage,
+    required int endPage,
+  }) async {
+    lastExtractCall = (startPage, endPage, dstPath);
+    return (endPage - startPage) + 1;
+  }
+
+  @override
+  Future<FfiPdfMetadata> updateMetadata({
+    required String srcPath,
+    required String dstPath,
+    required FfiPdfMetadataPatch patch,
+  }) async {
+    String? applyPatch(String? prev, FfiMetadataFieldPatch directive) {
+      return switch (directive) {
+        FfiMetadataFieldPatch_Preserve() => prev,
+        FfiMetadataFieldPatch_Set(:final field0) => field0,
+        FfiMetadataFieldPatch_Clear() => null,
+      };
+    }
+
+    _metadata = FfiPdfMetadata(
+      title: applyPatch(_metadata.title, patch.title),
+      author: applyPatch(_metadata.author, patch.author),
+      subject: applyPatch(_metadata.subject, patch.subject),
+      keywords: applyPatch(_metadata.keywords, patch.keywords),
+    );
+    return _metadata;
+  }
+
+  @override
+  Future<FfiPdfMetadata> stripMetadata({
+    required String srcPath,
+    required String dstPath,
+  }) async {
+    _metadata = const FfiPdfMetadata();
+    return _metadata;
   }
 }
 
@@ -475,6 +561,87 @@ void main() {
     expect(backend.lastExportOptions?.format, FfiPdfExportFormat.json);
     expect(backend.lastExportStem, 'export_sample');
     expect(find.textContaining('Exported 1 file(s)'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'DocumentViewerScreen page ops (rotate, reorder, extract, delete) & metadata edit/strip reload cleanly',
+      (WidgetTester tester) async {
+    final _TestPdfViewerBackend backend = _TestPdfViewerBackend();
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          pdfViewerBackendProvider.overrideWithValue(backend),
+          rgbaImageDecoderProvider.overrideWithValue(_testSyncImageDecoder),
+        ],
+        child: const MaterialApp(
+          home: Scaffold(
+            body: DocumentViewerScreen(
+              filePath: 'C:/docs/editor_sample.pdf',
+              displayName: 'editor_sample.pdf',
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 1. Rotate page 0 -> swapped dimensions & reload
+    await tester.tap(find.byKey(const Key('viewer-rotate-right-button')));
+    await tester.pumpAndSettle();
+    expect(backend._pageSizes[0].widthPt, 842.0);
+
+    // 2. Move page 0 down -> swaps into page index 1
+    await tester.tap(find.byKey(const Key('viewer-move-page-down-button')));
+    await tester.pumpAndSettle();
+    expect(find.text('Page 2 / 3'), findsOneWidget);
+    expect(backend._pageSizes[1].widthPt, 842.0);
+
+    // 3. Edit metadata via modal dialog & reload updated title/author
+    await tester.tap(find.byKey(const Key('viewer-edit-metadata-button')));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const Key('viewer-meta-title-field')),
+      'Updated Editor Title',
+    );
+    await tester.enterText(
+      find.byKey(const Key('viewer-meta-author-field')),
+      'Stage 7 Engineer',
+    );
+    await tester.tap(find.byKey(const Key('viewer-meta-save-button')));
+    await tester.pumpAndSettle();
+    expect(find.text('Title: Updated Editor Title'), findsOneWidget);
+    expect(find.text('Author: Stage 7 Engineer'), findsOneWidget);
+
+    // 4. Strip privacy metadata from Outline & Info panel
+    await tester.tap(find.byKey(const Key('viewer-strip-metadata-button')));
+    await tester.pumpAndSettle();
+    expect(find.text('Title: Updated Editor Title'), findsNothing);
+
+    // 5. Extract pages 1..=2
+    await tester.tap(find.byKey(const Key('viewer-extract-pages-button')));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const Key('viewer-extract-start-field')),
+      '1',
+    );
+    await tester.enterText(
+      find.byKey(const Key('viewer-extract-end-field')),
+      '2',
+    );
+    await tester.tap(find.byKey(const Key('viewer-extract-confirm-button')));
+    await tester.pumpAndSettle();
+    expect(backend.lastExtractCall?.$1, 0);
+    expect(backend.lastExtractCall?.$2, 1);
+
+    // 6. Delete current page -> 2 pages remain
+    await tester.tap(find.byKey(const Key('viewer-delete-page-button')));
+    await tester.pumpAndSettle();
+    expect(find.text('Page 2 / 2'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

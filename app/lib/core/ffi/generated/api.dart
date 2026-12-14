@@ -173,6 +173,62 @@ Future<List<FfiExportedFile>> exportPdfDocument({
   tier: tier,
 );
 
+/// Rotates a zero-based PDF page clockwise by `delta_degrees` (multiple of 90°) atomically (`REQ-PDF-004`).
+Future<int> rotatePdfPage({
+  required String srcPath,
+  required String dstPath,
+  required int pageIndex,
+  required int deltaDegrees,
+  required FfiDeviceTier tier,
+}) => RustLib.instance.api.crateApiRotatePdfPage(
+  srcPath: srcPath,
+  dstPath: dstPath,
+  pageIndex: pageIndex,
+  deltaDegrees: deltaDegrees,
+  tier: tier,
+);
+
+/// Deletes a single zero-based page from a multi-page PDF atomically (`REQ-PDF-004`).
+Future<int> deletePdfPage({
+  required String srcPath,
+  required String dstPath,
+  required int pageIndex,
+  required FfiDeviceTier tier,
+}) => RustLib.instance.api.crateApiDeletePdfPage(
+  srcPath: srcPath,
+  dstPath: dstPath,
+  pageIndex: pageIndex,
+  tier: tier,
+);
+
+/// Reorders PDF pages according to a complete permutation of zero-based indices (`REQ-PDF-004`).
+Future<int> reorderPdfPagesFfi({
+  required String srcPath,
+  required String dstPath,
+  required List<int> newOrder,
+  required FfiDeviceTier tier,
+}) => RustLib.instance.api.crateApiReorderPdfPagesFfi(
+  srcPath: srcPath,
+  dstPath: dstPath,
+  newOrder: newOrder,
+  tier: tier,
+);
+
+/// Extracts an inclusive zero-based page range `[start_page..=end_page]` into a standalone PDF (`REQ-PDF-004`).
+Future<int> extractPdfPagesFfi({
+  required String srcPath,
+  required String dstPath,
+  required int startPage,
+  required int endPage,
+  required FfiDeviceTier tier,
+}) => RustLib.instance.api.crateApiExtractPdfPagesFfi(
+  srcPath: srcPath,
+  dstPath: dstPath,
+  startPage: startPage,
+  endPage: endPage,
+  tier: tier,
+);
+
 /// Restores a local image file (`PNG`, `JPEG`, `TIFF`, `WebP`), optionally persists full-resolution
 /// output to `dst_path`, and returns aligned RGBA8888 before/after comparison buffers plus metrics.
 Future<FfiImageComparisonResult> restoreImagePreview({

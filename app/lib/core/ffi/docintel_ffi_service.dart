@@ -25,6 +25,10 @@ export 'generated/api.dart'
         FfiLibraryDocument,
         FfiLibrarySearchHit,
         FfiLibraryWorkspaceOverview,
+        FfiMetadataFieldPatch,
+        FfiMetadataFieldPatch_Clear,
+        FfiMetadataFieldPatch_Preserve,
+        FfiMetadataFieldPatch_Set,
         FfiModelInstallSource,
         FfiModelPackageKind,
         FfiModelPackageTier,
@@ -41,6 +45,7 @@ export 'generated/api.dart'
         FfiPdfGridInfo,
         FfiPdfInkStroke,
         FfiPdfMetadata,
+        FfiPdfMetadataPatch,
         FfiPdfPageSizePt,
         FfiRenderedPdfBitmap,
         FfiRenderedPdfTile,
@@ -290,6 +295,98 @@ class DocIntelFfiService {
       dstPathOrDir: dstPathOrDir,
       fileStem: fileStem,
       options: options,
+      tier: tier,
+    );
+  }
+
+  Future<ffi_api.FfiPdfMetadata> updatePdfMetadata({
+    required String srcPath,
+    required String dstPath,
+    required ffi_api.FfiPdfMetadataPatch patch,
+    ffi_api.FfiDeviceTier tier = ffi_api.FfiDeviceTier.standardMobileOrLaptop,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.updatePdfMetadata(
+      srcPath: srcPath,
+      dstPath: dstPath,
+      patch: patch,
+      tier: tier,
+    );
+  }
+
+  Future<ffi_api.FfiPdfMetadata> stripPdfMetadata({
+    required String srcPath,
+    required String dstPath,
+    ffi_api.FfiDeviceTier tier = ffi_api.FfiDeviceTier.standardMobileOrLaptop,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.stripPdfMetadata(
+      srcPath: srcPath,
+      dstPath: dstPath,
+      tier: tier,
+    );
+  }
+
+  Future<int> rotatePdfPage({
+    required String srcPath,
+    required String dstPath,
+    required int pageIndex,
+    required int deltaDegrees,
+    ffi_api.FfiDeviceTier tier = ffi_api.FfiDeviceTier.standardMobileOrLaptop,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.rotatePdfPage(
+      srcPath: srcPath,
+      dstPath: dstPath,
+      pageIndex: pageIndex,
+      deltaDegrees: deltaDegrees,
+      tier: tier,
+    );
+  }
+
+  Future<int> deletePdfPage({
+    required String srcPath,
+    required String dstPath,
+    required int pageIndex,
+    ffi_api.FfiDeviceTier tier = ffi_api.FfiDeviceTier.standardMobileOrLaptop,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.deletePdfPage(
+      srcPath: srcPath,
+      dstPath: dstPath,
+      pageIndex: pageIndex,
+      tier: tier,
+    );
+  }
+
+  Future<int> reorderPdfPages({
+    required String srcPath,
+    required String dstPath,
+    required List<int> newOrder,
+    ffi_api.FfiDeviceTier tier = ffi_api.FfiDeviceTier.standardMobileOrLaptop,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.reorderPdfPagesFfi(
+      srcPath: srcPath,
+      dstPath: dstPath,
+      newOrder: newOrder,
+      tier: tier,
+    );
+  }
+
+  Future<int> extractPdfPages({
+    required String srcPath,
+    required String dstPath,
+    required int startPage,
+    required int endPage,
+    ffi_api.FfiDeviceTier tier = ffi_api.FfiDeviceTier.standardMobileOrLaptop,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.extractPdfPagesFfi(
+      srcPath: srcPath,
+      dstPath: dstPath,
+      startPage: startPage,
+      endPage: endPage,
       tier: tier,
     );
   }

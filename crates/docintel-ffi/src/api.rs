@@ -15,12 +15,13 @@ use docintel_core::ocr::{
     inspect_image_handwriting_regions, HandwritingConfig, UncertaintyReason, UncertaintyReport,
 };
 use docintel_core::pdf::{
-    delete_pdf_annotation_atomic, export_pdf_to_path, extract_document_text,
-    read_pdf_annotations_from_file, write_pdf_annotations_atomic, write_pdf_with_metadata_atomic,
-    ExportedArtifact, MetadataFieldPatch, NewPdfAnnotation, PdfAnnotationColor, PdfAnnotationKind,
+    delete_pdf_annotation_atomic, delete_pdf_pages_file, export_pdf_to_path, extract_document_text,
+    extract_pages_to_file, read_pdf_annotations_from_file, reorder_pdf_file, rotate_pdf_pages_file,
+    write_pdf_annotations_atomic, write_pdf_with_metadata_atomic, ExportedArtifact,
+    MetadataFieldPatch, NewPdfAnnotation, PageRotationSpec, PdfAnnotationColor, PdfAnnotationKind,
     PdfAnnotationRecord, PdfEngine, PdfExportFormat, PdfExportOptions, PdfHandle, PdfInkStroke,
-    PdfMetadata, PdfMetadataPatch, PdfNormalizedPoint, PdfiumEngine, RenderRequest, TileCache,
-    TileCacheStats, TiledPdfRenderer,
+    PdfMetadata, PdfMetadataPatch, PdfNormalizedPoint, PdfRotation, PdfiumEngine, RenderRequest,
+    TileCache, TileCacheStats, TiledPdfRenderer,
 };
 use docintel_core::storage::{
     encode_tags_json, normalize_tags, parse_tags_json, BlobStore, DocumentRecord, LocalDatabase,
@@ -1141,6 +1142,83 @@ pub fn export_pdf_document(
             &cancel,
         )?;
         Ok(artifacts.into_iter().map(FfiExportedFile::from).collect())
+    })
+}
+
+/// Rotates a zero-based PDF page clockwise by `delta_degrees` (multiple of 90°) atomically (`REQ-PDF-004`).
+pub fn rotate_pdf_page(
+    src_path: String,
+    dst_path: String,
+    page_index: u32,
+    delta_degrees: i32,
+    tier: FfiDeviceTier,
+) -> Result<u32, String> {
+    ffi_boundary("pdf", || {
+        let rotation = PdfRotation::from_degrees(delta_degrees)?;
+        let limits = ResourceLimits::for_tier(tier.into());
+        rotate_pdf_pages_file(
+            Path::new(&src_path),
+            Path::new(&dst_path),
+            &[PageRotationSpec {
+                page_index: PageIndex(page_index),
+                rotation,
+                relative: true,
+            }],
+            &limits,
+        )
+    })
+}
+
+/// Deletes a single zero-based page from a multi-page PDF atomically (`REQ-PDF-004`).
+pub fn delete_pdf_page(
+    src_path: String,
+    dst_path: String,
+    page_index: u32,
+    tier: FfiDeviceTier,
+) -> Result<u32, String> {
+    ffi_boundary("pdf", || {
+        let limits = ResourceLimits::for_tier(tier.into());
+        delete_pdf_pages_file(
+            Path::new(&src_path),
+            Path::new(&dst_path),
+            &[PageIndex(page_index)],
+            &limits,
+        )
+    })
+}
+
+/// Reorders PDF pages according to a complete permutation of zero-based indices (`REQ-PDF-004`).
+pub fn reorder_pdf_pages_ffi(
+    src_path: String,
+    dst_path: String,
+    new_order: Vec<u32>,
+    tier: FfiDeviceTier,
+) -> Result<u32, String> {
+    ffi_boundary("pdf", || {
+        let limits = ResourceLimits::for_tier(tier.into());
+        let order: Vec<PageIndex> = new_order.into_iter().map(PageIndex).collect();
+        reorder_pdf_file(Path::new(&src_path), Path::new(&dst_path), &order, &limits)
+    })
+}
+
+/// Extracts an inclusive zero-based page range `[start_page..=end_page]` into a standalone PDF (`REQ-PDF-004`).
+pub fn extract_pdf_pages_ffi(
+    src_path: String,
+    dst_path: String,
+    start_page: u32,
+    end_page: u32,
+    tier: FfiDeviceTier,
+) -> Result<u32, String> {
+    ffi_boundary("pdf", || {
+        if end_page < start_page {
+            return Err(DocIntelError::invalid_input(
+                "INVALID_PAGE_RANGE",
+                "end_page must be >= start_page",
+            ));
+        }
+        let limits = ResourceLimits::for_tier(tier.into());
+        let pages: Vec<PageIndex> = (start_page..=end_page).map(PageIndex).collect();
+        extract_pages_to_file(Path::new(&src_path), Path::new(&dst_path), &pages, &limits)
     })
 }
 
@@ -3249,6 +3327,82 @@ mod tests {
         assert_eq!(
             get_library_workspace(ws_str, None).map(|o| (o.documents.len(), o.indexed_page_count)),
             Ok((0, 0))
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pdf_page_ops_ffi_rotate_reorder_extract_delete_work() {
+        let dir =
+            std::env::temp_dir().join(format!("docintel_ffi_page_ops_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(std::fs::create_dir_all(&dir).is_ok());
+
+        let src = dir.join("editable.pdf");
+        let extracted = dir.join("extracted.pdf");
+        let pdf_bytes =
+            docintel_core::pdf::corpus::build_clean_multipage_pdf(3, "Page Ops FFI Test", "QA");
+        assert!(std::fs::write(&src, &pdf_bytes).is_ok());
+        let src_s = src.to_string_lossy().to_string();
+
+        // 1. Rotate page 0 by +90 deg clockwise -> width/height swap verified via PDFium open
+        assert_eq!(
+            rotate_pdf_page(
+                src_s.clone(),
+                src_s.clone(),
+                0,
+                90,
+                FfiDeviceTier::StandardMobileOrLaptop
+            ),
+            Ok(3)
+        );
+        let reopened_rot = open_pdf_document(src_s.clone(), FfiDeviceTier::StandardMobileOrLaptop);
+        assert!(reopened_rot.is_ok());
+        if let Ok(doc) = reopened_rot {
+            assert!(doc.page_sizes_pt[0].width_pt > doc.page_sizes_pt[0].height_pt);
+            let _ = close_pdf_document(doc.doc_id);
+        }
+
+        // 2. Reorder [2, 0, 1] -> original rotated page 0 moves to index 1
+        assert_eq!(
+            reorder_pdf_pages_ffi(
+                src_s.clone(),
+                src_s.clone(),
+                vec![2, 0, 1],
+                FfiDeviceTier::StandardMobileOrLaptop
+            ),
+            Ok(3)
+        );
+        let reopened_reord =
+            open_pdf_document(src_s.clone(), FfiDeviceTier::StandardMobileOrLaptop);
+        assert!(reopened_reord.is_ok());
+        if let Ok(doc) = reopened_reord {
+            assert!(doc.page_sizes_pt[1].width_pt > doc.page_sizes_pt[1].height_pt);
+            let _ = close_pdf_document(doc.doc_id);
+        }
+
+        // 3. Extract inclusive range 0..=1 -> 2-page PDF
+        assert_eq!(
+            extract_pdf_pages_ffi(
+                src_s.clone(),
+                extracted.to_string_lossy().to_string(),
+                0,
+                1,
+                FfiDeviceTier::StandardMobileOrLaptop
+            ),
+            Ok(2)
+        );
+
+        // 4. Delete page 1 -> 2 pages remain cleanly
+        assert_eq!(
+            delete_pdf_page(
+                src_s.clone(),
+                src_s,
+                1,
+                FfiDeviceTier::StandardMobileOrLaptop
+            ),
+            Ok(2)
         );
 
         let _ = std::fs::remove_dir_all(&dir);

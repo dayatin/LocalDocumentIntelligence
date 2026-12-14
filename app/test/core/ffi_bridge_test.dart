@@ -612,4 +612,117 @@ void main() {
     expect(afterDel.documents, isEmpty);
     expect(afterDel.indexedPageCount, 0);
   });
+
+  test('PDF editor rotate, reorder, extract, metadata edit/strip, and delete persist across reload via FFI',
+      () async {
+    final Directory tmp =
+        Directory.systemTemp.createTempSync('docintel_ffi_editor_e2e_');
+    addTearDown(() {
+      if (tmp.existsSync()) {
+        tmp.deleteSync(recursive: true);
+      }
+    });
+
+    final String? samplePath = <String>[
+      '../tests/corpus/clean/sample_3page.pdf',
+      'tests/corpus/clean/sample_3page.pdf',
+    ].where((String p) => File(p).existsSync()).map((String p) => File(p).absolute.path).firstOrNull;
+    expect(samplePath, isNotNull);
+
+    final String workPdf = '${tmp.path}${Platform.pathSeparator}working.pdf';
+    final String extractedPdf =
+        '${tmp.path}${Platform.pathSeparator}extracted.pdf';
+    File(samplePath!).copySync(workPdf);
+
+    // 1. Rotate page 0 +90 deg clockwise -> landscape width > height
+    final int rotCount = await service.rotatePdfPage(
+      srcPath: workPdf,
+      dstPath: workPdf,
+      pageIndex: 0,
+      deltaDegrees: 90,
+    );
+    expect(rotCount, 3);
+
+    // 2. Reorder [2, 0, 1] -> rotated page moves to index 1
+    final int reordCount = await service.reorderPdfPages(
+      srcPath: workPdf,
+      dstPath: workPdf,
+      newOrder: const <int>[2, 0, 1],
+    );
+    expect(reordCount, 3);
+
+    // 3. Edit metadata & add annotation
+    await service.updatePdfMetadata(
+      srcPath: workPdf,
+      dstPath: workPdf,
+      patch: const FfiPdfMetadataPatch(
+        title: FfiMetadataFieldPatch.set_('Edited 7.2.1 Handbook'),
+        author: FfiMetadataFieldPatch.set_('Stage 7 QA'),
+        subject: FfiMetadataFieldPatch.preserve(),
+        keywords: FfiMetadataFieldPatch.preserve(),
+        creator: FfiMetadataFieldPatch.preserve(),
+        producer: FfiMetadataFieldPatch.preserve(),
+        creationDate: FfiMetadataFieldPatch.preserve(),
+        modificationDate: FfiMetadataFieldPatch.preserve(),
+        stripXmpMetadata: false,
+      ),
+    );
+    await service.addPdfAnnotations(
+      srcPath: workPdf,
+      dstPath: workPdf,
+      annotations: const <FfiNewPdfAnnotation>[
+        FfiNewPdfAnnotation(
+          pageIndex: 0,
+          kind: FfiPdfAnnotationKind.note,
+          x0: 0.2,
+          y0: 0.2,
+          x1: 0.25,
+          y1: 0.25,
+          color: FfiPdfAnnotationColor(r: 245, g: 158, b: 11, a: 240),
+          contents: 'E2E Saved Note',
+          inkStrokes: <FfiPdfInkStroke>[],
+          strokeWidthPt: 2.0,
+        ),
+      ],
+    );
+
+    // 4. Extract pages 0..=1 & delete page 2 from working file
+    final int exCount = await service.extractPdfPages(
+      srcPath: workPdf,
+      dstPath: extractedPdf,
+      startPage: 0,
+      endPage: 1,
+    );
+    expect(exCount, 2);
+
+    final int delCount = await service.deletePdfPage(
+      srcPath: workPdf,
+      dstPath: workPdf,
+      pageIndex: 2,
+    );
+    expect(delCount, 2);
+
+    // 5. Reopen saved file via PDFium and verify all mutations survived reload
+    final FfiOpenedPdfDocument reopened = await service.openPdfDocument(
+      path: workPdf,
+      tier: FfiDeviceTier.standardMobileOrLaptop,
+    );
+    expect(reopened.pageCount, 2);
+    expect(reopened.pageSizesPt[1].widthPt, greaterThan(reopened.pageSizesPt[1].heightPt));
+    expect(reopened.metadata.title, 'Edited 7.2.1 Handbook');
+    expect(reopened.metadata.author, 'Stage 7 QA');
+    await service.closePdfDocument(reopened.docId);
+
+    final List<FfiPdfAnnotation> annots =
+        await service.listPdfAnnotations(path: workPdf);
+    expect(annots.any((FfiPdfAnnotation a) => a.contents == 'E2E Saved Note'), isTrue);
+
+    // 6. Strip privacy metadata -> clears Title & Author cleanly on reload
+    final FfiPdfMetadata stripped = await service.stripPdfMetadata(
+      srcPath: workPdf,
+      dstPath: workPdf,
+    );
+    expect(stripped.title, isNull);
+    expect(stripped.author, isNull);
+  });
 }

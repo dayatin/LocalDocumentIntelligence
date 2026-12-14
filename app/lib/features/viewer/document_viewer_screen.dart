@@ -167,6 +167,65 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
     );
   }
 
+  Future<void> _promptAndEditMetadata(DocumentViewerState viewState) async {
+    final FfiOpenedPdfDocument? doc = viewState.document;
+    if (doc == null) {
+      return;
+    }
+    final FfiPdfMetadataPatch? patch = await showDialog<FfiPdfMetadataPatch>(
+      context: context,
+      builder: (BuildContext dialogContext) => _EditMetadataDialog(
+        current: doc.metadata,
+      ),
+    );
+    if (!mounted || patch == null) {
+      return;
+    }
+    await ref.read(documentViewerProvider.notifier).updateMetadata(patch);
+    if (!mounted) {
+      return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Updated PDF metadata atomically.')),
+    );
+  }
+
+  Future<void> _promptAndExtractPages(DocumentViewerState viewState) async {
+    final String? srcPath = viewState.filePath;
+    final int pageCount = viewState.pageCount;
+    if (srcPath == null || pageCount < 1) {
+      return;
+    }
+    final ({int startPage, int endPage, String stem})? spec =
+        await showDialog<({int startPage, int endPage, String stem})>(
+      context: context,
+      builder: (BuildContext dialogContext) => _ExtractPagesDialog(
+        pageCount: pageCount,
+        initialPage: viewState.currentPageIndex,
+      ),
+    );
+    if (!mounted || spec == null) {
+      return;
+    }
+    final String parentDir = File(srcPath).parent.path;
+    final String dstPath =
+        '$parentDir${Platform.pathSeparator}${spec.stem}_pages.pdf';
+    final int extractedCount =
+        await ref.read(documentViewerProvider.notifier).extractPageRange(
+              dstPath: dstPath,
+              startPage: spec.startPage,
+              endPage: spec.endPage,
+            );
+    if (!mounted || extractedCount <= 0) {
+      return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Extracted $extractedCount page(s) to ${spec.stem}_pages.pdf'),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final DocumentViewerState viewState = ref.watch(documentViewerProvider);
@@ -319,6 +378,73 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                         icon: const Icon(Icons.account_tree_outlined),
                       ),
                       IconButton(
+                        key: const Key('viewer-rotate-left-button'),
+                        tooltip: 'Rotate page 90° counter-clockwise',
+                        onPressed: viewState.document != null &&
+                                !viewState.isSavingAnnotation
+                            ? () => controller.rotateCurrentPage(-90)
+                            : null,
+                        icon: const Icon(Icons.rotate_left),
+                      ),
+                      IconButton(
+                        key: const Key('viewer-rotate-right-button'),
+                        tooltip: 'Rotate page 90° clockwise',
+                        onPressed: viewState.document != null &&
+                                !viewState.isSavingAnnotation
+                            ? () => controller.rotateCurrentPage(90)
+                            : null,
+                        icon: const Icon(Icons.rotate_right),
+                      ),
+                      IconButton(
+                        key: const Key('viewer-move-page-up-button'),
+                        tooltip: 'Move page earlier',
+                        onPressed: viewState.document != null &&
+                                !viewState.isSavingAnnotation &&
+                                viewState.currentPageIndex > 0
+                            ? () => controller.moveCurrentPage(-1)
+                            : null,
+                        icon: const Icon(Icons.arrow_upward),
+                      ),
+                      IconButton(
+                        key: const Key('viewer-move-page-down-button'),
+                        tooltip: 'Move page later',
+                        onPressed: viewState.document != null &&
+                                !viewState.isSavingAnnotation &&
+                                viewState.currentPageIndex + 1 <
+                                    viewState.pageCount
+                            ? () => controller.moveCurrentPage(1)
+                            : null,
+                        icon: const Icon(Icons.arrow_downward),
+                      ),
+                      IconButton(
+                        key: const Key('viewer-delete-page-button'),
+                        tooltip: 'Delete current page',
+                        onPressed: viewState.document != null &&
+                                !viewState.isSavingAnnotation &&
+                                viewState.pageCount > 1
+                            ? controller.deleteCurrentPage
+                            : null,
+                        icon: const Icon(Icons.delete_sweep_outlined),
+                      ),
+                      IconButton(
+                        key: const Key('viewer-extract-pages-button'),
+                        tooltip: 'Extract page range',
+                        onPressed: viewState.document != null &&
+                                !viewState.isSavingAnnotation
+                            ? () => _promptAndExtractPages(viewState)
+                            : null,
+                        icon: const Icon(Icons.content_cut_outlined),
+                      ),
+                      IconButton(
+                        key: const Key('viewer-edit-metadata-button'),
+                        tooltip: 'Edit PDF metadata',
+                        onPressed: viewState.document != null &&
+                                !viewState.isSavingAnnotation
+                            ? () => _promptAndEditMetadata(viewState)
+                            : null,
+                        icon: const Icon(Icons.tune_outlined),
+                      ),
+                      IconButton(
                         key: const Key('viewer-export-button'),
                         tooltip: 'Export document',
                         onPressed: viewState.document != null &&
@@ -342,23 +468,22 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                       );
                     }
 
-                    final Widget controlsScroller = SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: controlItems,
-                      ),
-                    );
-
                     return Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
                       children: <Widget>[
-                        Expanded(flex: 2, child: backAndTitle),
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 260),
+                          child: backAndTitle,
+                        ),
                         const SizedBox(width: AppTokens.spaceSm),
-                        Flexible(
-                          flex: 3,
+                        Expanded(
                           child: Align(
                             alignment: Alignment.centerRight,
-                            child: controlsScroller,
+                            child: Wrap(
+                              alignment: WrapAlignment.end,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: controlItems,
+                            ),
                           ),
                         ),
                       ],
@@ -447,6 +572,9 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                               viewState: viewState,
                               onSelectBookmark: (int pageIdx) =>
                                   controller.goToPage(pageIdx),
+                              onEditMetadata: () =>
+                                  _promptAndEditMetadata(viewState),
+                              onStripMetadata: controller.stripMetadata,
                             ),
                           ),
                         ],
@@ -875,10 +1003,14 @@ class _OutlineAndMetadataPanel extends StatelessWidget {
   const _OutlineAndMetadataPanel({
     required this.viewState,
     required this.onSelectBookmark,
+    required this.onEditMetadata,
+    required this.onStripMetadata,
   });
 
   final DocumentViewerState viewState;
   final ValueChanged<int> onSelectBookmark;
+  final VoidCallback onEditMetadata;
+  final VoidCallback onStripMetadata;
 
   @override
   Widget build(BuildContext context) {
@@ -899,6 +1031,73 @@ class _OutlineAndMetadataPanel extends StatelessWidget {
             child: Text('Outline & Info', style: text.titleSmall),
           ),
           const Divider(height: 1),
+          if (doc?.metadata != null) ...<Widget>[
+            Padding(
+              padding: const EdgeInsets.all(AppTokens.spaceMd),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  if (doc!.metadata.title != null &&
+                      doc.metadata.title!.isNotEmpty)
+                    Text(
+                      'Title: ${doc.metadata.title}',
+                      style: text.labelSmall,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  if (doc.metadata.author != null &&
+                      doc.metadata.author!.isNotEmpty)
+                    Text(
+                      'Author: ${doc.metadata.author}',
+                      style: text.labelSmall,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  if (doc.metadata.subject != null &&
+                      doc.metadata.subject!.isNotEmpty)
+                    Text(
+                      'Subject: ${doc.metadata.subject}',
+                      style: text.labelSmall,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  if (doc.metadata.keywords != null &&
+                      doc.metadata.keywords!.isNotEmpty)
+                    Text(
+                      'Keywords: ${doc.metadata.keywords}',
+                      style: text.labelSmall,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  Text(
+                    'Pages: ${doc.pageCount}',
+                    style: text.labelSmall,
+                  ),
+                  const SizedBox(height: AppTokens.spaceXs),
+                  Wrap(
+                    spacing: AppTokens.spaceXs,
+                    runSpacing: AppTokens.spaceXs,
+                    children: <Widget>[
+                      OutlinedButton.icon(
+                        key: const Key('viewer-panel-edit-metadata-button'),
+                        onPressed:
+                            viewState.isSavingAnnotation ? null : onEditMetadata,
+                        icon: const Icon(Icons.edit_outlined, size: 16),
+                        label: const Text('Edit'),
+                      ),
+                      TextButton.icon(
+                        key: const Key('viewer-strip-metadata-button'),
+                        onPressed:
+                            viewState.isSavingAnnotation ? null : onStripMetadata,
+                        icon: const Icon(
+                          Icons.cleaning_services_outlined,
+                          size: 16,
+                        ),
+                        label: const Text('Strip'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            const Divider(height: 1),
+          ],
           Expanded(
             child: bookmarks.isEmpty
                 ? Center(
@@ -942,28 +1141,6 @@ class _OutlineAndMetadataPanel extends StatelessWidget {
                     },
                   ),
           ),
-          if (doc?.metadata != null) ...<Widget>[
-            const Divider(height: 1),
-            Padding(
-              padding: const EdgeInsets.all(AppTokens.spaceMd),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  if (doc!.metadata.author != null &&
-                      doc.metadata.author!.isNotEmpty)
-                    Text(
-                      'Author: ${doc.metadata.author}',
-                      style: text.labelSmall,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  Text(
-                    'Pages: ${doc.pageCount}',
-                    style: text.labelSmall,
-                  ),
-                ],
-              ),
-            ),
-          ],
         ],
       ),
     );
@@ -1330,6 +1507,233 @@ class _ExportDocumentDialogState extends State<_ExportDocumentDialog> {
             ));
           },
           child: const Text('Export'),
+        ),
+      ],
+    );
+  }
+}
+
+class _EditMetadataDialog extends StatefulWidget {
+  const _EditMetadataDialog({required this.current});
+
+  final FfiPdfMetadata current;
+
+  @override
+  State<_EditMetadataDialog> createState() => _EditMetadataDialogState();
+}
+
+class _EditMetadataDialogState extends State<_EditMetadataDialog> {
+  late final TextEditingController _titleCtrl;
+  late final TextEditingController _authorCtrl;
+  late final TextEditingController _subjectCtrl;
+  late final TextEditingController _keywordsCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _titleCtrl = TextEditingController(text: widget.current.title ?? '');
+    _authorCtrl = TextEditingController(text: widget.current.author ?? '');
+    _subjectCtrl = TextEditingController(text: widget.current.subject ?? '');
+    _keywordsCtrl = TextEditingController(text: widget.current.keywords ?? '');
+  }
+
+  @override
+  void dispose() {
+    _titleCtrl.dispose();
+    _authorCtrl.dispose();
+    _subjectCtrl.dispose();
+    _keywordsCtrl.dispose();
+    super.dispose();
+  }
+
+  FfiMetadataFieldPatch _toPatch(TextEditingController ctrl) {
+    final String v = ctrl.text.trim();
+    return v.isEmpty
+        ? const FfiMetadataFieldPatch.clear()
+        : FfiMetadataFieldPatch.set_(v);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Edit PDF Metadata'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            TextField(
+              key: const Key('viewer-meta-title-field'),
+              controller: _titleCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Title',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: AppTokens.spaceSm),
+            TextField(
+              key: const Key('viewer-meta-author-field'),
+              controller: _authorCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Author',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: AppTokens.spaceSm),
+            TextField(
+              key: const Key('viewer-meta-subject-field'),
+              controller: _subjectCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Subject',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: AppTokens.spaceSm),
+            TextField(
+              key: const Key('viewer-meta-keywords-field'),
+              controller: _keywordsCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Keywords',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          key: const Key('viewer-meta-save-button'),
+          onPressed: () {
+            Navigator.of(context).pop(
+              FfiPdfMetadataPatch(
+                title: _toPatch(_titleCtrl),
+                author: _toPatch(_authorCtrl),
+                subject: _toPatch(_subjectCtrl),
+                keywords: _toPatch(_keywordsCtrl),
+                creator: const FfiMetadataFieldPatch.preserve(),
+                producer: const FfiMetadataFieldPatch.preserve(),
+                creationDate: const FfiMetadataFieldPatch.preserve(),
+                modificationDate: const FfiMetadataFieldPatch.preserve(),
+                stripXmpMetadata: false,
+              ),
+            );
+          },
+          child: const Text('Save Metadata'),
+        ),
+      ],
+    );
+  }
+}
+
+class _ExtractPagesDialog extends StatefulWidget {
+  const _ExtractPagesDialog({
+    required this.pageCount,
+    required this.initialPage,
+  });
+
+  final int pageCount;
+  final int initialPage;
+
+  @override
+  State<_ExtractPagesDialog> createState() => _ExtractPagesDialogState();
+}
+
+class _ExtractPagesDialogState extends State<_ExtractPagesDialog> {
+  late final TextEditingController _startCtrl;
+  late final TextEditingController _endCtrl;
+  late final TextEditingController _stemCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    final String oneBased = '${widget.initialPage + 1}';
+    _startCtrl = TextEditingController(text: oneBased);
+    _endCtrl = TextEditingController(text: oneBased);
+    _stemCtrl = TextEditingController(text: 'extracted');
+  }
+
+  @override
+  void dispose() {
+    _startCtrl.dispose();
+    _endCtrl.dispose();
+    _stemCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text('Extract Pages (1–${widget.pageCount})'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: TextField(
+                  key: const Key('viewer-extract-start-field'),
+                  controller: _startCtrl,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: 'From Page (1-based)',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ),
+              const SizedBox(width: AppTokens.spaceSm),
+              Expanded(
+                child: TextField(
+                  key: const Key('viewer-extract-end-field'),
+                  controller: _endCtrl,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: 'To Page (1-based)',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: AppTokens.spaceSm),
+          TextField(
+            key: const Key('viewer-extract-stem-field'),
+            controller: _stemCtrl,
+            decoration: const InputDecoration(
+              labelText: 'Output File Stem',
+              border: OutlineInputBorder(),
+            ),
+          ),
+        ],
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          key: const Key('viewer-extract-confirm-button'),
+          onPressed: () {
+            final int? s1 = int.tryParse(_startCtrl.text.trim());
+            final int? e1 = int.tryParse(_endCtrl.text.trim());
+            final String stem = _stemCtrl.text.trim();
+            if (s1 == null ||
+                e1 == null ||
+                stem.isEmpty ||
+                s1 < 1 ||
+                e1 < s1 ||
+                e1 > widget.pageCount) {
+              return;
+            }
+            Navigator.of(context).pop((
+              startPage: s1 - 1,
+              endPage: e1 - 1,
+              stem: stem,
+            ));
+          },
+          child: const Text('Extract'),
         ),
       ],
     );

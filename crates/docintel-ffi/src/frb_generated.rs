@@ -38,7 +38,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.12.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 548585537;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 464918793;
 
 // Section: executor
 
@@ -232,6 +232,47 @@ fn wire__crate__api__delete_pdf_annotation_impl(
         },
     )
 }
+fn wire__crate__api__delete_pdf_page_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "delete_pdf_page",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_src_path = <String>::sse_decode(&mut deserializer);
+            let api_dst_path = <String>::sse_decode(&mut deserializer);
+            let api_page_index = <u32>::sse_decode(&mut deserializer);
+            let api_tier = <crate::api::FfiDeviceTier>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, String>((move || {
+                    let output_ok = crate::api::delete_pdf_page(
+                        api_src_path,
+                        api_dst_path,
+                        api_page_index,
+                        api_tier,
+                    )?;
+                    Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
 fn wire__crate__api__download_verified_model_bundle_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -341,6 +382,49 @@ fn wire__crate__api__export_pdf_document_impl(
                         api_dst_path_or_dir,
                         api_file_stem,
                         api_options,
+                        api_tier,
+                    )?;
+                    Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__api__extract_pdf_pages_ffi_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "extract_pdf_pages_ffi",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_src_path = <String>::sse_decode(&mut deserializer);
+            let api_dst_path = <String>::sse_decode(&mut deserializer);
+            let api_start_page = <u32>::sse_decode(&mut deserializer);
+            let api_end_page = <u32>::sse_decode(&mut deserializer);
+            let api_tier = <crate::api::FfiDeviceTier>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, String>((move || {
+                    let output_ok = crate::api::extract_pdf_pages_ffi(
+                        api_src_path,
+                        api_dst_path,
+                        api_start_page,
+                        api_end_page,
                         api_tier,
                     )?;
                     Ok(output_ok)
@@ -1017,6 +1101,47 @@ fn wire__crate__api__render_pdf_viewport_tiles_impl(
         },
     )
 }
+fn wire__crate__api__reorder_pdf_pages_ffi_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "reorder_pdf_pages_ffi",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_src_path = <String>::sse_decode(&mut deserializer);
+            let api_dst_path = <String>::sse_decode(&mut deserializer);
+            let api_new_order = <Vec<u32>>::sse_decode(&mut deserializer);
+            let api_tier = <crate::api::FfiDeviceTier>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, String>((move || {
+                    let output_ok = crate::api::reorder_pdf_pages_ffi(
+                        api_src_path,
+                        api_dst_path,
+                        api_new_order,
+                        api_tier,
+                    )?;
+                    Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
 fn wire__crate__api__restore_image_preview_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -1092,6 +1217,49 @@ fn wire__crate__api__rollback_model_package_impl(
                         api_models_dir,
                         api_package_id,
                         api_target_version,
+                    )?;
+                    Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__api__rotate_pdf_page_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "rotate_pdf_page",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_src_path = <String>::sse_decode(&mut deserializer);
+            let api_dst_path = <String>::sse_decode(&mut deserializer);
+            let api_page_index = <u32>::sse_decode(&mut deserializer);
+            let api_delta_degrees = <i32>::sse_decode(&mut deserializer);
+            let api_tier = <crate::api::FfiDeviceTier>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, String>((move || {
+                    let output_ok = crate::api::rotate_pdf_page(
+                        api_src_path,
+                        api_dst_path,
+                        api_page_index,
+                        api_delta_degrees,
+                        api_tier,
                     )?;
                     Ok(output_ok)
                 })())
@@ -2696,51 +2864,55 @@ fn pde_ffi_dispatcher_primary_impl(
         3 => wire__crate__api__close_pdf_document_impl(port, ptr, rust_vec_len, data_len),
         4 => wire__crate__api__delete_library_document_impl(port, ptr, rust_vec_len, data_len),
         5 => wire__crate__api__delete_pdf_annotation_impl(port, ptr, rust_vec_len, data_len),
-        6 => {
+        6 => wire__crate__api__delete_pdf_page_impl(port, ptr, rust_vec_len, data_len),
+        7 => {
             wire__crate__api__download_verified_model_bundle_impl(port, ptr, rust_vec_len, data_len)
         }
-        7 => wire__crate__api__echo_zero_copy_buffer_impl(port, ptr, rust_vec_len, data_len),
-        8 => wire__crate__api__export_pdf_document_impl(port, ptr, rust_vec_len, data_len),
-        9 => wire__crate__api__ffi_pdf_metadata_default_impl(port, ptr, rust_vec_len, data_len),
-        10 => wire__crate__api__get_default_resource_limits_impl(port, ptr, rust_vec_len, data_len),
-        11 => wire__crate__api__get_library_workspace_impl(port, ptr, rust_vec_len, data_len),
-        12 => wire__crate__api__get_pdf_tile_cache_stats_impl(port, ptr, rust_vec_len, data_len),
-        13 => wire__crate__api__get_runtime_topology_impl(port, ptr, rust_vec_len, data_len),
-        14 => wire__crate__api__import_library_document_impl(port, ptr, rust_vec_len, data_len),
-        15 => wire__crate__api__import_offline_model_bundle_impl(port, ptr, rust_vec_len, data_len),
-        16 => wire__crate__api__import_offline_model_file_impl(port, ptr, rust_vec_len, data_len),
-        17 => wire__crate__api__init_app_impl(port, ptr, rust_vec_len, data_len),
-        18 => wire__crate__api__inspect_image_handwriting_uncertainty_impl(
+        8 => wire__crate__api__echo_zero_copy_buffer_impl(port, ptr, rust_vec_len, data_len),
+        9 => wire__crate__api__export_pdf_document_impl(port, ptr, rust_vec_len, data_len),
+        10 => wire__crate__api__extract_pdf_pages_ffi_impl(port, ptr, rust_vec_len, data_len),
+        11 => wire__crate__api__ffi_pdf_metadata_default_impl(port, ptr, rust_vec_len, data_len),
+        12 => wire__crate__api__get_default_resource_limits_impl(port, ptr, rust_vec_len, data_len),
+        13 => wire__crate__api__get_library_workspace_impl(port, ptr, rust_vec_len, data_len),
+        14 => wire__crate__api__get_pdf_tile_cache_stats_impl(port, ptr, rust_vec_len, data_len),
+        15 => wire__crate__api__get_runtime_topology_impl(port, ptr, rust_vec_len, data_len),
+        16 => wire__crate__api__import_library_document_impl(port, ptr, rust_vec_len, data_len),
+        17 => wire__crate__api__import_offline_model_bundle_impl(port, ptr, rust_vec_len, data_len),
+        18 => wire__crate__api__import_offline_model_file_impl(port, ptr, rust_vec_len, data_len),
+        19 => wire__crate__api__init_app_impl(port, ptr, rust_vec_len, data_len),
+        20 => wire__crate__api__inspect_image_handwriting_uncertainty_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        19 => wire__crate__api__list_installed_models_impl(port, ptr, rust_vec_len, data_len),
-        20 => wire__crate__api__list_model_versions_impl(port, ptr, rust_vec_len, data_len),
-        21 => wire__crate__api__list_pdf_annotations_impl(port, ptr, rust_vec_len, data_len),
-        22 => wire__crate__api__open_pdf_document_impl(port, ptr, rust_vec_len, data_len),
-        23 => wire__crate__api__register_trusted_model_key_impl(port, ptr, rust_vec_len, data_len),
-        24 => wire__crate__api__remove_installed_model_impl(port, ptr, rust_vec_len, data_len),
-        25 => wire__crate__api__render_pdf_page_preview_impl(port, ptr, rust_vec_len, data_len),
-        26 => wire__crate__api__render_pdf_viewport_tiles_impl(port, ptr, rust_vec_len, data_len),
-        27 => wire__crate__api__restore_image_preview_impl(port, ptr, rust_vec_len, data_len),
-        28 => wire__crate__api__rollback_model_package_impl(port, ptr, rust_vec_len, data_len),
-        29 => {
+        21 => wire__crate__api__list_installed_models_impl(port, ptr, rust_vec_len, data_len),
+        22 => wire__crate__api__list_model_versions_impl(port, ptr, rust_vec_len, data_len),
+        23 => wire__crate__api__list_pdf_annotations_impl(port, ptr, rust_vec_len, data_len),
+        24 => wire__crate__api__open_pdf_document_impl(port, ptr, rust_vec_len, data_len),
+        25 => wire__crate__api__register_trusted_model_key_impl(port, ptr, rust_vec_len, data_len),
+        26 => wire__crate__api__remove_installed_model_impl(port, ptr, rust_vec_len, data_len),
+        27 => wire__crate__api__render_pdf_page_preview_impl(port, ptr, rust_vec_len, data_len),
+        28 => wire__crate__api__render_pdf_viewport_tiles_impl(port, ptr, rust_vec_len, data_len),
+        29 => wire__crate__api__reorder_pdf_pages_ffi_impl(port, ptr, rust_vec_len, data_len),
+        30 => wire__crate__api__restore_image_preview_impl(port, ptr, rust_vec_len, data_len),
+        31 => wire__crate__api__rollback_model_package_impl(port, ptr, rust_vec_len, data_len),
+        32 => wire__crate__api__rotate_pdf_page_impl(port, ptr, rust_vec_len, data_len),
+        33 => {
             wire__crate__api__run_cancellable_probe_stream_impl(port, ptr, rust_vec_len, data_len)
         }
-        30 => wire__crate__api__run_image_batch_restoration_impl(port, ptr, rust_vec_len, data_len),
-        31 => wire__crate__api__search_library_fts_impl(port, ptr, rust_vec_len, data_len),
-        32 => wire__crate__api__strip_pdf_metadata_impl(port, ptr, rust_vec_len, data_len),
-        33 => {
+        34 => wire__crate__api__run_image_batch_restoration_impl(port, ptr, rust_vec_len, data_len),
+        35 => wire__crate__api__search_library_fts_impl(port, ptr, rust_vec_len, data_len),
+        36 => wire__crate__api__strip_pdf_metadata_impl(port, ptr, rust_vec_len, data_len),
+        37 => {
             wire__crate__api__update_library_document_tags_impl(port, ptr, rust_vec_len, data_len)
         }
-        34 => wire__crate__api__update_pdf_metadata_impl(port, ptr, rust_vec_len, data_len),
-        35 => {
+        38 => wire__crate__api__update_pdf_metadata_impl(port, ptr, rust_vec_len, data_len),
+        39 => {
             wire__crate__api__validate_image_dimensions_ffi_impl(port, ptr, rust_vec_len, data_len)
         }
-        36 => wire__crate__api__validate_relative_path_ffi_impl(port, ptr, rust_vec_len, data_len),
-        37 => wire__crate__api__verify_installed_model_impl(port, ptr, rust_vec_len, data_len),
+        40 => wire__crate__api__validate_relative_path_ffi_impl(port, ptr, rust_vec_len, data_len),
+        41 => wire__crate__api__verify_installed_model_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
