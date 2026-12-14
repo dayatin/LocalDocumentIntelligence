@@ -267,6 +267,85 @@ impl LocalDatabase {
         Ok(deleted > 0)
     }
 
+    /// Atomically persists a document row together with all of its page metadata and FTS5 text
+    /// inside a single SQLite transaction (`REQ-PERF-006`).
+    pub fn upsert_document_with_pages_tx(
+        &mut self,
+        doc: &DocumentRecord,
+        pages_and_text: &[(PageRecord, String)],
+    ) -> DocIntelResult<()> {
+        let tx = self
+            .conn
+            .transaction()
+            .map_err(|err| map_sqlite_err("DOC_IMPORT_TX", err))?;
+        tx.execute(
+            "INSERT INTO documents (id, title, source_hash_sha256, blob_path, page_count, mime_type, created_at, updated_at, tags_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT(id) DO UPDATE SET
+               title = excluded.title,
+               source_hash_sha256 = excluded.source_hash_sha256,
+               blob_path = excluded.blob_path,
+               page_count = excluded.page_count,
+               mime_type = excluded.mime_type,
+               updated_at = excluded.updated_at,
+               tags_json = excluded.tags_json",
+            params![
+                doc.id.0,
+                doc.title,
+                doc.source_hash_sha256,
+                doc.blob_path,
+                doc.page_count,
+                doc.mime_type,
+                doc.created_at,
+                doc.updated_at,
+                doc.tags_json,
+            ],
+        )
+        .map_err(|err| map_sqlite_err("DOC_IMPORT_UPSERT", err))?;
+
+        for (page, text) in pages_and_text {
+            tx.execute(
+                "INSERT INTO pages (doc_id, page_index, width_pt, height_pt, rotation, ocr_status, ir_blob_path, avg_confidence)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 ON CONFLICT(doc_id, page_index) DO UPDATE SET
+                   width_pt = excluded.width_pt,
+                   height_pt = excluded.height_pt,
+                   rotation = excluded.rotation,
+                   ocr_status = excluded.ocr_status,
+                   ir_blob_path = excluded.ir_blob_path,
+                   avg_confidence = excluded.avg_confidence",
+                params![
+                    page.doc_id.0,
+                    page.page_index.0,
+                    page.width_pt,
+                    page.height_pt,
+                    page.rotation,
+                    page.ocr_status,
+                    page.ir_blob_path,
+                    page.avg_confidence,
+                ],
+            )
+            .map_err(|err| map_sqlite_err("PAGE_IMPORT_UPSERT", err))?;
+
+            if !text.trim().is_empty() {
+                tx.execute(
+                    "DELETE FROM ocr_fts WHERE doc_id = ?1 AND page_index = ?2",
+                    params![doc.id.0, page.page_index.0],
+                )
+                .map_err(|err| map_sqlite_err("FTS_IMPORT_CLEAR", err))?;
+                tx.execute(
+                    "INSERT INTO ocr_fts (doc_id, page_index, content) VALUES (?1, ?2, ?3)",
+                    params![doc.id.0, page.page_index.0, text],
+                )
+                .map_err(|err| map_sqlite_err("FTS_IMPORT_INSERT", err))?;
+            }
+        }
+
+        tx.commit()
+            .map_err(|err| map_sqlite_err("DOC_IMPORT_COMMIT", err))?;
+        Ok(())
+    }
+
     /// Inserts or updates a page record.
     pub fn upsert_page(&self, page: &PageRecord) -> DocIntelResult<()> {
         self.conn

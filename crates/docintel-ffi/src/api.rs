@@ -3013,8 +3013,8 @@ pub fn import_library_document(
         })?;
         let cancel = CancelToken::new();
         let (mut db, blobs, blobs_root) = open_library_stores(&workspace_dir)?;
-        let blob_ref = blobs.put_bytes(&bytes, &limits)?;
-        let doc_id = DocumentId(format!("doc-{}", &blob_ref.sha256[..16]));
+        let sha256_pre = docintel_core::storage::sha256_hex(&bytes);
+        let doc_id = DocumentId(format!("doc-{}", &sha256_pre[..16]));
         let now = now_epoch_secs_i64();
 
         let ext_lower = src
@@ -3040,15 +3040,17 @@ pub fn import_library_document(
         merged_tags.extend(tags);
         let tags_json = encode_tags_json(&normalize_tags(&merged_tags));
 
+        // Validate and parse untrusted PDF/image inputs BEFORE persisting blob or DB rows
+        // so corrupt inputs never leave orphaned blobs or half-written DB state (`REQ-PERF-006`).
         let (resolved_title, mime_type, page_count, pages_and_text): (
             String,
             String,
             u32,
             Vec<(PageRecord, String)>,
         ) = if is_pdf {
+            let _validated_pages = docintel_core::pdf::validate_pdf_bytes(&bytes, &limits)?;
             let engine = with_pdf_runtime(|rt| Ok(Arc::clone(&rt.engine)))?;
-            let blob_abs = blobs_root.join(&blob_ref.relative_path);
-            let handle = engine.open(&blob_abs, &limits)?;
+            let handle = engine.open(&src, &limits)?;
             let pdf_meta = engine.extract_metadata(&handle)?;
             let extracted_pages = extract_document_text(&engine, &handle, &cancel)?;
             let sizes_pt = handle.page_sizes_pt();
@@ -3135,6 +3137,7 @@ pub fn import_library_document(
             )
         };
 
+        let blob_ref = blobs.put_bytes(&bytes, &limits)?;
         let record = DocumentRecord {
             id: doc_id.clone(),
             title: resolved_title,
@@ -3146,14 +3149,7 @@ pub fn import_library_document(
             updated_at: now,
             tags_json,
         };
-        db.upsert_document(&record)?;
-
-        for (page_rec, text) in pages_and_text {
-            db.upsert_page(&page_rec)?;
-            if !text.trim().is_empty() {
-                db.index_page_text(&doc_id, page_rec.page_index, &text)?;
-            }
-        }
+        db.upsert_document_with_pages_tx(&record, &pages_and_text)?;
 
         let persisted = db
             .get_document(&doc_id)?
@@ -4459,6 +4455,60 @@ mod tests {
             },
         );
         assert!(invalid.is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corrupt_pdf_or_image_import_leaves_zero_blobs_or_db_rows() {
+        let dir =
+            std::env::temp_dir().join(format!("docintel_corrupt_import_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ws = dir.join("workspace");
+        let bad_pdf = dir.join("corrupt.pdf");
+        let bad_png = dir.join("corrupt.png");
+        assert!(std::fs::create_dir_all(&ws).is_ok());
+        assert!(std::fs::write(&bad_pdf, b"%PDF-1.7\n1 0 obj << /Broken").is_ok());
+        assert!(std::fs::write(&bad_png, b"\x89PNG\r\n\x1a\nTRUNCATED").is_ok());
+
+        let ws_str = ws.to_string_lossy().to_string();
+        assert!(import_library_document(
+            ws_str.clone(),
+            bad_pdf.to_string_lossy().to_string(),
+            None,
+            vec!["bad".to_string()],
+        )
+        .is_err());
+        assert!(import_library_document(
+            ws_str.clone(),
+            bad_png.to_string_lossy().to_string(),
+            None,
+            vec!["bad".to_string()],
+        )
+        .is_err());
+
+        // Workspace DB must contain 0 documents and blobs/ must contain 0 files.
+        let overview = get_library_workspace(ws_str, None);
+        assert!(
+            overview.is_ok(),
+            "get_library_workspace failed: {overview:?}"
+        );
+        if let Ok(ov) = overview {
+            assert_eq!(ov.indexed_page_count, 0);
+            assert_eq!(ov.documents.len(), 0);
+        }
+        let blobs_dir = ws.join("blobs");
+        if blobs_dir.exists() {
+            let mut count = 0usize;
+            if let Ok(entries) = std::fs::read_dir(&blobs_dir) {
+                for entry in entries.flatten() {
+                    if entry.path().is_file() {
+                        count += 1;
+                    }
+                }
+            }
+            assert_eq!(count, 0, "corrupt imports must not leave orphaned blobs");
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }

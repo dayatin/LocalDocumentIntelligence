@@ -436,47 +436,53 @@ pub fn encode_image_bytes(
     Ok(cursor.into_inner())
 }
 
-/// Atomically encodes and writes an [`ImageBuffer`] to `dst_path` using write-temp-then-rename.
+/// Atomically encodes and writes an [`ImageBuffer`] to `dst_path` using same-directory temp file + `fsync` + atomic persist.
 pub fn persist_image_atomic(
     image: &ImageBuffer,
     dst_path: &Path,
     format: ImageFormatKind,
     jpeg_quality: u8,
 ) -> DocIntelResult<u64> {
-    if let Some(parent) = dst_path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        fs::create_dir_all(parent).map_err(|err| {
-            image_err(
-                "IO_CREATE_DIR",
-                format!("failed creating output parent directory: {err}"),
-            )
-        })?;
-    }
+    use std::io::Write;
+    let parent = match dst_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        Some(p) => {
+            fs::create_dir_all(p).map_err(|err| {
+                image_err(
+                    "IO_CREATE_DIR",
+                    format!("failed creating output parent directory: {err}"),
+                )
+            })?;
+            p
+        }
+        None => Path::new("."),
+    };
     let bytes = encode_image_bytes(image, format, jpeg_quality)?;
     let byte_len = bytes.len() as u64;
 
-    let file_name = dst_path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("restored");
-    let tmp_path = dst_path.with_file_name(format!(".{file_name}.docintel_tmp"));
-
-    if let Err(err) = fs::write(&tmp_path, &bytes) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(image_err(
+    let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(|err| {
+        image_err(
+            "IO_WRITE_TEMP",
+            format!("failed creating temp image output: {err}"),
+        )
+    })?;
+    tmp.write_all(&bytes).map_err(|err| {
+        image_err(
             "IO_WRITE_TEMP",
             format!("failed writing temp image output: {err}"),
-        ));
-    }
-    if dst_path.exists() {
-        let _ = fs::remove_file(dst_path);
-    }
-    if let Err(err) = fs::rename(&tmp_path, dst_path) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(image_err(
+        )
+    })?;
+    tmp.as_file().sync_all().map_err(|err| {
+        image_err(
+            "IO_SYNC_TEMP",
+            format!("failed syncing temp image output: {err}"),
+        )
+    })?;
+    tmp.persist(dst_path).map_err(|err| {
+        image_err(
             "IO_RENAME",
-            format!("failed atomic rename for image output: {err}"),
-        ));
-    }
+            format!("failed atomic persist for image output: {}", err.error),
+        )
+    })?;
     Ok(byte_len)
 }
 
