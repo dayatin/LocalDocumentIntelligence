@@ -13,3 +13,4 @@ workspace = true
 [dependencies]
 docintel-types.workspace = true
 docintel-core.workspace = true
+docintel-image.workspace = true

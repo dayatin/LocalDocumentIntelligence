@@ -8,6 +8,7 @@ pub mod denoise;
 pub mod enhance;
 pub mod geometry;
 pub mod illumination;
+pub mod sharpen;
 pub mod types;
 
 pub use crop::{
@@ -34,6 +35,11 @@ pub use geometry::{
 pub use illumination::{
     correct_uneven_illumination, BackgroundUniformityReport, IlluminationResult,
     ShadowRemovalConfig,
+};
+pub use sharpen::{
+    enhance_document_sharpness_and_scale, scale_document_image, sharpen_document_image,
+    ResolutionEnhanceConfig, ResolutionEnhanceResult, ScalingConfig, ScalingKernel, ScalingReport,
+    ScalingResult, SharpenConfig, SharpenReport, SharpenResult,
 };
 pub use types::{ExifOrientationTag, ImageBuffer, ImageFormatKind, ImageHeaderInfo, PixelFormat};
 
