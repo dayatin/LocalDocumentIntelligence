@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:io';
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -307,6 +309,8 @@ class DocumentViewerState {
     this.isSavingAnnotation = false,
     this.errorMessage,
     this.document,
+    this.isImageDocument = false,
+    this.imagePixelSize,
     this.currentPageIndex = 0,
     this.zoom = 1.0,
     this.showThumbnails = true,
@@ -334,6 +338,8 @@ class DocumentViewerState {
   final bool isSavingAnnotation;
   final String? errorMessage;
   final FfiOpenedPdfDocument? document;
+  final bool isImageDocument;
+  final ui.Size? imagePixelSize;
   final int currentPageIndex;
   final double zoom;
   final bool showThumbnails;
@@ -353,13 +359,20 @@ class DocumentViewerState {
   final FfiPdfGridInfo? activeGrid;
   final Map<int, ui.Image> thumbnails;
 
-  int get pageCount => document?.pageCount ?? 0;
+  int get pageCount =>
+      isImageDocument ? (previewImage != null ? 1 : 0) : (document?.pageCount ?? 0);
 
   List<FfiPdfAnnotation> get currentPageAnnotations => annotations
       .where((FfiPdfAnnotation a) => a.pageIndex == currentPageIndex)
       .toList(growable: false);
 
   FfiPdfPageSizePt get currentPageSizePt {
+    if (isImageDocument && imagePixelSize != null) {
+      return FfiPdfPageSizePt(
+        widthPt: imagePixelSize!.width,
+        heightPt: imagePixelSize!.height,
+      );
+    }
     final List<FfiPdfPageSizePt>? sizes = document?.pageSizesPt;
     if (sizes == null ||
         sizes.isEmpty ||
@@ -380,6 +393,9 @@ class DocumentViewerState {
     bool clearError = false,
     FfiOpenedPdfDocument? document,
     bool clearDocument = false,
+    bool? isImageDocument,
+    ui.Size? imagePixelSize,
+    bool clearImagePixelSize = false,
     int? currentPageIndex,
     double? zoom,
     bool? showThumbnails,
@@ -411,6 +427,10 @@ class DocumentViewerState {
       isSavingAnnotation: isSavingAnnotation ?? this.isSavingAnnotation,
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
       document: clearDocument ? null : (document ?? this.document),
+      isImageDocument: isImageDocument ?? this.isImageDocument,
+      imagePixelSize: clearImagePixelSize
+          ? null
+          : (imagePixelSize ?? this.imagePixelSize),
       currentPageIndex: currentPageIndex ?? this.currentPageIndex,
       zoom: zoom ?? this.zoom,
       showThumbnails: showThumbnails ?? this.showThumbnails,
@@ -445,6 +465,7 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
   int _renderEpoch = 0;
   late PdfViewerBackend _backend;
   late RgbaImageDecoder _decodeImage;
+  late EncodedImageFileDecoder _decodeEncodedImage;
   String? _openDocId;
   final Set<ui.Image> _liveImages = <ui.Image>{};
 
@@ -452,8 +473,11 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
   DocumentViewerState build() {
     final PdfViewerBackend backend = ref.watch(pdfViewerBackendProvider);
     final RgbaImageDecoder decoder = ref.watch(rgbaImageDecoderProvider);
+    final EncodedImageFileDecoder encodedDecoder =
+        ref.watch(encodedImageFileDecoderProvider);
     _backend = backend;
     _decodeImage = decoder;
+    _decodeEncodedImage = encodedDecoder;
     ref.onDispose(() => _disposeAllOwned(backend));
     return const DocumentViewerState();
   }
@@ -496,9 +520,93 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
     }
   }
 
+  static bool _isImageDocument({
+    required String path,
+    required String displayName,
+    String? mimeType,
+  }) {
+    final String? mime = mimeType?.toLowerCase().trim();
+    if (mime != null && mime.isNotEmpty) {
+      if (mime == 'application/pdf') {
+        return false;
+      }
+      if (mime.startsWith('image/')) {
+        return true;
+      }
+    }
+    final String lowerPath = path.toLowerCase();
+    final String lowerName = displayName.toLowerCase();
+    const List<String> imgExts = <String>[
+      '.png',
+      '.jpg',
+      '.jpeg',
+      '.webp',
+      '.tif',
+      '.tiff',
+      '.bmp',
+    ];
+    if (imgExts.any((String ext) => lowerPath.endsWith(ext) || lowerName.endsWith(ext))) {
+      return true;
+    }
+    // Check file magic bytes so content-addressed `.blob` files resolve accurately.
+    try {
+      final File f = File(path);
+      if (f.existsSync()) {
+        final RandomAccessFile raf = f.openSync(mode: FileMode.read);
+        try {
+          final Uint8List head = raf.readSync(12);
+          if (head.length >= 5 &&
+              head[0] == 0x25 &&
+              head[1] == 0x50 &&
+              head[2] == 0x44 &&
+              head[3] == 0x46 &&
+              head[4] == 0x2D) {
+            return false; // %PDF-
+          }
+          if (head.length >= 4 &&
+              head[0] == 0x89 &&
+              head[1] == 0x50 &&
+              head[2] == 0x4E &&
+              head[3] == 0x47) {
+            return true; // PNG
+          }
+          if (head.length >= 3 &&
+              head[0] == 0xFF &&
+              head[1] == 0xD8 &&
+              head[2] == 0xFF) {
+            return true; // JPEG
+          }
+          if (head.length >= 12 &&
+              head[0] == 0x52 &&
+              head[1] == 0x49 &&
+              head[2] == 0x46 &&
+              head[3] == 0x46 &&
+              head[8] == 0x57 &&
+              head[9] == 0x45 &&
+              head[10] == 0x42 &&
+              head[11] == 0x50) {
+            return true; // WebP
+          }
+          if (head.length >= 4 &&
+              ((head[0] == 0x49 && head[1] == 0x49 && head[2] == 0x2A && head[3] == 0x00) ||
+                  (head[0] == 0x4D && head[1] == 0x4D && head[2] == 0x00 && head[3] == 0x2A))) {
+            return true; // TIFF
+          }
+        } finally {
+          raf.closeSync();
+        }
+      }
+    } catch (_) {
+      // Fallback to PDF open path if unreadable.
+    }
+    return false;
+  }
+
   Future<void> openDocument({
     required String path,
     required String displayName,
+    int initialPageIndex = 0,
+    String? mimeType,
   }) async {
     final int epoch = ++_renderEpoch;
     final String? previousDocId = _openDocId;
@@ -520,6 +628,47 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
       await _backend.closeDocument(previousDocId);
     }
 
+    if (_isImageDocument(
+      path: path,
+      displayName: displayName,
+      mimeType: mimeType,
+    )) {
+      try {
+        final ui.Image img = _trackImage(await _decodeEncodedImage(path));
+        if (epoch != _renderEpoch) {
+          _releaseImage(img);
+          return;
+        }
+        state = state.copyWith(
+          isLoading: false,
+          isRenderingPage: false,
+          isImageDocument: true,
+          imagePixelSize: ui.Size(img.width.toDouble(), img.height.toDouble()),
+          previewImage: img,
+          renderedTiles: const <DecodedPdfTile>[],
+          clearDocument: true,
+          clearGrid: true,
+          currentPageIndex: 0,
+          zoom: 1.0,
+          showThumbnails: false,
+          showOutline: false,
+          showAnnotationsPanel: false,
+          showInspector: false,
+          clearError: true,
+        );
+      } catch (err) {
+        if (epoch != _renderEpoch) {
+          return;
+        }
+        state = state.copyWith(
+          isLoading: false,
+          isImageDocument: true,
+          errorMessage: 'Unable to open image safely: $err',
+        );
+      }
+      return;
+    }
+
     try {
       final FfiOpenedPdfDocument opened = await _backend.openDocument(path);
       if (epoch != _renderEpoch) {
@@ -536,10 +685,15 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
       if (epoch != _renderEpoch) {
         return;
       }
+      final int startPage = opened.pageCount <= 0
+          ? 0
+          : initialPageIndex.clamp(0, opened.pageCount - 1);
       state = state.copyWith(
         isLoading: false,
         document: opened,
-        currentPageIndex: 0,
+        isImageDocument: false,
+        clearImagePixelSize: true,
+        currentPageIndex: startPage,
         zoom: 1.0,
         clearError: true,
         clearInspection: true,

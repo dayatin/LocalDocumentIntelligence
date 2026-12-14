@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -387,12 +388,20 @@ class _TestPdfViewerBackend implements PdfViewerBackend {
 }
 
 class _FakeFilePickerService extends FilePickerService {
-  const _FakeFilePickerService(this.files)
+  const _FakeFilePickerService(this.files, {this.savePath})
       : super(const NativeFileSelectorBackend());
   final List<SelectedDocumentFile> files;
+  final String? savePath;
 
   @override
   Future<List<SelectedDocumentFile>> pickDocuments() async => files;
+
+  @override
+  Future<String?> pickExportSavePath({
+    required String suggestedName,
+    required String extension,
+  }) async =>
+      savePath;
 }
 
 void main() {
@@ -406,6 +415,7 @@ void main() {
 
     await tester.pumpWidget(
       ProviderScope(
+        key: const ValueKey<String>('viewer-image-scope'),
         overrides: [
           pdfViewerBackendProvider.overrideWithValue(backend),
           rgbaImageDecoderProvider.overrideWithValue(_testSyncImageDecoder),
@@ -473,6 +483,7 @@ void main() {
 
     await tester.pumpWidget(
       ProviderScope(
+        key: const ValueKey<String>('viewer-image-scope'),
         overrides: [
           pdfViewerBackendProvider.overrideWithValue(backend),
           rgbaImageDecoderProvider.overrideWithValue(_testSyncImageDecoder),
@@ -503,6 +514,7 @@ void main() {
 
     await tester.pumpWidget(
       ProviderScope(
+        key: const ValueKey<String>('viewer-image-scope'),
         overrides: [
           pdfViewerBackendProvider.overrideWithValue(backend),
           rgbaImageDecoderProvider.overrideWithValue(_testSyncImageDecoder),
@@ -529,6 +541,8 @@ void main() {
 
     expect(find.byKey(const Key('viewer-interactive-canvas')), findsOneWidget);
     expect(find.text('contract.pdf'), findsOneWidget);
+    // Shell AppBar 'Library' must NOT stack above DocumentViewerScreen (`v2-1.3.1`).
+    expect(find.widgetWithText(AppBar, 'Library'), findsNothing);
 
     await tester.tap(find.byKey(const Key('viewer-back-button')));
     await tester.pumpAndSettle();
@@ -545,6 +559,7 @@ void main() {
 
     await tester.pumpWidget(
       ProviderScope(
+        key: const ValueKey<String>('viewer-image-scope'),
         overrides: [
           pdfViewerBackendProvider.overrideWithValue(backend),
           rgbaImageDecoderProvider.overrideWithValue(_testSyncImageDecoder),
@@ -620,6 +635,7 @@ void main() {
 
     await tester.pumpWidget(
       ProviderScope(
+        key: const ValueKey<String>('viewer-image-scope'),
         overrides: [
           pdfViewerBackendProvider.overrideWithValue(backend),
           rgbaImageDecoderProvider.overrideWithValue(_testSyncImageDecoder),
@@ -651,9 +667,16 @@ void main() {
 
     await tester.pumpWidget(
       ProviderScope(
+        key: const ValueKey<String>('viewer-image-scope'),
         overrides: [
           pdfViewerBackendProvider.overrideWithValue(backend),
           rgbaImageDecoderProvider.overrideWithValue(_testSyncImageDecoder),
+          filePickerServiceProvider.overrideWithValue(
+            const _FakeFilePickerService(
+              <SelectedDocumentFile>[],
+              savePath: 'C:/exports/custom_export.json',
+            ),
+          ),
         ],
         child: const MaterialApp(
           home: Scaffold(
@@ -690,9 +713,16 @@ void main() {
 
     await tester.pumpWidget(
       ProviderScope(
+        key: const ValueKey<String>('viewer-image-scope'),
         overrides: [
           pdfViewerBackendProvider.overrideWithValue(backend),
           rgbaImageDecoderProvider.overrideWithValue(_testSyncImageDecoder),
+          filePickerServiceProvider.overrideWithValue(
+            const _FakeFilePickerService(
+              <SelectedDocumentFile>[],
+              savePath: 'C:/exports/extracted_sample_pages.pdf',
+            ),
+          ),
         ],
         child: const MaterialApp(
           home: Scaffold(
@@ -771,6 +801,7 @@ void main() {
 
     await tester.pumpWidget(
       ProviderScope(
+        key: const ValueKey<String>('viewer-image-scope'),
         overrides: [
           pdfViewerBackendProvider.overrideWithValue(backend),
           rgbaImageDecoderProvider.overrideWithValue(_testSyncImageDecoder),
@@ -856,6 +887,7 @@ void main() {
 
     await tester.pumpWidget(
       ProviderScope(
+        key: const ValueKey<String>('viewer-image-scope'),
         overrides: [
           pdfViewerBackendProvider.overrideWithValue(backend),
           rgbaImageDecoderProvider.overrideWithValue(_testSyncImageDecoder),
@@ -890,6 +922,7 @@ void main() {
 
     await tester.pumpWidget(
       ProviderScope(
+        key: const ValueKey<String>('viewer-image-scope'),
         overrides: [
           pdfViewerBackendProvider.overrideWithValue(backend),
           rgbaImageDecoderProvider.overrideWithValue(_testSyncImageDecoder),
@@ -915,6 +948,134 @@ void main() {
     );
     expect(find.text('Scanned page — OCR pending'), findsOneWidget);
     expect(find.textContaining('Handwriting suspected'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'DocumentViewerScreen opens at search hit initialPageIndex and renders image docs cleanly (v2-1.3.1)',
+      (WidgetTester tester) async {
+    final _TestPdfViewerBackend backend = _TestPdfViewerBackend();
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    // 1. Opening PDF with initialPageIndex: 1 starts on Page 2 / 3 (search hit jump).
+    await tester.pumpWidget(
+      ProviderScope(
+        key: const ValueKey<String>('viewer-search-hit-scope'),
+        overrides: [
+          pdfViewerBackendProvider.overrideWithValue(backend),
+          rgbaImageDecoderProvider.overrideWithValue(_testSyncImageDecoder),
+        ],
+        child: const MaterialApp(
+          home: Scaffold(
+            body: DocumentViewerScreen(
+              filePath: 'C:/docs/search_hit.pdf',
+              displayName: 'search_hit.pdf',
+              initialPageIndex: 1,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Page 2 / 3'), findsOneWidget);
+
+    // 2. Opening a valid PNG image document decodes natively without PDF errors & surfaces Batch action.
+    final Directory imgTmp =
+        Directory.systemTemp.createTempSync('docintel_viewer_img_test_');
+    addTearDown(() {
+      if (imgTmp.existsSync()) {
+        imgTmp.deleteSync(recursive: true);
+      }
+    });
+    final File pngFile = File('${imgTmp.path}${Platform.pathSeparator}scan.blob');
+    // Valid 1x1 RGBA PNG bytes
+    pngFile.writeAsBytesSync(<int>[
+      0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
+      0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+      0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00,
+      0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+      0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
+      0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ]);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        key: const ValueKey<String>('viewer-image-scope'),
+        overrides: [
+          pdfViewerBackendProvider.overrideWithValue(backend),
+          rgbaImageDecoderProvider.overrideWithValue(_testSyncImageDecoder),
+          encodedImageFileDecoderProvider.overrideWithValue((String path) {
+            final Uint8List bytes = File(path).readAsBytesSync();
+            expect(bytes.take(4), orderedEquals(<int>[0x89, 0x50, 0x4E, 0x47]));
+            return _testSyncImageDecoder(
+              Uint8List.fromList(<int>[0xFF, 0xFF, 0xFF, 0xFF]),
+              1,
+              1,
+            );
+          }),
+        ],
+        child: MaterialApp(
+          home: Scaffold(
+            body: DocumentViewerScreen(
+              filePath: pngFile.path,
+              displayName: 'scan.png',
+              mimeType: 'image/png',
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Page 1 / 1'), findsOneWidget);
+    expect(find.byKey(const Key('viewer-queue-image-batch-button')), findsOneWidget);
+    expect(find.textContaining('Unable to open PDF safely'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'DocumentViewerScreen Export and Extract abort cleanly when save-path picker returns null (v2-1.3.1)',
+      (WidgetTester tester) async {
+    final _TestPdfViewerBackend backend = _TestPdfViewerBackend();
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        key: const ValueKey<String>('viewer-image-scope'),
+        overrides: [
+          pdfViewerBackendProvider.overrideWithValue(backend),
+          rgbaImageDecoderProvider.overrideWithValue(_testSyncImageDecoder),
+          filePickerServiceProvider.overrideWithValue(
+            const _FakeFilePickerService(<SelectedDocumentFile>[], savePath: null),
+          ),
+        ],
+        child: const MaterialApp(
+          home: Scaffold(
+            body: DocumentViewerScreen(
+              filePath: 'C:/docs/cancel_export.pdf',
+              displayName: 'cancel_export.pdf',
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('viewer-export-button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('viewer-export-confirm-button')));
+    await tester.pumpAndSettle();
+    expect(backend.lastExportOptions, isNull);
+
+    await tester.tap(find.byKey(const Key('viewer-extract-pages-button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('viewer-extract-confirm-button')));
+    await tester.pumpAndSettle();
+    expect(backend.lastExtractCall, isNull);
     expect(tester.takeException(), isNull);
   });
 }

@@ -8,8 +8,10 @@ import 'package:go_router/go_router.dart';
 
 import '../../core/ffi/docintel_ffi_service.dart';
 import '../../core/layout/breakpoints.dart';
+import '../../core/platform/file_picker_service.dart';
 import '../../core/theme/app_tokens.dart';
 import '../../core/widgets/ocr_uncertainty_indicator.dart';
+import '../batch/batch_restoration_controller.dart';
 import 'document_viewer_controller.dart';
 
 /// Adaptive interactive PDF viewer screen with progressive tile rendering, zoom/pan,
@@ -18,11 +20,15 @@ class DocumentViewerScreen extends ConsumerStatefulWidget {
   const DocumentViewerScreen({
     required this.filePath,
     required this.displayName,
+    this.initialPageIndex = 0,
+    this.mimeType,
     super.key,
   });
 
   final String filePath;
   final String displayName;
+  final int initialPageIndex;
+  final String? mimeType;
 
   @override
   ConsumerState<DocumentViewerScreen> createState() =>
@@ -44,6 +50,8 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
       ref.read(documentViewerProvider.notifier).openDocument(
             path: widget.filePath,
             displayName: widget.displayName,
+            initialPageIndex: widget.initialPageIndex,
+            mimeType: widget.mimeType,
           );
     });
   }
@@ -51,7 +59,9 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
   @override
   void didUpdateWidget(covariant DocumentViewerScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.filePath != widget.filePath) {
+    if (oldWidget.filePath != widget.filePath ||
+        oldWidget.initialPageIndex != widget.initialPageIndex ||
+        oldWidget.mimeType != widget.mimeType) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) {
           return;
@@ -59,6 +69,8 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
         ref.read(documentViewerProvider.notifier).openDocument(
               path: widget.filePath,
               displayName: widget.displayName,
+              initialPageIndex: widget.initialPageIndex,
+              mimeType: widget.mimeType,
             );
       });
     }
@@ -121,8 +133,6 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
       return;
     }
 
-    final String parentDir = File(srcPath).parent.path;
-    final String sep = Platform.pathSeparator;
     final String ext = switch (spec.format) {
       FfiPdfExportFormat.pdfArchival => 'pdf',
       FfiPdfExportFormat.png => 'png',
@@ -132,12 +142,23 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
       FfiPdfExportFormat.markdown => 'md',
       FfiPdfExportFormat.json => 'json',
     };
-    final bool perPage = spec.format == FfiPdfExportFormat.png ||
-        spec.format == FfiPdfExportFormat.jpeg ||
-        spec.format == FfiPdfExportFormat.tiff;
-    final String dstTarget = perPage
-        ? '$parentDir${sep}export_${spec.stem}_$ext'
-        : '$parentDir$sep${spec.stem}_export.$ext';
+    final String? pickedPath =
+        await ref.read(filePickerServiceProvider).pickExportSavePath(
+              suggestedName: '${spec.stem}_export.$ext',
+              extension: ext,
+            );
+    if (!mounted || pickedPath == null || pickedPath.trim().isEmpty) {
+      return;
+    }
+
+    final bool perPageMulti = (spec.format == FfiPdfExportFormat.png ||
+            spec.format == FfiPdfExportFormat.jpeg ||
+            spec.format == FfiPdfExportFormat.tiff) &&
+        viewState.pageCount > 1;
+    final File pickedFile = File(pickedPath.trim());
+    final String dstTarget = perPageMulti
+        ? '${pickedFile.parent.path}${Platform.pathSeparator}export_${spec.stem}_$ext'
+        : pickedPath.trim();
 
     final List<FfiExportedFile> artifacts =
         await ref.read(documentViewerProvider.notifier).exportDocument(
@@ -208,12 +229,17 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
     if (!mounted || spec == null) {
       return;
     }
-    final String parentDir = File(srcPath).parent.path;
-    final String dstPath =
-        '$parentDir${Platform.pathSeparator}${spec.stem}_pages.pdf';
+    final String? dstPath =
+        await ref.read(filePickerServiceProvider).pickExportSavePath(
+              suggestedName: '${spec.stem}_pages.pdf',
+              extension: 'pdf',
+            );
+    if (!mounted || dstPath == null || dstPath.trim().isEmpty) {
+      return;
+    }
     final int extractedCount =
         await ref.read(documentViewerProvider.notifier).extractPageRange(
-              dstPath: dstPath,
+              dstPath: dstPath.trim(),
               startPage: spec.startPage,
               endPage: spec.endPage,
             );
@@ -222,7 +248,7 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
     }
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text('Extracted $extractedCount page(s) to ${spec.stem}_pages.pdf'),
+        content: Text('Extracted $extractedCount page(s) to ${File(dstPath).uri.pathSegments.last}'),
       ),
     );
   }
@@ -474,6 +500,29 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                             : null,
                         icon: const Icon(Icons.file_download_outlined),
                       ),
+                      if (viewState.isImageDocument &&
+                          viewState.filePath != null)
+                        IconButton(
+                          key: const Key('viewer-queue-image-batch-button'),
+                          tooltip: 'Restore image in Batch Queue',
+                          onPressed: () {
+                            final String imgPath = viewState.filePath!;
+                            final File ioFile = File(imgPath);
+                            ref.read(batchRestorationProvider.notifier).addFiles(
+                              <SelectedDocumentFile>[
+                                SelectedDocumentFile(
+                                  name: viewState.displayName,
+                                  path: imgPath,
+                                  sizeBytes: ioFile.existsSync()
+                                      ? ioFile.lengthSync()
+                                      : 0,
+                                ),
+                              ],
+                            );
+                            context.go('/batch');
+                          },
+                          icon: const Icon(Icons.auto_fix_high_outlined),
+                        ),
                     ];
 
                     if (isCompact) {

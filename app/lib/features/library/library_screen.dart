@@ -9,6 +9,7 @@ import 'package:go_router/go_router.dart';
 import '../../core/config/app_info.dart';
 import '../../core/ffi/docintel_ffi_service.dart';
 import '../../core/layout/breakpoints.dart';
+import '../../core/navigation/app_router.dart';
 import '../../core/platform/file_picker_service.dart';
 import '../../core/theme/app_tokens.dart';
 import '../../core/widgets/adaptive_drop_zone.dart';
@@ -148,6 +149,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
         _openDocumentInViewer(
           path: doc.absoluteBlobPath,
           displayName: doc.title,
+          mimeType: doc.mimeType,
         );
       case 'batch':
         final File ioFile = File(doc.absoluteBlobPath);
@@ -164,7 +166,39 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       case 'tags':
         await _showEditTagsDialog(doc);
       case 'delete':
-        await ref.read(libraryControllerProvider.notifier).deleteDocument(doc.id);
+        await _confirmAndDeleteDocument(doc);
+    }
+  }
+
+  Future<void> _confirmAndDeleteDocument(FfiLibraryDocument doc) async {
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext dialogContext) => AlertDialog(
+        key: Key('delete-confirm-dialog-${doc.id}'),
+        title: const Text('Delete Document?'),
+        content: Text(
+          'Remove "${doc.title}" from the local workspace index and blob store? This cannot be undone.',
+        ),
+        actions: <Widget>[
+          TextButton(
+            key: Key('cancel-delete-doc-${doc.id}'),
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            key: Key('confirm-delete-doc-${doc.id}'),
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(dialogContext).colorScheme.error,
+              foregroundColor: Theme.of(dialogContext).colorScheme.onError,
+            ),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true && mounted) {
+      await ref.read(libraryControllerProvider.notifier).deleteDocument(doc.id);
     }
   }
 
@@ -181,16 +215,16 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   void _openDocumentInViewer({
     required String path,
     required String displayName,
-    int? sizeBytes,
+    int initialPageIndex = 0,
+    String? mimeType,
   }) {
-    final int bytes = sizeBytes ??
-        (File(path).existsSync() ? File(path).lengthSync() : 0);
     context.goNamed(
       'viewer',
-      extra: SelectedDocumentFile(
-        name: displayName,
-        path: path,
-        sizeBytes: bytes,
+      extra: ViewerLaunchArgs(
+        filePath: path,
+        displayName: displayName,
+        initialPageIndex: initialPageIndex,
+        mimeType: mimeType,
       ),
     );
   }
@@ -261,14 +295,6 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                           style: text.bodyMedium?.copyWith(
                             color: colors.onSurfaceVariant,
                           ),
-                        ),
-                        const SizedBox(height: AppTokens.spaceMd),
-                        Wrap(
-                          spacing: AppTokens.spaceSm,
-                          runSpacing: AppTokens.spaceSm,
-                          children: AppInfo.targetPlatforms
-                              .map((String platform) => Chip(label: Text(platform)))
-                              .toList(growable: false),
                         ),
                         const SizedBox(height: AppTokens.spaceMd),
                         Wrap(
@@ -460,6 +486,8 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                                       _openDocumentInViewer(
                                         path: doc.absoluteBlobPath,
                                         displayName: doc.title,
+                                        initialPageIndex: hit.pageIndex,
+                                        mimeType: doc.mimeType,
                                       );
                                     }
                                   },
@@ -586,6 +614,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                                           onPressed: () => _openDocumentInViewer(
                                             path: doc.absoluteBlobPath,
                                             displayName: doc.title,
+                                            mimeType: doc.mimeType,
                                           ),
                                           icon: const Icon(
                                             Icons.visibility_outlined,
@@ -604,8 +633,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                                           key: Key('delete-doc-${doc.id}'),
                                           onPressed: lib.isBusy
                                               ? null
-                                              : () =>
-                                                  ctrl.deleteDocument(doc.id),
+                                              : () => _confirmAndDeleteDocument(doc),
                                           icon: Icon(
                                             Icons.delete_outline,
                                             color: colors.error,
@@ -627,36 +655,58 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                     ),
                   ),
                 ],
-                if (selected.isNotEmpty) ...<Widget>[
-                  const SizedBox(height: AppTokens.spaceMd),
-                  Card(
-                    key: const Key('library-selected-files-card'),
-                    child: Padding(
-                      padding: const EdgeInsets.all(AppTokens.spaceLg),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: <Widget>[
-                          Text('Selected Local Documents', style: text.titleMedium),
-                          const SizedBox(height: AppTokens.spaceSm),
-                          for (final SelectedDocumentFile file in selected)
-                            ListTile(
-                              contentPadding: EdgeInsets.zero,
-                              leading: const Icon(Icons.description_outlined),
-                              title: Text(file.name),
-                              subtitle: Text('${file.sizeBytes} bytes'),
-                              trailing: FilledButton.tonalIcon(
-                                key: Key('open-viewer-${file.name}'),
-                                onPressed: () =>
-                                    context.goNamed('viewer', extra: file),
-                                icon: const Icon(Icons.visibility_outlined),
-                                label: const Text('Open Viewer'),
-                              ),
+                Builder(
+                  builder: (BuildContext context) {
+                    final List<SelectedDocumentFile> unimported = selected
+                        .where(
+                          (SelectedDocumentFile f) => !lib.documents.any(
+                            (FfiLibraryDocument d) =>
+                                d.absoluteBlobPath == f.path ||
+                                d.title.toLowerCase() == f.name.toLowerCase(),
+                          ),
+                        )
+                        .toList(growable: false);
+                    if (unimported.isEmpty) {
+                      return const SizedBox.shrink();
+                    }
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        const SizedBox(height: AppTokens.spaceMd),
+                        Card(
+                          key: const Key('library-selected-files-card'),
+                          child: Padding(
+                            padding: const EdgeInsets.all(AppTokens.spaceLg),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: <Widget>[
+                                Text(
+                                  'Selected Local Documents',
+                                  style: text.titleMedium,
+                                ),
+                                const SizedBox(height: AppTokens.spaceSm),
+                                for (final SelectedDocumentFile file in unimported)
+                                  ListTile(
+                                    contentPadding: EdgeInsets.zero,
+                                    leading: const Icon(Icons.description_outlined),
+                                    title: Text(file.name),
+                                    subtitle: Text('${file.sizeBytes} bytes'),
+                                    trailing: FilledButton.tonalIcon(
+                                      key: Key('open-viewer-${file.name}'),
+                                      onPressed: () =>
+                                          context.goNamed('viewer', extra: file),
+                                      icon: const Icon(Icons.visibility_outlined),
+                                      label: const Text('Open Viewer'),
+                                    ),
+                                  ),
+                              ],
                             ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
+                          ),
+                        ),
+                      ],
+                    );
+                  },
+                ),
               ],
             ),
           ),

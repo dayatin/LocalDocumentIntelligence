@@ -214,11 +214,12 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // 1. Import via Select Local Document
+    // 1. Import via Select Local Document -> appears once in Workspace Documents (no duplicate card)
     await tester.tap(find.byKey(const Key('library-select-document-button')));
     await tester.pumpAndSettle();
 
     expect(find.byKey(const Key('library-doc-card-doc-lib-1')), findsOneWidget);
+    expect(find.byKey(const Key('library-selected-files-card')), findsNothing);
     expect(find.text('1 docs · 2 indexed pages'), findsOneWidget);
 
     // 2. Edit tags interactively
@@ -255,13 +256,23 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('library-search-hits-card')), findsNothing);
 
-    // 5. Switch to compact mobile viewport (390x844 light) verifying zero overflow + Delete
+    // 5. Switch to compact mobile viewport (390x844 light) verifying zero overflow + Delete confirmation
     tester.view.physicalSize = const Size(390, 844);
     await tester.pumpAndSettle();
 
     final Finder deleteBtn = find.byKey(const Key('delete-doc-doc-lib-1'));
     await tester.ensureVisible(deleteBtn);
     await tester.tap(deleteBtn);
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('delete-confirm-dialog-doc-lib-1')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('cancel-delete-doc-doc-lib-1')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('library-doc-card-doc-lib-1')), findsOneWidget);
+
+    await tester.tap(deleteBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('confirm-delete-doc-doc-lib-1')));
     await tester.pumpAndSettle();
 
     expect(find.byKey(const Key('library-doc-card-doc-lib-1')), findsNothing);

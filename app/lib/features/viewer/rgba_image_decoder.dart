@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -9,6 +10,8 @@ typedef RgbaImageDecoder = Future<ui.Image> Function(
   int width,
   int height,
 );
+
+typedef EncodedImageFileDecoder = Future<ui.Image> Function(String path);
 
 /// Decodes tightly packed RGBA8888 pixel bytes into a GPU-backed [ui.Image].
 Future<ui.Image> decodeRgbaPixels(
@@ -27,5 +30,20 @@ Future<ui.Image> decodeRgbaPixels(
   return completer.future;
 }
 
+/// Decodes an encoded local image file (`PNG`, `JPEG`, `WebP`, etc.) into a [ui.Image].
+Future<ui.Image> decodeEncodedImageFile(String path) async {
+  final Uint8List bytes = await File(path).readAsBytes();
+  final ui.Codec codec = await ui.instantiateImageCodec(bytes);
+  try {
+    final ui.FrameInfo frame = await codec.getNextFrame();
+    return frame.image;
+  } finally {
+    codec.dispose();
+  }
+}
+
 final Provider<RgbaImageDecoder> rgbaImageDecoderProvider =
     Provider<RgbaImageDecoder>((Ref ref) => decodeRgbaPixels);
+
+final Provider<EncodedImageFileDecoder> encodedImageFileDecoderProvider =
+    Provider<EncodedImageFileDecoder>((Ref ref) => decodeEncodedImageFile);

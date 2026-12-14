@@ -53,3 +53,7 @@
 ## 2026-12-14 — Subphase `v2-1.2.1`
 
 - [x] `[V2-P0-2]` Resolved in Subphase `v2-1.2.1`: added zero-`unsafe` pooled `PdfDocument<'static>` LRU worker in `docintel-pdf::engine`, single-pass `extract_document_text`, shared-buffer `open_shared_bytes` / `export_pdf_to_path`, streaming 64 KiB `sha256_file` blob deduplication in `docintel-storage`, dynamic `TileCache::resize_for_tier` (`96/256/512 MiB`), hardware-probed `DeviceTier` resolution (`get_probed_device_tier` / `DocIntelFfiService.effectiveDeviceTier`), session path reuse + mutation invalidation, and `v2_large_pdf_bench` before/after logging (`658.89 -> 21.22 ms` **31.05x** on 351 pages).
+
+## 2026-12-14 — Subphase `v2-1.3.1`
+
+- [x] `[V2-P0-3]` Resolved in Subphase `v2-1.3.1`: updated Windows/Linux/macOS native window titles to `DocIntel`, suppressed stacked `Library` shell `AppBar` in `/library/viewer`, removed developer OS chips and duplicate `Selected Local Documents` cards on `LibraryScreen`, routed FTS5 search hits to `hit.pageIndex`, added delete confirmation `AlertDialog`, enabled native image-document viewing (`PNG`/`JPEG`/`WebP`/`.blob` magic-byte sniff via `encodedImageFileDecoderProvider`), and wired `FilePickerService.pickExportSavePath()` into Export & Extract dialogs.

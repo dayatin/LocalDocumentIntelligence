@@ -20,10 +20,12 @@ import 'app_destinations.dart';
 class AdaptiveShellScaffold extends ConsumerStatefulWidget {
   const AdaptiveShellScaffold({
     required this.navigationShell,
+    this.location = '/library',
     super.key,
   });
 
   final StatefulNavigationShell navigationShell;
+  final String location;
 
   @override
   ConsumerState<AdaptiveShellScaffold> createState() =>
@@ -234,6 +236,8 @@ class _AdaptiveShellScaffoldState extends ConsumerState<AdaptiveShellScaffold> {
     final int currentIndex = widget.navigationShell.currentIndex;
     final AppDestination activeDestination =
         AppDestination.values[currentIndex];
+    final bool isViewerRoute =
+        currentIndex == 0 && widget.location.startsWith('/library/viewer');
 
     final Map<ShortcutActivator, VoidCallback> shortcuts =
         <ShortcutActivator, VoidCallback>{
@@ -387,7 +391,7 @@ class _AdaptiveShellScaffoldState extends ConsumerState<AdaptiveShellScaffold> {
 
     final Widget scaffold = switch (sizeClass) {
       WindowSizeClass.compact => Scaffold(
-          appBar: appBar,
+          appBar: isViewerRoute ? null : appBar,
           body: SafeArea(child: widget.navigationShell),
           bottomNavigationBar: NavigationBar(
             key: const Key('adaptive-nav-bar'),
@@ -405,7 +409,7 @@ class _AdaptiveShellScaffoldState extends ConsumerState<AdaptiveShellScaffold> {
           ),
         ),
       WindowSizeClass.medium || WindowSizeClass.expanded => Scaffold(
-          appBar: appBar,
+          appBar: isViewerRoute ? null : appBar,
           body: SafeArea(
             child: Column(
               children: <Widget>[

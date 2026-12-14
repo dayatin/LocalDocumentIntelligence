@@ -11,6 +11,21 @@ import '../platform/file_picker_service.dart';
 import 'adaptive_scaffold.dart';
 import 'app_destinations.dart';
 
+/// Route arguments passed when launching [DocumentViewerScreen].
+class ViewerLaunchArgs {
+  const ViewerLaunchArgs({
+    required this.filePath,
+    required this.displayName,
+    this.initialPageIndex = 0,
+    this.mimeType,
+  });
+
+  final String filePath;
+  final String displayName;
+  final int initialPageIndex;
+  final String? mimeType;
+}
+
 /// Root declarative router with stateful multi-branch adaptive shell.
 final Provider<GoRouter> appRouterProvider = Provider<GoRouter>((Ref ref) {
   return GoRouter(
@@ -22,7 +37,10 @@ final Provider<GoRouter> appRouterProvider = Provider<GoRouter>((Ref ref) {
           GoRouterState state,
           StatefulNavigationShell navigationShell,
         ) {
-          return AdaptiveShellScaffold(navigationShell: navigationShell);
+          return AdaptiveShellScaffold(
+            navigationShell: navigationShell,
+            location: state.uri.path,
+          );
         },
         branches: <StatefulShellBranch>[
           StatefulShellBranch(
@@ -38,6 +56,14 @@ final Provider<GoRouter> appRouterProvider = Provider<GoRouter>((Ref ref) {
                     name: 'viewer',
                     builder: (BuildContext context, GoRouterState state) {
                       final Object? extra = state.extra;
+                      if (extra is ViewerLaunchArgs) {
+                        return DocumentViewerScreen(
+                          filePath: extra.filePath,
+                          displayName: extra.displayName,
+                          initialPageIndex: extra.initialPageIndex,
+                          mimeType: extra.mimeType,
+                        );
+                      }
                       if (extra is SelectedDocumentFile) {
                         return DocumentViewerScreen(
                           filePath: extra.path,
@@ -48,9 +74,17 @@ final Provider<GoRouter> appRouterProvider = Provider<GoRouter>((Ref ref) {
                           state.uri.queryParameters['path'] ?? '';
                       final String name =
                           state.uri.queryParameters['name'] ?? 'Document Viewer';
+                      final int pageIndex = int.tryParse(
+                            state.uri.queryParameters['page'] ?? '',
+                          ) ??
+                          0;
+                      final String? mime =
+                          state.uri.queryParameters['mime'];
                       return DocumentViewerScreen(
                         filePath: path,
                         displayName: name,
+                        initialPageIndex: pageIndex,
+                        mimeType: mime,
                       );
                     },
                   ),

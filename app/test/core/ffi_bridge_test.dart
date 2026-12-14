@@ -944,6 +944,14 @@ void main() {
     final FfiDeviceTier tier = await service.getProbedDeviceTier();
     expect(service.effectiveDeviceTier, tier);
 
+    final String? samplePath = <String>[
+      '../tests/corpus/clean/sample_3page.pdf',
+      'tests/corpus/clean/sample_3page.pdf',
+    ].where((String p) => File(p).existsSync()).map((String p) => File(p).absolute.path).firstOrNull;
+    expect(samplePath, isNotNull);
+
+    // Opening without explicit tier automatically applies effectiveDeviceTier.
+    final FfiOpenedPdfDocument doc = await service.openPdfDocument(path: samplePath!);
     final FfiTileCacheStats stats = await service.getPdfTileCacheStats();
     final int expectedMb = switch (tier) {
       FfiDeviceTier.lowResourceMobile => 96,
@@ -951,5 +959,6 @@ void main() {
       FfiDeviceTier.highSpecDesktop => 512,
     };
     expect(stats.maxBytes.toInt(), expectedMb * 1024 * 1024);
+    expect(await service.closePdfDocument(doc.docId), isTrue);
   });
 }
