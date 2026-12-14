@@ -2,8 +2,9 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use docintel_core::image::{
     decode_image_from_file, infer_output_format, persist_image_atomic, restore_document_image,
@@ -46,6 +47,50 @@ use crate::frb_generated::StreamSink;
 use crate::guard::ffi_boundary;
 
 static ACTIVE_JOBS: LazyLock<Mutex<HashMap<String, CancelToken>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+struct JobPauseSignal {
+    paused: Mutex<bool>,
+    cv: Condvar,
+}
+
+impl JobPauseSignal {
+    fn new() -> Self {
+        Self {
+            paused: Mutex::new(false),
+            cv: Condvar::new(),
+        }
+    }
+
+    fn set_paused(&self, paused: bool) {
+        if let Ok(mut guard) = self.paused.lock() {
+            *guard = paused;
+            self.cv.notify_all();
+        }
+    }
+
+    fn wake(&self) {
+        self.cv.notify_all();
+    }
+
+    fn is_paused(&self) -> bool {
+        self.paused.lock().map(|g| *g).unwrap_or(false)
+    }
+
+    fn wait_while_paused(&self, cancel: &CancelToken) {
+        if let Ok(mut guard) = self.paused.lock() {
+            while *guard && !cancel.is_cancelled() {
+                let next = match self.cv.wait_timeout(guard, Duration::from_millis(20)) {
+                    Ok((g, _)) => g,
+                    Err(poisoned) => poisoned.into_inner().0,
+                };
+                guard = next;
+            }
+        }
+    }
+}
+
+static PAUSE_SIGNALS: LazyLock<Mutex<HashMap<String, Arc<JobPauseSignal>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 struct PdfSessionRuntime {
@@ -123,6 +168,10 @@ impl JobRegistrationGuard {
         }
         let token = CancelToken::new();
         guard.insert(job_id.to_string(), token.clone());
+        let pause = Arc::new(JobPauseSignal::new());
+        if let Ok(mut pguard) = PAUSE_SIGNALS.lock() {
+            pguard.insert(job_id.to_string(), Arc::clone(&pause));
+        }
         Ok((
             Self {
                 job_id: job_id.to_string(),
@@ -136,6 +185,11 @@ impl Drop for JobRegistrationGuard {
     fn drop(&mut self) {
         if let Ok(mut guard) = ACTIVE_JOBS.lock() {
             guard.remove(&self.job_id);
+        }
+        if let Ok(mut pguard) = PAUSE_SIGNALS.lock() {
+            if let Some(sig) = pguard.remove(&self.job_id) {
+                sig.wake();
+            }
         }
     }
 }
@@ -835,7 +889,7 @@ pub fn echo_zero_copy_buffer(bytes: Vec<u8>) -> Result<FfiBufferEcho, String> {
     })
 }
 
-/// Requests cooperative cancellation for an active FFI job.
+/// Requests cooperative cancellation for an active FFI job and wakes any paused workers.
 pub fn cancel_job(job_id: String) -> Result<bool, String> {
     ffi_boundary("ffi", || {
         let guard = ACTIVE_JOBS
@@ -845,8 +899,52 @@ pub fn cancel_job(job_id: String) -> Result<bool, String> {
                 code: "JOB_REGISTRY_POISONED".to_string(),
                 detail: "active job registry lock poisoned".to_string(),
             })?;
-        if let Some(token) = guard.get(&job_id) {
+        let cancelled = if let Some(token) = guard.get(&job_id) {
             token.cancel();
+            true
+        } else {
+            false
+        };
+        if let Ok(pguard) = PAUSE_SIGNALS.lock() {
+            if let Some(sig) = pguard.get(&job_id) {
+                sig.wake();
+            }
+        }
+        Ok(cancelled)
+    })
+}
+
+/// Cooperatively pauses an active streaming batch job between items (`REQ-UX-005`).
+pub fn pause_job(job_id: String) -> Result<bool, String> {
+    ffi_boundary("ffi", || {
+        let pguard = PAUSE_SIGNALS
+            .lock()
+            .map_err(|_| DocIntelError::EngineFailure {
+                subsystem: "ffi".to_string(),
+                code: "JOB_REGISTRY_POISONED".to_string(),
+                detail: "pause registry lock poisoned".to_string(),
+            })?;
+        if let Some(sig) = pguard.get(&job_id) {
+            sig.set_paused(true);
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    })
+}
+
+/// Resumes a cooperatively paused streaming batch job (`REQ-UX-005`).
+pub fn resume_job(job_id: String) -> Result<bool, String> {
+    ffi_boundary("ffi", || {
+        let pguard = PAUSE_SIGNALS
+            .lock()
+            .map_err(|_| DocIntelError::EngineFailure {
+                subsystem: "ffi".to_string(),
+                code: "JOB_REGISTRY_POISONED".to_string(),
+                detail: "pause registry lock poisoned".to_string(),
+            })?;
+        if let Some(sig) = pguard.get(&job_id) {
+            sig.set_paused(false);
             Ok(true)
         } else {
             Ok(false)
@@ -1453,6 +1551,54 @@ pub struct FfiBatchRestorationSummary {
     pub outcomes: Vec<FfiBatchImageOutcome>,
 }
 
+/// Real-time workflow event emitted during streaming multi-file batch restoration (`REQ-UX-005`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum FfiBatchStreamEvent {
+    /// Emitted once at batch startup.
+    Started {
+        /// Unique job identifier.
+        job_id: String,
+        /// Total queued items in this batch.
+        total: u32,
+        /// Bounded worker thread count allocated for execution.
+        effective_workers: u32,
+    },
+    /// Emitted immediately as each queued scan file finishes (`succeeded` or `failed`).
+    ItemCompleted {
+        /// Unique job identifier.
+        job_id: String,
+        /// Number of items finished so far.
+        completed: u32,
+        /// Total items in the batch.
+        total: u32,
+        /// Per-item execution result and quality metrics.
+        outcome: FfiBatchImageOutcome,
+    },
+    /// Emitted when cooperative pause halts scheduling further unstarted items.
+    Paused {
+        /// Unique job identifier.
+        job_id: String,
+        /// Completed item count when paused.
+        completed: u32,
+        /// Total items in the batch.
+        total: u32,
+    },
+    /// Emitted when a cooperatively paused batch resumes scheduling.
+    Resumed {
+        /// Unique job identifier.
+        job_id: String,
+        /// Completed item count upon resume.
+        completed: u32,
+        /// Total items in the batch.
+        total: u32,
+    },
+    /// Terminal event delivering the complete ordered batch summary.
+    Finished {
+        /// Aggregate ordered outcomes and timing summary.
+        summary: FfiBatchRestorationSummary,
+    },
+}
+
 /// Restores a local image file (`PNG`, `JPEG`, `TIFF`, `WebP`), optionally persists full-resolution
 /// output to `dst_path`, and returns aligned RGBA8888 before/after comparison buffers plus metrics.
 pub fn restore_image_preview(
@@ -1587,6 +1733,249 @@ pub fn run_image_batch_restoration(
                 .map(FfiBatchImageOutcome::from)
                 .collect(),
         })
+    })
+}
+
+fn run_streaming_batch_core(
+    job_id: &str,
+    items: Vec<FfiBatchImageSpec>,
+    config: FfiRestorationConfig,
+    tier: FfiDeviceTier,
+    cancel: &CancelToken,
+    pause_signal: &JobPauseSignal,
+    emit: &(dyn Fn(FfiBatchStreamEvent) -> Result<(), DocIntelError> + Sync),
+) -> Result<FfiBatchRestorationSummary, DocIntelError> {
+    let start = Instant::now();
+    let rust_tier: DeviceTier = tier.into();
+    let logical_cores = std::thread::available_parallelism()
+        .map(|n| n.get() as u32)
+        .unwrap_or(2);
+    let effective_workers = if items.is_empty() {
+        0
+    } else {
+        (rust_tier.max_page_workers(logical_cores).max(1) as usize)
+            .min(items.len())
+            .max(1)
+    };
+    let total = items.len();
+    let total_u32 = u32::try_from(total).unwrap_or(u32::MAX);
+
+    emit(FfiBatchStreamEvent::Started {
+        job_id: job_id.to_string(),
+        total: total_u32,
+        effective_workers: u32::try_from(effective_workers).unwrap_or(1),
+    })?;
+
+    if items.is_empty() {
+        let summary = FfiBatchRestorationSummary {
+            total: 0,
+            succeeded_count: 0,
+            failed_count: 0,
+            cancelled: cancel.is_cancelled(),
+            effective_workers: 0,
+            total_elapsed_ms: 0.0,
+            outcomes: Vec::new(),
+        };
+        emit(FfiBatchStreamEvent::Finished {
+            summary: summary.clone(),
+        })?;
+        return Ok(summary);
+    }
+
+    let batch_items: Vec<BatchImageItem> = items
+        .into_iter()
+        .map(|spec| BatchImageItem {
+            id: spec.id,
+            input_path: PathBuf::from(spec.input_path),
+            output_path: PathBuf::from(spec.output_path),
+            config_override: None,
+        })
+        .collect();
+    let jpeg_q = config.jpeg_quality.clamp(1, 100);
+    let single_cfg = BatchRestorationConfig {
+        default_config: config.into(),
+        tier: rust_tier,
+        limits: ResourceLimits::for_tier(rust_tier),
+        max_workers: 1,
+        default_output_format: ImageFormatKind::Png,
+        jpeg_quality: jpeg_q,
+        fail_fast: false,
+    };
+
+    let next_idx = AtomicUsize::new(0);
+    let completed_count = AtomicUsize::new(0);
+    let paused_announced = AtomicBool::new(false);
+    let slots: Vec<Mutex<Option<FfiBatchImageOutcome>>> =
+        (0..total).map(|_| Mutex::new(None)).collect();
+
+    std::thread::scope(|scope| {
+        for _ in 0..effective_workers {
+            scope.spawn(|| loop {
+                if pause_signal.is_paused()
+                    && !cancel.is_cancelled()
+                    && next_idx.load(Ordering::Acquire) < total
+                {
+                    if !paused_announced.swap(true, Ordering::AcqRel) {
+                        let done_u32 =
+                            u32::try_from(completed_count.load(Ordering::Acquire)).unwrap_or(0);
+                        let _ = emit(FfiBatchStreamEvent::Paused {
+                            job_id: job_id.to_string(),
+                            completed: done_u32,
+                            total: total_u32,
+                        });
+                    }
+                    pause_signal.wait_while_paused(cancel);
+                    if !cancel.is_cancelled() && paused_announced.swap(false, Ordering::AcqRel) {
+                        let done_u32 =
+                            u32::try_from(completed_count.load(Ordering::Acquire)).unwrap_or(0);
+                        let _ = emit(FfiBatchStreamEvent::Resumed {
+                            job_id: job_id.to_string(),
+                            completed: done_u32,
+                            total: total_u32,
+                        });
+                    }
+                }
+
+                let idx = next_idx.fetch_add(1, Ordering::AcqRel);
+                if idx >= total {
+                    break;
+                }
+                let item_slice = &batch_items[idx..=idx];
+                let outcome = match run_batch_restoration(item_slice, &single_cfg, cancel, None) {
+                    Ok(mut summary) => summary
+                        .outcomes
+                        .pop()
+                        .map(FfiBatchImageOutcome::from)
+                        .unwrap_or_else(|| FfiBatchImageOutcome {
+                            id: item_slice[0].id.clone(),
+                            input_path: item_slice[0].input_path.to_string_lossy().to_string(),
+                            output_path: item_slice[0].output_path.to_string_lossy().to_string(),
+                            succeeded: false,
+                            error_message: Some("missing batch outcome".to_string()),
+                            width_px: 0,
+                            height_px: 0,
+                            output_bytes: 0,
+                            metrics: None,
+                            elapsed_ms: 0.0,
+                        }),
+                    Err(err) => FfiBatchImageOutcome {
+                        id: item_slice[0].id.clone(),
+                        input_path: item_slice[0].input_path.to_string_lossy().to_string(),
+                        output_path: item_slice[0].output_path.to_string_lossy().to_string(),
+                        succeeded: false,
+                        error_message: Some(err.to_string()),
+                        width_px: 0,
+                        height_px: 0,
+                        output_bytes: 0,
+                        metrics: None,
+                        elapsed_ms: 0.0,
+                    },
+                };
+
+                if let Ok(mut guard) = slots[idx].lock() {
+                    *guard = Some(outcome.clone());
+                }
+                let done = completed_count.fetch_add(1, Ordering::AcqRel) + 1;
+                let _ = emit(FfiBatchStreamEvent::ItemCompleted {
+                    job_id: job_id.to_string(),
+                    completed: u32::try_from(done).unwrap_or(u32::MAX),
+                    total: total_u32,
+                    outcome,
+                });
+            });
+        }
+    });
+
+    let mut outcomes = Vec::with_capacity(total);
+    let mut succeeded_count = 0u32;
+    let mut failed_count = 0u32;
+    for (idx, slot) in slots.into_iter().enumerate() {
+        let outcome = slot
+            .into_inner()
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| FfiBatchImageOutcome {
+                id: batch_items[idx].id.clone(),
+                input_path: batch_items[idx].input_path.to_string_lossy().to_string(),
+                output_path: batch_items[idx].output_path.to_string_lossy().to_string(),
+                succeeded: false,
+                error_message: Some("worker slot poisoned".to_string()),
+                width_px: 0,
+                height_px: 0,
+                output_bytes: 0,
+                metrics: None,
+                elapsed_ms: 0.0,
+            });
+        if outcome.succeeded {
+            succeeded_count += 1;
+        } else {
+            failed_count += 1;
+        }
+        outcomes.push(outcome);
+    }
+
+    let summary = FfiBatchRestorationSummary {
+        total: total_u32,
+        succeeded_count,
+        failed_count,
+        cancelled: cancel.is_cancelled(),
+        effective_workers: u32::try_from(effective_workers).unwrap_or(1),
+        total_elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
+        outcomes,
+    };
+    emit(FfiBatchStreamEvent::Finished {
+        summary: summary.clone(),
+    })?;
+    Ok(summary)
+}
+
+/// Streams real-time item progress, cooperative pause/resume (`pause_job` / `resume_job`), and
+/// cooperative cancellation (`cancel_job`) during multi-file batch restoration (`REQ-UX-005`).
+pub fn stream_image_batch_restoration(
+    job_id: String,
+    items: Vec<FfiBatchImageSpec>,
+    config: FfiRestorationConfig,
+    tier: FfiDeviceTier,
+    sink: StreamSink<FfiBatchStreamEvent>,
+) -> Result<(), String> {
+    ffi_boundary("image", || {
+        if job_id.trim().is_empty() {
+            return Err(DocIntelError::invalid_input(
+                "EMPTY_JOB_ID",
+                "job_id must not be empty",
+            ));
+        }
+        let (_reg_guard, cancel) = JobRegistrationGuard::register(&job_id)?;
+        let pause_signal = PAUSE_SIGNALS
+            .lock()
+            .ok()
+            .and_then(|g| g.get(&job_id).cloned())
+            .unwrap_or_else(|| Arc::new(JobPauseSignal::new()));
+
+        let sink_mutex = Mutex::new(sink);
+        let _summary = run_streaming_batch_core(
+            &job_id,
+            items,
+            config,
+            tier,
+            &cancel,
+            &pause_signal,
+            &|ev| {
+                let guard = sink_mutex
+                    .lock()
+                    .map_err(|_| DocIntelError::EngineFailure {
+                        subsystem: "ffi".to_string(),
+                        code: "STREAM_SINK_LOCK_POISONED".to_string(),
+                        detail: "batch stream sink lock poisoned".to_string(),
+                    })?;
+                guard.add(ev).map_err(|_| DocIntelError::EngineFailure {
+                    subsystem: "ffi".to_string(),
+                    code: "STREAM_CLOSED".to_string(),
+                    detail: "Dart stream listener closed before batch completion".to_string(),
+                })
+            },
+        )?;
+        Ok(())
     })
 }
 
@@ -3767,5 +4156,154 @@ mod tests {
                 assert!(blk.y1 > blk.y0 && blk.y1 <= 1.0);
             }
         }
+    }
+
+    #[test]
+    fn batch_stream_progress_pause_resume_and_cancel_work_cleanly() {
+        let dir =
+            std::env::temp_dir().join(format!("docintel_ffi_batch_stream_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+
+        let mut specs = Vec::new();
+        for idx in 1..=3u32 {
+            let in_path = dir.join(format!("scan_{idx}.png"));
+            let out_path = dir.join(format!("scan_{idx}_out.png"));
+            let w = 64u32;
+            let h = 48u32;
+            let mut pixels = vec![235u8; (w * h * 3) as usize];
+            for y in 12..32 {
+                for x in 10..50 {
+                    let off = (y * w as usize + x) * 3;
+                    pixels[off] = 28;
+                    pixels[off + 1] = 28;
+                    pixels[off + 2] = 32;
+                }
+            }
+            if let Ok(buf) = docintel_core::image::ImageBuffer::new(
+                w,
+                h,
+                docintel_core::image::PixelFormat::Rgb8,
+                pixels,
+                None,
+            ) {
+                let _ = persist_image_atomic(&buf, &in_path, ImageFormatKind::Png, 95);
+            }
+            specs.push(FfiBatchImageSpec {
+                id: format!("item_{idx}"),
+                input_path: in_path.to_string_lossy().to_string(),
+                output_path: out_path.to_string_lossy().to_string(),
+            });
+        }
+
+        let cfg = FfiRestorationConfig {
+            preset: FfiRestorationPreset::FastEnhanceOnly,
+            enable_auto_crop: false,
+            enable_deskew: false,
+            enable_denoise: false,
+            enable_shadow_removal: false,
+            enable_sharpen: true,
+            jpeg_quality: 90,
+        };
+
+        // 1. Pause after item 1 completes, then resume and finish all 3 items.
+        let pause_job_id = "stream_pause_resume_test".to_string();
+        let reg = JobRegistrationGuard::register(&pause_job_id);
+        assert!(reg.is_ok(), "failed to register job");
+        if let Ok((_guard, cancel_token)) = reg {
+            let pause_signal = PAUSE_SIGNALS
+                .lock()
+                .ok()
+                .and_then(|g| g.get(&pause_job_id).cloned())
+                .unwrap_or_else(|| Arc::new(JobPauseSignal::new()));
+
+            let events = Mutex::new(Vec::<FfiBatchStreamEvent>::new());
+            let resumed_once = AtomicBool::new(false);
+            let sum_res = std::thread::scope(|s| {
+                run_streaming_batch_core(
+                    &pause_job_id,
+                    specs.clone(),
+                    cfg,
+                    FfiDeviceTier::LowResourceMobile,
+                    &cancel_token,
+                    &pause_signal,
+                    &|ev| {
+                        let should_pause =
+                            matches!(&ev, FfiBatchStreamEvent::ItemCompleted { completed: 1, .. });
+                        let is_paused = matches!(&ev, FfiBatchStreamEvent::Paused { .. });
+                        if let Ok(mut g) = events.lock() {
+                            g.push(ev);
+                        }
+                        if should_pause {
+                            let _ = pause_job(pause_job_id.clone());
+                        } else if is_paused && !resumed_once.swap(true, Ordering::AcqRel) {
+                            let jid = pause_job_id.clone();
+                            s.spawn(move || {
+                                std::thread::sleep(Duration::from_millis(25));
+                                let _ = resume_job(jid);
+                            });
+                        }
+                        Ok(())
+                    },
+                )
+            });
+
+            assert!(sum_res.is_ok(), "streaming batch failed: {sum_res:?}");
+            if let Ok(summary) = sum_res {
+                assert_eq!(summary.total, 3);
+                assert_eq!(summary.succeeded_count, 3);
+                assert!(!summary.cancelled);
+            }
+            if let Ok(ev_list) = events.lock() {
+                assert!(ev_list
+                    .iter()
+                    .any(|e| matches!(e, FfiBatchStreamEvent::Started { total: 3, .. })));
+                assert!(ev_list
+                    .iter()
+                    .any(|e| matches!(e, FfiBatchStreamEvent::Paused { completed: 1, .. })));
+                assert!(ev_list
+                    .iter()
+                    .any(|e| matches!(e, FfiBatchStreamEvent::Resumed { .. })));
+                assert!(ev_list
+                    .iter()
+                    .any(|e| matches!(e, FfiBatchStreamEvent::Finished { .. })));
+            }
+            drop(_guard);
+        }
+
+        // 2. Cooperative cancel after item 1 completes -> stops remaining items cleanly.
+        let cancel_job_id = "stream_cancel_test".to_string();
+        let reg2 = JobRegistrationGuard::register(&cancel_job_id);
+        assert!(reg2.is_ok(), "failed to register cancel job");
+        if let Ok((_guard2, cancel_token2)) = reg2 {
+            let pause_signal2 = PAUSE_SIGNALS
+                .lock()
+                .ok()
+                .and_then(|g| g.get(&cancel_job_id).cloned())
+                .unwrap_or_else(|| Arc::new(JobPauseSignal::new()));
+            let cancel_res = run_streaming_batch_core(
+                &cancel_job_id,
+                specs,
+                cfg,
+                FfiDeviceTier::LowResourceMobile,
+                &cancel_token2,
+                &pause_signal2,
+                &|ev| {
+                    if matches!(&ev, FfiBatchStreamEvent::ItemCompleted { completed: 1, .. }) {
+                        let _ = cancel_job(cancel_job_id.clone());
+                    }
+                    Ok(())
+                },
+            );
+            assert!(cancel_res.is_ok(), "cancel stream failed: {cancel_res:?}");
+            if let Ok(summary) = cancel_res {
+                assert!(summary.cancelled);
+                assert_eq!(summary.succeeded_count, 1);
+                assert_eq!(summary.failed_count, 2);
+            }
+            drop(_guard2);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

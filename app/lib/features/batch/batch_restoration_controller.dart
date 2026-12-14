@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -7,6 +8,26 @@ import '../../core/ffi/docintel_ffi_service.dart';
 import '../../core/platform/file_picker_service.dart';
 import '../../core/widgets/synchronized_comparison_view.dart';
 import '../viewer/rgba_image_decoder.dart';
+
+/// Lifecycle phase of the active or most recent batch workflow queue (`REQ-UX-005`).
+enum BatchQueuePhase {
+  idle,
+  running,
+  paused,
+  completed,
+  cancelled,
+  failed,
+}
+
+/// Execution state for each individual queued scan file (`REQ-UX-005`).
+enum BatchItemStatus {
+  queued,
+  running,
+  paused,
+  completed,
+  failed,
+  cancelled,
+}
 
 /// Abstract backend decoupling [BatchRestorationController] for live FFI and unit tests.
 abstract class BatchRestorationBackend {
@@ -24,6 +45,17 @@ abstract class BatchRestorationBackend {
     required FfiRestorationConfig config,
     FfiDeviceTier tier = FfiDeviceTier.standardMobileOrLaptop,
   });
+
+  Stream<FfiBatchStreamEvent> streamImageBatchRestoration({
+    required String jobId,
+    required List<FfiBatchImageSpec> items,
+    required FfiRestorationConfig config,
+    FfiDeviceTier tier = FfiDeviceTier.standardMobileOrLaptop,
+  });
+
+  Future<bool> pauseJob(String jobId);
+
+  Future<bool> resumeJob(String jobId);
 
   Future<bool> cancelJob(String jobId);
 }
@@ -64,6 +96,26 @@ class FfiBatchRestorationBackend implements BatchRestorationBackend {
       );
 
   @override
+  Stream<FfiBatchStreamEvent> streamImageBatchRestoration({
+    required String jobId,
+    required List<FfiBatchImageSpec> items,
+    required FfiRestorationConfig config,
+    FfiDeviceTier tier = FfiDeviceTier.standardMobileOrLaptop,
+  }) =>
+      _ffi.streamImageBatchRestoration(
+        jobId: jobId,
+        items: items,
+        config: config,
+        tier: tier,
+      );
+
+  @override
+  Future<bool> pauseJob(String jobId) => _ffi.pauseJob(jobId);
+
+  @override
+  Future<bool> resumeJob(String jobId) => _ffi.resumeJob(jobId);
+
+  @override
   Future<bool> cancelJob(String jobId) => _ffi.cancelJob(jobId);
 }
 
@@ -84,6 +136,12 @@ class BatchRestorationState {
     this.enableSharpen = true,
     this.isRunning = false,
     this.isInspecting = false,
+    this.queuePhase = BatchQueuePhase.idle,
+    this.completedCount = 0,
+    this.totalCount = 0,
+    this.effectiveWorkers = 0,
+    this.itemStatuses = const <String, BatchItemStatus>{},
+    this.itemOutcomes = const <String, FfiBatchImageOutcome>{},
     this.activeJobId,
     this.summary,
     this.selectedPath,
@@ -106,6 +164,12 @@ class BatchRestorationState {
   final bool enableSharpen;
   final bool isRunning;
   final bool isInspecting;
+  final BatchQueuePhase queuePhase;
+  final int completedCount;
+  final int totalCount;
+  final int effectiveWorkers;
+  final Map<String, BatchItemStatus> itemStatuses;
+  final Map<String, FfiBatchImageOutcome> itemOutcomes;
   final String? activeJobId;
   final FfiBatchRestorationSummary? summary;
   final String? selectedPath;
@@ -119,6 +183,10 @@ class BatchRestorationState {
   final String? errorMessage;
 
   bool get sideBySide => comparisonMode == ComparisonViewMode.sideBySide;
+  bool get isPaused => queuePhase == BatchQueuePhase.paused;
+  bool get isActiveJob => isRunning || isPaused;
+  double get progressFraction =>
+      totalCount <= 0 ? 0.0 : (completedCount / totalCount).clamp(0.0, 1.0);
 
   FfiRestorationConfig toFfiConfig() => FfiRestorationConfig(
         preset: preset,
@@ -140,6 +208,12 @@ class BatchRestorationState {
     bool? enableSharpen,
     bool? isRunning,
     bool? isInspecting,
+    BatchQueuePhase? queuePhase,
+    int? completedCount,
+    int? totalCount,
+    int? effectiveWorkers,
+    Map<String, BatchItemStatus>? itemStatuses,
+    Map<String, FfiBatchImageOutcome>? itemOutcomes,
     String? activeJobId,
     bool clearActiveJob = false,
     FfiBatchRestorationSummary? summary,
@@ -174,6 +248,12 @@ class BatchRestorationState {
       enableSharpen: enableSharpen ?? this.enableSharpen,
       isRunning: isRunning ?? this.isRunning,
       isInspecting: isInspecting ?? this.isInspecting,
+      queuePhase: queuePhase ?? this.queuePhase,
+      completedCount: completedCount ?? this.completedCount,
+      totalCount: totalCount ?? this.totalCount,
+      effectiveWorkers: effectiveWorkers ?? this.effectiveWorkers,
+      itemStatuses: itemStatuses ?? this.itemStatuses,
+      itemOutcomes: itemOutcomes ?? this.itemOutcomes,
       activeJobId: clearActiveJob ? null : (activeJobId ?? this.activeJobId),
       summary: clearSummary ? null : (summary ?? this.summary),
       selectedPath:
@@ -202,12 +282,15 @@ class BatchRestorationController extends Notifier<BatchRestorationState> {
   };
 
   int _jobCounter = 0;
+  StreamSubscription<FfiBatchStreamEvent>? _batchSub;
   ui.Image? _liveBefore;
   ui.Image? _liveAfter;
 
   @override
   BatchRestorationState build() {
     ref.onDispose(() {
+      unawaited(_batchSub?.cancel());
+      _batchSub = null;
       _liveBefore?.dispose();
       _liveAfter?.dispose();
       _liveBefore = null;
@@ -244,20 +327,63 @@ class BatchRestorationController extends Notifier<BatchRestorationState> {
   void addFiles(List<SelectedDocumentFile> files) {
     final Set<String> existing =
         state.queuedFiles.map((SelectedDocumentFile f) => f.path).toSet();
-    final List<SelectedDocumentFile> merged = <SelectedDocumentFile>[
-      ...state.queuedFiles,
-      ...files.where((SelectedDocumentFile f) => !existing.contains(f.path)),
-    ];
-    state = state.copyWith(queuedFiles: merged, clearError: true);
+    final List<SelectedDocumentFile> added = files
+        .where((SelectedDocumentFile f) => !existing.contains(f.path))
+        .toList();
+    if (added.isEmpty) {
+      return;
+    }
+    final Map<String, BatchItemStatus> nextStatuses =
+        Map<String, BatchItemStatus>.from(state.itemStatuses);
+    for (final SelectedDocumentFile f in added) {
+      nextStatuses.putIfAbsent(f.path, () => BatchItemStatus.queued);
+    }
+    state = state.copyWith(
+      queuedFiles: <SelectedDocumentFile>[...state.queuedFiles, ...added],
+      itemStatuses: nextStatuses,
+      clearError: true,
+    );
+  }
+
+  void removeFileAt(int index) {
+    if (state.isActiveJob || index < 0 || index >= state.queuedFiles.length) {
+      return;
+    }
+    final List<SelectedDocumentFile> nextFiles =
+        List<SelectedDocumentFile>.from(state.queuedFiles);
+    final SelectedDocumentFile removed = nextFiles.removeAt(index);
+    final Map<String, BatchItemStatus> nextStatuses =
+        Map<String, BatchItemStatus>.from(state.itemStatuses)
+          ..remove(removed.path);
+    final Map<String, FfiBatchImageOutcome> nextOutcomes =
+        Map<String, FfiBatchImageOutcome>.from(state.itemOutcomes)
+          ..remove(removed.path);
+    state = state.copyWith(
+      queuedFiles: nextFiles,
+      itemStatuses: nextStatuses,
+      itemOutcomes: nextOutcomes,
+      clearSelection: state.selectedPath == removed.path,
+      clearPreview: state.selectedPath == removed.path,
+      clearError: true,
+    );
   }
 
   void clearQueue() {
+    if (state.isActiveJob) {
+      return;
+    }
     final ui.Image? prevBefore = _liveBefore;
     final ui.Image? prevAfter = _liveAfter;
     _liveBefore = null;
     _liveAfter = null;
     state = state.copyWith(
       queuedFiles: const <SelectedDocumentFile>[],
+      queuePhase: BatchQueuePhase.idle,
+      completedCount: 0,
+      totalCount: 0,
+      effectiveWorkers: 0,
+      itemStatuses: const <String, BatchItemStatus>{},
+      itemOutcomes: const <String, FfiBatchImageOutcome>{},
       clearSummary: true,
       clearSelection: true,
       clearPreview: true,
@@ -347,14 +473,32 @@ class BatchRestorationController extends Notifier<BatchRestorationState> {
   }
 
   Future<void> runBatch({String? outputDirOverride}) async {
-    if (state.isRunning || state.queuedFiles.isEmpty) {
+    if (state.isActiveJob || state.queuedFiles.isEmpty) {
       return;
     }
 
+    await _batchSub?.cancel();
+    _batchSub = null;
+
     _jobCounter += 1;
     final String jobId = 'img_batch_$_jobCounter';
+    final List<SelectedDocumentFile> snapshotFiles =
+        List<SelectedDocumentFile>.from(state.queuedFiles);
+    final Map<String, BatchItemStatus> initialStatuses =
+        <String, BatchItemStatus>{
+      for (final SelectedDocumentFile f in snapshotFiles)
+        f.path: BatchItemStatus.running,
+    };
+
     state = state.copyWith(
       isRunning: true,
+      queuePhase: BatchQueuePhase.running,
+      completedCount: 0,
+      totalCount: snapshotFiles.length,
+      effectiveWorkers: 0,
+      itemStatuses: initialStatuses,
+      itemOutcomes: const <String, FfiBatchImageOutcome>{},
+      clearSummary: true,
       activeJobId: jobId,
       clearError: true,
     );
@@ -362,8 +506,8 @@ class BatchRestorationController extends Notifier<BatchRestorationState> {
     final BatchRestorationBackend backend =
         ref.read(batchRestorationBackendProvider);
     final List<FfiBatchImageSpec> specs = <FfiBatchImageSpec>[];
-    for (int i = 0; i < state.queuedFiles.length; i++) {
-      final SelectedDocumentFile file = state.queuedFiles[i];
+    for (int i = 0; i < snapshotFiles.length; i++) {
+      final SelectedDocumentFile file = snapshotFiles[i];
       final File inFile = File(file.path);
       final String outDir = outputDirOverride ??
           '${inFile.parent.path}${Platform.pathSeparator}docintel_restored';
@@ -378,20 +522,146 @@ class BatchRestorationController extends Notifier<BatchRestorationState> {
       );
     }
 
-    try {
-      final FfiBatchRestorationSummary summary =
-          await backend.runImageBatchRestoration(
-        jobId: jobId,
-        items: specs,
-        config: state.toFfiConfig(),
-      );
-      state = state.copyWith(
-        isRunning: false,
-        clearActiveJob: true,
-        summary: summary,
-      );
+    final Completer<void> doneCompleter = Completer<void>();
+    FfiBatchRestorationSummary? finalSummary;
 
-      final FfiBatchImageOutcome? firstSuccess = summary.outcomes
+    _batchSub = backend
+        .streamImageBatchRestoration(
+          jobId: jobId,
+          items: specs,
+          config: state.toFfiConfig(),
+        )
+        .listen(
+      (FfiBatchStreamEvent event) {
+        if (state.activeJobId != jobId) {
+          return;
+        }
+        switch (event) {
+          case FfiBatchStreamEvent_Started(:final total, :final effectiveWorkers):
+            state = state.copyWith(
+              totalCount: total,
+              effectiveWorkers: effectiveWorkers,
+            );
+          case FfiBatchStreamEvent_ItemCompleted(
+              :final completed,
+              :final total,
+              :final outcome,
+            ):
+            final Map<String, FfiBatchImageOutcome> nextOutcomes =
+                <String, FfiBatchImageOutcome>{
+              ...state.itemOutcomes,
+              outcome.inputPath: outcome,
+            };
+            final Map<String, BatchItemStatus> nextStatuses =
+                <String, BatchItemStatus>{
+              ...state.itemStatuses,
+              outcome.inputPath: outcome.succeeded
+                  ? BatchItemStatus.completed
+                  : ((outcome.errorMessage?.contains('cancel') ?? false)
+                      ? BatchItemStatus.cancelled
+                      : BatchItemStatus.failed),
+            };
+            state = state.copyWith(
+              completedCount: completed,
+              totalCount: total,
+              itemOutcomes: nextOutcomes,
+              itemStatuses: nextStatuses,
+            );
+          case FfiBatchStreamEvent_Paused(:final completed, :final total):
+            final Map<String, BatchItemStatus> nextStatuses =
+                Map<String, BatchItemStatus>.from(state.itemStatuses);
+            for (final MapEntry<String, BatchItemStatus> e
+                in nextStatuses.entries.toList()) {
+              if (e.value == BatchItemStatus.running ||
+                  e.value == BatchItemStatus.queued) {
+                nextStatuses[e.key] = BatchItemStatus.paused;
+              }
+            }
+            state = state.copyWith(
+              isRunning: false,
+              queuePhase: BatchQueuePhase.paused,
+              completedCount: completed,
+              totalCount: total,
+              itemStatuses: nextStatuses,
+            );
+          case FfiBatchStreamEvent_Resumed(:final completed, :final total):
+            final Map<String, BatchItemStatus> nextStatuses =
+                Map<String, BatchItemStatus>.from(state.itemStatuses);
+            for (final MapEntry<String, BatchItemStatus> e
+                in nextStatuses.entries.toList()) {
+              if (e.value == BatchItemStatus.paused) {
+                nextStatuses[e.key] = BatchItemStatus.running;
+              }
+            }
+            state = state.copyWith(
+              isRunning: true,
+              queuePhase: BatchQueuePhase.running,
+              completedCount: completed,
+              totalCount: total,
+              itemStatuses: nextStatuses,
+            );
+          case FfiBatchStreamEvent_Finished(:final summary):
+            finalSummary = summary;
+            final Map<String, FfiBatchImageOutcome> finalOutcomes =
+                <String, FfiBatchImageOutcome>{
+              for (final FfiBatchImageOutcome o in summary.outcomes) o.inputPath: o,
+            };
+            final Map<String, BatchItemStatus> finalStatuses =
+                <String, BatchItemStatus>{
+              for (final FfiBatchImageOutcome o in summary.outcomes)
+                o.inputPath: o.succeeded
+                    ? BatchItemStatus.completed
+                    : (summary.cancelled &&
+                            (o.errorMessage?.contains('cancel') ?? false)
+                        ? BatchItemStatus.cancelled
+                        : BatchItemStatus.failed),
+            };
+            final BatchQueuePhase endPhase = summary.cancelled
+                ? BatchQueuePhase.cancelled
+                : (summary.failedCount > 0 && summary.succeededCount == 0
+                    ? BatchQueuePhase.failed
+                    : BatchQueuePhase.completed);
+            state = state.copyWith(
+              isRunning: false,
+              queuePhase: endPhase,
+              completedCount: summary.succeededCount + summary.failedCount,
+              totalCount: summary.total,
+              effectiveWorkers: summary.effectiveWorkers,
+              itemOutcomes: finalOutcomes,
+              itemStatuses: finalStatuses,
+              clearActiveJob: true,
+              summary: summary,
+            );
+            if (!doneCompleter.isCompleted) {
+              doneCompleter.complete();
+            }
+        }
+      },
+      onError: (Object err) {
+        state = state.copyWith(
+          isRunning: false,
+          queuePhase: BatchQueuePhase.failed,
+          clearActiveJob: true,
+          errorMessage: 'Batch restoration failed: $err',
+        );
+        if (!doneCompleter.isCompleted) {
+          doneCompleter.complete();
+        }
+      },
+      onDone: () {
+        if (!doneCompleter.isCompleted) {
+          doneCompleter.complete();
+        }
+      },
+      cancelOnError: true,
+    );
+
+    await doneCompleter.future;
+    await _batchSub?.cancel();
+    _batchSub = null;
+
+    if (finalSummary != null) {
+      final FfiBatchImageOutcome? firstSuccess = finalSummary!.outcomes
           .cast<FfiBatchImageOutcome?>()
           .firstWhere(
             (FfiBatchImageOutcome? o) => o != null && o.succeeded,
@@ -400,13 +670,52 @@ class BatchRestorationController extends Notifier<BatchRestorationState> {
       if (firstSuccess != null) {
         await inspectImagePath(firstSuccess.inputPath);
       }
-    } catch (err) {
-      state = state.copyWith(
-        isRunning: false,
-        clearActiveJob: true,
-        errorMessage: 'Batch restoration failed: $err',
-      );
     }
+  }
+
+  /// Cooperatively pauses the active streaming batch after in-flight items complete (`REQ-UX-005`).
+  Future<void> pauseActiveBatch() async {
+    final String? jobId = state.activeJobId;
+    if (jobId == null || !state.isRunning) {
+      return;
+    }
+    final Map<String, BatchItemStatus> pausedStatuses =
+        Map<String, BatchItemStatus>.from(state.itemStatuses);
+    for (final MapEntry<String, BatchItemStatus> e
+        in pausedStatuses.entries.toList()) {
+      if (e.value == BatchItemStatus.running ||
+          e.value == BatchItemStatus.queued) {
+        pausedStatuses[e.key] = BatchItemStatus.paused;
+      }
+    }
+    state = state.copyWith(
+      isRunning: false,
+      queuePhase: BatchQueuePhase.paused,
+      itemStatuses: pausedStatuses,
+    );
+    await ref.read(batchRestorationBackendProvider).pauseJob(jobId);
+  }
+
+  /// Resumes a cooperatively paused batch workflow (`REQ-UX-005`).
+  Future<void> resumeActiveBatch() async {
+    final String? jobId = state.activeJobId;
+    if (jobId == null || !state.isPaused) {
+      return;
+    }
+    final Map<String, BatchItemStatus> runningStatuses =
+        Map<String, BatchItemStatus>.from(state.itemStatuses);
+    for (final MapEntry<String, BatchItemStatus> e
+        in runningStatuses.entries.toList()) {
+      if (e.value == BatchItemStatus.paused) {
+        runningStatuses[e.key] = BatchItemStatus.running;
+      }
+    }
+    state = state.copyWith(
+      isRunning: true,
+      queuePhase: BatchQueuePhase.running,
+      itemStatuses: runningStatuses,
+    );
+    await ref.read(batchRestorationBackendProvider).resumeJob(jobId);
   }
 
   Future<void> cancelActiveBatch() async {

@@ -8,9 +8,9 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'api.freezed.dart';
 
-// These functions are ignored because they are not marked as `pub`: `boxes_overlap`, `clone_pdf_session`, `emit_event`, `fnv1a_hash`, `now_epoch_secs_i64`, `open_library_stores`, `register`, `to_ffi_library_doc`, `with_pdf_runtime`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `JobRegistrationGuard`, `PdfSessionRuntime`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`
+// These functions are ignored because they are not marked as `pub`: `boxes_overlap`, `clone_pdf_session`, `emit_event`, `fnv1a_hash`, `is_paused`, `new`, `now_epoch_secs_i64`, `open_library_stores`, `register`, `run_streaming_batch_core`, `set_paused`, `to_ffi_library_doc`, `wait_while_paused`, `wake`, `with_pdf_runtime`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `JobPauseSignal`, `JobRegistrationGuard`, `PdfSessionRuntime`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`
 
 /// Returns workspace runtime topology confirming offline isolation outside `docintel-models`.
 Future<List<FfiSubsystemInfo>> getRuntimeTopology() =>
@@ -40,9 +40,17 @@ Future<void> validateRelativePathFfi({required String relPath}) =>
 Future<FfiBufferEcho> echoZeroCopyBuffer({required List<int> bytes}) =>
     RustLib.instance.api.crateApiEchoZeroCopyBuffer(bytes: bytes);
 
-/// Requests cooperative cancellation for an active FFI job.
+/// Requests cooperative cancellation for an active FFI job and wakes any paused workers.
 Future<bool> cancelJob({required String jobId}) =>
     RustLib.instance.api.crateApiCancelJob(jobId: jobId);
+
+/// Cooperatively pauses an active streaming batch job between items (`REQ-UX-005`).
+Future<bool> pauseJob({required String jobId}) =>
+    RustLib.instance.api.crateApiPauseJob(jobId: jobId);
+
+/// Resumes a cooperatively paused streaming batch job (`REQ-UX-005`).
+Future<bool> resumeJob({required String jobId}) =>
+    RustLib.instance.api.crateApiResumeJob(jobId: jobId);
 
 /// Opens a local PDF document after pure-Rust anti-DoS pre-flight checks and returns an opaque
 /// session ID together with page geometry, metadata, and flattened bookmarks.
@@ -253,6 +261,20 @@ Future<FfiBatchRestorationSummary> runImageBatchRestoration({
   required FfiRestorationConfig config,
   required FfiDeviceTier tier,
 }) => RustLib.instance.api.crateApiRunImageBatchRestoration(
+  jobId: jobId,
+  items: items,
+  config: config,
+  tier: tier,
+);
+
+/// Streams real-time item progress, cooperative pause/resume (`pause_job` / `resume_job`), and
+/// cooperative cancellation (`cancel_job`) during multi-file batch restoration (`REQ-UX-005`).
+Stream<FfiBatchStreamEvent> streamImageBatchRestoration({
+  required String jobId,
+  required List<FfiBatchImageSpec> items,
+  required FfiRestorationConfig config,
+  required FfiDeviceTier tier,
+}) => RustLib.instance.api.crateApiStreamImageBatchRestoration(
   jobId: jobId,
   items: items,
   config: config,
@@ -614,6 +636,45 @@ class FfiBatchRestorationSummary {
           effectiveWorkers == other.effectiveWorkers &&
           totalElapsedMs == other.totalElapsedMs &&
           outcomes == other.outcomes;
+}
+
+@freezed
+sealed class FfiBatchStreamEvent with _$FfiBatchStreamEvent {
+  const FfiBatchStreamEvent._();
+
+  /// Emitted once at batch startup.
+  const factory FfiBatchStreamEvent.started({
+    required String jobId,
+    required int total,
+    required int effectiveWorkers,
+  }) = FfiBatchStreamEvent_Started;
+
+  /// Emitted immediately as each queued scan file finishes (`succeeded` or `failed`).
+  const factory FfiBatchStreamEvent.itemCompleted({
+    required String jobId,
+    required int completed,
+    required int total,
+    required FfiBatchImageOutcome outcome,
+  }) = FfiBatchStreamEvent_ItemCompleted;
+
+  /// Emitted when cooperative pause halts scheduling further unstarted items.
+  const factory FfiBatchStreamEvent.paused({
+    required String jobId,
+    required int completed,
+    required int total,
+  }) = FfiBatchStreamEvent_Paused;
+
+  /// Emitted when a cooperatively paused batch resumes scheduling.
+  const factory FfiBatchStreamEvent.resumed({
+    required String jobId,
+    required int completed,
+    required int total,
+  }) = FfiBatchStreamEvent_Resumed;
+
+  /// Terminal event delivering the complete ordered batch summary.
+  const factory FfiBatchStreamEvent.finished({
+    required FfiBatchRestorationSummary summary,
+  }) = FfiBatchStreamEvent_Finished;
 }
 
 /// Result of a binary buffer round-trip across the FFI boundary.

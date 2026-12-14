@@ -76,8 +76,18 @@ class _HeaderAndControlsCard extends StatelessWidget {
     final ColorScheme colors = Theme.of(context).colorScheme;
 
     String statusTitle;
-    if (state.isRunning) {
-      statusTitle = 'Processing ${state.queuedFiles.length} local scans';
+    if (state.isPaused) {
+      statusTitle =
+          'Batch paused: ${state.completedCount}/${state.totalCount} restored';
+    } else if (state.isRunning) {
+      statusTitle = state.totalCount > 0
+          ? 'Processing ${state.completedCount}/${state.totalCount} local scans'
+          : 'Processing ${state.queuedFiles.length} local scans';
+    } else if (state.queuePhase == BatchQueuePhase.cancelled &&
+        state.summary != null) {
+      final FfiBatchRestorationSummary s = state.summary!;
+      statusTitle =
+          'Batch cancelled: ${s.succeededCount}/${s.total} restored (${s.failedCount} stopped)';
     } else if (state.summary != null) {
       final FfiBatchRestorationSummary s = state.summary!;
       statusTitle =
@@ -119,44 +129,76 @@ class _HeaderAndControlsCard extends StatelessWidget {
                   children: <Widget>[
                     OutlinedButton.icon(
                       key: const Key('batch-add-scans-btn'),
-                      onPressed: state.isRunning ? null : controller.pickImages,
+                      onPressed:
+                          state.isActiveJob ? null : controller.pickImages,
                       icon: const Icon(Icons.add_photo_alternate_outlined),
                       label: const Text('Add Scans'),
                     ),
-                    FilledButton.icon(
-                      key: const Key('batch-run-btn'),
-                      onPressed:
-                          state.isRunning || state.queuedFiles.isEmpty
-                              ? null
-                              : () => controller.runBatch(),
-                      icon: state.isRunning
-                          ? const SizedBox(
-                              width: 16,
-                              height: 16,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.auto_fix_high_outlined),
-                      label: const Text('Run Batch'),
-                    ),
+                    if (state.isRunning)
+                      OutlinedButton.icon(
+                        key: const Key('batch-pause-btn'),
+                        onPressed: controller.pauseActiveBatch,
+                        icon: const Icon(Icons.pause_outlined),
+                        label: const Text('Pause'),
+                      )
+                    else if (state.isPaused)
+                      FilledButton.icon(
+                        key: const Key('batch-resume-btn'),
+                        onPressed: controller.resumeActiveBatch,
+                        icon: const Icon(Icons.play_arrow_outlined),
+                        label: const Text('Resume'),
+                      )
+                    else
+                      FilledButton.icon(
+                        key: const Key('batch-run-btn'),
+                        onPressed: state.queuedFiles.isEmpty
+                            ? null
+                            : () => controller.runBatch(),
+                        icon: const Icon(Icons.auto_fix_high_outlined),
+                        label: const Text('Run Batch'),
+                      ),
                     OutlinedButton.icon(
                       key: const Key('batch-cancel-btn'),
-                      onPressed:
-                          state.isRunning ? controller.cancelActiveBatch : null,
+                      onPressed: state.isActiveJob
+                          ? controller.cancelActiveBatch
+                          : null,
                       icon: const Icon(Icons.cancel_outlined),
                       label: const Text('Cancel'),
                     ),
                     IconButton(
                       key: const Key('batch-clear-btn'),
                       tooltip: 'Clear Queue',
-                      onPressed: state.isRunning || state.queuedFiles.isEmpty
-                          ? null
-                          : controller.clearQueue,
+                      onPressed:
+                          state.isActiveJob || state.queuedFiles.isEmpty
+                              ? null
+                              : controller.clearQueue,
                       icon: const Icon(Icons.delete_sweep_outlined),
                     ),
                   ],
                 ),
               ],
             ),
+            if (state.isActiveJob || state.totalCount > 0) ...<Widget>[
+              const SizedBox(height: AppTokens.spaceSm),
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: LinearProgressIndicator(
+                      key: const Key('batch-progress-bar'),
+                      value: state.totalCount > 0 ? state.progressFraction : null,
+                      minHeight: 6,
+                      borderRadius: BorderRadius.circular(3),
+                    ),
+                  ),
+                  const SizedBox(width: AppTokens.spaceSm),
+                  Text(
+                    '${state.completedCount}/${state.totalCount} (${(state.progressFraction * 100).round()}%)',
+                    key: const Key('batch-progress-label'),
+                    style: text.labelMedium,
+                  ),
+                ],
+              ),
+            ],
             const SizedBox(height: AppTokens.spaceMd),
             Text('Preset', style: text.labelLarge),
             const SizedBox(height: AppTokens.spaceXs),
@@ -175,7 +217,7 @@ class _HeaderAndControlsCard extends StatelessWidget {
                     key: Key('preset-${p.name}'),
                     label: Text(label),
                     selected: state.preset == p,
-                    onSelected: state.isRunning
+                    onSelected: state.isActiveJob
                         ? null
                         : (_) => controller.selectPreset(p),
                   ),
@@ -191,28 +233,28 @@ class _HeaderAndControlsCard extends StatelessWidget {
                 FilterChip(
                   label: const Text('Auto Crop'),
                   selected: state.enableAutoCrop,
-                  onSelected: state.isRunning
+                  onSelected: state.isActiveJob
                       ? null
                       : (bool v) => controller.setStageFlags(enableAutoCrop: v),
                 ),
                 FilterChip(
                   label: const Text('Deskew'),
                   selected: state.enableDeskew,
-                  onSelected: state.isRunning
+                  onSelected: state.isActiveJob
                       ? null
                       : (bool v) => controller.setStageFlags(enableDeskew: v),
                 ),
                 FilterChip(
                   label: const Text('Denoise'),
                   selected: state.enableDenoise,
-                  onSelected: state.isRunning
+                  onSelected: state.isActiveJob
                       ? null
                       : (bool v) => controller.setStageFlags(enableDenoise: v),
                 ),
                 FilterChip(
                   label: const Text('Shadow Removal'),
                   selected: state.enableShadowRemoval,
-                  onSelected: state.isRunning
+                  onSelected: state.isActiveJob
                       ? null
                       : (bool v) =>
                           controller.setStageFlags(enableShadowRemoval: v),
@@ -220,7 +262,7 @@ class _HeaderAndControlsCard extends StatelessWidget {
                 FilterChip(
                   label: const Text('Sharpen'),
                   selected: state.enableSharpen,
-                  onSelected: state.isRunning
+                  onSelected: state.isActiveJob
                       ? null
                       : (bool v) => controller.setStageFlags(enableSharpen: v),
                 ),
@@ -251,6 +293,7 @@ class _QueueAndSummaryCard extends StatelessWidget {
       if (state.summary != null)
         for (final FfiBatchImageOutcome o in state.summary!.outcomes)
           o.inputPath: o,
+      ...state.itemOutcomes,
     };
 
     return Card(
@@ -281,49 +324,123 @@ class _QueueAndSummaryCard extends StatelessWidget {
                 itemBuilder: (BuildContext context, int index) {
                   final SelectedDocumentFile file = state.queuedFiles[index];
                   final FfiBatchImageOutcome? outcome = outcomesByInput[file.path];
+                  final BatchItemStatus itemStatus =
+                      state.itemStatuses[file.path] ??
+                          (outcome == null
+                              ? BatchItemStatus.queued
+                              : (outcome.succeeded
+                                  ? BatchItemStatus.completed
+                                  : BatchItemStatus.failed));
                   final bool isSelected = state.selectedPath == file.path;
 
+                  final (String statusLabel, IconData statusIcon, Color statusColor) =
+                      switch (itemStatus) {
+                    BatchItemStatus.queued => (
+                        'Queued',
+                        Icons.image_outlined,
+                        colors.primary,
+                      ),
+                    BatchItemStatus.running => (
+                        'Running',
+                        Icons.autorenew_outlined,
+                        colors.primary,
+                      ),
+                    BatchItemStatus.paused => (
+                        'Paused',
+                        Icons.pause_circle_outline,
+                        colors.tertiary,
+                      ),
+                    BatchItemStatus.completed => (
+                        'Restored',
+                        Icons.check_circle_outline,
+                        Colors.green,
+                      ),
+                    BatchItemStatus.cancelled => (
+                        'Cancelled',
+                        Icons.cancel_outlined,
+                        colors.outline,
+                      ),
+                    BatchItemStatus.failed => (
+                        'Failed',
+                        Icons.error_outline,
+                        colors.error,
+                      ),
+                  };
+
                   String subtitle =
-                      '${(file.sizeBytes / 1024).toStringAsFixed(1)} KB';
+                      '$statusLabel · ${(file.sizeBytes / 1024).toStringAsFixed(1)} KB';
                   if (outcome != null) {
                     if (outcome.succeeded && outcome.metrics != null) {
                       final FfiComparisonQualityMetrics m = outcome.metrics!;
                       subtitle =
-                          '${outcome.widthPx}x${outcome.heightPx} · PSNR ${m.psnrDb.toStringAsFixed(1)} dB · SSIM ${m.ssim.toStringAsFixed(3)} · ${outcome.elapsedMs.toStringAsFixed(0)} ms';
+                          '$statusLabel · ${outcome.widthPx}x${outcome.heightPx} · PSNR ${m.psnrDb.toStringAsFixed(1)} dB · SSIM ${m.ssim.toStringAsFixed(3)} · ${outcome.elapsedMs.toStringAsFixed(0)} ms';
                     } else {
-                      subtitle = outcome.errorMessage ?? 'Failed';
+                      subtitle =
+                          '$statusLabel · ${outcome.errorMessage ?? 'Failed'}';
                     }
                   }
 
                   return ListTile(
                     selected: isSelected,
                     contentPadding: EdgeInsets.zero,
-                    leading: Icon(
-                      outcome == null
-                          ? Icons.image_outlined
-                          : (outcome.succeeded
-                              ? Icons.check_circle_outline
-                              : Icons.error_outline),
-                      color: outcome == null
-                          ? colors.primary
-                          : (outcome.succeeded ? Colors.green : colors.error),
-                    ),
-                    title: Text(
-                      file.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+                    horizontalTitleGap: 8,
+                    minLeadingWidth: 24,
+                    leading: Icon(statusIcon, color: statusColor),
+                    title: Wrap(
+                      spacing: AppTokens.spaceXs,
+                      runSpacing: 2,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: <Widget>[
+                        Text(
+                          file.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        Text(
+                          statusLabel,
+                          key: Key('queue-item-status-$index'),
+                          style: text.labelSmall?.copyWith(
+                            color: statusColor,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
                     ),
                     subtitle: Text(
                       subtitle,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                     ),
-                    trailing: TextButton(
-                      key: Key('inspect-item-$index'),
-                      onPressed: state.isInspecting
-                          ? null
-                          : () => controller.inspectImagePath(file.path),
-                      child: const Text('Inspect'),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        TextButton(
+                          key: Key('inspect-item-$index'),
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: AppTokens.spaceXs,
+                            ),
+                          ),
+                          onPressed: state.isInspecting
+                              ? null
+                              : () => controller.inspectImagePath(file.path),
+                          child: const Text('Inspect'),
+                        ),
+                        IconButton(
+                          key: Key('remove-item-$index'),
+                          tooltip: 'Remove from queue',
+                          padding: const EdgeInsets.all(4),
+                          constraints: const BoxConstraints(
+                            minWidth: 32,
+                            minHeight: 32,
+                          ),
+                          onPressed: state.isActiveJob
+                              ? null
+                              : () => controller.removeFileAt(index),
+                          icon: const Icon(Icons.close, size: 18),
+                        ),
+                      ],
                     ),
                   );
                 },

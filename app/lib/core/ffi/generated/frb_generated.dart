@@ -66,7 +66,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.12.0';
 
   @override
-  int get rustContentHash => -940097858;
+  int get rustContentHash => -86744494;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -206,6 +206,8 @@ abstract class RustLibApi extends BaseApi {
     required FfiDeviceTier tier,
   });
 
+  Future<bool> crateApiPauseJob({required String jobId});
+
   Future<void> crateApiRegisterTrustedModelKey({
     required String modelsDir,
     required String keyId,
@@ -252,6 +254,8 @@ abstract class RustLibApi extends BaseApi {
     required FfiDeviceTier tier,
   });
 
+  Future<bool> crateApiResumeJob({required String jobId});
+
   Future<FfiInstalledModelRecord> crateApiRollbackModelPackage({
     required String modelsDir,
     required String packageId,
@@ -284,6 +288,13 @@ abstract class RustLibApi extends BaseApi {
     required String query,
     String? tagFilter,
     required int limit,
+  });
+
+  Stream<FfiBatchStreamEvent> crateApiStreamImageBatchRestoration({
+    required String jobId,
+    required List<FfiBatchImageSpec> items,
+    required FfiRestorationConfig config,
+    required FfiDeviceTier tier,
   });
 
   Future<FfiPdfMetadata> crateApiStripPdfMetadata({
@@ -1221,6 +1232,34 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
+  Future<bool> crateApiPauseJob({required String jobId}) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(jobId, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 26,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiPauseJobConstMeta,
+        argValues: [jobId],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiPauseJobConstMeta =>
+      const TaskConstMeta(debugName: "pause_job", argNames: ["jobId"]);
+
+  @override
   Future<void> crateApiRegisterTrustedModelKey({
     required String modelsDir,
     required String keyId,
@@ -1238,7 +1277,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 26,
+            funcId: 27,
             port: port_,
           );
         },
@@ -1273,7 +1312,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 27,
+            funcId: 28,
             port: port_,
           );
         },
@@ -1314,7 +1353,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 28,
+            funcId: 29,
             port: port_,
           );
         },
@@ -1361,7 +1400,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 29,
+            funcId: 30,
             port: port_,
           );
         },
@@ -1418,7 +1457,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 30,
+            funcId: 31,
             port: port_,
           );
         },
@@ -1458,7 +1497,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 31,
+            funcId: 32,
             port: port_,
           );
         },
@@ -1480,6 +1519,34 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<bool> crateApiResumeJob({required String jobId}) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(jobId, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 33,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiResumeJobConstMeta,
+        argValues: [jobId],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiResumeJobConstMeta =>
+      const TaskConstMeta(debugName: "resume_job", argNames: ["jobId"]);
+
+  @override
   Future<FfiInstalledModelRecord> crateApiRollbackModelPackage({
     required String modelsDir,
     required String packageId,
@@ -1495,7 +1562,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 32,
+            funcId: 34,
             port: port_,
           );
         },
@@ -1536,7 +1603,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 33,
+            funcId: 35,
             port: port_,
           );
         },
@@ -1575,7 +1642,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             pdeCallFfi(
               generalizedFrbRustBinding,
               serializer,
-              funcId: 34,
+              funcId: 36,
               port: port_,
             );
           },
@@ -1616,7 +1683,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 35,
+            funcId: 37,
             port: port_,
           );
         },
@@ -1655,7 +1722,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 36,
+            funcId: 38,
             port: port_,
           );
         },
@@ -1676,6 +1743,50 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
+  Stream<FfiBatchStreamEvent> crateApiStreamImageBatchRestoration({
+    required String jobId,
+    required List<FfiBatchImageSpec> items,
+    required FfiRestorationConfig config,
+    required FfiDeviceTier tier,
+  }) {
+    final sink = RustStreamSink<FfiBatchStreamEvent>();
+    unawaited(
+      handler.executeNormal(
+        NormalTask(
+          callFfi: (port_) {
+            final serializer = SseSerializer(generalizedFrbRustBinding);
+            sse_encode_String(jobId, serializer);
+            sse_encode_list_ffi_batch_image_spec(items, serializer);
+            sse_encode_box_autoadd_ffi_restoration_config(config, serializer);
+            sse_encode_ffi_device_tier(tier, serializer);
+            sse_encode_StreamSink_ffi_batch_stream_event_Sse(sink, serializer);
+            pdeCallFfi(
+              generalizedFrbRustBinding,
+              serializer,
+              funcId: 39,
+              port: port_,
+            );
+          },
+          codec: SseCodec(
+            decodeSuccessData: sse_decode_unit,
+            decodeErrorData: sse_decode_String,
+          ),
+          constMeta: kCrateApiStreamImageBatchRestorationConstMeta,
+          argValues: [jobId, items, config, tier, sink],
+          apiImpl: this,
+        ),
+      ),
+    );
+    return sink.stream;
+  }
+
+  TaskConstMeta get kCrateApiStreamImageBatchRestorationConstMeta =>
+      const TaskConstMeta(
+        debugName: "stream_image_batch_restoration",
+        argNames: ["jobId", "items", "config", "tier", "sink"],
+      );
+
+  @override
   Future<FfiPdfMetadata> crateApiStripPdfMetadata({
     required String srcPath,
     required String dstPath,
@@ -1691,7 +1802,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 37,
+            funcId: 40,
             port: port_,
           );
         },
@@ -1727,7 +1838,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 38,
+            funcId: 41,
             port: port_,
           );
         },
@@ -1766,7 +1877,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 39,
+            funcId: 42,
             port: port_,
           );
         },
@@ -1802,7 +1913,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 40,
+            funcId: 43,
             port: port_,
           );
         },
@@ -1833,7 +1944,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 41,
+            funcId: 44,
             port: port_,
           );
         },
@@ -1868,7 +1979,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 42,
+            funcId: 45,
             port: port_,
           );
         },
@@ -1896,6 +2007,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  RustStreamSink<FfiBatchStreamEvent>
+  dco_decode_StreamSink_ffi_batch_stream_event_Sse(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    throw UnimplementedError();
+  }
+
+  @protected
   RustStreamSink<FfiJobEvent> dco_decode_StreamSink_ffi_job_event_Sse(
     dynamic raw,
   ) {
@@ -1913,6 +2031,21 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   bool dco_decode_bool(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw as bool;
+  }
+
+  @protected
+  FfiBatchImageOutcome dco_decode_box_autoadd_ffi_batch_image_outcome(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_ffi_batch_image_outcome(raw);
+  }
+
+  @protected
+  FfiBatchRestorationSummary
+  dco_decode_box_autoadd_ffi_batch_restoration_summary(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_ffi_batch_restoration_summary(raw);
   }
 
   @protected
@@ -2016,6 +2149,44 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       totalElapsedMs: dco_decode_f_64(arr[5]),
       outcomes: dco_decode_list_ffi_batch_image_outcome(arr[6]),
     );
+  }
+
+  @protected
+  FfiBatchStreamEvent dco_decode_ffi_batch_stream_event(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    switch (raw[0]) {
+      case 0:
+        return FfiBatchStreamEvent_Started(
+          jobId: dco_decode_String(raw[1]),
+          total: dco_decode_u_32(raw[2]),
+          effectiveWorkers: dco_decode_u_32(raw[3]),
+        );
+      case 1:
+        return FfiBatchStreamEvent_ItemCompleted(
+          jobId: dco_decode_String(raw[1]),
+          completed: dco_decode_u_32(raw[2]),
+          total: dco_decode_u_32(raw[3]),
+          outcome: dco_decode_box_autoadd_ffi_batch_image_outcome(raw[4]),
+        );
+      case 2:
+        return FfiBatchStreamEvent_Paused(
+          jobId: dco_decode_String(raw[1]),
+          completed: dco_decode_u_32(raw[2]),
+          total: dco_decode_u_32(raw[3]),
+        );
+      case 3:
+        return FfiBatchStreamEvent_Resumed(
+          jobId: dco_decode_String(raw[1]),
+          completed: dco_decode_u_32(raw[2]),
+          total: dco_decode_u_32(raw[3]),
+        );
+      case 4:
+        return FfiBatchStreamEvent_Finished(
+          summary: dco_decode_box_autoadd_ffi_batch_restoration_summary(raw[1]),
+        );
+      default:
+        throw Exception("unreachable");
+    }
   }
 
   @protected
@@ -2900,6 +3071,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  RustStreamSink<FfiBatchStreamEvent>
+  sse_decode_StreamSink_ffi_batch_stream_event_Sse(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    throw UnimplementedError('Unreachable ()');
+  }
+
+  @protected
   RustStreamSink<FfiJobEvent> sse_decode_StreamSink_ffi_job_event_Sse(
     SseDeserializer deserializer,
   ) {
@@ -2918,6 +3098,23 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   bool sse_decode_bool(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return deserializer.buffer.getUint8() != 0;
+  }
+
+  @protected
+  FfiBatchImageOutcome sse_decode_box_autoadd_ffi_batch_image_outcome(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_ffi_batch_image_outcome(deserializer));
+  }
+
+  @protected
+  FfiBatchRestorationSummary
+  sse_decode_box_autoadd_ffi_batch_restoration_summary(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_ffi_batch_restoration_summary(deserializer));
   }
 
   @protected
@@ -3038,6 +3235,64 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       totalElapsedMs: var_totalElapsedMs,
       outcomes: var_outcomes,
     );
+  }
+
+  @protected
+  FfiBatchStreamEvent sse_decode_ffi_batch_stream_event(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var tag_ = sse_decode_i_32(deserializer);
+    switch (tag_) {
+      case 0:
+        var var_jobId = sse_decode_String(deserializer);
+        var var_total = sse_decode_u_32(deserializer);
+        var var_effectiveWorkers = sse_decode_u_32(deserializer);
+        return FfiBatchStreamEvent_Started(
+          jobId: var_jobId,
+          total: var_total,
+          effectiveWorkers: var_effectiveWorkers,
+        );
+      case 1:
+        var var_jobId = sse_decode_String(deserializer);
+        var var_completed = sse_decode_u_32(deserializer);
+        var var_total = sse_decode_u_32(deserializer);
+        var var_outcome = sse_decode_box_autoadd_ffi_batch_image_outcome(
+          deserializer,
+        );
+        return FfiBatchStreamEvent_ItemCompleted(
+          jobId: var_jobId,
+          completed: var_completed,
+          total: var_total,
+          outcome: var_outcome,
+        );
+      case 2:
+        var var_jobId = sse_decode_String(deserializer);
+        var var_completed = sse_decode_u_32(deserializer);
+        var var_total = sse_decode_u_32(deserializer);
+        return FfiBatchStreamEvent_Paused(
+          jobId: var_jobId,
+          completed: var_completed,
+          total: var_total,
+        );
+      case 3:
+        var var_jobId = sse_decode_String(deserializer);
+        var var_completed = sse_decode_u_32(deserializer);
+        var var_total = sse_decode_u_32(deserializer);
+        return FfiBatchStreamEvent_Resumed(
+          jobId: var_jobId,
+          completed: var_completed,
+          total: var_total,
+        );
+      case 4:
+        var var_summary = sse_decode_box_autoadd_ffi_batch_restoration_summary(
+          deserializer,
+        );
+        return FfiBatchStreamEvent_Finished(summary: var_summary);
+      default:
+        throw UnimplementedError('');
+    }
   }
 
   @protected
@@ -4245,6 +4500,23 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_StreamSink_ffi_batch_stream_event_Sse(
+    RustStreamSink<FfiBatchStreamEvent> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(
+      self.setupAndSerialize(
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_ffi_batch_stream_event,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+      ),
+      serializer,
+    );
+  }
+
+  @protected
   void sse_encode_StreamSink_ffi_job_event_Sse(
     RustStreamSink<FfiJobEvent> self,
     SseSerializer serializer,
@@ -4271,6 +4543,24 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   void sse_encode_bool(bool self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     serializer.buffer.putUint8(self ? 1 : 0);
+  }
+
+  @protected
+  void sse_encode_box_autoadd_ffi_batch_image_outcome(
+    FfiBatchImageOutcome self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_ffi_batch_image_outcome(self, serializer);
+  }
+
+  @protected
+  void sse_encode_box_autoadd_ffi_batch_restoration_summary(
+    FfiBatchRestorationSummary self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_ffi_batch_restoration_summary(self, serializer);
   }
 
   @protected
@@ -4372,6 +4662,60 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_u_32(self.effectiveWorkers, serializer);
     sse_encode_f_64(self.totalElapsedMs, serializer);
     sse_encode_list_ffi_batch_image_outcome(self.outcomes, serializer);
+  }
+
+  @protected
+  void sse_encode_ffi_batch_stream_event(
+    FfiBatchStreamEvent self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    switch (self) {
+      case FfiBatchStreamEvent_Started(
+        jobId: final jobId,
+        total: final total,
+        effectiveWorkers: final effectiveWorkers,
+      ):
+        sse_encode_i_32(0, serializer);
+        sse_encode_String(jobId, serializer);
+        sse_encode_u_32(total, serializer);
+        sse_encode_u_32(effectiveWorkers, serializer);
+      case FfiBatchStreamEvent_ItemCompleted(
+        jobId: final jobId,
+        completed: final completed,
+        total: final total,
+        outcome: final outcome,
+      ):
+        sse_encode_i_32(1, serializer);
+        sse_encode_String(jobId, serializer);
+        sse_encode_u_32(completed, serializer);
+        sse_encode_u_32(total, serializer);
+        sse_encode_box_autoadd_ffi_batch_image_outcome(outcome, serializer);
+      case FfiBatchStreamEvent_Paused(
+        jobId: final jobId,
+        completed: final completed,
+        total: final total,
+      ):
+        sse_encode_i_32(2, serializer);
+        sse_encode_String(jobId, serializer);
+        sse_encode_u_32(completed, serializer);
+        sse_encode_u_32(total, serializer);
+      case FfiBatchStreamEvent_Resumed(
+        jobId: final jobId,
+        completed: final completed,
+        total: final total,
+      ):
+        sse_encode_i_32(3, serializer);
+        sse_encode_String(jobId, serializer);
+        sse_encode_u_32(completed, serializer);
+        sse_encode_u_32(total, serializer);
+      case FfiBatchStreamEvent_Finished(summary: final summary):
+        sse_encode_i_32(4, serializer);
+        sse_encode_box_autoadd_ffi_batch_restoration_summary(
+          summary,
+          serializer,
+        );
+    }
   }
 
   @protected

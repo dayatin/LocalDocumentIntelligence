@@ -11,6 +11,12 @@ export 'generated/api.dart'
         FfiBatchImageOutcome,
         FfiBatchImageSpec,
         FfiBatchRestorationSummary,
+        FfiBatchStreamEvent,
+        FfiBatchStreamEvent_Finished,
+        FfiBatchStreamEvent_ItemCompleted,
+        FfiBatchStreamEvent_Paused,
+        FfiBatchStreamEvent_Resumed,
+        FfiBatchStreamEvent_Started,
         FfiBufferEcho,
         FfiComparisonQualityMetrics,
         FfiDeviceTier,
@@ -181,6 +187,16 @@ class DocIntelFfiService {
   Future<bool> cancelJob(String jobId) async {
     await ensureInitialized();
     return ffi_api.cancelJob(jobId: jobId);
+  }
+
+  Future<bool> pauseJob(String jobId) async {
+    await ensureInitialized();
+    return ffi_api.pauseJob(jobId: jobId);
+  }
+
+  Future<bool> resumeJob(String jobId) async {
+    await ensureInitialized();
+    return ffi_api.resumeJob(jobId: jobId);
   }
 
   Future<ffi_api.FfiOpenedPdfDocument> openPdfDocument({
@@ -420,6 +436,21 @@ class DocIntelFfiService {
   }) async {
     await ensureInitialized();
     return ffi_api.runImageBatchRestoration(
+      jobId: jobId,
+      items: items,
+      config: config,
+      tier: tier,
+    );
+  }
+
+  Stream<ffi_api.FfiBatchStreamEvent> streamImageBatchRestoration({
+    required String jobId,
+    required List<ffi_api.FfiBatchImageSpec> items,
+    required ffi_api.FfiRestorationConfig config,
+    ffi_api.FfiDeviceTier tier = ffi_api.FfiDeviceTier.standardMobileOrLaptop,
+  }) async* {
+    await ensureInitialized();
+    yield* ffi_api.streamImageBatchRestoration(
       jobId: jobId,
       items: items,
       config: config,

@@ -22,6 +22,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   AnyhowException dco_decode_AnyhowException(dynamic raw);
 
   @protected
+  RustStreamSink<FfiBatchStreamEvent>
+  dco_decode_StreamSink_ffi_batch_stream_event_Sse(dynamic raw);
+
+  @protected
   RustStreamSink<FfiJobEvent> dco_decode_StreamSink_ffi_job_event_Sse(
     dynamic raw,
   );
@@ -31,6 +35,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   bool dco_decode_bool(dynamic raw);
+
+  @protected
+  FfiBatchImageOutcome dco_decode_box_autoadd_ffi_batch_image_outcome(
+    dynamic raw,
+  );
+
+  @protected
+  FfiBatchRestorationSummary
+  dco_decode_box_autoadd_ffi_batch_restoration_summary(dynamic raw);
 
   @protected
   FfiComparisonQualityMetrics
@@ -70,6 +83,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FfiBatchRestorationSummary dco_decode_ffi_batch_restoration_summary(
     dynamic raw,
   );
+
+  @protected
+  FfiBatchStreamEvent dco_decode_ffi_batch_stream_event(dynamic raw);
 
   @protected
   FfiBufferEcho dco_decode_ffi_buffer_echo(dynamic raw);
@@ -324,6 +340,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   AnyhowException sse_decode_AnyhowException(SseDeserializer deserializer);
 
   @protected
+  RustStreamSink<FfiBatchStreamEvent>
+  sse_decode_StreamSink_ffi_batch_stream_event_Sse(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   RustStreamSink<FfiJobEvent> sse_decode_StreamSink_ffi_job_event_Sse(
     SseDeserializer deserializer,
   );
@@ -333,6 +355,17 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   bool sse_decode_bool(SseDeserializer deserializer);
+
+  @protected
+  FfiBatchImageOutcome sse_decode_box_autoadd_ffi_batch_image_outcome(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiBatchRestorationSummary
+  sse_decode_box_autoadd_ffi_batch_restoration_summary(
+    SseDeserializer deserializer,
+  );
 
   @protected
   FfiComparisonQualityMetrics
@@ -376,6 +409,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FfiBatchRestorationSummary sse_decode_ffi_batch_restoration_summary(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiBatchStreamEvent sse_decode_ffi_batch_stream_event(
     SseDeserializer deserializer,
   );
 
@@ -727,6 +765,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_StreamSink_ffi_batch_stream_event_Sse(
+    RustStreamSink<FfiBatchStreamEvent> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_StreamSink_ffi_job_event_Sse(
     RustStreamSink<FfiJobEvent> self,
     SseSerializer serializer,
@@ -737,6 +781,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_bool(bool self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_ffi_batch_image_outcome(
+    FfiBatchImageOutcome self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_ffi_batch_restoration_summary(
+    FfiBatchRestorationSummary self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_box_autoadd_ffi_comparison_quality_metrics(
@@ -786,6 +842,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_ffi_batch_restoration_summary(
     FfiBatchRestorationSummary self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_batch_stream_event(
+    FfiBatchStreamEvent self,
     SseSerializer serializer,
   );
 

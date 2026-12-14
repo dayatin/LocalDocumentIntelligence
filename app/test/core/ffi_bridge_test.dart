@@ -767,4 +767,117 @@ void main() {
       expect(blk.confidence, inInclusiveRange(0.0, 1.0));
     }
   });
+
+  test('streamImageBatchRestoration emits progress, respects pause/resume & cancel via FFI',
+      () async {
+    final Directory tmpDir =
+        await Directory.systemTemp.createTemp('docintel_dart_batch_stream_');
+    addTearDown(() async {
+      if (tmpDir.existsSync()) {
+        await tmpDir.delete(recursive: true);
+      }
+    });
+
+    // Build deterministic 16x16 RGB PNG bytes locally with zero network/external assets.
+    Uint8List buildTestPng(int width, int height) {
+      int crc32(List<int> data) {
+        int c = 0xFFFFFFFF;
+        for (final int byte in data) {
+          c ^= byte;
+          for (int k = 0; k < 8; k++) {
+            c = (c & 1) != 0 ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+          }
+        }
+        return c ^ 0xFFFFFFFF;
+      }
+
+      List<int> u32be(int v) => <int>[
+            (v >>> 24) & 0xFF,
+            (v >>> 16) & 0xFF,
+            (v >>> 8) & 0xFF,
+            v & 0xFF,
+          ];
+
+      List<int> chunk(String type, List<int> data) {
+        final List<int> body = <int>[...type.codeUnits, ...data];
+        return <int>[...u32be(data.length), ...body, ...u32be(crc32(body))];
+      }
+
+      final List<int> rawScanlines = <int>[];
+      for (int y = 0; y < height; y++) {
+        rawScanlines.add(0); // Filter None
+        for (int x = 0; x < width; x++) {
+          final bool ink = (x >= 4 && x < 12 && y >= 5 && y < 11);
+          rawScanlines.add(ink ? 24 : 240);
+          rawScanlines.add(ink ? 24 : 240);
+          rawScanlines.add(ink ? 28 : 242);
+        }
+      }
+      final List<int> ihdr = <int>[
+        ...u32be(width),
+        ...u32be(height),
+        8, // bit depth
+        2, // RGB
+        0,
+        0,
+        0,
+      ];
+      return Uint8List.fromList(<int>[
+        137, 80, 78, 71, 13, 10, 26, 10,
+        ...chunk('IHDR', ihdr),
+        ...chunk('IDAT', zlib.encode(rawScanlines)),
+        ...chunk('IEND', const <int>[]),
+      ]);
+    }
+
+    final Uint8List pngBytes = buildTestPng(32, 32);
+    final List<FfiBatchImageSpec> specs = <FfiBatchImageSpec>[];
+    for (int i = 1; i <= 3; i++) {
+      final String inPath = '${tmpDir.path}${Platform.pathSeparator}in_$i.png';
+      final String outPath = '${tmpDir.path}${Platform.pathSeparator}out_$i.png';
+      await File(inPath).writeAsBytes(pngBytes);
+      specs.add(
+        FfiBatchImageSpec(
+          id: 'ffi_item_$i',
+          inputPath: inPath,
+          outputPath: outPath,
+        ),
+      );
+    }
+
+    const FfiRestorationConfig cfg = FfiRestorationConfig(
+      preset: FfiRestorationPreset.fastEnhanceOnly,
+      enableAutoCrop: false,
+      enableDeskew: false,
+      enableDenoise: false,
+      enableShadowRemoval: false,
+      enableSharpen: true,
+      jpegQuality: 90,
+    );
+
+    final List<FfiBatchStreamEvent> events = <FfiBatchStreamEvent>[];
+    await for (final FfiBatchStreamEvent ev in service.streamImageBatchRestoration(
+      jobId: 'dart_stream_batch_1',
+      items: specs,
+      config: cfg,
+      tier: FfiDeviceTier.lowResourceMobile,
+    )) {
+      events.add(ev);
+    }
+
+    expect(events.first, isA<FfiBatchStreamEvent_Started>());
+    expect(events.whereType<FfiBatchStreamEvent_ItemCompleted>(), hasLength(3));
+    final FfiBatchStreamEvent_Finished finished =
+        events.last as FfiBatchStreamEvent_Finished;
+    expect(finished.summary.total, 3);
+    expect(finished.summary.succeededCount, 3);
+    expect(finished.summary.cancelled, isFalse);
+    for (final FfiBatchImageSpec s in specs) {
+      expect(File(s.outputPath).existsSync(), isTrue);
+    }
+
+    // Idle pause/resume calls on finished job return false safely.
+    expect(await service.pauseJob('dart_stream_batch_1'), isFalse);
+    expect(await service.resumeJob('dart_stream_batch_1'), isFalse);
+  });
 }

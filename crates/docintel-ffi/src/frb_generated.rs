@@ -38,7 +38,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.12.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -940097858;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -86744494;
 
 // Section: executor
 
@@ -972,6 +972,39 @@ fn wire__crate__api__open_pdf_document_impl(
         },
     )
 }
+fn wire__crate__api__pause_job_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "pause_job",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_job_id = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, String>((move || {
+                    let output_ok = crate::api::pause_job(api_job_id)?;
+                    Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
 fn wire__crate__api__register_trusted_model_key_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -1224,6 +1257,39 @@ fn wire__crate__api__restore_image_preview_impl(
         },
     )
 }
+fn wire__crate__api__resume_job_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "resume_job",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_job_id = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, String>((move || {
+                    let output_ok = crate::api::resume_job(api_job_id)?;
+                    Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
 fn wire__crate__api__rollback_model_package_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -1422,6 +1488,48 @@ fn wire__crate__api__search_library_fts_impl(
                         api_query,
                         api_tag_filter,
                         api_limit,
+                    )?;
+                    Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__api__stream_image_batch_restoration_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "stream_image_batch_restoration",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_job_id = <String>::sse_decode(&mut deserializer);
+            let api_items = <Vec<crate::api::FfiBatchImageSpec>>::sse_decode(&mut deserializer);
+            let api_config = <crate::api::FfiRestorationConfig>::sse_decode(&mut deserializer);
+            let api_tier = <crate::api::FfiDeviceTier>::sse_decode(&mut deserializer);
+            let api_sink = <StreamSink<
+                crate::api::FfiBatchStreamEvent,
+                flutter_rust_bridge::for_generated::SseCodec,
+            >>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, String>((move || {
+                    let output_ok = crate::api::stream_image_batch_restoration(
+                        api_job_id, api_items, api_config, api_tier, api_sink,
                     )?;
                     Ok(output_ok)
                 })())
@@ -1661,6 +1769,16 @@ impl SseDecode for flutter_rust_bridge::for_generated::anyhow::Error {
 }
 
 impl SseDecode
+    for StreamSink<crate::api::FfiBatchStreamEvent, flutter_rust_bridge::for_generated::SseCodec>
+{
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <String>::sse_decode(deserializer);
+        return StreamSink::deserialize(inner);
+    }
+}
+
+impl SseDecode
     for StreamSink<crate::api::FfiJobEvent, flutter_rust_bridge::for_generated::SseCodec>
 {
     // Codec=Sse (Serialization based), see doc to use other codecs
@@ -1761,6 +1879,67 @@ impl SseDecode for crate::api::FfiBatchRestorationSummary {
             total_elapsed_ms: var_totalElapsedMs,
             outcomes: var_outcomes,
         };
+    }
+}
+
+impl SseDecode for crate::api::FfiBatchStreamEvent {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut tag_ = <i32>::sse_decode(deserializer);
+        match tag_ {
+            0 => {
+                let mut var_jobId = <String>::sse_decode(deserializer);
+                let mut var_total = <u32>::sse_decode(deserializer);
+                let mut var_effectiveWorkers = <u32>::sse_decode(deserializer);
+                return crate::api::FfiBatchStreamEvent::Started {
+                    job_id: var_jobId,
+                    total: var_total,
+                    effective_workers: var_effectiveWorkers,
+                };
+            }
+            1 => {
+                let mut var_jobId = <String>::sse_decode(deserializer);
+                let mut var_completed = <u32>::sse_decode(deserializer);
+                let mut var_total = <u32>::sse_decode(deserializer);
+                let mut var_outcome = <crate::api::FfiBatchImageOutcome>::sse_decode(deserializer);
+                return crate::api::FfiBatchStreamEvent::ItemCompleted {
+                    job_id: var_jobId,
+                    completed: var_completed,
+                    total: var_total,
+                    outcome: var_outcome,
+                };
+            }
+            2 => {
+                let mut var_jobId = <String>::sse_decode(deserializer);
+                let mut var_completed = <u32>::sse_decode(deserializer);
+                let mut var_total = <u32>::sse_decode(deserializer);
+                return crate::api::FfiBatchStreamEvent::Paused {
+                    job_id: var_jobId,
+                    completed: var_completed,
+                    total: var_total,
+                };
+            }
+            3 => {
+                let mut var_jobId = <String>::sse_decode(deserializer);
+                let mut var_completed = <u32>::sse_decode(deserializer);
+                let mut var_total = <u32>::sse_decode(deserializer);
+                return crate::api::FfiBatchStreamEvent::Resumed {
+                    job_id: var_jobId,
+                    completed: var_completed,
+                    total: var_total,
+                };
+            }
+            4 => {
+                let mut var_summary =
+                    <crate::api::FfiBatchRestorationSummary>::sse_decode(deserializer);
+                return crate::api::FfiBatchStreamEvent::Finished {
+                    summary: var_summary,
+                };
+            }
+            _ => {
+                unimplemented!("");
+            }
+        }
     }
 }
 
@@ -3032,29 +3211,34 @@ fn pde_ffi_dispatcher_primary_impl(
         23 => wire__crate__api__list_model_versions_impl(port, ptr, rust_vec_len, data_len),
         24 => wire__crate__api__list_pdf_annotations_impl(port, ptr, rust_vec_len, data_len),
         25 => wire__crate__api__open_pdf_document_impl(port, ptr, rust_vec_len, data_len),
-        26 => wire__crate__api__register_trusted_model_key_impl(port, ptr, rust_vec_len, data_len),
-        27 => wire__crate__api__remove_installed_model_impl(port, ptr, rust_vec_len, data_len),
-        28 => wire__crate__api__render_pdf_page_preview_impl(port, ptr, rust_vec_len, data_len),
-        29 => wire__crate__api__render_pdf_viewport_tiles_impl(port, ptr, rust_vec_len, data_len),
-        30 => wire__crate__api__reorder_pdf_pages_ffi_impl(port, ptr, rust_vec_len, data_len),
-        31 => wire__crate__api__restore_image_preview_impl(port, ptr, rust_vec_len, data_len),
-        32 => wire__crate__api__rollback_model_package_impl(port, ptr, rust_vec_len, data_len),
-        33 => wire__crate__api__rotate_pdf_page_impl(port, ptr, rust_vec_len, data_len),
-        34 => {
+        26 => wire__crate__api__pause_job_impl(port, ptr, rust_vec_len, data_len),
+        27 => wire__crate__api__register_trusted_model_key_impl(port, ptr, rust_vec_len, data_len),
+        28 => wire__crate__api__remove_installed_model_impl(port, ptr, rust_vec_len, data_len),
+        29 => wire__crate__api__render_pdf_page_preview_impl(port, ptr, rust_vec_len, data_len),
+        30 => wire__crate__api__render_pdf_viewport_tiles_impl(port, ptr, rust_vec_len, data_len),
+        31 => wire__crate__api__reorder_pdf_pages_ffi_impl(port, ptr, rust_vec_len, data_len),
+        32 => wire__crate__api__restore_image_preview_impl(port, ptr, rust_vec_len, data_len),
+        33 => wire__crate__api__resume_job_impl(port, ptr, rust_vec_len, data_len),
+        34 => wire__crate__api__rollback_model_package_impl(port, ptr, rust_vec_len, data_len),
+        35 => wire__crate__api__rotate_pdf_page_impl(port, ptr, rust_vec_len, data_len),
+        36 => {
             wire__crate__api__run_cancellable_probe_stream_impl(port, ptr, rust_vec_len, data_len)
         }
-        35 => wire__crate__api__run_image_batch_restoration_impl(port, ptr, rust_vec_len, data_len),
-        36 => wire__crate__api__search_library_fts_impl(port, ptr, rust_vec_len, data_len),
-        37 => wire__crate__api__strip_pdf_metadata_impl(port, ptr, rust_vec_len, data_len),
-        38 => {
+        37 => wire__crate__api__run_image_batch_restoration_impl(port, ptr, rust_vec_len, data_len),
+        38 => wire__crate__api__search_library_fts_impl(port, ptr, rust_vec_len, data_len),
+        39 => {
+            wire__crate__api__stream_image_batch_restoration_impl(port, ptr, rust_vec_len, data_len)
+        }
+        40 => wire__crate__api__strip_pdf_metadata_impl(port, ptr, rust_vec_len, data_len),
+        41 => {
             wire__crate__api__update_library_document_tags_impl(port, ptr, rust_vec_len, data_len)
         }
-        39 => wire__crate__api__update_pdf_metadata_impl(port, ptr, rust_vec_len, data_len),
-        40 => {
+        42 => wire__crate__api__update_pdf_metadata_impl(port, ptr, rust_vec_len, data_len),
+        43 => {
             wire__crate__api__validate_image_dimensions_ffi_impl(port, ptr, rust_vec_len, data_len)
         }
-        41 => wire__crate__api__validate_relative_path_ffi_impl(port, ptr, rust_vec_len, data_len),
-        42 => wire__crate__api__verify_installed_model_impl(port, ptr, rust_vec_len, data_len),
+        44 => wire__crate__api__validate_relative_path_ffi_impl(port, ptr, rust_vec_len, data_len),
+        45 => wire__crate__api__verify_installed_model_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -3144,6 +3328,76 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::FfiBatchRestorationSummary>
     for crate::api::FfiBatchRestorationSummary
 {
     fn into_into_dart(self) -> crate::api::FfiBatchRestorationSummary {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::FfiBatchStreamEvent {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            crate::api::FfiBatchStreamEvent::Started {
+                job_id,
+                total,
+                effective_workers,
+            } => [
+                0.into_dart(),
+                job_id.into_into_dart().into_dart(),
+                total.into_into_dart().into_dart(),
+                effective_workers.into_into_dart().into_dart(),
+            ]
+            .into_dart(),
+            crate::api::FfiBatchStreamEvent::ItemCompleted {
+                job_id,
+                completed,
+                total,
+                outcome,
+            } => [
+                1.into_dart(),
+                job_id.into_into_dart().into_dart(),
+                completed.into_into_dart().into_dart(),
+                total.into_into_dart().into_dart(),
+                outcome.into_into_dart().into_dart(),
+            ]
+            .into_dart(),
+            crate::api::FfiBatchStreamEvent::Paused {
+                job_id,
+                completed,
+                total,
+            } => [
+                2.into_dart(),
+                job_id.into_into_dart().into_dart(),
+                completed.into_into_dart().into_dart(),
+                total.into_into_dart().into_dart(),
+            ]
+            .into_dart(),
+            crate::api::FfiBatchStreamEvent::Resumed {
+                job_id,
+                completed,
+                total,
+            } => [
+                3.into_dart(),
+                job_id.into_into_dart().into_dart(),
+                completed.into_into_dart().into_dart(),
+                total.into_into_dart().into_dart(),
+            ]
+            .into_dart(),
+            crate::api::FfiBatchStreamEvent::Finished { summary } => {
+                [4.into_dart(), summary.into_into_dart().into_dart()].into_dart()
+            }
+            _ => {
+                unimplemented!("");
+            }
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::FfiBatchStreamEvent
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::FfiBatchStreamEvent>
+    for crate::api::FfiBatchStreamEvent
+{
+    fn into_into_dart(self) -> crate::api::FfiBatchStreamEvent {
         self
     }
 }
@@ -4254,6 +4508,15 @@ impl SseEncode for flutter_rust_bridge::for_generated::anyhow::Error {
 }
 
 impl SseEncode
+    for StreamSink<crate::api::FfiBatchStreamEvent, flutter_rust_bridge::for_generated::SseCodec>
+{
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        unimplemented!("")
+    }
+}
+
+impl SseEncode
     for StreamSink<crate::api::FfiJobEvent, flutter_rust_bridge::for_generated::SseCodec>
 {
     // Codec=Sse (Serialization based), see doc to use other codecs
@@ -4325,6 +4588,63 @@ impl SseEncode for crate::api::FfiBatchRestorationSummary {
         <u32>::sse_encode(self.effective_workers, serializer);
         <f64>::sse_encode(self.total_elapsed_ms, serializer);
         <Vec<crate::api::FfiBatchImageOutcome>>::sse_encode(self.outcomes, serializer);
+    }
+}
+
+impl SseEncode for crate::api::FfiBatchStreamEvent {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        match self {
+            crate::api::FfiBatchStreamEvent::Started {
+                job_id,
+                total,
+                effective_workers,
+            } => {
+                <i32>::sse_encode(0, serializer);
+                <String>::sse_encode(job_id, serializer);
+                <u32>::sse_encode(total, serializer);
+                <u32>::sse_encode(effective_workers, serializer);
+            }
+            crate::api::FfiBatchStreamEvent::ItemCompleted {
+                job_id,
+                completed,
+                total,
+                outcome,
+            } => {
+                <i32>::sse_encode(1, serializer);
+                <String>::sse_encode(job_id, serializer);
+                <u32>::sse_encode(completed, serializer);
+                <u32>::sse_encode(total, serializer);
+                <crate::api::FfiBatchImageOutcome>::sse_encode(outcome, serializer);
+            }
+            crate::api::FfiBatchStreamEvent::Paused {
+                job_id,
+                completed,
+                total,
+            } => {
+                <i32>::sse_encode(2, serializer);
+                <String>::sse_encode(job_id, serializer);
+                <u32>::sse_encode(completed, serializer);
+                <u32>::sse_encode(total, serializer);
+            }
+            crate::api::FfiBatchStreamEvent::Resumed {
+                job_id,
+                completed,
+                total,
+            } => {
+                <i32>::sse_encode(3, serializer);
+                <String>::sse_encode(job_id, serializer);
+                <u32>::sse_encode(completed, serializer);
+                <u32>::sse_encode(total, serializer);
+            }
+            crate::api::FfiBatchStreamEvent::Finished { summary } => {
+                <i32>::sse_encode(4, serializer);
+                <crate::api::FfiBatchRestorationSummary>::sse_encode(summary, serializer);
+            }
+            _ => {
+                unimplemented!("");
+            }
+        }
     }
 }
 

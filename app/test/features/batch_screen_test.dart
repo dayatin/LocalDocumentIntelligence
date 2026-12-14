@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -33,6 +34,21 @@ class _TestBatchBackend implements BatchRestorationBackend {
   FfiRestorationConfig? lastBatchConfig;
   int batchCalls = 0;
   int previewCalls = 0;
+  bool controlledStepMode = false;
+  bool _paused = false;
+  bool _cancelled = false;
+  int pauseCalls = 0;
+  int resumeCalls = 0;
+  int cancelCalls = 0;
+  Completer<void>? _gateCompleter;
+
+  void releaseGate() {
+    final Completer<void>? g = _gateCompleter;
+    _gateCompleter = null;
+    if (g != null && !g.isCompleted) {
+      g.complete();
+    }
+  }
 
   static const FfiComparisonQualityMetrics _sampleMetrics =
       FfiComparisonQualityMetrics(
@@ -113,7 +129,119 @@ class _TestBatchBackend implements BatchRestorationBackend {
   }
 
   @override
-  Future<bool> cancelJob(String jobId) async => true;
+  Stream<FfiBatchStreamEvent> streamImageBatchRestoration({
+    required String jobId,
+    required List<FfiBatchImageSpec> items,
+    required FfiRestorationConfig config,
+    FfiDeviceTier tier = FfiDeviceTier.standardMobileOrLaptop,
+  }) async* {
+    batchCalls += 1;
+    lastBatchConfig = config;
+    _paused = false;
+    _cancelled = false;
+
+    yield FfiBatchStreamEvent.started(
+      jobId: jobId,
+      total: items.length,
+      effectiveWorkers: 2,
+    );
+
+    final List<FfiBatchImageOutcome> outcomes = <FfiBatchImageOutcome>[];
+    int succeeded = 0;
+    int failed = 0;
+
+    for (int i = 0; i < items.length; i++) {
+      if (controlledStepMode && i > 0 && !_cancelled) {
+        _gateCompleter = Completer<void>();
+        await _gateCompleter!.future;
+        while (_paused && !_cancelled) {
+          _gateCompleter = Completer<void>();
+          await _gateCompleter!.future;
+        }
+      }
+
+      final FfiBatchImageSpec item = items[i];
+      if (_cancelled) {
+        failed += 1;
+        final FfiBatchImageOutcome cancelledOutcome = FfiBatchImageOutcome(
+          id: item.id,
+          inputPath: item.inputPath,
+          outputPath: item.outputPath,
+          succeeded: false,
+          errorMessage: 'cancelled before start',
+          widthPx: 0,
+          heightPx: 0,
+          outputBytes: BigInt.from(0),
+          metrics: null,
+          elapsedMs: 0.0,
+        );
+        outcomes.add(cancelledOutcome);
+        yield FfiBatchStreamEvent.itemCompleted(
+          jobId: jobId,
+          completed: i + 1,
+          total: items.length,
+          outcome: cancelledOutcome,
+        );
+      } else {
+        succeeded += 1;
+        final FfiBatchImageOutcome okOutcome = FfiBatchImageOutcome(
+          id: item.id,
+          inputPath: item.inputPath,
+          outputPath: item.outputPath,
+          succeeded: true,
+          errorMessage: null,
+          widthPx: 1200,
+          heightPx: 1600,
+          outputBytes: BigInt.from(185400),
+          metrics: _sampleMetrics,
+          elapsedMs: 68.0,
+        );
+        outcomes.add(okOutcome);
+        yield FfiBatchStreamEvent.itemCompleted(
+          jobId: jobId,
+          completed: i + 1,
+          total: items.length,
+          outcome: okOutcome,
+        );
+      }
+    }
+
+    yield FfiBatchStreamEvent.finished(
+      summary: FfiBatchRestorationSummary(
+        total: items.length,
+        succeededCount: succeeded,
+        failedCount: failed,
+        cancelled: _cancelled,
+        effectiveWorkers: 2,
+        totalElapsedMs: 142.0,
+        outcomes: outcomes,
+      ),
+    );
+  }
+
+  @override
+  Future<bool> pauseJob(String jobId) async {
+    pauseCalls += 1;
+    _paused = true;
+    return true;
+  }
+
+  @override
+  Future<bool> resumeJob(String jobId) async {
+    resumeCalls += 1;
+    _paused = false;
+    releaseGate();
+    return true;
+  }
+
+  @override
+  Future<bool> cancelJob(String jobId) async {
+    cancelCalls += 1;
+    _cancelled = true;
+    _paused = false;
+    releaseGate();
+    return true;
+  }
 }
 
 class _FakeSelectorBackend implements FileSelectorBackend {
@@ -260,5 +388,131 @@ void main() {
 
     expect(tester.takeException(), isNull);
     expect(find.text('28.4 dB · 0.942'), findsOneWidget);
+  });
+
+  testWidgets(
+      'Batch workflow queue supports live multi-file progress, pause, and resume (REQ-UX-005)',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final Directory dir =
+        Directory.systemTemp.createTempSync('docintel_batch_pause_resume_');
+    addTearDown(() {
+      if (dir.existsSync()) {
+        dir.deleteSync(recursive: true);
+      }
+    });
+    final File f1 = File('${dir.path}${Platform.pathSeparator}scan_a.png')
+      ..writeAsBytesSync(Uint8List(64));
+    final File f2 = File('${dir.path}${Platform.pathSeparator}scan_b.png')
+      ..writeAsBytesSync(Uint8List(64));
+    final File f3 = File('${dir.path}${Platform.pathSeparator}scan_c.png')
+      ..writeAsBytesSync(Uint8List(64));
+
+    final _TestBatchBackend backend = _TestBatchBackend()
+      ..controlledStepMode = true;
+    await tester.pumpWidget(
+      buildHarness(
+        backend: backend,
+        samplePaths: <String>[f1.path, f2.path, f3.path],
+      ),
+    );
+    await tester.pump();
+
+    await tester.tap(find.byKey(const Key('batch-add-scans-btn')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 20));
+    expect(find.text('3 local scans queued'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('batch-run-btn')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 20));
+
+    // Item 1 completed; batch waiting on gate before item 2.
+    expect(find.byKey(const Key('batch-progress-bar')), findsOneWidget);
+    expect(find.text('1/3 (33%)'), findsOneWidget);
+    expect(find.byKey(const Key('batch-pause-btn')), findsOneWidget);
+
+    // Pause -> transitions to Paused & surfaces Resume button.
+    await tester.tap(find.byKey(const Key('batch-pause-btn')));
+    await tester.pump();
+    expect(backend.pauseCalls, 1);
+    expect(find.text('Batch paused: 1/3 restored'), findsOneWidget);
+    expect(find.byKey(const Key('batch-resume-btn')), findsOneWidget);
+
+    // Resume -> drains item 2 and item 3 to completion.
+    await tester.tap(find.byKey(const Key('batch-resume-btn')));
+    await tester.pump();
+    expect(backend.resumeCalls, 1);
+    backend.releaseGate();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 20));
+    backend.releaseGate();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 20));
+
+    expect(find.text('3/3 (100%)'), findsOneWidget);
+    expect(find.textContaining('Batch complete: 3/3 restored'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'Batch workflow queue supports mid-run cancellation and per-item removal (REQ-UX-005)',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final Directory dir =
+        Directory.systemTemp.createTempSync('docintel_batch_cancel_');
+    addTearDown(() {
+      if (dir.existsSync()) {
+        dir.deleteSync(recursive: true);
+      }
+    });
+    final File f1 = File('${dir.path}${Platform.pathSeparator}scan_1.png')
+      ..writeAsBytesSync(Uint8List(64));
+    final File f2 = File('${dir.path}${Platform.pathSeparator}scan_2.png')
+      ..writeAsBytesSync(Uint8List(64));
+    final File f3 = File('${dir.path}${Platform.pathSeparator}scan_3.png')
+      ..writeAsBytesSync(Uint8List(64));
+
+    final _TestBatchBackend backend = _TestBatchBackend()
+      ..controlledStepMode = true;
+    await tester.pumpWidget(
+      buildHarness(
+        backend: backend,
+        samplePaths: <String>[f1.path, f2.path, f3.path],
+        viewport: const Size(390, 844),
+      ),
+    );
+    await tester.pump();
+
+    await tester.tap(find.byKey(const Key('batch-add-scans-btn')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 20));
+
+    await tester.tap(find.byKey(const Key('batch-run-btn')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 20));
+    expect(find.text('1/3 (33%)'), findsOneWidget);
+
+    // Cancel after 1/3 complete -> marks remaining 2 items cancelled and cleans up active job.
+    await tester.tap(find.byKey(const Key('batch-cancel-btn')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 20));
+
+    expect(backend.cancelCalls, 1);
+    expect(find.text('Batch cancelled: 1/3 restored (2 stopped)'), findsOneWidget);
+    expect(find.byKey(const Key('batch-run-btn')), findsOneWidget);
+
+    // Remove item 2 from queue after cancellation.
+    await tester.ensureVisible(find.byKey(const Key('remove-item-2')));
+    await tester.tap(find.byKey(const Key('remove-item-2')));
+    await tester.pump();
+    expect(find.text('scan_3.png'), findsNothing);
+    expect(tester.takeException(), isNull);
   });
 }

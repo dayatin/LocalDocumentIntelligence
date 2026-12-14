@@ -12,6 +12,532 @@ part of 'api.dart';
 // dart format off
 T _$identity<T>(T value) => value;
 /// @nodoc
+mixin _$FfiBatchStreamEvent {
+
+
+
+
+
+@override
+bool operator ==(Object other) {
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is FfiBatchStreamEvent);
+}
+
+
+@override
+int get hashCode => runtimeType.hashCode;
+
+@override
+String toString() {
+  return 'FfiBatchStreamEvent()';
+}
+
+
+}
+
+/// @nodoc
+class $FfiBatchStreamEventCopyWith<$Res>  {
+$FfiBatchStreamEventCopyWith(FfiBatchStreamEvent _, $Res Function(FfiBatchStreamEvent) __);
+}
+
+
+/// Adds pattern-matching-related methods to [FfiBatchStreamEvent].
+extension FfiBatchStreamEventPatterns on FfiBatchStreamEvent {
+/// A variant of `map` that fallback to returning `orElse`.
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case final Subclass value:
+///     return ...;
+///   case _:
+///     return orElse();
+/// }
+/// ```
+
+@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( FfiBatchStreamEvent_Started value)?  started,TResult Function( FfiBatchStreamEvent_ItemCompleted value)?  itemCompleted,TResult Function( FfiBatchStreamEvent_Paused value)?  paused,TResult Function( FfiBatchStreamEvent_Resumed value)?  resumed,TResult Function( FfiBatchStreamEvent_Finished value)?  finished,required TResult orElse(),}){
+final _that = this;
+switch (_that) {
+case FfiBatchStreamEvent_Started() when started != null:
+return started(_that);case FfiBatchStreamEvent_ItemCompleted() when itemCompleted != null:
+return itemCompleted(_that);case FfiBatchStreamEvent_Paused() when paused != null:
+return paused(_that);case FfiBatchStreamEvent_Resumed() when resumed != null:
+return resumed(_that);case FfiBatchStreamEvent_Finished() when finished != null:
+return finished(_that);case _:
+  return orElse();
+
+}
+}
+/// A `switch`-like method, using callbacks.
+///
+/// Callbacks receives the raw object, upcasted.
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case final Subclass value:
+///     return ...;
+///   case final Subclass2 value:
+///     return ...;
+/// }
+/// ```
+
+@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( FfiBatchStreamEvent_Started value)  started,required TResult Function( FfiBatchStreamEvent_ItemCompleted value)  itemCompleted,required TResult Function( FfiBatchStreamEvent_Paused value)  paused,required TResult Function( FfiBatchStreamEvent_Resumed value)  resumed,required TResult Function( FfiBatchStreamEvent_Finished value)  finished,}){
+final _that = this;
+switch (_that) {
+case FfiBatchStreamEvent_Started():
+return started(_that);case FfiBatchStreamEvent_ItemCompleted():
+return itemCompleted(_that);case FfiBatchStreamEvent_Paused():
+return paused(_that);case FfiBatchStreamEvent_Resumed():
+return resumed(_that);case FfiBatchStreamEvent_Finished():
+return finished(_that);}
+}
+/// A variant of `map` that fallback to returning `null`.
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case final Subclass value:
+///     return ...;
+///   case _:
+///     return null;
+/// }
+/// ```
+
+@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( FfiBatchStreamEvent_Started value)?  started,TResult? Function( FfiBatchStreamEvent_ItemCompleted value)?  itemCompleted,TResult? Function( FfiBatchStreamEvent_Paused value)?  paused,TResult? Function( FfiBatchStreamEvent_Resumed value)?  resumed,TResult? Function( FfiBatchStreamEvent_Finished value)?  finished,}){
+final _that = this;
+switch (_that) {
+case FfiBatchStreamEvent_Started() when started != null:
+return started(_that);case FfiBatchStreamEvent_ItemCompleted() when itemCompleted != null:
+return itemCompleted(_that);case FfiBatchStreamEvent_Paused() when paused != null:
+return paused(_that);case FfiBatchStreamEvent_Resumed() when resumed != null:
+return resumed(_that);case FfiBatchStreamEvent_Finished() when finished != null:
+return finished(_that);case _:
+  return null;
+
+}
+}
+/// A variant of `when` that fallback to an `orElse` callback.
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case Subclass(:final field):
+///     return ...;
+///   case _:
+///     return orElse();
+/// }
+/// ```
+
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( String jobId,  int total,  int effectiveWorkers)?  started,TResult Function( String jobId,  int completed,  int total,  FfiBatchImageOutcome outcome)?  itemCompleted,TResult Function( String jobId,  int completed,  int total)?  paused,TResult Function( String jobId,  int completed,  int total)?  resumed,TResult Function( FfiBatchRestorationSummary summary)?  finished,required TResult orElse(),}) {final _that = this;
+switch (_that) {
+case FfiBatchStreamEvent_Started() when started != null:
+return started(_that.jobId,_that.total,_that.effectiveWorkers);case FfiBatchStreamEvent_ItemCompleted() when itemCompleted != null:
+return itemCompleted(_that.jobId,_that.completed,_that.total,_that.outcome);case FfiBatchStreamEvent_Paused() when paused != null:
+return paused(_that.jobId,_that.completed,_that.total);case FfiBatchStreamEvent_Resumed() when resumed != null:
+return resumed(_that.jobId,_that.completed,_that.total);case FfiBatchStreamEvent_Finished() when finished != null:
+return finished(_that.summary);case _:
+  return orElse();
+
+}
+}
+/// A `switch`-like method, using callbacks.
+///
+/// As opposed to `map`, this offers destructuring.
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case Subclass(:final field):
+///     return ...;
+///   case Subclass2(:final field2):
+///     return ...;
+/// }
+/// ```
+
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( String jobId,  int total,  int effectiveWorkers)  started,required TResult Function( String jobId,  int completed,  int total,  FfiBatchImageOutcome outcome)  itemCompleted,required TResult Function( String jobId,  int completed,  int total)  paused,required TResult Function( String jobId,  int completed,  int total)  resumed,required TResult Function( FfiBatchRestorationSummary summary)  finished,}) {final _that = this;
+switch (_that) {
+case FfiBatchStreamEvent_Started():
+return started(_that.jobId,_that.total,_that.effectiveWorkers);case FfiBatchStreamEvent_ItemCompleted():
+return itemCompleted(_that.jobId,_that.completed,_that.total,_that.outcome);case FfiBatchStreamEvent_Paused():
+return paused(_that.jobId,_that.completed,_that.total);case FfiBatchStreamEvent_Resumed():
+return resumed(_that.jobId,_that.completed,_that.total);case FfiBatchStreamEvent_Finished():
+return finished(_that.summary);}
+}
+/// A variant of `when` that fallback to returning `null`
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case Subclass(:final field):
+///     return ...;
+///   case _:
+///     return null;
+/// }
+/// ```
+
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( String jobId,  int total,  int effectiveWorkers)?  started,TResult? Function( String jobId,  int completed,  int total,  FfiBatchImageOutcome outcome)?  itemCompleted,TResult? Function( String jobId,  int completed,  int total)?  paused,TResult? Function( String jobId,  int completed,  int total)?  resumed,TResult? Function( FfiBatchRestorationSummary summary)?  finished,}) {final _that = this;
+switch (_that) {
+case FfiBatchStreamEvent_Started() when started != null:
+return started(_that.jobId,_that.total,_that.effectiveWorkers);case FfiBatchStreamEvent_ItemCompleted() when itemCompleted != null:
+return itemCompleted(_that.jobId,_that.completed,_that.total,_that.outcome);case FfiBatchStreamEvent_Paused() when paused != null:
+return paused(_that.jobId,_that.completed,_that.total);case FfiBatchStreamEvent_Resumed() when resumed != null:
+return resumed(_that.jobId,_that.completed,_that.total);case FfiBatchStreamEvent_Finished() when finished != null:
+return finished(_that.summary);case _:
+  return null;
+
+}
+}
+
+}
+
+/// @nodoc
+
+
+class FfiBatchStreamEvent_Started extends FfiBatchStreamEvent {
+  const FfiBatchStreamEvent_Started({required this.jobId, required this.total, required this.effectiveWorkers}): super._();
+  
+
+ final  String jobId;
+ final  int total;
+ final  int effectiveWorkers;
+
+/// Create a copy of FfiBatchStreamEvent
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$FfiBatchStreamEvent_StartedCopyWith<FfiBatchStreamEvent_Started> get copyWith => _$FfiBatchStreamEvent_StartedCopyWithImpl<FfiBatchStreamEvent_Started>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is FfiBatchStreamEvent_Started&&(identical(other.jobId, jobId) || other.jobId == jobId)&&(identical(other.total, total) || other.total == total)&&(identical(other.effectiveWorkers, effectiveWorkers) || other.effectiveWorkers == effectiveWorkers));
+}
+
+
+@override
+int get hashCode => Object.hash(runtimeType,jobId,total,effectiveWorkers);
+
+@override
+String toString() {
+  return 'FfiBatchStreamEvent.started(jobId: $jobId, total: $total, effectiveWorkers: $effectiveWorkers)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $FfiBatchStreamEvent_StartedCopyWith<$Res> implements $FfiBatchStreamEventCopyWith<$Res> {
+  factory $FfiBatchStreamEvent_StartedCopyWith(FfiBatchStreamEvent_Started value, $Res Function(FfiBatchStreamEvent_Started) _then) = _$FfiBatchStreamEvent_StartedCopyWithImpl;
+@useResult
+$Res call({
+ String jobId, int total, int effectiveWorkers
+});
+
+
+
+
+}
+/// @nodoc
+class _$FfiBatchStreamEvent_StartedCopyWithImpl<$Res>
+    implements $FfiBatchStreamEvent_StartedCopyWith<$Res> {
+  _$FfiBatchStreamEvent_StartedCopyWithImpl(this._self, this._then);
+
+  final FfiBatchStreamEvent_Started _self;
+  final $Res Function(FfiBatchStreamEvent_Started) _then;
+
+/// Create a copy of FfiBatchStreamEvent
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? jobId = null,Object? total = null,Object? effectiveWorkers = null,}) {
+  return _then(FfiBatchStreamEvent_Started(
+jobId: null == jobId ? _self.jobId : jobId // ignore: cast_nullable_to_non_nullable
+as String,total: null == total ? _self.total : total // ignore: cast_nullable_to_non_nullable
+as int,effectiveWorkers: null == effectiveWorkers ? _self.effectiveWorkers : effectiveWorkers // ignore: cast_nullable_to_non_nullable
+as int,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class FfiBatchStreamEvent_ItemCompleted extends FfiBatchStreamEvent {
+  const FfiBatchStreamEvent_ItemCompleted({required this.jobId, required this.completed, required this.total, required this.outcome}): super._();
+  
+
+ final  String jobId;
+ final  int completed;
+ final  int total;
+ final  FfiBatchImageOutcome outcome;
+
+/// Create a copy of FfiBatchStreamEvent
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$FfiBatchStreamEvent_ItemCompletedCopyWith<FfiBatchStreamEvent_ItemCompleted> get copyWith => _$FfiBatchStreamEvent_ItemCompletedCopyWithImpl<FfiBatchStreamEvent_ItemCompleted>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is FfiBatchStreamEvent_ItemCompleted&&(identical(other.jobId, jobId) || other.jobId == jobId)&&(identical(other.completed, completed) || other.completed == completed)&&(identical(other.total, total) || other.total == total)&&(identical(other.outcome, outcome) || other.outcome == outcome));
+}
+
+
+@override
+int get hashCode => Object.hash(runtimeType,jobId,completed,total,outcome);
+
+@override
+String toString() {
+  return 'FfiBatchStreamEvent.itemCompleted(jobId: $jobId, completed: $completed, total: $total, outcome: $outcome)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $FfiBatchStreamEvent_ItemCompletedCopyWith<$Res> implements $FfiBatchStreamEventCopyWith<$Res> {
+  factory $FfiBatchStreamEvent_ItemCompletedCopyWith(FfiBatchStreamEvent_ItemCompleted value, $Res Function(FfiBatchStreamEvent_ItemCompleted) _then) = _$FfiBatchStreamEvent_ItemCompletedCopyWithImpl;
+@useResult
+$Res call({
+ String jobId, int completed, int total, FfiBatchImageOutcome outcome
+});
+
+
+
+
+}
+/// @nodoc
+class _$FfiBatchStreamEvent_ItemCompletedCopyWithImpl<$Res>
+    implements $FfiBatchStreamEvent_ItemCompletedCopyWith<$Res> {
+  _$FfiBatchStreamEvent_ItemCompletedCopyWithImpl(this._self, this._then);
+
+  final FfiBatchStreamEvent_ItemCompleted _self;
+  final $Res Function(FfiBatchStreamEvent_ItemCompleted) _then;
+
+/// Create a copy of FfiBatchStreamEvent
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? jobId = null,Object? completed = null,Object? total = null,Object? outcome = null,}) {
+  return _then(FfiBatchStreamEvent_ItemCompleted(
+jobId: null == jobId ? _self.jobId : jobId // ignore: cast_nullable_to_non_nullable
+as String,completed: null == completed ? _self.completed : completed // ignore: cast_nullable_to_non_nullable
+as int,total: null == total ? _self.total : total // ignore: cast_nullable_to_non_nullable
+as int,outcome: null == outcome ? _self.outcome : outcome // ignore: cast_nullable_to_non_nullable
+as FfiBatchImageOutcome,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class FfiBatchStreamEvent_Paused extends FfiBatchStreamEvent {
+  const FfiBatchStreamEvent_Paused({required this.jobId, required this.completed, required this.total}): super._();
+  
+
+ final  String jobId;
+ final  int completed;
+ final  int total;
+
+/// Create a copy of FfiBatchStreamEvent
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$FfiBatchStreamEvent_PausedCopyWith<FfiBatchStreamEvent_Paused> get copyWith => _$FfiBatchStreamEvent_PausedCopyWithImpl<FfiBatchStreamEvent_Paused>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is FfiBatchStreamEvent_Paused&&(identical(other.jobId, jobId) || other.jobId == jobId)&&(identical(other.completed, completed) || other.completed == completed)&&(identical(other.total, total) || other.total == total));
+}
+
+
+@override
+int get hashCode => Object.hash(runtimeType,jobId,completed,total);
+
+@override
+String toString() {
+  return 'FfiBatchStreamEvent.paused(jobId: $jobId, completed: $completed, total: $total)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $FfiBatchStreamEvent_PausedCopyWith<$Res> implements $FfiBatchStreamEventCopyWith<$Res> {
+  factory $FfiBatchStreamEvent_PausedCopyWith(FfiBatchStreamEvent_Paused value, $Res Function(FfiBatchStreamEvent_Paused) _then) = _$FfiBatchStreamEvent_PausedCopyWithImpl;
+@useResult
+$Res call({
+ String jobId, int completed, int total
+});
+
+
+
+
+}
+/// @nodoc
+class _$FfiBatchStreamEvent_PausedCopyWithImpl<$Res>
+    implements $FfiBatchStreamEvent_PausedCopyWith<$Res> {
+  _$FfiBatchStreamEvent_PausedCopyWithImpl(this._self, this._then);
+
+  final FfiBatchStreamEvent_Paused _self;
+  final $Res Function(FfiBatchStreamEvent_Paused) _then;
+
+/// Create a copy of FfiBatchStreamEvent
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? jobId = null,Object? completed = null,Object? total = null,}) {
+  return _then(FfiBatchStreamEvent_Paused(
+jobId: null == jobId ? _self.jobId : jobId // ignore: cast_nullable_to_non_nullable
+as String,completed: null == completed ? _self.completed : completed // ignore: cast_nullable_to_non_nullable
+as int,total: null == total ? _self.total : total // ignore: cast_nullable_to_non_nullable
+as int,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class FfiBatchStreamEvent_Resumed extends FfiBatchStreamEvent {
+  const FfiBatchStreamEvent_Resumed({required this.jobId, required this.completed, required this.total}): super._();
+  
+
+ final  String jobId;
+ final  int completed;
+ final  int total;
+
+/// Create a copy of FfiBatchStreamEvent
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$FfiBatchStreamEvent_ResumedCopyWith<FfiBatchStreamEvent_Resumed> get copyWith => _$FfiBatchStreamEvent_ResumedCopyWithImpl<FfiBatchStreamEvent_Resumed>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is FfiBatchStreamEvent_Resumed&&(identical(other.jobId, jobId) || other.jobId == jobId)&&(identical(other.completed, completed) || other.completed == completed)&&(identical(other.total, total) || other.total == total));
+}
+
+
+@override
+int get hashCode => Object.hash(runtimeType,jobId,completed,total);
+
+@override
+String toString() {
+  return 'FfiBatchStreamEvent.resumed(jobId: $jobId, completed: $completed, total: $total)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $FfiBatchStreamEvent_ResumedCopyWith<$Res> implements $FfiBatchStreamEventCopyWith<$Res> {
+  factory $FfiBatchStreamEvent_ResumedCopyWith(FfiBatchStreamEvent_Resumed value, $Res Function(FfiBatchStreamEvent_Resumed) _then) = _$FfiBatchStreamEvent_ResumedCopyWithImpl;
+@useResult
+$Res call({
+ String jobId, int completed, int total
+});
+
+
+
+
+}
+/// @nodoc
+class _$FfiBatchStreamEvent_ResumedCopyWithImpl<$Res>
+    implements $FfiBatchStreamEvent_ResumedCopyWith<$Res> {
+  _$FfiBatchStreamEvent_ResumedCopyWithImpl(this._self, this._then);
+
+  final FfiBatchStreamEvent_Resumed _self;
+  final $Res Function(FfiBatchStreamEvent_Resumed) _then;
+
+/// Create a copy of FfiBatchStreamEvent
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? jobId = null,Object? completed = null,Object? total = null,}) {
+  return _then(FfiBatchStreamEvent_Resumed(
+jobId: null == jobId ? _self.jobId : jobId // ignore: cast_nullable_to_non_nullable
+as String,completed: null == completed ? _self.completed : completed // ignore: cast_nullable_to_non_nullable
+as int,total: null == total ? _self.total : total // ignore: cast_nullable_to_non_nullable
+as int,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class FfiBatchStreamEvent_Finished extends FfiBatchStreamEvent {
+  const FfiBatchStreamEvent_Finished({required this.summary}): super._();
+  
+
+ final  FfiBatchRestorationSummary summary;
+
+/// Create a copy of FfiBatchStreamEvent
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$FfiBatchStreamEvent_FinishedCopyWith<FfiBatchStreamEvent_Finished> get copyWith => _$FfiBatchStreamEvent_FinishedCopyWithImpl<FfiBatchStreamEvent_Finished>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is FfiBatchStreamEvent_Finished&&(identical(other.summary, summary) || other.summary == summary));
+}
+
+
+@override
+int get hashCode => Object.hash(runtimeType,summary);
+
+@override
+String toString() {
+  return 'FfiBatchStreamEvent.finished(summary: $summary)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $FfiBatchStreamEvent_FinishedCopyWith<$Res> implements $FfiBatchStreamEventCopyWith<$Res> {
+  factory $FfiBatchStreamEvent_FinishedCopyWith(FfiBatchStreamEvent_Finished value, $Res Function(FfiBatchStreamEvent_Finished) _then) = _$FfiBatchStreamEvent_FinishedCopyWithImpl;
+@useResult
+$Res call({
+ FfiBatchRestorationSummary summary
+});
+
+
+
+
+}
+/// @nodoc
+class _$FfiBatchStreamEvent_FinishedCopyWithImpl<$Res>
+    implements $FfiBatchStreamEvent_FinishedCopyWith<$Res> {
+  _$FfiBatchStreamEvent_FinishedCopyWithImpl(this._self, this._then);
+
+  final FfiBatchStreamEvent_Finished _self;
+  final $Res Function(FfiBatchStreamEvent_Finished) _then;
+
+/// Create a copy of FfiBatchStreamEvent
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? summary = null,}) {
+  return _then(FfiBatchStreamEvent_Finished(
+summary: null == summary ? _self.summary : summary // ignore: cast_nullable_to_non_nullable
+as FfiBatchRestorationSummary,
+  ));
+}
+
+
+}
+
+/// @nodoc
 mixin _$FfiJobEvent {
 
 /// Job identifier.
