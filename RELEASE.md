@@ -28,4 +28,4 @@
 2. Confirm all CI gates are green: `rust-ci`, `flutter-ci`, `rust-coverage`, `flutter-coverage`, `offline-isolation-gate`, and `sbom-license-audit`.
 3. Verify `Cargo.lock`, `app/pubspec.lock`, `native_deps.lock.json`, `THIRD_PARTY_NOTICES.md`, `SBOM.md`, and `CHANGELOG.md` are synchronized.
 4. Run `python scripts/verify_signing_workflow.py` cleanly before tagging a release (`git tag -a vX.Y.Z -m "Release vX.Y.Z"`).
-5. Publish standalone per-platform artifacts, CycloneDX/SPDX SBOMs, and `SHA256SUMS.txt` on GitHub Releases, then download and smoke-test cleanly.
+5. Publish standalone per-platform artifacts, CycloneDX/SPDX SBOMs, and `SHA256SUMS.txt` on GitHub Releases, then download and verify via `python scripts/verify_release_install.py --verify-dir dist/release --test-local-clean-env` and clean-environment OS smoke tests before marking the release public.

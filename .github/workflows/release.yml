@@ -183,3 +183,68 @@ jobs:
             dist/release/SHA256SUMS.txt
           )
           gh release upload "$TAG" "${UPLOAD_FILES[@]}" --clobber
+
+  verify-release-artifacts:
+    name: verify-published-release (${{ matrix.os }})
+    needs: [preflight-gates, publish-release]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+
+      - name: Download published standalone assets & SHA256SUMS.txt
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.preflight-gates.outputs.tag }}
+        shell: bash
+        run: |
+          mkdir -p downloaded_release
+          gh release download "$TAG" --dir downloaded_release --pattern '*'
+          ls -lh downloaded_release
+
+      - name: Verify SHA256SUMS.txt, SBOMs, size caps & clean-env Linux package
+        shell: bash
+        run: |
+          (cd downloaded_release && sha256sum -c SHA256SUMS.txt)
+          python scripts/verify_release_install.py --verify-dir downloaded_release
+
+      - name: Clean-environment install & launch smoke test (Linux .deb)
+        if: matrix.os == 'ubuntu-24.04'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ./downloaded_release/docintel-*-linux-x64.deb
+          test -x /opt/docintel/docintel_app
+          test -L /usr/local/bin/docintel
+          ! LD_LIBRARY_PATH=/opt/docintel/lib ldd /opt/docintel/docintel_app /opt/docintel/lib/libdocintel_ffi.so | grep -q "not found"
+
+      - name: Clean-environment install smoke test (Windows Inno Setup silent /VERYSILENT)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem "downloaded_release/docintel-*-windows-x64-setup.exe" | Select-Object -First 1).FullName
+          $installRoot = Join-Path $env:RUNNER_TEMP "docintel-clean-install"
+          $proc = Start-Process -FilePath $setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=$installRoot" -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { throw "Installer failed with exit $($proc.ExitCode)" }
+          foreach ($f in @("docintel_app.exe", "docintel_ffi.dll", "pdfium.dll")) {
+            if (-not (Test-Path (Join-Path $installRoot $f))) { throw "Clean install missing $f" }
+          }
+          $cleanEnvScript = 'import ctypes, os, pathlib; d = pathlib.Path(os.environ["CLEAN_DIR"]); os.add_dll_directory(str(d)); lib = ctypes.CDLL(str(d / "docintel_ffi.dll")); assert lib is not None; print("Clean Windows install FFI loaded:", lib)'
+          $psi = New-Object System.Diagnostics.ProcessStartInfo
+          $psi.FileName = (Get-Command python).Source
+          $psi.Arguments = "-c `"$cleanEnvScript`""
+          $psi.EnvironmentVariables["CLEAN_DIR"] = $installRoot
+          $psi.EnvironmentVariables["PATH"] = "$installRoot;C:\Windows\System32"
+          $psi.UseShellExecute = $false
+          $p = [System.Diagnostics.Process]::Start($psi)
+          $p.WaitForExit()
+          if ($p.ExitCode -ne 0) { throw "Clean-env DLL load failed" }
