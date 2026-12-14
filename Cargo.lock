@@ -517,11 +517,13 @@ dependencies = [
 name = "docintel-reconstruct"
 version = "0.1.0"
 dependencies = [
+ "crc32fast",
  "docintel-image",
  "docintel-ocr",
  "docintel-pdf",
  "docintel-storage",
  "docintel-types",
+ "flate2",
  "hex",
  "pdf-writer",
  "serde",

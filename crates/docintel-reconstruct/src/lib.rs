@@ -2,12 +2,18 @@
 //!
 //! Zero network dependencies permitted. Full implementation scheduled in Stage `5`.
 
+pub mod docx_emitter;
 pub mod ir_builder;
 pub mod media_tables;
 pub mod page_layout;
+pub mod pdf_emitter;
 pub mod text_blocks;
 pub mod typography;
 
+pub use docx_emitter::{
+    emit_reconstructed_docx, validate_docx_archive, write_reconstructed_file_atomic,
+    DocxEmitConfig, DocxValidationReport, EmittedDocxArtifact,
+};
 pub use ir_builder::{
     deserialize_document_ir, serialize_document_ir_pretty, summarize_document_provenance,
     validate_document_ir, DocumentIrBuilder, IrBuildConfig, IrProvenanceSummary, PageIrSource,
@@ -22,6 +28,7 @@ pub use page_layout::{
     PageGeometryPt, PageLayoutConfig, SolvedBlockPlacement, SolvedDocumentLayout, SolvedLayoutZone,
     SolvedPageLayout, EMUS_PER_PT, TWIPS_PER_PT,
 };
+pub use pdf_emitter::{emit_reconstructed_pdf, EmittedPdfArtifact, PdfEmitConfig};
 pub use text_blocks::{
     extract_block_plain_text, extract_document_outline, parse_list_marker,
     reconstruct_semantic_text, HeadingOutlineEntry, ParsedListMarker, ReconstructTextConfig,
