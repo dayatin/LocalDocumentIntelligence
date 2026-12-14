@@ -610,3 +610,6 @@
 ## [2026-12-14 — CI Corpus Fixture Tracking Fix (`v1.0.0-rc.4`)]
 - **`.gitignore` & `tests/corpus/malicious/malformed_onnx_depth.onnx`:** Added `!tests/corpus/malicious/*.onnx` exception and committed the 96-byte `malformed_onnx_depth.onnx` test fixture so CI runners receive all `15` malicious corpus fixtures required by `cross_platform_regression` and `security_threat_audit`.
 - **`crates/docintel-ocr/src/engine.rs` (`end_to_end_math_onnx_and_structural_parser_recover_latex_and_formula_ir`):** Set explicit `OrtSessionOptions { max_loaded_sessions: 4, .. }` on the test `OrtRuntime` so simultaneous `det + rec + math` session loading never flakes under parallel-test Tier A RAM pressure.
+
+## [2026-12-14 — CI `cargo-ndk` Flag Fix (`v1.0.0-rc.5`)]
+- **`.github/workflows/build-platforms.yml` (`build-android`):** Updated `cargo ndk` invocation from `-p 28` (which `cargo-ndk v4.1.2` interprets as Cargo package `"28"`) to `-P 28 --manifest-path crates/docintel-ffi/Cargo.toml build -p docintel-ffi --release --locked`, and set matching `ANDROID_NDK_ROOT` + `ANDROID_NDK_HOME`.

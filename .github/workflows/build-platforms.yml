@@ -128,10 +128,11 @@ jobs:
       - name: Install cargo-ndk & build docintel-ffi Android .so libraries
         env:
           ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/27.2.12479018
+          ANDROID_NDK_ROOT: ${{ env.ANDROID_SDK_ROOT }}/ndk/27.2.12479018
         run: |
           cargo install cargo-ndk --locked
           python scripts/fetch_native_deps.py --platform android-arm64-v8a
-          cargo ndk -t arm64-v8a -p 28 -o app/android/app/src/main/jniLibs build -p docintel-ffi --release --locked
+          cargo ndk -t arm64-v8a -P 28 -o app/android/app/src/main/jniLibs --manifest-path crates/docintel-ffi/Cargo.toml build -p docintel-ffi --release --locked
 
       - name: Setup pinned Flutter SDK
         uses: subosito/flutter-action@835556bdbcaad4a6dc140fd68af2662b10a53df4 # v2
