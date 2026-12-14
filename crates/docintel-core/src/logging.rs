@@ -46,15 +46,25 @@ impl fmt::Debug for RedactedPath<'_> {
     }
 }
 
-/// Scrubs common OS user-directory path prefixes and truncates overly long diagnostic strings.
+/// Scrubs OS filesystem paths across Windows/POSIX/Android/iOS/UNC/URI forms and truncates overly long strings.
 pub fn sanitize_log_message(raw: &str) -> String {
     let mut sanitized = String::with_capacity(raw.len().min(MAX_LOG_MESSAGE_LEN));
     for token in raw.split_whitespace() {
         if !sanitized.is_empty() {
             sanitized.push(' ');
         }
-        if looks_like_sensitive_path(token) {
-            sanitized.push_str("<redacted-path>");
+        if contains_sensitive_path(token) {
+            // Preserve non-path key prefix if formatted like `key=C:\Users\...`
+            if let Some((k, v)) = token.split_once('=') {
+                if looks_like_sensitive_path(v) && !k.is_empty() && k.len() <= 32 {
+                    sanitized.push_str(k);
+                    sanitized.push_str("=<redacted-path>");
+                } else {
+                    sanitized.push_str("<redacted-path>");
+                }
+            } else {
+                sanitized.push_str("<redacted-path>");
+            }
         } else {
             sanitized.push_str(token);
         }
@@ -66,15 +76,65 @@ pub fn sanitize_log_message(raw: &str) -> String {
     sanitized
 }
 
+fn contains_sensitive_path(token: &str) -> bool {
+    if looks_like_sensitive_path(token) {
+        return true;
+    }
+    if let Some((_, rhs)) = token.split_once('=') {
+        return looks_like_sensitive_path(rhs);
+    }
+    false
+}
+
 fn looks_like_sensitive_path(token: &str) -> bool {
-    let lower = token.to_ascii_lowercase();
-    lower.starts_with("c:\\users\\")
-        || lower.starts_with("c:/users/")
-        || lower.starts_with("/users/")
+    let trimmed = token.trim_matches(|c: char| {
+        matches!(
+            c,
+            '"' | '\'' | '(' | ')' | '[' | ']' | '<' | '>' | ',' | ';'
+        )
+    });
+    let no_uri = if let Some(after) = trimmed.strip_prefix("file://") {
+        // On Windows `file:///C:/...` has an extra leading slash before the drive letter;
+        // on POSIX `file:///home/...` keeps the leading slash for `/home/...`.
+        let after_bytes = after.as_bytes();
+        if after_bytes.len() >= 3
+            && after_bytes[0] == b'/'
+            && after_bytes[1].is_ascii_alphabetic()
+            && after_bytes[2] == b':'
+        {
+            &after[1..]
+        } else {
+            after
+        }
+    } else {
+        trimmed.strip_prefix("\\\\?\\").unwrap_or(trimmed)
+    };
+    let lower = no_uri.to_ascii_lowercase();
+
+    // Any Windows drive-letter path (`C:\...`, `D:/...`, etc.) or UNC share (`\\server\...`)
+    let bytes = lower.as_bytes();
+    if bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/')
+    {
+        return true;
+    }
+    if trimmed.starts_with("\\\\") && trimmed.len() > 2 {
+        return true;
+    }
+
+    // POSIX / Android / iOS absolute user or app-private paths
+    lower.starts_with("/users/")
         || lower.starts_with("/home/")
-        || lower.starts_with("/var/mobile/")
-        || lower.starts_with("/storage/emulated/")
-        || lower.starts_with("/data/user/")
+        || lower.starts_with("/var/")
+        || lower.starts_with("/private/var/")
+        || lower.starts_with("/tmp/")
+        || lower.starts_with("/storage/")
+        || lower.starts_with("/sdcard/")
+        || lower.starts_with("/data/")
+        || lower.starts_with("/mnt/")
+        || lower.starts_with("/volumes/")
 }
 
 /// Structured redacted log entry stored in [`RedactedLogBuffer`].
@@ -284,5 +344,34 @@ mod tests {
 
         buffer.clear();
         assert!(buffer.snapshot().is_empty());
+    }
+
+    #[test]
+    fn sanitize_log_message_redacts_windows_extended_unc_key_value_and_mobile_paths() {
+        let samples = [
+            r#"failed opening \\?\D:\Confidential\ClientTax2026.pdf for scan"#,
+            r#"path="E:\CanarySecret\contract.docx", status=err"#,
+            r"uri=file:///storage/emulated/0/Download/passport.png",
+            r"cache=\\fileserver\private_docs\nda.pdf",
+            r"temp=/private/var/mobile/Containers/secret_scan.jpg",
+        ];
+        for s in samples {
+            let out = sanitize_log_message(s);
+            assert!(out.contains("<redacted-path>"), "not redacted: {out}");
+            for needle in [
+                "Confidential",
+                "ClientTax2026",
+                "CanarySecret",
+                "contract.docx",
+                "passport.png",
+                "private_docs",
+                "secret_scan",
+            ] {
+                assert!(
+                    !out.contains(needle),
+                    "canary '{needle}' leaked in log: {out}"
+                );
+            }
+        }
     }
 }

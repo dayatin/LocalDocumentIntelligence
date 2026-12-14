@@ -18,8 +18,8 @@ pub use diff_validator::{
 };
 
 pub use docx_emitter::{
-    emit_reconstructed_docx, validate_docx_archive, write_reconstructed_file_atomic,
-    DocxEmitConfig, DocxValidationReport, EmittedDocxArtifact,
+    emit_reconstructed_docx, validate_docx_archive, validate_pkzip_archive_safe,
+    write_reconstructed_file_atomic, DocxEmitConfig, DocxValidationReport, EmittedDocxArtifact,
 };
 pub use ir_builder::{
     deserialize_document_ir, serialize_document_ir_pretty, summarize_document_provenance,

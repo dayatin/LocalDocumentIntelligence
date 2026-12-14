@@ -367,6 +367,18 @@ pub fn emit_reconstructed_docx(
     })
 }
 
+/// Parses and validates an untrusted PKZIP archive strictly against [`ResourceLimits`]
+/// (anti-zip-bomb compression-ratio & decompressed-size caps, Zip-Slip path traversal rejection,
+/// UTF-8 entry names, CRC-32 verification, and cooperative [`CancelToken`]) (`REQ-SEC-007`).
+pub fn validate_pkzip_archive_safe(
+    bytes: &[u8],
+    limits: &ResourceLimits,
+    cancel: &CancelToken,
+) -> DocIntelResult<Vec<(String, Vec<u8>)>> {
+    cancel.check("pkzip_validate_start")?;
+    parse_and_inflate_pkzip_bounded(bytes, limits, cancel)
+}
+
 /// Validates a serialized `.docx` ZIP archive cleanly against `limits`: verifies PKZIP structure,
 /// enforces [`ResourceLimits::max_archive_uncompressed_bytes`] & [`ResourceLimits::max_archive_compression_ratio`],
 /// validates CRC-32 per entry, verifies mandatory OOXML parts, validates XML tag balance, and decodes
@@ -1251,15 +1263,15 @@ pub(crate) fn parse_and_inflate_pkzip_bounded(
             ));
         }
 
-        let name = String::from_utf8_lossy(&bytes[name_start..name_start + name_len]).into_owned();
-        if name.contains("..") || name.starts_with('/') {
-            return Err(DocIntelError::invalid_input(
-                "ZIP_PATH_TRAVERSAL",
-                "archive entry path must be safe relative",
-            ));
-        }
+        let name = std::str::from_utf8(&bytes[name_start..name_start + name_len])
+            .map_err(|_| {
+                DocIntelError::invalid_input("ZIP_INVALID_UTF8_NAME", "PKZIP entry name not UTF-8")
+            })?
+            .to_owned();
+        ResourceLimits::validate_safe_relative_path(&name)?;
 
-        // Anti-zip-bomb check BEFORE inflating (`limits.max_archive_uncompressed_bytes` & compression ratio).
+        // Anti-zip-bomb check BEFORE inflating (`limits.validate_archive_entry` enforces size & compression ratio).
+        limits.validate_archive_entry(comp_size as u64, declared_uncomp)?;
         let next_total = total_uncomp.saturating_add(declared_uncomp);
         if next_total > limits.max_archive_uncompressed_bytes {
             return Err(DocIntelError::limit_exceeded(
@@ -1268,26 +1280,24 @@ pub(crate) fn parse_and_inflate_pkzip_bounded(
                 limits.max_archive_uncompressed_bytes,
             ));
         }
-        if comp_size > 0
-            && declared_uncomp / (comp_size as u64)
-                > u64::from(limits.max_archive_compression_ratio)
-        {
-            return Err(DocIntelError::limit_exceeded(
-                "max_archive_compression_ratio",
-                declared_uncomp / (comp_size as u64),
-                u64::from(limits.max_archive_compression_ratio),
-            ));
-        }
 
         let raw = &bytes[data_start..data_end];
+        let max_by_ratio = (raw.len() as u64)
+            .saturating_mul(u64::from(limits.max_archive_compression_ratio).saturating_add(1))
+            .saturating_sub(1)
+            .max(4096);
+        let max_remaining = limits.max_archive_uncompressed_bytes - total_uncomp;
+        let entry_read_cap = max_remaining.min(max_by_ratio);
         let inflated = match method {
-            0 => raw.to_vec(),
+            0 => {
+                limits.validate_archive_entry(raw.len() as u64, raw.len() as u64)?;
+                raw.to_vec()
+            }
             8 => {
                 let mut dec = DeflateDecoder::new(raw);
                 let mut out = Vec::new();
-                let limit_left = limits.max_archive_uncompressed_bytes - total_uncomp;
                 dec.by_ref()
-                    .take(limit_left.saturating_add(1))
+                    .take(entry_read_cap.saturating_add(1))
                     .read_to_end(&mut out)
                     .map_err(|_| {
                         DocIntelError::invalid_input(
@@ -1295,10 +1305,21 @@ pub(crate) fn parse_and_inflate_pkzip_bounded(
                             "corrupt DEFLATE stream",
                         )
                     })?;
-                if (out.len() as u64) > limit_left {
+                if (out.len() as u64) > entry_read_cap && max_by_ratio < max_remaining {
+                    return Err(DocIntelError::limit_exceeded(
+                        "max_archive_compression_ratio",
+                        (out.len() as u64) / (raw.len().max(1) as u64),
+                        u64::from(limits.max_archive_compression_ratio),
+                    ));
+                }
+                // Re-validate actual inflated byte ratio so spoofed local-header `uncompressed_size`
+                // cannot smuggle a compression bomb past pre-flight checks.
+                limits.validate_archive_entry(raw.len() as u64, out.len() as u64)?;
+                let post_total = total_uncomp.saturating_add(out.len() as u64);
+                if post_total > limits.max_archive_uncompressed_bytes {
                     return Err(DocIntelError::limit_exceeded(
                         "max_archive_uncompressed_bytes",
-                        total_uncomp.saturating_add(out.len() as u64),
+                        post_total,
                         limits.max_archive_uncompressed_bytes,
                     ));
                 }

@@ -449,7 +449,37 @@ pub fn build_archival_pdf_bytes(
         );
     }
 
-    // Strip potentially active script/open actions for static archival portability.
+    // Strip potentially active script/open actions across Catalog, Pages, Annotations, and Actions.
+    let obj_ids: Vec<lopdf::ObjectId> = doc.objects.keys().copied().collect();
+    for oid in obj_ids {
+        let mut drop_action = false;
+        if let Some(obj) = doc.objects.get_mut(&oid) {
+            match obj {
+                Object::Dictionary(dict) => {
+                    let _ = dict.remove(b"OpenAction");
+                    let _ = dict.remove(b"AA");
+                    let _ = dict.remove(b"JS");
+                    let _ = dict.remove(b"JavaScript");
+                    if let Ok(Object::Name(s_name)) = dict.get(b"S") {
+                        if matches!(s_name.as_slice(), b"JavaScript" | b"Launch") {
+                            drop_action = true;
+                        }
+                    }
+                }
+                Object::Stream(stream) => {
+                    let _ = stream.dict.remove(b"OpenAction");
+                    let _ = stream.dict.remove(b"AA");
+                    let _ = stream.dict.remove(b"JS");
+                    let _ = stream.dict.remove(b"JavaScript");
+                }
+                _ => {}
+            }
+        }
+        if drop_action {
+            let _ = doc.objects.remove(&oid);
+        }
+    }
+
     if let Ok(Object::Reference(catalog_id)) = doc.trailer.get(b"Root").cloned() {
         let mut xmp_id = None;
         if include_archival_xmp {
@@ -464,14 +494,12 @@ pub fn build_archival_pdf_bytes(
         if let Ok(catalog) = doc.get_dictionary_mut(catalog_id) {
             let _ = catalog.remove(b"OpenAction");
             let _ = catalog.remove(b"AA");
-            if let Ok(Object::Dictionary(names_dict)) = catalog.get_mut(b"Names") {
-                let _ = names_dict.remove(b"JavaScript");
-            }
             if let Some(meta_id) = xmp_id {
                 catalog.set("Metadata", Object::Reference(meta_id));
             }
         }
     }
+    let _ = doc.prune_objects();
 
     let mut out = Vec::new();
     doc.save_to(&mut out)

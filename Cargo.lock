@@ -625,6 +625,7 @@ dependencies = [
 name = "docintel-core"
 version = "0.1.0"
 dependencies = [
+ "crc32fast",
  "docintel-ai",
  "docintel-image",
  "docintel-ocr",
@@ -632,6 +633,8 @@ dependencies = [
  "docintel-reconstruct",
  "docintel-storage",
  "docintel-types",
+ "flate2",
+ "tempfile",
  "tracing",
 ]
 
