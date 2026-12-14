@@ -228,7 +228,7 @@ jobs:
         with:
           shared-key: ios-ffi
 
-      - name: Fetch pinned iOS static PDFium & compile Rust docintel-ffi (arm64)
+      - name: Fetch pinned iOS PDFium & compile Rust docintel-ffi (arm64)
         run: |
           python scripts/fetch_native_deps.py --platform ios-arm64
           cargo build -p docintel-ffi --release --target aarch64-apple-ios --locked

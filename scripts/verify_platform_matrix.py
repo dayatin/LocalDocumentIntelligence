@@ -98,7 +98,7 @@ def main() -> int:
 
     print("[platform-matrix] Compatibility Matrix (5/5 platforms static/contract verified):")
     print("  - Android (arm64-v8a/x86_64):  Manifest/Gradle/jniLibs/AAR-SHA256 OK | APK/AAB CI=CI_REQUIRED")
-    print("  - iOS / iPadOS (arm64):        Info.plist/xcconfig/libpdfium.a OK     | xcarchive/ipa CI=CI_REQUIRED")
+    print("  - iOS / iPadOS (arm64):        Info.plist/xcconfig/libpdfium.dylib OK | xcarchive/ipa CI=CI_REQUIRED")
     print("  - Windows (x86_64):            CMake/FFI/PDFium/ORT + live DLL OK   | Inno MSVC .exe CI=CI_REQUIRED ([ENV-002])")
     print("  - Linux (x86_64):              CMake/$ORIGIN/lib/sysfs/unshare OK   | .deb CI=CI_REQUIRED")
     print("  - macOS (arm64/universal):     Sandbox/entitlements/sysctlbyname OK | .dmg CI=CI_REQUIRED")

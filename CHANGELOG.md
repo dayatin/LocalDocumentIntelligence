@@ -620,3 +620,6 @@
 ## [2026-12-14 — Android Vendored OpenSSL Fix (`v1.0.0-rc.7`)]
 - **`crates/docintel-models/Cargo.toml` & `Cargo.lock`:** Added `[target.'cfg(target_os = "android")'.dependencies] native-tls = { version = "0.2", default-features = false, features = ["vendored"] }` (pinning `openssl-src v300.6.1+3.6.3`, `MIT OR Apache-2.0`) so `aarch64-linux-android` cross-compilation succeeds without external OpenSSL sysroots while preserving native OS TLS (`schannel`/`Security.framework`/system OpenSSL) on desktop & iOS.
 - **`THIRD_PARTY_NOTICES.md` & `SBOM.md`:** Regenerated SBOM & notices (`383` CycloneDX components / `384` SPDX packages, `0` Tier 1–3 violations across host & `--target aarch64-linux-android`).
+
+## [2026-12-14 — iOS PDFium Archive Path Fix (`v1.0.0-rc.8`)]
+- **`native_deps.lock.json` (`artifacts.pdfium.targets.ios-arm64`):** Fixed `filename` / `archive_path` from `lib/libpdfium.a` to `lib/libpdfium.dylib` matching the actual `pdfium-ios-device-arm64.tgz` (`chromium/8206`, `ad59aa23...`) contents, regenerated `THIRD_PARTY_NOTICES.md` lockfile fingerprint, and verified `python scripts/fetch_native_deps.py --platform ios-arm64`.

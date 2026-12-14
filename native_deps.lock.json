@@ -15,8 +15,8 @@
           "status": "PINNED_VERIFIED"
         },
         "ios-arm64": {
-          "filename": "libpdfium.a",
-          "archive_path": "lib/libpdfium.a",
+          "filename": "libpdfium.dylib",
+          "archive_path": "lib/libpdfium.dylib",
           "url": "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8206/pdfium-ios-device-arm64.tgz",
           "sha256": "ad59aa2301ce0d893b12007cbdb879b44f188d15ffeed147f6175cd2439b1819",
           "status": "PINNED_VERIFIED"
