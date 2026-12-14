@@ -38,7 +38,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.12.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1220787218;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1210258507;
 
 // Section: executor
 
@@ -430,6 +430,45 @@ fn wire__crate__api__init_app_impl(
                     let output_ok = Result::<_, ()>::Ok({
                         crate::api::init_app();
                     })?;
+                    Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__api__inspect_image_handwriting_uncertainty_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "inspect_image_handwriting_uncertainty",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_image_path = <String>::sse_decode(&mut deserializer);
+            let api_regions = <Vec<crate::api::FfiNormalizedBox>>::sse_decode(&mut deserializer);
+            let api_tier = <crate::api::FfiDeviceTier>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, String>((move || {
+                    let output_ok = crate::api::inspect_image_handwriting_uncertainty(
+                        api_image_path,
+                        api_regions,
+                        api_tier,
+                    )?;
                     Ok(output_ok)
                 })())
             }
@@ -1177,6 +1216,22 @@ impl SseDecode for crate::api::FfiNewPdfAnnotation {
     }
 }
 
+impl SseDecode for crate::api::FfiNormalizedBox {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_x0 = <f32>::sse_decode(deserializer);
+        let mut var_y0 = <f32>::sse_decode(deserializer);
+        let mut var_x1 = <f32>::sse_decode(deserializer);
+        let mut var_y1 = <f32>::sse_decode(deserializer);
+        return crate::api::FfiNormalizedBox {
+            x0: var_x0,
+            y0: var_y0,
+            x1: var_x1,
+            y1: var_y1,
+        };
+    }
+}
+
 impl SseDecode for crate::api::FfiNormalizedPoint {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -1558,6 +1613,68 @@ impl SseDecode for crate::api::FfiTileCacheStats {
     }
 }
 
+impl SseDecode for crate::api::FfiUncertaintyIndicator {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_x0 = <f32>::sse_decode(deserializer);
+        let mut var_y0 = <f32>::sse_decode(deserializer);
+        let mut var_x1 = <f32>::sse_decode(deserializer);
+        let mut var_y1 = <f32>::sse_decode(deserializer);
+        let mut var_confidence = <f32>::sse_decode(deserializer);
+        let mut var_handwritingScore = <f32>::sse_decode(deserializer);
+        let mut var_handwritingSuspected = <bool>::sse_decode(deserializer);
+        let mut var_abstained = <bool>::sse_decode(deserializer);
+        let mut var_reason = <crate::api::FfiUncertaintyReason>::sse_decode(deserializer);
+        return crate::api::FfiUncertaintyIndicator {
+            x0: var_x0,
+            y0: var_y0,
+            x1: var_x1,
+            y1: var_y1,
+            confidence: var_confidence,
+            handwriting_score: var_handwritingScore,
+            handwriting_suspected: var_handwritingSuspected,
+            abstained: var_abstained,
+            reason: var_reason,
+        };
+    }
+}
+
+impl SseDecode for crate::api::FfiUncertaintyReason {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::api::FfiUncertaintyReason::LowContrastOrNoise,
+            1 => crate::api::FfiUncertaintyReason::HandwritingIrregularity,
+            2 => crate::api::FfiUncertaintyReason::LowConfidenceHandwriting,
+            3 => crate::api::FfiUncertaintyReason::UnreadableAbstained,
+            4 => crate::api::FfiUncertaintyReason::EmptyRecognition,
+            _ => unreachable!("Invalid variant for FfiUncertaintyReason: {}", inner),
+        };
+    }
+}
+
+impl SseDecode for crate::api::FfiUncertaintyReport {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_totalWords = <u32>::sse_decode(deserializer);
+        let mut var_uncertainWordCount = <u32>::sse_decode(deserializer);
+        let mut var_handwrittenWordCount = <u32>::sse_decode(deserializer);
+        let mut var_abstainedLineCount = <u32>::sse_decode(deserializer);
+        let mut var_handwritingSuspected = <bool>::sse_decode(deserializer);
+        let mut var_indicators =
+            <Vec<crate::api::FfiUncertaintyIndicator>>::sse_decode(deserializer);
+        return crate::api::FfiUncertaintyReport {
+            total_words: var_totalWords,
+            uncertain_word_count: var_uncertainWordCount,
+            handwritten_word_count: var_handwrittenWordCount,
+            abstained_line_count: var_abstainedLineCount,
+            handwriting_suspected: var_handwritingSuspected,
+            indicators: var_indicators,
+        };
+    }
+}
+
 impl SseDecode for crate::api::FfiViewportTileBatch {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -1620,6 +1737,18 @@ impl SseDecode for Vec<crate::api::FfiNewPdfAnnotation> {
         let mut ans_ = Vec::with_capacity(len_ as usize);
         for idx_ in 0..len_ {
             ans_.push(<crate::api::FfiNewPdfAnnotation>::sse_decode(deserializer));
+        }
+        return ans_;
+    }
+}
+
+impl SseDecode for Vec<crate::api::FfiNormalizedBox> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::api::FfiNormalizedBox>::sse_decode(deserializer));
         }
         return ans_;
     }
@@ -1704,6 +1833,20 @@ impl SseDecode for Vec<crate::api::FfiSubsystemInfo> {
         let mut ans_ = Vec::with_capacity(len_ as usize);
         for idx_ in 0..len_ {
             ans_.push(<crate::api::FfiSubsystemInfo>::sse_decode(deserializer));
+        }
+        return ans_;
+    }
+}
+
+impl SseDecode for Vec<crate::api::FfiUncertaintyIndicator> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::api::FfiUncertaintyIndicator>::sse_decode(
+                deserializer,
+            ));
         }
         return ans_;
     }
@@ -1832,21 +1975,27 @@ fn pde_ffi_dispatcher_primary_impl(
         9 => wire__crate__api__get_pdf_tile_cache_stats_impl(port, ptr, rust_vec_len, data_len),
         10 => wire__crate__api__get_runtime_topology_impl(port, ptr, rust_vec_len, data_len),
         11 => wire__crate__api__init_app_impl(port, ptr, rust_vec_len, data_len),
-        12 => wire__crate__api__list_pdf_annotations_impl(port, ptr, rust_vec_len, data_len),
-        13 => wire__crate__api__open_pdf_document_impl(port, ptr, rust_vec_len, data_len),
-        14 => wire__crate__api__render_pdf_page_preview_impl(port, ptr, rust_vec_len, data_len),
-        15 => wire__crate__api__render_pdf_viewport_tiles_impl(port, ptr, rust_vec_len, data_len),
-        16 => wire__crate__api__restore_image_preview_impl(port, ptr, rust_vec_len, data_len),
-        17 => {
+        12 => wire__crate__api__inspect_image_handwriting_uncertainty_impl(
+            port,
+            ptr,
+            rust_vec_len,
+            data_len,
+        ),
+        13 => wire__crate__api__list_pdf_annotations_impl(port, ptr, rust_vec_len, data_len),
+        14 => wire__crate__api__open_pdf_document_impl(port, ptr, rust_vec_len, data_len),
+        15 => wire__crate__api__render_pdf_page_preview_impl(port, ptr, rust_vec_len, data_len),
+        16 => wire__crate__api__render_pdf_viewport_tiles_impl(port, ptr, rust_vec_len, data_len),
+        17 => wire__crate__api__restore_image_preview_impl(port, ptr, rust_vec_len, data_len),
+        18 => {
             wire__crate__api__run_cancellable_probe_stream_impl(port, ptr, rust_vec_len, data_len)
         }
-        18 => wire__crate__api__run_image_batch_restoration_impl(port, ptr, rust_vec_len, data_len),
-        19 => wire__crate__api__strip_pdf_metadata_impl(port, ptr, rust_vec_len, data_len),
-        20 => wire__crate__api__update_pdf_metadata_impl(port, ptr, rust_vec_len, data_len),
-        21 => {
+        19 => wire__crate__api__run_image_batch_restoration_impl(port, ptr, rust_vec_len, data_len),
+        20 => wire__crate__api__strip_pdf_metadata_impl(port, ptr, rust_vec_len, data_len),
+        21 => wire__crate__api__update_pdf_metadata_impl(port, ptr, rust_vec_len, data_len),
+        22 => {
             wire__crate__api__validate_image_dimensions_ffi_impl(port, ptr, rust_vec_len, data_len)
         }
-        22 => wire__crate__api__validate_relative_path_ffi_impl(port, ptr, rust_vec_len, data_len),
+        23 => wire__crate__api__validate_relative_path_ffi_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -2152,6 +2301,26 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::FfiNewPdfAnnotation>
     for crate::api::FfiNewPdfAnnotation
 {
     fn into_into_dart(self) -> crate::api::FfiNewPdfAnnotation {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::FfiNormalizedBox {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.x0.into_into_dart().into_dart(),
+            self.y0.into_into_dart().into_dart(),
+            self.x1.into_into_dart().into_dart(),
+            self.y1.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::FfiNormalizedBox {}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::FfiNormalizedBox>
+    for crate::api::FfiNormalizedBox
+{
+    fn into_into_dart(self) -> crate::api::FfiNormalizedBox {
         self
     }
 }
@@ -2638,6 +2807,83 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::FfiTileCacheStats>
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::FfiUncertaintyIndicator {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.x0.into_into_dart().into_dart(),
+            self.y0.into_into_dart().into_dart(),
+            self.x1.into_into_dart().into_dart(),
+            self.y1.into_into_dart().into_dart(),
+            self.confidence.into_into_dart().into_dart(),
+            self.handwriting_score.into_into_dart().into_dart(),
+            self.handwriting_suspected.into_into_dart().into_dart(),
+            self.abstained.into_into_dart().into_dart(),
+            self.reason.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::FfiUncertaintyIndicator
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::FfiUncertaintyIndicator>
+    for crate::api::FfiUncertaintyIndicator
+{
+    fn into_into_dart(self) -> crate::api::FfiUncertaintyIndicator {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::FfiUncertaintyReason {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            Self::LowContrastOrNoise => 0.into_dart(),
+            Self::HandwritingIrregularity => 1.into_dart(),
+            Self::LowConfidenceHandwriting => 2.into_dart(),
+            Self::UnreadableAbstained => 3.into_dart(),
+            Self::EmptyRecognition => 4.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::FfiUncertaintyReason
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::FfiUncertaintyReason>
+    for crate::api::FfiUncertaintyReason
+{
+    fn into_into_dart(self) -> crate::api::FfiUncertaintyReason {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::FfiUncertaintyReport {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.total_words.into_into_dart().into_dart(),
+            self.uncertain_word_count.into_into_dart().into_dart(),
+            self.handwritten_word_count.into_into_dart().into_dart(),
+            self.abstained_line_count.into_into_dart().into_dart(),
+            self.handwriting_suspected.into_into_dart().into_dart(),
+            self.indicators.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::FfiUncertaintyReport
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::FfiUncertaintyReport>
+    for crate::api::FfiUncertaintyReport
+{
+    fn into_into_dart(self) -> crate::api::FfiUncertaintyReport {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::api::FfiViewportTileBatch {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
@@ -2883,6 +3129,16 @@ impl SseEncode for crate::api::FfiNewPdfAnnotation {
         <Option<String>>::sse_encode(self.contents, serializer);
         <Vec<crate::api::FfiPdfInkStroke>>::sse_encode(self.ink_strokes, serializer);
         <f32>::sse_encode(self.stroke_width_pt, serializer);
+    }
+}
+
+impl SseEncode for crate::api::FfiNormalizedBox {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <f32>::sse_encode(self.x0, serializer);
+        <f32>::sse_encode(self.y0, serializer);
+        <f32>::sse_encode(self.x1, serializer);
+        <f32>::sse_encode(self.y1, serializer);
     }
 }
 
@@ -3149,6 +3405,52 @@ impl SseEncode for crate::api::FfiTileCacheStats {
     }
 }
 
+impl SseEncode for crate::api::FfiUncertaintyIndicator {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <f32>::sse_encode(self.x0, serializer);
+        <f32>::sse_encode(self.y0, serializer);
+        <f32>::sse_encode(self.x1, serializer);
+        <f32>::sse_encode(self.y1, serializer);
+        <f32>::sse_encode(self.confidence, serializer);
+        <f32>::sse_encode(self.handwriting_score, serializer);
+        <bool>::sse_encode(self.handwriting_suspected, serializer);
+        <bool>::sse_encode(self.abstained, serializer);
+        <crate::api::FfiUncertaintyReason>::sse_encode(self.reason, serializer);
+    }
+}
+
+impl SseEncode for crate::api::FfiUncertaintyReason {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(
+            match self {
+                crate::api::FfiUncertaintyReason::LowContrastOrNoise => 0,
+                crate::api::FfiUncertaintyReason::HandwritingIrregularity => 1,
+                crate::api::FfiUncertaintyReason::LowConfidenceHandwriting => 2,
+                crate::api::FfiUncertaintyReason::UnreadableAbstained => 3,
+                crate::api::FfiUncertaintyReason::EmptyRecognition => 4,
+                _ => {
+                    unimplemented!("");
+                }
+            },
+            serializer,
+        );
+    }
+}
+
+impl SseEncode for crate::api::FfiUncertaintyReport {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <u32>::sse_encode(self.total_words, serializer);
+        <u32>::sse_encode(self.uncertain_word_count, serializer);
+        <u32>::sse_encode(self.handwritten_word_count, serializer);
+        <u32>::sse_encode(self.abstained_line_count, serializer);
+        <bool>::sse_encode(self.handwriting_suspected, serializer);
+        <Vec<crate::api::FfiUncertaintyIndicator>>::sse_encode(self.indicators, serializer);
+    }
+}
+
 impl SseEncode for crate::api::FfiViewportTileBatch {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -3200,6 +3502,16 @@ impl SseEncode for Vec<crate::api::FfiNewPdfAnnotation> {
         <i32>::sse_encode(self.len() as _, serializer);
         for item in self {
             <crate::api::FfiNewPdfAnnotation>::sse_encode(item, serializer);
+        }
+    }
+}
+
+impl SseEncode for Vec<crate::api::FfiNormalizedBox> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::api::FfiNormalizedBox>::sse_encode(item, serializer);
         }
     }
 }
@@ -3270,6 +3582,16 @@ impl SseEncode for Vec<crate::api::FfiSubsystemInfo> {
         <i32>::sse_encode(self.len() as _, serializer);
         for item in self {
             <crate::api::FfiSubsystemInfo>::sse_encode(item, serializer);
+        }
+    }
+}
+
+impl SseEncode for Vec<crate::api::FfiUncertaintyIndicator> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::api::FfiUncertaintyIndicator>::sse_encode(item, serializer);
         }
     }
 }

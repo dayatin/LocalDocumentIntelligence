@@ -15,6 +15,10 @@ use docintel_types::{
 
 use crate::ctc::{decode_ctc_batch, prepare_rec_batch_tensor, CtcConfig};
 use crate::dbnet::{extract_dbnet_regions, DbNetConfig, DetectedTextRegion};
+use crate::handwriting::{
+    assess_page_handwriting_and_uncertainty, HandwritingConfig, UncertaintyReason,
+    UncertaintyReport,
+};
 use crate::languages::{
     detect_dominant_script, normalize_ocr_unicode, primary_script_for_languages,
     reorder_visual_rtl_line_to_logical,
@@ -211,6 +215,7 @@ pub struct PaddleOcrEngine {
     layout: LayoutConfig,
     table: TableConfig,
     math: MathConfig,
+    handwriting: HandwritingConfig,
     math_input_name: String,
 }
 
@@ -261,8 +266,19 @@ impl PaddleOcrEngine {
             layout: LayoutConfig::default(),
             table: TableConfig::default(),
             math: MathConfig::default(),
+            handwriting: HandwritingConfig::default(),
             math_input_name: "x".to_string(),
         })
+    }
+
+    /// Overrides the default [`HandwritingConfig`] used for handwriting stroke analysis & abstention.
+    pub fn with_handwriting_config(
+        mut self,
+        handwriting: HandwritingConfig,
+    ) -> DocIntelResult<Self> {
+        handwriting.validate()?;
+        self.handwriting = handwriting;
+        Ok(self)
     }
 
     /// Overrides the default [`LayoutConfig`] used for multi-column reading order segmentation.
@@ -365,7 +381,6 @@ impl OcrEngine for PaddleOcrEngine {
         };
 
         let mut ocr_lines = Vec::new();
-        let mut uncertain_words = 0u32;
         let mut conf_sum = 0.0f64;
         let mut conf_count = 0u32;
         let script = primary_script_for_languages(&opts.languages);
@@ -414,14 +429,10 @@ impl OcrEngine for PaddleOcrEngine {
                 }
 
                 for w in &decoded.words {
-                    if w.uncertain {
-                        uncertain_words += 1;
-                    }
                     conf_sum += f64::from(w.confidence.value());
                     conf_count += 1;
                 }
                 if decoded.words.is_empty() {
-                    uncertain_words += 1;
                     conf_sum += f64::from(decoded.confidence.value());
                     conf_count += 1;
                 }
@@ -436,6 +447,27 @@ impl OcrEngine for PaddleOcrEngine {
                 });
             }
         }
+
+        let uncertainty_report = if ocr_lines.is_empty() {
+            UncertaintyReport::default()
+        } else {
+            assess_page_handwriting_and_uncertainty(
+                img,
+                &mut ocr_lines,
+                opts,
+                &self.handwriting,
+                cancel,
+            )?
+        };
+        let empty_unabstained = uncertainty_report
+            .indicators
+            .iter()
+            .filter(|i| i.reason == UncertaintyReason::EmptyRecognition)
+            .count();
+        let uncertain_words = uncertainty_report
+            .uncertain_word_count
+            .saturating_add(uncertainty_report.abstained_line_count)
+            .saturating_add(u32::try_from(empty_unabstained).unwrap_or(0));
 
         let rtl = layout_cfg_rtl(&self.layout, script.is_rtl());
         let table_res =
@@ -483,6 +515,8 @@ impl OcrEngine for PaddleOcrEngine {
             formulas: formula_res.formulas,
             mean_confidence: mean_conf,
             uncertain_word_count: uncertain_words,
+            handwritten_word_count: uncertainty_report.handwritten_word_count,
+            uncertainty_report,
             elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
             provenance: Provenance::RecoveredOcr,
         })
@@ -2014,6 +2048,106 @@ mod tests {
                 latex: "x^2 + \\pi = 6".to_string()
             }
         );
+        Ok(())
+    }
+
+    #[test]
+    fn end_to_end_handwriting_morphology_and_abstention_work_via_onnx() -> DocIntelResult<()> {
+        let dir = tempdir().map_err(|_| DocIntelError::IoFailure {
+            code: "TEST_IO".into(),
+        })?;
+        let det_bytes = build_dbnet_reducemean_detector_onnx();
+        // Weak recognizer logit bias (prob ~0.23 < abstain threshold 0.30) triggers abstention!
+        let rec_bytes = build_dynamic_nchw_onnx([0.0, 0.0, 0.0], [1.0, 0.90, 0.80]);
+        let dict_bytes = b"A\nB\n";
+
+        fs::write(dir.path().join("det.onnx"), &det_bytes).map_err(|_| {
+            DocIntelError::IoFailure {
+                code: "TEST_IO".into(),
+            }
+        })?;
+        fs::write(dir.path().join("rec.onnx"), &rec_bytes).map_err(|_| {
+            DocIntelError::IoFailure {
+                code: "TEST_IO".into(),
+            }
+        })?;
+        fs::write(dir.path().join("dict.txt"), dict_bytes).map_err(|_| {
+            DocIntelError::IoFailure {
+                code: "TEST_IO".into(),
+            }
+        })?;
+
+        let manifest = OcrModelManifest {
+            schema_version: 1,
+            pack_id: "ppocr-v4-hw".to_string(),
+            artifacts: vec![
+                OcrModelArtifact {
+                    role: OcrModelRole::TextDetection,
+                    model_id: "det-hw".to_string(),
+                    version: "4.0.0".to_string(),
+                    license: "Apache-2.0".to_string(),
+                    onnx_sha256: sha256_hex(&det_bytes),
+                    onnx_rel_path: "det.onnx".to_string(),
+                    charset_rel_path: None,
+                    charset_sha256: None,
+                    languages: vec!["en".to_string()],
+                    model_tier: Some("tiny".to_string()),
+                },
+                OcrModelArtifact {
+                    role: OcrModelRole::TextRecognition,
+                    model_id: "rec-hw".to_string(),
+                    version: "4.0.0".to_string(),
+                    license: "Apache-2.0".to_string(),
+                    onnx_sha256: sha256_hex(&rec_bytes),
+                    onnx_rel_path: "rec.onnx".to_string(),
+                    charset_rel_path: Some("dict.txt".to_string()),
+                    charset_sha256: Some(sha256_hex(dict_bytes)),
+                    languages: vec!["en".to_string()],
+                    model_tier: Some("tiny".to_string()),
+                },
+            ],
+        };
+
+        let registry = LocalOcrModelRegistry::new();
+        registry.register_manifest(dir.path(), manifest)?;
+        let runtime: Arc<dyn InferenceRuntime> = Arc::new(OrtRuntime::discover()?);
+        let link = Arc::new(PaddleOrtRuntimeLink::from_registry(
+            runtime,
+            &registry,
+            "ppocr-v4-hw",
+            &["en".to_string()],
+            ExecutionProviderPref::Auto,
+        )?);
+
+        let engine = PaddleOcrEngine::new(link, "x", "x", ResourceLimits::default())?
+            .with_handwriting_config(HandwritingConfig {
+                abstain_below_confidence: 0.30,
+                ..HandwritingConfig::default()
+            })?;
+
+        // Render cursive sinusoidal handwriting strokes in [20..220, 24..72] inside 256x112 page.
+        let w = 256u32;
+        let h = 112u32;
+        let mut data = vec![248u8; (w * h * 3) as usize];
+        for x in 20..220usize {
+            let yc = 48.0 + ((x as f64) * 0.25).sin() * 14.0;
+            let thick = if (x / 7) % 2 == 0 { 2isize } else { 4isize };
+            for dy in -thick..=thick {
+                let y = (yc.round() as isize + dy).clamp(1, (h as isize) - 2) as usize;
+                let off = (y * (w as usize) + x) * 3;
+                data[off] = 14;
+                data[off + 1] = 14;
+                data[off + 2] = 14;
+            }
+        }
+        let img = ImageBuffer::new(w, h, PixelFormat::Rgb8, data, None)?;
+        let res = engine.recognize_page(&img, &OcrOptions::default(), &CancelToken::new())?;
+
+        // Low-confidence handwriting is flagged explicitly via uncertainty_report and NEVER fabricated.
+        assert!(res.full_text.is_empty());
+        assert!(res.uncertain_word_count >= 1);
+        assert_eq!(res.uncertainty_report.abstained_line_count, 1);
+        assert!(res.uncertainty_report.handwriting_suspected);
         Ok(())
     }
 }

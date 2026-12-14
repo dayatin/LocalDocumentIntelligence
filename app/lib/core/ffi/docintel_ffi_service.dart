@@ -22,6 +22,7 @@ export 'generated/api.dart'
         FfiJobEvent_Progress,
         FfiJobEvent_Started,
         FfiNewPdfAnnotation,
+        FfiNormalizedBox,
         FfiNormalizedPoint,
         FfiOpenedPdfDocument,
         FfiPdfAnnotation,
@@ -42,6 +43,9 @@ export 'generated/api.dart'
         FfiStageTimingsReport,
         FfiSubsystemInfo,
         FfiTileCacheStats,
+        FfiUncertaintyIndicator,
+        FfiUncertaintyReason,
+        FfiUncertaintyReport,
         FfiViewportTileBatch;
 
 /// Typed Dart facade wrapping the generated `flutter_rust_bridge` v2 Rust bindings.
@@ -311,6 +315,19 @@ class DocIntelFfiService {
       jobId: jobId,
       items: items,
       config: config,
+      tier: tier,
+    );
+  }
+
+  Future<ffi_api.FfiUncertaintyReport> inspectHandwritingUncertainty({
+    required String imagePath,
+    List<ffi_api.FfiNormalizedBox> regions = const <ffi_api.FfiNormalizedBox>[],
+    ffi_api.FfiDeviceTier tier = ffi_api.FfiDeviceTier.standardMobileOrLaptop,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.inspectImageHandwritingUncertainty(
+      imagePath: imagePath,
+      regions: regions,
       tier: tier,
     );
   }

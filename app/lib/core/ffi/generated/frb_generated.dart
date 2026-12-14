@@ -66,7 +66,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.12.0';
 
   @override
-  int get rustContentHash => 1220787218;
+  int get rustContentHash => 1210258507;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -118,6 +118,12 @@ abstract class RustLibApi extends BaseApi {
   Future<List<FfiSubsystemInfo>> crateApiGetRuntimeTopology();
 
   Future<void> crateApiInitApp();
+
+  Future<FfiUncertaintyReport> crateApiInspectImageHandwritingUncertainty({
+    required String imagePath,
+    required List<FfiNormalizedBox> regions,
+    required FfiDeviceTier tier,
+  });
 
   Future<List<FfiPdfAnnotation>> crateApiListPdfAnnotations({
     required String path,
@@ -547,6 +553,43 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "init_app", argNames: []);
 
   @override
+  Future<FfiUncertaintyReport> crateApiInspectImageHandwritingUncertainty({
+    required String imagePath,
+    required List<FfiNormalizedBox> regions,
+    required FfiDeviceTier tier,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(imagePath, serializer);
+          sse_encode_list_ffi_normalized_box(regions, serializer);
+          sse_encode_ffi_device_tier(tier, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 12,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_ffi_uncertainty_report,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiInspectImageHandwritingUncertaintyConstMeta,
+        argValues: [imagePath, regions, tier],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiInspectImageHandwritingUncertaintyConstMeta =>
+      const TaskConstMeta(
+        debugName: "inspect_image_handwriting_uncertainty",
+        argNames: ["imagePath", "regions", "tier"],
+      );
+
+  @override
   Future<List<FfiPdfAnnotation>> crateApiListPdfAnnotations({
     required String path,
     int? pageIndex,
@@ -562,7 +605,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 12,
+            funcId: 13,
             port: port_,
           );
         },
@@ -596,7 +639,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 13,
+            funcId: 14,
             port: port_,
           );
         },
@@ -636,7 +679,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 14,
+            funcId: 15,
             port: port_,
           );
         },
@@ -683,7 +726,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 15,
+            funcId: 16,
             port: port_,
           );
         },
@@ -742,7 +785,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 16,
+            funcId: 17,
             port: port_,
           );
         },
@@ -782,7 +825,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             pdeCallFfi(
               generalizedFrbRustBinding,
               serializer,
-              funcId: 17,
+              funcId: 18,
               port: port_,
             );
           },
@@ -823,7 +866,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 18,
+            funcId: 19,
             port: port_,
           );
         },
@@ -860,7 +903,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 19,
+            funcId: 20,
             port: port_,
           );
         },
@@ -898,7 +941,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 20,
+            funcId: 21,
             port: port_,
           );
         },
@@ -934,7 +977,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 21,
+            funcId: 22,
             port: port_,
           );
         },
@@ -965,7 +1008,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 22,
+            funcId: 23,
             port: port_,
           );
         },
@@ -1250,6 +1293,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       contents: dco_decode_opt_String(arr[7]),
       inkStrokes: dco_decode_list_ffi_pdf_ink_stroke(arr[8]),
       strokeWidthPt: dco_decode_f_32(arr[9]),
+    );
+  }
+
+  @protected
+  FfiNormalizedBox dco_decode_ffi_normalized_box(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    return FfiNormalizedBox(
+      x0: dco_decode_f_32(arr[0]),
+      y0: dco_decode_f_32(arr[1]),
+      x1: dco_decode_f_32(arr[2]),
+      y1: dco_decode_f_32(arr[3]),
     );
   }
 
@@ -1550,6 +1607,47 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  FfiUncertaintyIndicator dco_decode_ffi_uncertainty_indicator(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 9)
+      throw Exception('unexpected arr length: expect 9 but see ${arr.length}');
+    return FfiUncertaintyIndicator(
+      x0: dco_decode_f_32(arr[0]),
+      y0: dco_decode_f_32(arr[1]),
+      x1: dco_decode_f_32(arr[2]),
+      y1: dco_decode_f_32(arr[3]),
+      confidence: dco_decode_f_32(arr[4]),
+      handwritingScore: dco_decode_f_32(arr[5]),
+      handwritingSuspected: dco_decode_bool(arr[6]),
+      abstained: dco_decode_bool(arr[7]),
+      reason: dco_decode_ffi_uncertainty_reason(arr[8]),
+    );
+  }
+
+  @protected
+  FfiUncertaintyReason dco_decode_ffi_uncertainty_reason(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return FfiUncertaintyReason.values[raw as int];
+  }
+
+  @protected
+  FfiUncertaintyReport dco_decode_ffi_uncertainty_report(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 6)
+      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
+    return FfiUncertaintyReport(
+      totalWords: dco_decode_u_32(arr[0]),
+      uncertainWordCount: dco_decode_u_32(arr[1]),
+      handwrittenWordCount: dco_decode_u_32(arr[2]),
+      abstainedLineCount: dco_decode_u_32(arr[3]),
+      handwritingSuspected: dco_decode_bool(arr[4]),
+      indicators: dco_decode_list_ffi_uncertainty_indicator(arr[5]),
+    );
+  }
+
+  @protected
   FfiViewportTileBatch dco_decode_ffi_viewport_tile_batch(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
@@ -1600,6 +1698,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<FfiNormalizedBox> dco_decode_list_ffi_normalized_box(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_ffi_normalized_box).toList();
+  }
+
+  @protected
   List<FfiNormalizedPoint> dco_decode_list_ffi_normalized_point(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_ffi_normalized_point).toList();
@@ -1641,6 +1745,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   List<FfiSubsystemInfo> dco_decode_list_ffi_subsystem_info(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_ffi_subsystem_info).toList();
+  }
+
+  @protected
+  List<FfiUncertaintyIndicator> dco_decode_list_ffi_uncertainty_indicator(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>)
+        .map(dco_decode_ffi_uncertainty_indicator)
+        .toList();
   }
 
   @protected
@@ -2048,6 +2162,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  FfiNormalizedBox sse_decode_ffi_normalized_box(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_x0 = sse_decode_f_32(deserializer);
+    var var_y0 = sse_decode_f_32(deserializer);
+    var var_x1 = sse_decode_f_32(deserializer);
+    var var_y1 = sse_decode_f_32(deserializer);
+    return FfiNormalizedBox(x0: var_x0, y0: var_y0, x1: var_x1, y1: var_y1);
+  }
+
+  @protected
   FfiNormalizedPoint sse_decode_ffi_normalized_point(
     SseDeserializer deserializer,
   ) {
@@ -2410,6 +2534,65 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  FfiUncertaintyIndicator sse_decode_ffi_uncertainty_indicator(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_x0 = sse_decode_f_32(deserializer);
+    var var_y0 = sse_decode_f_32(deserializer);
+    var var_x1 = sse_decode_f_32(deserializer);
+    var var_y1 = sse_decode_f_32(deserializer);
+    var var_confidence = sse_decode_f_32(deserializer);
+    var var_handwritingScore = sse_decode_f_32(deserializer);
+    var var_handwritingSuspected = sse_decode_bool(deserializer);
+    var var_abstained = sse_decode_bool(deserializer);
+    var var_reason = sse_decode_ffi_uncertainty_reason(deserializer);
+    return FfiUncertaintyIndicator(
+      x0: var_x0,
+      y0: var_y0,
+      x1: var_x1,
+      y1: var_y1,
+      confidence: var_confidence,
+      handwritingScore: var_handwritingScore,
+      handwritingSuspected: var_handwritingSuspected,
+      abstained: var_abstained,
+      reason: var_reason,
+    );
+  }
+
+  @protected
+  FfiUncertaintyReason sse_decode_ffi_uncertainty_reason(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var inner = sse_decode_i_32(deserializer);
+    return FfiUncertaintyReason.values[inner];
+  }
+
+  @protected
+  FfiUncertaintyReport sse_decode_ffi_uncertainty_report(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_totalWords = sse_decode_u_32(deserializer);
+    var var_uncertainWordCount = sse_decode_u_32(deserializer);
+    var var_handwrittenWordCount = sse_decode_u_32(deserializer);
+    var var_abstainedLineCount = sse_decode_u_32(deserializer);
+    var var_handwritingSuspected = sse_decode_bool(deserializer);
+    var var_indicators = sse_decode_list_ffi_uncertainty_indicator(
+      deserializer,
+    );
+    return FfiUncertaintyReport(
+      totalWords: var_totalWords,
+      uncertainWordCount: var_uncertainWordCount,
+      handwrittenWordCount: var_handwrittenWordCount,
+      abstainedLineCount: var_abstainedLineCount,
+      handwritingSuspected: var_handwritingSuspected,
+      indicators: var_indicators,
+    );
+  }
+
+  @protected
   FfiViewportTileBatch sse_decode_ffi_viewport_tile_batch(
     SseDeserializer deserializer,
   ) {
@@ -2477,6 +2660,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var ans_ = <FfiNewPdfAnnotation>[];
     for (var idx_ = 0; idx_ < len_; ++idx_) {
       ans_.add(sse_decode_ffi_new_pdf_annotation(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<FfiNormalizedBox> sse_decode_list_ffi_normalized_box(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <FfiNormalizedBox>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_ffi_normalized_box(deserializer));
     }
     return ans_;
   }
@@ -2575,6 +2772,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var ans_ = <FfiSubsystemInfo>[];
     for (var idx_ = 0; idx_ < len_; ++idx_) {
       ans_.add(sse_decode_ffi_subsystem_info(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<FfiUncertaintyIndicator> sse_decode_list_ffi_uncertainty_indicator(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <FfiUncertaintyIndicator>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_ffi_uncertainty_indicator(deserializer));
     }
     return ans_;
   }
@@ -2958,6 +3169,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_ffi_normalized_box(
+    FfiNormalizedBox self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_f_32(self.x0, serializer);
+    sse_encode_f_32(self.y0, serializer);
+    sse_encode_f_32(self.x1, serializer);
+    sse_encode_f_32(self.y1, serializer);
+  }
+
+  @protected
   void sse_encode_ffi_normalized_point(
     FfiNormalizedPoint self,
     SseSerializer serializer,
@@ -3227,6 +3450,46 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_ffi_uncertainty_indicator(
+    FfiUncertaintyIndicator self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_f_32(self.x0, serializer);
+    sse_encode_f_32(self.y0, serializer);
+    sse_encode_f_32(self.x1, serializer);
+    sse_encode_f_32(self.y1, serializer);
+    sse_encode_f_32(self.confidence, serializer);
+    sse_encode_f_32(self.handwritingScore, serializer);
+    sse_encode_bool(self.handwritingSuspected, serializer);
+    sse_encode_bool(self.abstained, serializer);
+    sse_encode_ffi_uncertainty_reason(self.reason, serializer);
+  }
+
+  @protected
+  void sse_encode_ffi_uncertainty_reason(
+    FfiUncertaintyReason self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.index, serializer);
+  }
+
+  @protected
+  void sse_encode_ffi_uncertainty_report(
+    FfiUncertaintyReport self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_u_32(self.totalWords, serializer);
+    sse_encode_u_32(self.uncertainWordCount, serializer);
+    sse_encode_u_32(self.handwrittenWordCount, serializer);
+    sse_encode_u_32(self.abstainedLineCount, serializer);
+    sse_encode_bool(self.handwritingSuspected, serializer);
+    sse_encode_list_ffi_uncertainty_indicator(self.indicators, serializer);
+  }
+
+  @protected
   void sse_encode_ffi_viewport_tile_batch(
     FfiViewportTileBatch self,
     SseSerializer serializer,
@@ -3287,6 +3550,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_i_32(self.length, serializer);
     for (final item in self) {
       sse_encode_ffi_new_pdf_annotation(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_ffi_normalized_box(
+    List<FfiNormalizedBox> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_ffi_normalized_box(item, serializer);
     }
   }
 
@@ -3371,6 +3646,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_i_32(self.length, serializer);
     for (final item in self) {
       sse_encode_ffi_subsystem_info(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_ffi_uncertainty_indicator(
+    List<FfiUncertaintyIndicator> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_ffi_uncertainty_indicator(item, serializer);
     }
   }
 

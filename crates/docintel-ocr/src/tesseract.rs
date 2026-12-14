@@ -17,6 +17,10 @@ use docintel_types::{
 };
 
 use crate::engine::OcrEngine;
+use crate::handwriting::{
+    assess_page_handwriting_and_uncertainty, HandwritingConfig, UncertaintyIndicator,
+    UncertaintyReason, UncertaintyReport,
+};
 use crate::languages::{primary_script_for_languages, resolve_tesseract_lang_arg};
 use crate::layout::{analyze_page_layout, LayoutConfig};
 use crate::math::{extract_formulas_from_lines, MathConfig};
@@ -168,6 +172,19 @@ impl OcrEngine for TesseractOcrEngine {
             opts,
             start.elapsed().as_secs_f64() * 1000.0,
         )?;
+        let mut flat_lines: Vec<OcrLine> =
+            res.blocks.iter().flat_map(|b| b.lines.clone()).collect();
+        if !flat_lines.is_empty() {
+            let hw_report = assess_page_handwriting_and_uncertainty(
+                img,
+                &mut flat_lines,
+                opts,
+                &HandwritingConfig::default(),
+                cancel,
+            )?;
+            res.handwritten_word_count = hw_report.handwritten_word_count;
+            res.uncertainty_report = hw_report;
+        }
         let ruled = detect_ruled_table_grids(img, &TableConfig::default(), cancel)?;
         if !ruled.is_empty() {
             let all_lines: Vec<OcrLine> = res.blocks.iter().flat_map(|b| b.lines.clone()).collect();
@@ -318,6 +335,35 @@ pub fn parse_tesseract_tsv(
     )?;
     let math_res =
         extract_formulas_from_lines(&ocr_lines, &MathConfig::default(), &CancelToken::new())?;
+
+    let mut hw_report = UncertaintyReport::default();
+    let mut hw_words = 0u32;
+    for l in &ocr_lines {
+        for w in &l.words {
+            hw_report.total_words += 1;
+            if w.uncertain {
+                hw_report.uncertain_word_count += 1;
+                if w.handwriting_suspected {
+                    hw_words += 1;
+                    hw_report.handwritten_word_count += 1;
+                    hw_report.handwriting_suspected = true;
+                }
+                hw_report.indicators.push(UncertaintyIndicator {
+                    bbox: w.bbox,
+                    confidence: w.confidence,
+                    handwriting_score: if w.handwriting_suspected { 0.60 } else { 0.0 },
+                    handwriting_suspected: w.handwriting_suspected,
+                    abstained: false,
+                    reason: if w.handwriting_suspected {
+                        UncertaintyReason::LowConfidenceHandwriting
+                    } else {
+                        UncertaintyReason::LowContrastOrNoise
+                    },
+                });
+            }
+        }
+    }
+
     let layout_cfg = LayoutConfig {
         rtl_column_order: rtl,
         ..LayoutConfig::default()
@@ -359,6 +405,8 @@ pub fn parse_tesseract_tsv(
         formulas: math_res.formulas,
         mean_confidence: mean_conf,
         uncertain_word_count,
+        handwritten_word_count: hw_words,
+        uncertainty_report: hw_report,
         elapsed_ms,
         provenance: Provenance::RecoveredOcr,
     })

@@ -5,6 +5,7 @@
 pub mod ctc;
 pub mod dbnet;
 pub mod engine;
+pub mod handwriting;
 pub mod languages;
 pub mod layout;
 pub mod math;
@@ -18,6 +19,11 @@ pub use dbnet::{extract_dbnet_regions, DbNetConfig, DetectedTextRegion};
 pub use engine::{
     align_det_dimensions, image_to_imagenet_nchw, MultiScriptOcrRouter, OcrEngine, PaddleOcrEngine,
     PaddleOrtRuntimeLink,
+};
+pub use handwriting::{
+    analyze_crop_stroke_morphology, assess_page_handwriting_and_uncertainty,
+    inspect_image_handwriting_regions, HandwritingConfig, StrokeMorphologyStats,
+    UncertaintyIndicator, UncertaintyReason, UncertaintyReport,
 };
 pub use languages::{
     builtin_language_packs, character_error_rate, detect_dominant_script,

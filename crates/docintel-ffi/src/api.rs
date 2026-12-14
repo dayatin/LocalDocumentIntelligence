@@ -11,6 +11,9 @@ use docintel_core::image::{
     BatchRestorationConfig, ComparisonQualityMetrics, ImageDecodeOptions, ImageFormatKind,
     RestorationConfig, RestorationPreset, ScalingConfig, StageTimingsReport,
 };
+use docintel_core::ocr::{
+    inspect_image_handwriting_regions, HandwritingConfig, UncertaintyReason, UncertaintyReport,
+};
 use docintel_core::pdf::{
     delete_pdf_annotation_atomic, export_pdf_to_path, read_pdf_annotations_from_file,
     write_pdf_annotations_atomic, write_pdf_with_metadata_atomic, ExportedArtifact,
@@ -1599,6 +1602,146 @@ fn fnv1a_hash(bytes: &[u8]) -> u64 {
     hash
 }
 
+/// Reason classification for an explicit OCR handwriting or uncertainty indicator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FfiUncertaintyReason {
+    /// Low-contrast, blurred, or noisy printed ink.
+    LowContrastOrNoise,
+    /// Handwritten/cursive stroke irregularity detected cleanly.
+    HandwritingIrregularity,
+    /// Handwritten region recognized at low confidence requiring user verification.
+    LowConfidenceHandwriting,
+    /// Illegible handwriting intentionally abstained without fabrication.
+    UnreadableAbstained,
+    /// Recognizer produced no confident tokens on visible ink.
+    EmptyRecognition,
+}
+
+impl From<UncertaintyReason> for FfiUncertaintyReason {
+    fn from(reason: UncertaintyReason) -> Self {
+        match reason {
+            UncertaintyReason::LowContrastOrNoise => Self::LowContrastOrNoise,
+            UncertaintyReason::HandwritingIrregularity => Self::HandwritingIrregularity,
+            UncertaintyReason::LowConfidenceHandwriting => Self::LowConfidenceHandwriting,
+            UncertaintyReason::UnreadableAbstained => Self::UnreadableAbstained,
+            UncertaintyReason::EmptyRecognition => Self::EmptyRecognition,
+        }
+    }
+}
+
+/// FFI-safe normalized bounding box (`0.0..=1.0`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FfiNormalizedBox {
+    /// Normalized left coordinate (`0.0..=1.0`).
+    pub x0: f32,
+    /// Normalized top coordinate (`0.0..=1.0`).
+    pub y0: f32,
+    /// Normalized right coordinate (`0.0..=1.0`).
+    pub x1: f32,
+    /// Normalized bottom coordinate (`0.0..=1.0`).
+    pub y1: f32,
+}
+
+/// Explicit per-region OCR uncertainty and handwriting diagnostic emitted across FFI (`REQ-OCR-007`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FfiUncertaintyIndicator {
+    /// Normalized left coordinate (`0.0..=1.0`).
+    pub x0: f32,
+    /// Normalized top coordinate (`0.0..=1.0`).
+    pub y0: f32,
+    /// Normalized right coordinate (`0.0..=1.0`).
+    pub x1: f32,
+    /// Normalized bottom coordinate (`0.0..=1.0`).
+    pub y1: f32,
+    /// Calibrated confidence score (`0.0..=1.0`).
+    pub confidence: f32,
+    /// Stroke morphology handwriting likelihood (`0.0..=1.0`).
+    pub handwriting_score: f32,
+    /// Whether irregular handwritten strokes are suspected.
+    pub handwriting_suspected: bool,
+    /// Whether text output was intentionally abstained instead of guessed.
+    pub abstained: bool,
+    /// Root-cause uncertainty classification.
+    pub reason: FfiUncertaintyReason,
+}
+
+/// FFI-safe page-level uncertainty and handwriting indicator report (`REQ-OCR-007`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FfiUncertaintyReport {
+    /// Total words inspected (`0` when running pixel morphology pre-flight alone).
+    pub total_words: u32,
+    /// Count of uncertain words flagged below threshold.
+    pub uncertain_word_count: u32,
+    /// Count of words suspected to contain handwriting.
+    pub handwritten_word_count: u32,
+    /// Count of illegible regions where text emission abstained cleanly.
+    pub abstained_line_count: u32,
+    /// True if any inspected region contains suspected handwritten strokes.
+    pub handwriting_suspected: bool,
+    /// Region-level diagnostic markers for UI highlighting.
+    pub indicators: Vec<FfiUncertaintyIndicator>,
+}
+
+impl From<UncertaintyReport> for FfiUncertaintyReport {
+    fn from(r: UncertaintyReport) -> Self {
+        Self {
+            total_words: r.total_words,
+            uncertain_word_count: r.uncertain_word_count,
+            handwritten_word_count: r.handwritten_word_count,
+            abstained_line_count: r.abstained_line_count,
+            handwriting_suspected: r.handwriting_suspected,
+            indicators: r
+                .indicators
+                .into_iter()
+                .map(|ind| FfiUncertaintyIndicator {
+                    x0: ind.bbox.x0,
+                    y0: ind.bbox.y0,
+                    x1: ind.bbox.x1,
+                    y1: ind.bbox.y1,
+                    confidence: ind.confidence.value(),
+                    handwriting_score: ind.handwriting_score,
+                    handwriting_suspected: ind.handwriting_suspected,
+                    abstained: ind.abstained,
+                    reason: ind.reason.into(),
+                })
+                .collect(),
+        }
+    }
+}
+
+/// Analyzes local image crops for cursive handwriting irregularity and uncertainty flags offline.
+pub fn inspect_image_handwriting_uncertainty(
+    image_path: String,
+    regions: Vec<FfiNormalizedBox>,
+    tier: FfiDeviceTier,
+) -> Result<FfiUncertaintyReport, String> {
+    ffi_boundary("ocr", || {
+        let device_tier: DeviceTier = tier.into();
+        let limits = ResourceLimits::for_tier(device_tier);
+        let cancel = CancelToken::new();
+        let mut norm_boxes = Vec::with_capacity(regions.len());
+        for b in regions {
+            norm_boxes.push(NormalizedBBox::new(b.x0, b.y0, b.x1, b.y1)?);
+        }
+        if norm_boxes.is_empty() {
+            norm_boxes.push(NormalizedBBox::new(0.0, 0.0, 1.0, 1.0)?);
+        }
+        let img = decode_image_from_file(
+            Path::new(&image_path),
+            &ImageDecodeOptions::default(),
+            &limits,
+            &cancel,
+        )?;
+        let report = inspect_image_handwriting_regions(
+            &img,
+            &norm_boxes,
+            &HandwritingConfig::default(),
+            &cancel,
+        )?;
+        Ok(report.into())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2028,6 +2171,91 @@ mod tests {
             assert_eq!(sum.effective_workers, 1);
             assert!(dir.join("out_p1.png").exists());
             assert!(dir.join("out_p2.jpg").exists());
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn handwriting_uncertainty_ffi_flags_cursive_and_ignores_clean_printed() {
+        let dir = std::env::temp_dir().join(format!("docintel_ffi_hw_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let printed_path = dir.join("printed.png");
+        let hw_path = dir.join("handwritten.png");
+
+        let w = 128u32;
+        let h = 48u32;
+        let mut printed = vec![248u8; (w * h * 3) as usize];
+        for col_start in [10usize, 26, 42, 58, 74, 90] {
+            for y in 8..40 {
+                for x in col_start..(col_start + 4) {
+                    let off = (y * (w as usize) + x) * 3;
+                    printed[off] = 15;
+                    printed[off + 1] = 15;
+                    printed[off + 2] = 15;
+                }
+            }
+        }
+        if let Ok(buf) = docintel_core::image::ImageBuffer::new(
+            w,
+            h,
+            docintel_core::image::PixelFormat::Rgb8,
+            printed,
+            None,
+        ) {
+            let _ = persist_image_atomic(&buf, &printed_path, ImageFormatKind::Png, 95);
+        }
+
+        let mut cursive = vec![248u8; (w * h * 3) as usize];
+        for x in 6..(w as usize - 6) {
+            let yc = 24.0 + ((x as f64) * 0.28).sin() * 14.0;
+            let thick = if (x / 7) % 2 == 0 { 1isize } else { 4isize };
+            for dy in -thick..=thick {
+                let y = (yc.round() as isize + dy).clamp(1, (h as isize) - 2) as usize;
+                let off = (y * (w as usize) + x) * 3;
+                cursive[off] = 18;
+                cursive[off + 1] = 18;
+                cursive[off + 2] = 18;
+            }
+        }
+        if let Ok(buf) = docintel_core::image::ImageBuffer::new(
+            w,
+            h,
+            docintel_core::image::PixelFormat::Rgb8,
+            cursive,
+            None,
+        ) {
+            let _ = persist_image_atomic(&buf, &hw_path, ImageFormatKind::Png, 95);
+        }
+
+        let p_res = inspect_image_handwriting_uncertainty(
+            printed_path.to_string_lossy().to_string(),
+            Vec::new(),
+            FfiDeviceTier::StandardMobileOrLaptop,
+        );
+        assert!(p_res.is_ok());
+        if let Ok(r) = p_res {
+            assert!(!r.handwriting_suspected);
+        }
+
+        let hw_res = inspect_image_handwriting_uncertainty(
+            hw_path.to_string_lossy().to_string(),
+            vec![FfiNormalizedBox {
+                x0: 0.0,
+                y0: 0.0,
+                x1: 1.0,
+                y1: 1.0,
+            }],
+            FfiDeviceTier::StandardMobileOrLaptop,
+        );
+        assert!(hw_res.is_ok());
+        if let Ok(r) = hw_res {
+            assert!(r.handwriting_suspected);
+            assert_eq!(r.indicators.len(), 1);
+            assert_eq!(
+                r.indicators[0].reason,
+                FfiUncertaintyReason::HandwritingIrregularity
+            );
         }
 
         let _ = std::fs::remove_dir_all(&dir);

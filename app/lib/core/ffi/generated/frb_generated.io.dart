@@ -98,6 +98,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FfiNewPdfAnnotation dco_decode_ffi_new_pdf_annotation(dynamic raw);
 
   @protected
+  FfiNormalizedBox dco_decode_ffi_normalized_box(dynamic raw);
+
+  @protected
   FfiNormalizedPoint dco_decode_ffi_normalized_point(dynamic raw);
 
   @protected
@@ -161,6 +164,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FfiTileCacheStats dco_decode_ffi_tile_cache_stats(dynamic raw);
 
   @protected
+  FfiUncertaintyIndicator dco_decode_ffi_uncertainty_indicator(dynamic raw);
+
+  @protected
+  FfiUncertaintyReason dco_decode_ffi_uncertainty_reason(dynamic raw);
+
+  @protected
+  FfiUncertaintyReport dco_decode_ffi_uncertainty_report(dynamic raw);
+
+  @protected
   FfiViewportTileBatch dco_decode_ffi_viewport_tile_batch(dynamic raw);
 
   @protected
@@ -179,6 +191,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<FfiNewPdfAnnotation> dco_decode_list_ffi_new_pdf_annotation(dynamic raw);
+
+  @protected
+  List<FfiNormalizedBox> dco_decode_list_ffi_normalized_box(dynamic raw);
 
   @protected
   List<FfiNormalizedPoint> dco_decode_list_ffi_normalized_point(dynamic raw);
@@ -200,6 +215,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<FfiSubsystemInfo> dco_decode_list_ffi_subsystem_info(dynamic raw);
+
+  @protected
+  List<FfiUncertaintyIndicator> dco_decode_list_ffi_uncertainty_indicator(
+    dynamic raw,
+  );
 
   @protected
   Uint32List dco_decode_list_prim_u_32_strict(dynamic raw);
@@ -330,6 +350,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  FfiNormalizedBox sse_decode_ffi_normalized_box(SseDeserializer deserializer);
+
+  @protected
   FfiNormalizedPoint sse_decode_ffi_normalized_point(
     SseDeserializer deserializer,
   );
@@ -423,6 +446,21 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  FfiUncertaintyIndicator sse_decode_ffi_uncertainty_indicator(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiUncertaintyReason sse_decode_ffi_uncertainty_reason(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiUncertaintyReport sse_decode_ffi_uncertainty_report(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   FfiViewportTileBatch sse_decode_ffi_viewport_tile_batch(
     SseDeserializer deserializer,
   );
@@ -447,6 +485,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<FfiNewPdfAnnotation> sse_decode_list_ffi_new_pdf_annotation(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<FfiNormalizedBox> sse_decode_list_ffi_normalized_box(
     SseDeserializer deserializer,
   );
 
@@ -482,6 +525,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<FfiSubsystemInfo> sse_decode_list_ffi_subsystem_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<FfiUncertaintyIndicator> sse_decode_list_ffi_uncertainty_indicator(
     SseDeserializer deserializer,
   );
 
@@ -635,6 +683,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_ffi_normalized_box(
+    FfiNormalizedBox self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_ffi_normalized_point(
     FfiNormalizedPoint self,
     SseSerializer serializer,
@@ -761,6 +815,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_ffi_uncertainty_indicator(
+    FfiUncertaintyIndicator self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_uncertainty_reason(
+    FfiUncertaintyReason self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_uncertainty_report(
+    FfiUncertaintyReport self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_ffi_viewport_tile_batch(
     FfiViewportTileBatch self,
     SseSerializer serializer,
@@ -790,6 +862,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_ffi_new_pdf_annotation(
     List<FfiNewPdfAnnotation> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_ffi_normalized_box(
+    List<FfiNormalizedBox> self,
     SseSerializer serializer,
   );
 
@@ -832,6 +910,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_ffi_subsystem_info(
     List<FfiSubsystemInfo> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_ffi_uncertainty_indicator(
+    List<FfiUncertaintyIndicator> self,
     SseSerializer serializer,
   );
 

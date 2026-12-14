@@ -434,5 +434,16 @@ void main() {
     expect(batch.succeededCount, 1);
     expect(batch.effectiveWorkers, 1);
     expect(File(batchOut).existsSync(), isTrue);
+
+    // Inspect OCR handwriting & uncertainty morphology across rendered PNG via live FFI DLL.
+    final FfiUncertaintyReport hwReport =
+        await service.inspectHandwritingUncertainty(
+      imagePath: pngOut.first.path,
+      regions: const <FfiNormalizedBox>[
+        FfiNormalizedBox(x0: 0.05, y0: 0.05, x1: 0.95, y1: 0.95),
+      ],
+    );
+    expect(hwReport.abstainedLineCount, 0);
+    expect(hwReport.handwritingSuspected, isFalse);
   });
 }

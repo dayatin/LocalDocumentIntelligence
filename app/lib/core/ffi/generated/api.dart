@@ -10,7 +10,7 @@ part 'api.freezed.dart';
 
 // These functions are ignored because they are not marked as `pub`: `clone_pdf_session`, `emit_event`, `fnv1a_hash`, `register`, `with_pdf_runtime`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `JobRegistrationGuard`, `PdfSessionRuntime`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`
 
 /// Returns workspace runtime topology confirming offline isolation outside `docintel-models`.
 Future<List<FfiSubsystemInfo>> getRuntimeTopology() =>
@@ -212,6 +212,17 @@ Stream<FfiJobEvent> runCancellableProbeStream({
   jobId: jobId,
   totalSteps: totalSteps,
   stepDelayMs: stepDelayMs,
+);
+
+/// Analyzes local image crops for cursive handwriting irregularity and uncertainty flags offline.
+Future<FfiUncertaintyReport> inspectImageHandwritingUncertainty({
+  required String imagePath,
+  required List<FfiNormalizedBox> regions,
+  required FfiDeviceTier tier,
+}) => RustLib.instance.api.crateApiInspectImageHandwritingUncertainty(
+  imagePath: imagePath,
+  regions: regions,
+  tier: tier,
 );
 
 /// Per-item outcome returned from [`run_image_batch_restoration`].
@@ -740,6 +751,41 @@ class FfiNewPdfAnnotation {
           contents == other.contents &&
           inkStrokes == other.inkStrokes &&
           strokeWidthPt == other.strokeWidthPt;
+}
+
+/// FFI-safe normalized bounding box (`0.0..=1.0`).
+class FfiNormalizedBox {
+  /// Normalized left coordinate (`0.0..=1.0`).
+  final double x0;
+
+  /// Normalized top coordinate (`0.0..=1.0`).
+  final double y0;
+
+  /// Normalized right coordinate (`0.0..=1.0`).
+  final double x1;
+
+  /// Normalized bottom coordinate (`0.0..=1.0`).
+  final double y1;
+
+  const FfiNormalizedBox({
+    required this.x0,
+    required this.y0,
+    required this.x1,
+    required this.y1,
+  });
+
+  @override
+  int get hashCode => x0.hashCode ^ y0.hashCode ^ x1.hashCode ^ y1.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiNormalizedBox &&
+          runtimeType == other.runtimeType &&
+          x0 == other.x0 &&
+          y0 == other.y0 &&
+          x1 == other.x1 &&
+          y1 == other.y1;
 }
 
 /// FFI-safe normalized top-left point (`0.0..=1.0`).
@@ -1630,6 +1676,144 @@ class FfiTileCacheStats {
           hits == other.hits &&
           misses == other.misses &&
           evictions == other.evictions;
+}
+
+/// Explicit per-region OCR uncertainty and handwriting diagnostic emitted across FFI (`REQ-OCR-007`).
+class FfiUncertaintyIndicator {
+  /// Normalized left coordinate (`0.0..=1.0`).
+  final double x0;
+
+  /// Normalized top coordinate (`0.0..=1.0`).
+  final double y0;
+
+  /// Normalized right coordinate (`0.0..=1.0`).
+  final double x1;
+
+  /// Normalized bottom coordinate (`0.0..=1.0`).
+  final double y1;
+
+  /// Calibrated confidence score (`0.0..=1.0`).
+  final double confidence;
+
+  /// Stroke morphology handwriting likelihood (`0.0..=1.0`).
+  final double handwritingScore;
+
+  /// Whether irregular handwritten strokes are suspected.
+  final bool handwritingSuspected;
+
+  /// Whether text output was intentionally abstained instead of guessed.
+  final bool abstained;
+
+  /// Root-cause uncertainty classification.
+  final FfiUncertaintyReason reason;
+
+  const FfiUncertaintyIndicator({
+    required this.x0,
+    required this.y0,
+    required this.x1,
+    required this.y1,
+    required this.confidence,
+    required this.handwritingScore,
+    required this.handwritingSuspected,
+    required this.abstained,
+    required this.reason,
+  });
+
+  @override
+  int get hashCode =>
+      x0.hashCode ^
+      y0.hashCode ^
+      x1.hashCode ^
+      y1.hashCode ^
+      confidence.hashCode ^
+      handwritingScore.hashCode ^
+      handwritingSuspected.hashCode ^
+      abstained.hashCode ^
+      reason.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiUncertaintyIndicator &&
+          runtimeType == other.runtimeType &&
+          x0 == other.x0 &&
+          y0 == other.y0 &&
+          x1 == other.x1 &&
+          y1 == other.y1 &&
+          confidence == other.confidence &&
+          handwritingScore == other.handwritingScore &&
+          handwritingSuspected == other.handwritingSuspected &&
+          abstained == other.abstained &&
+          reason == other.reason;
+}
+
+/// Reason classification for an explicit OCR handwriting or uncertainty indicator.
+enum FfiUncertaintyReason {
+  /// Low-contrast, blurred, or noisy printed ink.
+  lowContrastOrNoise,
+
+  /// Handwritten/cursive stroke irregularity detected cleanly.
+  handwritingIrregularity,
+
+  /// Handwritten region recognized at low confidence requiring user verification.
+  lowConfidenceHandwriting,
+
+  /// Illegible handwriting intentionally abstained without fabrication.
+  unreadableAbstained,
+
+  /// Recognizer produced no confident tokens on visible ink.
+  emptyRecognition,
+}
+
+/// FFI-safe page-level uncertainty and handwriting indicator report (`REQ-OCR-007`).
+class FfiUncertaintyReport {
+  /// Total words inspected (`0` when running pixel morphology pre-flight alone).
+  final int totalWords;
+
+  /// Count of uncertain words flagged below threshold.
+  final int uncertainWordCount;
+
+  /// Count of words suspected to contain handwriting.
+  final int handwrittenWordCount;
+
+  /// Count of illegible regions where text emission abstained cleanly.
+  final int abstainedLineCount;
+
+  /// True if any inspected region contains suspected handwritten strokes.
+  final bool handwritingSuspected;
+
+  /// Region-level diagnostic markers for UI highlighting.
+  final List<FfiUncertaintyIndicator> indicators;
+
+  const FfiUncertaintyReport({
+    required this.totalWords,
+    required this.uncertainWordCount,
+    required this.handwrittenWordCount,
+    required this.abstainedLineCount,
+    required this.handwritingSuspected,
+    required this.indicators,
+  });
+
+  @override
+  int get hashCode =>
+      totalWords.hashCode ^
+      uncertainWordCount.hashCode ^
+      handwrittenWordCount.hashCode ^
+      abstainedLineCount.hashCode ^
+      handwritingSuspected.hashCode ^
+      indicators.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiUncertaintyReport &&
+          runtimeType == other.runtimeType &&
+          totalWords == other.totalWords &&
+          uncertainWordCount == other.uncertainWordCount &&
+          handwrittenWordCount == other.handwrittenWordCount &&
+          abstainedLineCount == other.abstainedLineCount &&
+          handwritingSuspected == other.handwritingSuspected &&
+          indicators == other.indicators;
 }
 
 /// FFI-safe batch of visible tiles rendered for a normalized viewport.

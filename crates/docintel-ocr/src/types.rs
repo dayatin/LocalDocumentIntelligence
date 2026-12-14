@@ -1,5 +1,6 @@
 //! Canonical OCR output types, execution options, and calibrated uncertainty models (`REQ-OCR-001`, `ADR-005`).
 
+use crate::handwriting::UncertaintyReport;
 use crate::math::ExtractedFormula;
 use crate::table::ExtractedTable;
 use docintel_ai::ExecutionProviderPref;
@@ -187,6 +188,12 @@ pub struct PageOcrResult {
     pub mean_confidence: Confidence,
     /// Count of words marked uncertain (`uncertain == true`).
     pub uncertain_word_count: u32,
+    /// Count of words flagged `handwriting_suspected == true` (`REQ-OCR-007`).
+    #[serde(default)]
+    pub handwritten_word_count: u32,
+    /// Page-level structured uncertainty & anti-fabrication summary (`REQ-OCR-007`).
+    #[serde(default)]
+    pub uncertainty_report: UncertaintyReport,
     /// Total inference + pre/post latency (ms).
     pub elapsed_ms: f64,
     /// Provenance marker (`Provenance::RecoveredOcr`).
