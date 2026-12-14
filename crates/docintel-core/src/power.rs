@@ -18,6 +18,30 @@ pub const FAIR_THERMAL_COOLDOWN_MS: u64 = 15;
 /// Low-battery charge percentage threshold (`< 20%` unplugged) triggering conservative throttling (`0.2.4`).
 pub const LOW_BATTERY_THRESHOLD_PCT: u8 = 20;
 
+/// Memory pressure utilization bands relative to active [`DeviceTier::peak_rss_mb`] (`REQ-PERF-001`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum MemoryPressureLevel {
+    /// Resident working set safely below 75% of the active tier RSS ceiling.
+    Normal,
+    /// Resident working set >= 75% of budget; force single-worker streaming (`max_workers = 1`).
+    Elevated,
+    /// Resident working set >= 92% of budget; pause further dispatch at SQLite checkpoint to avoid OOM.
+    Critical,
+}
+
+/// Process resident working-set telemetry & evaluated pressure band (`REQ-PERF-001`, `REQ-PERF-005`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MemoryPressureStatus {
+    /// Current OS process resident working set in megabytes (`0.0` if probe unavailable).
+    pub process_rss_mb: f64,
+    /// Target RSS budget in mebibytes (`DeviceTier::peak_rss_mb` or explicit override).
+    pub budget_rss_mb: u32,
+    /// Percentage of budget currently occupied (`0.0..`).
+    pub utilization_pct: f32,
+    /// Discrete evaluated pressure band.
+    pub level: MemoryPressureLevel,
+}
+
 /// Device thermal state aligned with Android `PowerManager` and Apple `NSProcessInfo.ThermalState`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ThermalState {
@@ -68,7 +92,7 @@ impl BatteryStatus {
     }
 }
 
-/// Instantaneous battery + thermal telemetry consumed by the scheduler & EP planner.
+/// Instantaneous battery, thermal, and process-RSS telemetry consumed by the scheduler & EP planner.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DevicePowerSnapshot {
     /// Classified thermal severity level.
@@ -77,6 +101,8 @@ pub struct DevicePowerSnapshot {
     pub max_temp_celsius: Option<f32>,
     /// Battery charge & AC line telemetry.
     pub battery: BatteryStatus,
+    /// Optional OS process resident set size (`VmRSS` / Win32 working set) in bytes for memory-pressure backoff.
+    pub process_rss_bytes: Option<u64>,
 }
 
 impl Default for DevicePowerSnapshot {
@@ -85,22 +111,27 @@ impl Default for DevicePowerSnapshot {
             thermal_state: ThermalState::Nominal,
             max_temp_celsius: None,
             battery: BatteryStatus::default(),
+            process_rss_bytes: None,
         }
     }
 }
 
-/// Computed execution constraints enforcing `docs/architecture/0.2.4` Section 4.2.
+/// Computed execution constraints enforcing `docs/architecture/0.2.4` Section 4.2 & memory pressure (`REQ-PERF-001`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThrottlePolicyDecision {
     /// Effective evaluated thermal level.
     pub thermal_state: ThermalState,
+    /// Evaluated process RSS memory pressure band.
+    pub memory_pressure: MemoryPressureLevel,
     /// Bounded worker ceiling (`>= 1`).
     pub max_workers: usize,
     /// Recommended inter-page cooldown in batch workloads.
     pub inter_page_cooldown: Duration,
     /// When `true` (`Critical` thermal state), checkpoint completed pages and pause background work cleanly.
     pub should_pause_for_critical_thermal: bool,
-    /// Model tier recommendation (`Tiny` forced when thermally `Serious`/`Critical` or low battery).
+    /// When `true` (`Critical` RSS pressure >= 92% of tier cap), pause background dispatch cleanly before OOM.
+    pub should_pause_for_memory_pressure: bool,
+    /// Model tier recommendation (`Tiny` forced when thermally `Serious`/`Critical`, low battery, or elevated RSS).
     pub preferred_model_tier: ModelTierPref,
     /// Recommended hardware EP power preference.
     pub ep_power_mode: EpPowerMode,
@@ -133,8 +164,100 @@ pub const fn default_model_tier_for_device(tier: DeviceTier) -> ModelTierPref {
     }
 }
 
-/// Evaluates battery and thermal constraints into concrete worker, cooldown, model-tier, and
-/// checkpoint-pause decisions (`REQ-PERF-004`, `0.2.4` Section 4.2).
+/// Parses `/proc/self/status` text for the `VmRSS` line and returns bytes (`None` if absent).
+pub fn parse_proc_status_vm_rss_bytes(status_text: &str) -> Option<u64> {
+    for line in status_text.lines() {
+        if let Some(rest) = line.strip_prefix("VmRSS:") {
+            let kb: u64 = rest.split_whitespace().next()?.parse().ok()?;
+            return Some(kb.saturating_mul(1024));
+        }
+    }
+    None
+}
+
+/// Samples live OS process resident working-set memory in bytes across Windows and POSIX hosts.
+#[cfg(target_os = "windows")]
+#[allow(unsafe_code)]
+pub fn sample_process_rss_bytes() -> Option<u64> {
+    #[repr(C)]
+    #[derive(Default)]
+    struct ProcessMemoryCounters {
+        cb: u32,
+        page_fault_count: u32,
+        peak_working_set_size: usize,
+        working_set_size: usize,
+        quota_peak_paged_pool_usage: usize,
+        quota_paged_pool_usage: usize,
+        quota_peak_non_paged_pool_usage: usize,
+        quota_non_paged_pool_usage: usize,
+        pagefile_usage: usize,
+        peak_pagefile_usage: usize,
+    }
+
+    extern "system" {
+        fn GetCurrentProcess() -> *mut core::ffi::c_void;
+        fn K32GetProcessMemoryInfo(
+            process: *mut core::ffi::c_void,
+            counters: *mut ProcessMemoryCounters,
+            cb: u32,
+        ) -> i32;
+    }
+
+    let mut pmc = ProcessMemoryCounters {
+        cb: std::mem::size_of::<ProcessMemoryCounters>() as u32,
+        ..ProcessMemoryCounters::default()
+    };
+    // SAFETY: `GetCurrentProcess` returns a valid pseudo-handle and `pmc` matches Win32
+    // `PROCESS_MEMORY_COUNTERS` ABI layout with explicit byte length `cb`.
+    let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut pmc, pmc.cb) };
+    if ok != 0 {
+        Some(pmc.working_set_size as u64)
+    } else {
+        None
+    }
+}
+
+/// Samples live OS process resident working-set memory in bytes on Linux/Android via `/proc/self/status`.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn sample_process_rss_bytes() -> Option<u64> {
+    let text = std::fs::read_to_string("/proc/self/status").ok()?;
+    parse_proc_status_vm_rss_bytes(&text)
+}
+
+/// Fallback RSS sampler on unsupported OS targets (e.g. Apple without FFI mach task_info binding).
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "android")))]
+pub fn sample_process_rss_bytes() -> Option<u64> {
+    None
+}
+
+/// Evaluates [`MemoryPressureLevel`] from process RSS bytes relative to [`DeviceTier::peak_rss_mb`].
+pub fn evaluate_memory_pressure(
+    process_rss_bytes: Option<u64>,
+    tier: DeviceTier,
+    budget_override_mb: Option<u32>,
+) -> MemoryPressureStatus {
+    let budget_rss_mb = budget_override_mb
+        .unwrap_or_else(|| tier.peak_rss_mb())
+        .max(1);
+    let rss_mb = process_rss_bytes.unwrap_or(0) as f64 / (1024.0 * 1024.0);
+    let utilization_pct = ((rss_mb / f64::from(budget_rss_mb)) * 100.0) as f32;
+    let level = if utilization_pct >= 92.0 {
+        MemoryPressureLevel::Critical
+    } else if utilization_pct >= 75.0 {
+        MemoryPressureLevel::Elevated
+    } else {
+        MemoryPressureLevel::Normal
+    };
+    MemoryPressureStatus {
+        process_rss_mb: rss_mb,
+        budget_rss_mb,
+        utilization_pct,
+        level,
+    }
+}
+
+/// Evaluates battery, thermal, and memory-pressure constraints into concrete worker, cooldown,
+/// model-tier, and checkpoint-pause decisions (`REQ-PERF-001`, `REQ-PERF-004`, `0.2.4` Section 4.2).
 ///
 /// Pass `user_model_pref = None` when the user has `"Auto"` adaptive tier selection enabled.
 pub fn evaluate_power_thermal_policy(
@@ -152,6 +275,11 @@ pub fn evaluate_power_thermal_policy(
     } else {
         snapshot.thermal_state
     };
+    let mem_status = evaluate_memory_pressure(snapshot.process_rss_bytes, tier, None);
+    let memory_pressure = mem_status.level;
+    let critical_mem = memory_pressure == MemoryPressureLevel::Critical;
+    let elevated_mem = memory_pressure == MemoryPressureLevel::Elevated;
+
     let low_battery = snapshot.battery.is_low_or_power_saver();
     let tier_workers = tier.max_page_workers(logical_cores).max(1) as usize;
     let resolved_nominal_tier =
@@ -160,38 +288,66 @@ pub fn evaluate_power_thermal_policy(
     match effective_thermal {
         ThermalState::Critical => ThrottlePolicyDecision {
             thermal_state: ThermalState::Critical,
+            memory_pressure,
             max_workers: 1,
             inter_page_cooldown: Duration::from_millis(SERIOUS_THERMAL_COOLDOWN_MS),
             should_pause_for_critical_thermal: true,
+            should_pause_for_memory_pressure: critical_mem,
             preferred_model_tier: ModelTierPref::Tiny,
             ep_power_mode: EpPowerMode::MinimumPower,
             reason: "thermal state critical: pausing background batch cleanly at SQLite checkpoint"
                 .to_owned(),
         },
-        ThermalState::Serious => ThrottlePolicyDecision {
-            thermal_state: ThermalState::Serious,
+        _ if critical_mem => ThrottlePolicyDecision {
+            thermal_state: effective_thermal,
+            memory_pressure,
             max_workers: 1,
             inter_page_cooldown: Duration::from_millis(SERIOUS_THERMAL_COOLDOWN_MS),
             should_pause_for_critical_thermal: false,
+            should_pause_for_memory_pressure: true,
+            preferred_model_tier: ModelTierPref::Tiny,
+            ep_power_mode: EpPowerMode::MinimumPower,
+            reason: "process RSS reached critical >=92% tier cap: pausing at SQLite checkpoint before OOM"
+                .to_owned(),
+        },
+        ThermalState::Serious => ThrottlePolicyDecision {
+            thermal_state: ThermalState::Serious,
+            memory_pressure,
+            max_workers: 1,
+            inter_page_cooldown: Duration::from_millis(SERIOUS_THERMAL_COOLDOWN_MS),
+            should_pause_for_critical_thermal: false,
+            should_pause_for_memory_pressure: false,
             preferred_model_tier: ModelTierPref::Tiny,
             ep_power_mode: EpPowerMode::MinimumPower,
             reason: "thermal state serious: capping workers=1, cooldown=50ms, tiny model tier"
                 .to_owned(),
         },
-        _ if low_battery => ThrottlePolicyDecision {
+        _ if low_battery || elevated_mem => ThrottlePolicyDecision {
             thermal_state: effective_thermal,
+            memory_pressure,
             max_workers: 1,
-            inter_page_cooldown: Duration::from_millis(SERIOUS_THERMAL_COOLDOWN_MS),
+            inter_page_cooldown: Duration::from_millis(if low_battery {
+                SERIOUS_THERMAL_COOLDOWN_MS
+            } else {
+                FAIR_THERMAL_COOLDOWN_MS
+            }),
             should_pause_for_critical_thermal: false,
+            should_pause_for_memory_pressure: false,
             preferred_model_tier: ModelTierPref::Tiny,
             ep_power_mode: EpPowerMode::MinimumPower,
-            reason: "low battery (<20% unplugged) or battery saver active: capping workers=1, cooldown=50ms, tiny model tier".to_owned(),
+            reason: if low_battery {
+                "low battery (<20% unplugged) or battery saver active: capping workers=1, cooldown=50ms, tiny model tier".to_owned()
+            } else {
+                "elevated RSS (>=75% tier cap): clamping concurrency to 1 worker and Tiny model tier".to_owned()
+            },
         },
         ThermalState::Fair => ThrottlePolicyDecision {
             thermal_state: ThermalState::Fair,
+            memory_pressure,
             max_workers: tier_workers.clamp(1, 2),
             inter_page_cooldown: Duration::from_millis(FAIR_THERMAL_COOLDOWN_MS),
             should_pause_for_critical_thermal: false,
+            should_pause_for_memory_pressure: false,
             preferred_model_tier: match user_model_pref {
                 None => match tier {
                     DeviceTier::LowResourceMobile => ModelTierPref::Tiny,
@@ -207,9 +363,11 @@ pub fn evaluate_power_thermal_policy(
         },
         ThermalState::Nominal => ThrottlePolicyDecision {
             thermal_state: ThermalState::Nominal,
+            memory_pressure,
             max_workers: tier_workers,
             inter_page_cooldown: Duration::ZERO,
             should_pause_for_critical_thermal: false,
+            should_pause_for_memory_pressure: false,
             preferred_model_tier: resolved_nominal_tier,
             ep_power_mode: if tier == DeviceTier::HighSpecDesktop
                 && !matches!(snapshot.battery.on_ac_power, Some(false))
@@ -218,7 +376,7 @@ pub fn evaluate_power_thermal_policy(
             } else {
                 EpPowerMode::Balanced
             },
-            reason: "thermal and battery nominal: full tier concurrency".to_owned(),
+            reason: "thermal, battery, and RSS nominal: full tier concurrency".to_owned(),
         },
     }
 }
@@ -266,6 +424,13 @@ impl SimulatedPowerMonitor {
         if let Ok(mut guard) = self.state.lock() {
             guard.thermal_state = thermal_state;
             guard.max_temp_celsius = max_temp_celsius;
+        }
+    }
+
+    /// Convenience helper setting simulated OS process RSS bytes (in MiB) for memory-pressure tests.
+    pub fn set_process_rss_mb(&self, rss_mb: Option<u64>) {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.process_rss_bytes = rss_mb.map(|m| m.saturating_mul(1024 * 1024));
         }
     }
 }
@@ -335,6 +500,7 @@ pub fn parse_sysfs_power_and_thermal(
             power_saver_enabled: None,
             os_probe_verified: saw_any || max_temp_celsius.is_some(),
         },
+        process_rss_bytes: None,
     }
 }
 
@@ -361,7 +527,10 @@ pub fn probe_device_power_snapshot() -> DevicePowerSnapshot {
     // SAFETY: `status` points to valid initialized `SYSTEM_POWER_STATUS` stack storage matching Win32 ABI.
     let ok = unsafe { GetSystemPowerStatus(&mut status) };
     if ok == 0 {
-        return DevicePowerSnapshot::default();
+        return DevicePowerSnapshot {
+            process_rss_bytes: sample_process_rss_bytes(),
+            ..DevicePowerSnapshot::default()
+        };
     }
 
     let on_ac_power = match status.ac_line_status {
@@ -386,6 +555,7 @@ pub fn probe_device_power_snapshot() -> DevicePowerSnapshot {
             power_saver_enabled,
             os_probe_verified: true,
         },
+        process_rss_bytes: sample_process_rss_bytes(),
     }
 }
 
@@ -424,13 +594,18 @@ pub fn probe_device_power_snapshot() -> DevicePowerSnapshot {
         .iter()
         .map(|(o, s, c)| (o.as_str(), s.as_str(), c.as_str()))
         .collect();
-    parse_sysfs_power_and_thermal(&supply_refs, &temps_mc)
+    let mut snap = parse_sysfs_power_and_thermal(&supply_refs, &temps_mc);
+    snap.process_rss_bytes = sample_process_rss_bytes();
+    snap
 }
 
 /// Safe neutral power probe fallback on Apple targets (actual runtime notifications delivered by platform channel).
 #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "android")))]
 pub fn probe_device_power_snapshot() -> DevicePowerSnapshot {
-    DevicePowerSnapshot::default()
+    DevicePowerSnapshot {
+        process_rss_bytes: sample_process_rss_bytes(),
+        ..DevicePowerSnapshot::default()
+    }
 }
 
 #[cfg(test)]
@@ -459,6 +634,7 @@ mod tests {
                 power_saver_enabled: Some(false),
                 os_probe_verified: true,
             },
+            ..DevicePowerSnapshot::default()
         };
         let dec_low = evaluate_power_thermal_policy(
             &low_bat,
@@ -477,6 +653,7 @@ mod tests {
             thermal_state: ThermalState::Fair,
             max_temp_celsius: Some(96.5),
             battery: BatteryStatus::default(),
+            ..DevicePowerSnapshot::default()
         };
         let dec_crit = evaluate_power_thermal_policy(
             &crit,
@@ -488,6 +665,27 @@ mod tests {
         assert!(dec_crit.should_pause_for_critical_thermal);
         assert_eq!(dec_crit.max_workers, 1);
         assert_eq!(dec_crit.preferred_model_tier, ModelTierPref::Tiny);
+
+        // Memory pressure bands relative to Tier A 450 MB cap
+        let elev_snap = DevicePowerSnapshot {
+            process_rss_bytes: Some(360 * 1024 * 1024), // 80% of 450 MB Tier A budget
+            ..DevicePowerSnapshot::default()
+        };
+        let dec_elev =
+            evaluate_power_thermal_policy(&elev_snap, DeviceTier::LowResourceMobile, 8, None);
+        assert_eq!(dec_elev.memory_pressure, MemoryPressureLevel::Elevated);
+        assert_eq!(dec_elev.max_workers, 1);
+        assert!(!dec_elev.should_pause_for_memory_pressure);
+
+        let crit_mem_snap = DevicePowerSnapshot {
+            process_rss_bytes: Some(425 * 1024 * 1024), // 94.4% of 450 MB Tier A budget
+            ..DevicePowerSnapshot::default()
+        };
+        let dec_crit_mem =
+            evaluate_power_thermal_policy(&crit_mem_snap, DeviceTier::LowResourceMobile, 8, None);
+        assert_eq!(dec_crit_mem.memory_pressure, MemoryPressureLevel::Critical);
+        assert!(dec_crit_mem.should_pause_for_memory_pressure);
+        assert_eq!(dec_crit_mem.max_workers, 1);
     }
 
     #[test]
@@ -502,6 +700,10 @@ mod tests {
         assert_eq!(snap.max_temp_celsius, Some(84.5));
         assert_eq!(snap.thermal_state, ThermalState::Serious);
         assert!(snap.battery.os_probe_verified);
+        assert_eq!(
+            parse_proc_status_vm_rss_bytes("Name:\tdocintel\nVmRSS:\t  51200 kB\n"),
+            Some(51_200 * 1024)
+        );
     }
 
     #[test]

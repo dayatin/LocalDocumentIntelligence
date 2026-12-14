@@ -68,20 +68,22 @@ pub struct JobExecutionReport {
 }
 
 /// Extended report returned by [`BoundedJobScheduler::run_pages_with_power_monitor`] detailing
-/// dynamic thermal backoff, inter-page cooldowns, and SQLite checkpoint-pause status (`REQ-PERF-004`).
+/// dynamic thermal/memory-pressure backoff, cooldowns, and SQLite checkpoint-pause status (`REQ-PERF-001`, `REQ-PERF-004`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThermalJobExecutionReport {
     /// Core page-execution and checkpoint counters.
     pub base: JobExecutionReport,
     /// `true` when `ThermalState::Critical` paused the batch cleanly after persisting completed checkpoints.
     pub paused_for_critical_thermal: bool,
-    /// Number of page dispatches executed while thermally or battery throttled (`<= 1` active worker).
+    /// `true` when critical RSS memory pressure (`>= 92%` of tier cap) paused dispatch cleanly before OOM.
+    pub paused_for_memory_pressure: bool,
+    /// Number of page dispatches executed while thermally, battery, or RSS-pressure throttled (`<= 1` active worker).
     pub thermal_throttle_events: u32,
-    /// Cumulative inter-page cooldown milliseconds elapsed during thermal/battery backoff.
+    /// Cumulative inter-page cooldown milliseconds elapsed during backoff.
     pub total_cooldown_ms: u64,
-    /// Peak concurrent workers observed specifically while `Serious`/low-battery throttling was active.
+    /// Peak concurrent workers observed specifically while throttled to single-worker mode.
     pub peak_workers_under_throttle: usize,
-    /// Most recent thermal/battery policy evaluated during the run.
+    /// Most recent thermal/battery/RSS policy evaluated during the run.
     pub final_policy: ThrottlePolicyDecision,
 }
 
@@ -325,12 +327,20 @@ impl BoundedJobScheduler {
             None,
         );
 
-        if initial_policy.should_pause_for_critical_thermal && !pending_pages.is_empty() {
+        if (initial_policy.should_pause_for_critical_thermal
+            || initial_policy.should_pause_for_memory_pressure)
+            && !pending_pages.is_empty()
+        {
             let pause_ts = unix_timestamp_secs();
-            persist_job_status(db, job_id, kind, "paused_thermal", now, pause_ts, None)?;
+            let (db_status, warn_code) = if initial_policy.should_pause_for_critical_thermal {
+                ("paused_thermal", "THERMAL_CRITICAL_CHECKPOINT_PAUSE")
+            } else {
+                ("paused_memory", "MEMORY_PRESSURE_CHECKPOINT_PAUSE")
+            };
+            persist_job_status(db, job_id, kind, db_status, now, pause_ts, None)?;
             on_event(JobEvent::Warning {
                 job_id: job_id.clone(),
-                code: "THERMAL_CRITICAL_CHECKPOINT_PAUSE".to_owned(),
+                code: warn_code.to_owned(),
                 page_index: None,
             });
             return Ok(ThermalJobExecutionReport {
@@ -342,7 +352,8 @@ impl BoundedJobScheduler {
                     was_cancelled: false,
                     peak_concurrent_workers: 0,
                 },
-                paused_for_critical_thermal: true,
+                paused_for_critical_thermal: initial_policy.should_pause_for_critical_thermal,
+                paused_for_memory_pressure: initial_policy.should_pause_for_memory_pressure,
                 thermal_throttle_events: 1,
                 total_cooldown_ms: 0,
                 peak_workers_under_throttle: 0,
@@ -360,7 +371,8 @@ impl BoundedJobScheduler {
         let cooldown_ms_total = AtomicU64::new(0);
         let throttle_warning_emitted = AtomicBool::new(false);
         let stop_flag = AtomicBool::new(false);
-        let paused_for_critical = AtomicBool::new(false);
+        let paused_for_critical_thermal = AtomicBool::new(false);
+        let paused_for_memory_pressure = AtomicBool::new(false);
 
         let config_worker_cap = self.config.effective_workers().max(1);
         let spawn_workers = config_worker_cap.min(pending_pages.len().max(1));
@@ -396,7 +408,8 @@ impl BoundedJobScheduler {
                 let cooldown_ref = &cooldown_ms_total;
                 let warn_emitted_ref = &throttle_warning_emitted;
                 let stop_ref = &stop_flag;
-                let crit_ref = &paused_for_critical;
+                let crit_thermal_ref = &paused_for_critical_thermal;
+                let crit_mem_ref = &paused_for_memory_pressure;
                 let pages_ref = &pending_pages;
                 let task_ref = &page_task;
                 let gate_ref = &gate;
@@ -421,13 +434,23 @@ impl BoundedJobScheduler {
                     let dynamic_limit = cfg.effective_workers().min(policy.max_workers).max(1);
                     gate_ref.set_limit(dynamic_limit);
 
-                    if policy.should_pause_for_critical_thermal {
-                        crit_ref.store(true, Ordering::Release);
+                    if policy.should_pause_for_critical_thermal
+                        || policy.should_pause_for_memory_pressure
+                    {
+                        if policy.should_pause_for_critical_thermal {
+                            crit_thermal_ref.store(true, Ordering::Release);
+                        }
+                        if policy.should_pause_for_memory_pressure {
+                            crit_mem_ref.store(true, Ordering::Release);
+                        }
                         stop_ref.store(true, Ordering::Release);
                         gate_ref.wake_all();
-                        let _ = worker_tx.send(WorkerMsg::ThermalWarning(
-                            "THERMAL_CRITICAL_CHECKPOINT_PAUSE",
-                        ));
+                        let warn_code = if policy.should_pause_for_critical_thermal {
+                            "THERMAL_CRITICAL_CHECKPOINT_PAUSE"
+                        } else {
+                            "MEMORY_PRESSURE_CHECKPOINT_PAUSE"
+                        };
+                        let _ = worker_tx.send(WorkerMsg::ThermalWarning(warn_code));
                         break;
                     }
 
@@ -541,7 +564,8 @@ impl BoundedJobScheduler {
         let peak_workers_under_throttle = peak_throttled_workers.load(Ordering::Acquire);
         let thermal_throttle_events = throttle_events.load(Ordering::Acquire);
         let total_cooldown_ms = cooldown_ms_total.load(Ordering::Acquire);
-        let paused_crit = paused_for_critical.load(Ordering::Acquire);
+        let paused_crit_thermal = paused_for_critical_thermal.load(Ordering::Acquire);
+        let paused_crit_mem = paused_for_memory_pressure.load(Ordering::Acquire);
         let final_ts = unix_timestamp_secs();
 
         if let Some(err) = first_error {
@@ -576,6 +600,7 @@ impl BoundedJobScheduler {
                     peak_concurrent_workers,
                 },
                 paused_for_critical_thermal: false,
+                paused_for_memory_pressure: false,
                 thermal_throttle_events,
                 total_cooldown_ms,
                 peak_workers_under_throttle,
@@ -583,8 +608,13 @@ impl BoundedJobScheduler {
             });
         }
 
-        if paused_crit && completed_count < total_pages {
-            persist_job_status(db, job_id, kind, "paused_thermal", now, final_ts, None)?;
+        if (paused_crit_thermal || paused_crit_mem) && completed_count < total_pages {
+            let db_status = if paused_crit_thermal {
+                "paused_thermal"
+            } else {
+                "paused_memory"
+            };
+            persist_job_status(db, job_id, kind, db_status, now, final_ts, None)?;
             return Ok(ThermalJobExecutionReport {
                 base: JobExecutionReport {
                     job_id: job_id.clone(),
@@ -594,7 +624,8 @@ impl BoundedJobScheduler {
                     was_cancelled: false,
                     peak_concurrent_workers,
                 },
-                paused_for_critical_thermal: true,
+                paused_for_critical_thermal: paused_crit_thermal,
+                paused_for_memory_pressure: paused_crit_mem,
                 thermal_throttle_events,
                 total_cooldown_ms,
                 peak_workers_under_throttle,
@@ -618,6 +649,7 @@ impl BoundedJobScheduler {
                 peak_concurrent_workers,
             },
             paused_for_critical_thermal: false,
+            paused_for_memory_pressure: false,
             thermal_throttle_events,
             total_cooldown_ms,
             peak_workers_under_throttle,
@@ -888,6 +920,7 @@ mod tests {
                 power_saver_enabled: Some(false),
                 os_probe_verified: true,
             },
+            ..DevicePowerSnapshot::default()
         });
         let mut events_resume = Vec::<JobEvent>::new();
         let rep_resumed = scheduler.run_pages_with_power_monitor(
@@ -927,6 +960,110 @@ mod tests {
         let mut all_pages = executed_order.lock().map(|g| g.clone()).unwrap_or_default();
         all_pages.sort_unstable();
         assert_eq!(all_pages, (0..16).collect::<Vec<u32>>());
+        Ok(())
+    }
+
+    #[test]
+    fn stress_test_120_page_concurrent_job_under_tier_a_and_memory_pressure_backoff(
+    ) -> DocIntelResult<()> {
+        use crate::power::{sample_process_rss_bytes, MemoryPressureLevel, SimulatedPowerMonitor};
+
+        let db = LocalDatabase::open_in_memory()?;
+        let scheduler = BoundedJobScheduler::new(SchedulerConfig::new(
+            DeviceTier::StandardMobileOrLaptop,
+            8,
+            false,
+        ));
+        let job_id = JobId("stress-120p-mem".to_string());
+        let cancel = CancelToken::new();
+
+        // Start Normal RSS -> at page 20 simulate Elevated RSS (700 MB >= 75% of 900 MB) -> at page 50 simulate Critical RSS (850 MB >= 92%)
+        let monitor = SimulatedPowerMonitor::new(DevicePowerSnapshot {
+            process_rss_bytes: Some(256 * 1024 * 1024),
+            ..DevicePowerSnapshot::default()
+        });
+        let completed_pages = Mutex::new(Vec::<u32>::new());
+        let counter = AtomicU32::new(0);
+        let mut events_1 = Vec::<JobEvent>::new();
+
+        let rep1 = scheduler.run_pages_with_power_monitor(
+            &db,
+            &job_id,
+            "batch_stress",
+            120,
+            &cancel,
+            &monitor,
+            Some(Duration::from_millis(2)),
+            |ev| events_1.push(ev),
+            |page_idx, _token| {
+                if let Ok(mut list) = completed_pages.lock() {
+                    list.push(page_idx.0);
+                }
+                let n = counter.fetch_add(1, Ordering::AcqRel) + 1;
+                if n == 20 {
+                    monitor.set_process_rss_mb(Some(700));
+                } else if n >= 50 {
+                    monitor.set_process_rss_mb(Some(850));
+                }
+                Ok(())
+            },
+        )?;
+
+        assert!(rep1.paused_for_memory_pressure);
+        assert!(!rep1.paused_for_critical_thermal);
+        assert!(rep1.base.newly_processed_pages >= 50);
+        assert!(rep1.base.newly_processed_pages < 120);
+        assert_eq!(rep1.peak_workers_under_throttle, 1);
+        assert_eq!(
+            rep1.final_policy.memory_pressure,
+            MemoryPressureLevel::Critical
+        );
+        assert_eq!(db.job_status(&job_id)?.as_deref(), Some("paused_memory"));
+        assert!(events_1.iter().any(|ev| matches!(
+            ev,
+            JobEvent::Warning { code, .. } if code == "MEMORY_PRESSURE_CHECKPOINT_PAUSE"
+        )));
+
+        // Memory pressure clears: checkpoint resume finishes all remaining pages cleanly up to 120
+        monitor.set_process_rss_mb(Some(300));
+        let rep2 = scheduler.run_pages_with_power_monitor(
+            &db,
+            &job_id,
+            "batch_stress",
+            120,
+            &cancel,
+            &monitor,
+            None,
+            |_| {},
+            |page_idx, _token| {
+                if let Ok(mut list) = completed_pages.lock() {
+                    list.push(page_idx.0);
+                }
+                Ok(())
+            },
+        )?;
+
+        assert!(!rep2.paused_for_memory_pressure);
+        assert_eq!(
+            rep2.base.skipped_checkpointed_pages + rep2.base.newly_processed_pages,
+            120
+        );
+        assert_eq!(db.job_status(&job_id)?.as_deref(), Some("completed"));
+
+        let mut all_pages = completed_pages
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        all_pages.sort_unstable();
+        assert_eq!(all_pages, (0..120).collect::<Vec<u32>>());
+
+        if let Some(live_rss) = sample_process_rss_bytes() {
+            let live_rss_mb = live_rss as f64 / (1024.0 * 1024.0);
+            assert!(
+                live_rss_mb < 450.0,
+                "live RSS {live_rss_mb:.2} MB exceeded Tier A 450 MB budget"
+            );
+        }
         Ok(())
     }
 }

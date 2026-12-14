@@ -27,11 +27,12 @@ pub use ocr_pipeline::{
     ocr_page_to_searchable_layer,
 };
 pub use power::{
-    classify_temperature_celsius, default_model_tier_for_device, evaluate_power_thermal_policy,
-    parse_sysfs_power_and_thermal, probe_device_power_snapshot, BatteryStatus, DevicePowerSnapshot,
-    EpPowerMode, OsPowerMonitor, PowerAndThermalMonitor, SimulatedPowerMonitor, ThermalState,
-    ThrottlePolicyDecision, FAIR_THERMAL_COOLDOWN_MS, LOW_BATTERY_THRESHOLD_PCT,
-    SERIOUS_THERMAL_COOLDOWN_MS,
+    classify_temperature_celsius, default_model_tier_for_device, evaluate_memory_pressure,
+    evaluate_power_thermal_policy, parse_proc_status_vm_rss_bytes, parse_sysfs_power_and_thermal,
+    probe_device_power_snapshot, sample_process_rss_bytes, BatteryStatus, DevicePowerSnapshot,
+    EpPowerMode, MemoryPressureLevel, MemoryPressureStatus, OsPowerMonitor, PowerAndThermalMonitor,
+    SimulatedPowerMonitor, ThermalState, ThrottlePolicyDecision, FAIR_THERMAL_COOLDOWN_MS,
+    LOW_BATTERY_THRESHOLD_PCT, SERIOUS_THERMAL_COOLDOWN_MS,
 };
 pub use scheduler::{
     BoundedJobScheduler, JobExecutionReport, SchedulerConfig, ThermalJobExecutionReport,
