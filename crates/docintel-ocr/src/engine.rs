@@ -642,30 +642,62 @@ impl MultiScriptOcrRouter {
             }
         }
 
-        let link = Arc::new(PaddleOrtRuntimeLink::from_registry(
-            Arc::clone(&self.runtime),
-            &self.registry,
-            &pack_id,
-            languages,
-            ep_pref,
-        )?);
-        let engine = Arc::new(PaddleOcrEngine::new(
-            link,
-            &self.det_input_name,
-            &self.rec_input_name,
-            self.limits,
-        )?);
-
-        let mut guard = self
-            .engines
-            .lock()
-            .map_err(|_| DocIntelError::EngineFailure {
-                subsystem: "ocr".to_string(),
-                code: "ROUTER_LOCK_POISONED".to_string(),
-                detail: "OCR router engine cache lock poisoned".to_string(),
-            })?;
-        let cached = guard.entry(pack_id.clone()).or_insert(engine);
-        Ok((pack_id, Arc::clone(cached)))
+        loop {
+            match PaddleOrtRuntimeLink::from_registry(
+                Arc::clone(&self.runtime),
+                &self.registry,
+                &pack_id,
+                languages,
+                ep_pref,
+            ) {
+                Ok(link) => {
+                    let engine = Arc::new(PaddleOcrEngine::new(
+                        Arc::new(link),
+                        &self.det_input_name,
+                        &self.rec_input_name,
+                        self.limits,
+                    )?);
+                    let mut guard =
+                        self.engines
+                            .lock()
+                            .map_err(|_| DocIntelError::EngineFailure {
+                                subsystem: "ocr".to_string(),
+                                code: "ROUTER_LOCK_POISONED".to_string(),
+                                detail: "OCR router engine cache lock poisoned".to_string(),
+                            })?;
+                    let cached = guard.entry(pack_id.clone()).or_insert(engine);
+                    return Ok((pack_id, Arc::clone(cached)));
+                }
+                Err(DocIntelError::ResourceLimitExceeded { ref limit_name, .. })
+                    if limit_name == "max_loaded_onnx_sessions" =>
+                {
+                    let evicted = {
+                        let mut guard =
+                            self.engines
+                                .lock()
+                                .map_err(|_| DocIntelError::EngineFailure {
+                                    subsystem: "ocr".to_string(),
+                                    code: "ROUTER_LOCK_POISONED".to_string(),
+                                    detail: "OCR router engine cache lock poisoned".to_string(),
+                                })?;
+                        guard
+                            .keys()
+                            .find(|k| k.as_str() != pack_id.as_str())
+                            .cloned()
+                            .and_then(|k| guard.remove(&k))
+                    };
+                    if evicted.is_none() {
+                        return Err(DocIntelError::limit_exceeded(
+                            "max_loaded_onnx_sessions",
+                            0,
+                            0,
+                        ));
+                    }
+                    // Dropping `evicted` releases its ORT sessions via `PaddleOrtRuntimeLink::drop`.
+                }
+                Err(err) => return Err(err),
+            }
+        }
     }
 }
 

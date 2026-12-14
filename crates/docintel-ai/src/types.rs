@@ -6,6 +6,9 @@ use std::path::PathBuf;
 
 use docintel_types::{DeviceTier, DocIntelError, DocIntelResult};
 use ndarray::{ArrayD, IxDyn};
+use serde::{Deserialize, Serialize};
+
+use crate::hardware::{AcceleratorCapabilities, CpuCapabilities, MemoryCapabilities};
 
 /// Opaque session identifier issued by [`crate::InferenceRuntime`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -27,7 +30,7 @@ pub enum ExecutionProviderPref {
 }
 
 /// Concrete execution provider active for a loaded session or detected by the probe.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ExecutionProviderKind {
     /// Deterministic ONNX Runtime CPU execution provider.
     Cpu,
@@ -39,19 +42,35 @@ pub enum ExecutionProviderKind {
     Xnnpack,
 }
 
-/// Hardware profile detected at runtime (`0.2.3`, `6.2.1` extends OS RAM/NPU probes).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Hardware profile detected at runtime (`REQ-AI-002`, `0.2.4`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HardwareProfile {
     /// Classified device capability tier.
     pub device_tier: DeviceTier,
     /// Detected logical CPU threads.
     pub logical_cores: u32,
-    /// Execution providers active/compiled into this runtime build.
+    /// Execution providers active/supported in priority order (`Cpu` always present).
     pub available_providers: Vec<ExecutionProviderKind>,
+    /// Detailed CPU core & SIMD ISA flags.
+    pub cpu: CpuCapabilities,
+    /// Physical and available system memory reported by OS probe.
+    pub memory: MemoryCapabilities,
+    /// Detected GPU/NPU/EP acceleration hardware capabilities.
+    pub accelerators: AcceleratorCapabilities,
+    /// Adaptive default model tier recommended from RAM + core envelope.
+    pub recommended_model_tier: ModelTierPref,
+    /// Recommended bounded worker concurrency derived from `DeviceTier::max_page_workers`.
+    pub recommended_workers: u32,
+    /// Target peak RSS budget (`MiB`, `450 / 900 / 3072`).
+    pub peak_rss_budget_mb: u32,
+    /// Target tile cache budget (`MiB`, `96 / 256 / 512`).
+    pub tile_cache_budget_mb: u32,
+    /// Concise non-sensitive classification explanation.
+    pub classification_reason: String,
 }
 
 /// Adaptive model quality tier requested by the runtime.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ModelTierPref {
     /// Small quantized INT8 weights suited for Tier A memory limits.
     Tiny,

@@ -2,9 +2,15 @@
 //!
 //! Zero network dependencies permitted (`REQ-AI-001`, `REQ-SEC-001`).
 
+pub mod hardware;
 pub mod runtime;
 pub mod types;
 
+pub use hardware::{
+    classify_hardware_snapshot, probe_accelerator_capabilities, probe_cpu_capabilities,
+    probe_hardware, probe_system_memory, AcceleratorCapabilities, CpuCapabilities,
+    HardwareSnapshot, MemoryCapabilities,
+};
 pub use runtime::{InferenceRuntime, OrtRuntime};
 pub use types::{
     ExecutionProviderKind, ExecutionProviderPref, HardwareProfile, ModelTierPref,

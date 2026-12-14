@@ -433,6 +433,7 @@ dependencies = [
  "docintel-types",
  "ndarray",
  "ort",
+ "serde",
  "tempfile",
 ]
 

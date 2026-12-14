@@ -149,24 +149,11 @@ impl OrtRuntime {
         }
 
         let env = init_ort_environment(library_path)?;
-        let logical_cores = std::thread::available_parallelism()
-            .map(|n| u32::try_from(n.get()).unwrap_or(4))
-            .unwrap_or(2);
-        let tier = if logical_cores <= 4 {
-            DeviceTier::LowResourceMobile
-        } else if logical_cores <= 8 {
-            DeviceTier::StandardMobileOrLaptop
-        } else {
-            DeviceTier::HighSpecDesktop
-        };
+        let profile = crate::hardware::probe_hardware(&CancelToken::new())?;
 
         Ok(Self {
             env,
-            profile: HardwareProfile {
-                device_tier: tier,
-                logical_cores,
-                available_providers: vec![ExecutionProviderKind::Cpu],
-            },
+            profile,
             default_options,
             sessions: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
