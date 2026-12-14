@@ -497,3 +497,16 @@
   - Updated [RELEASE.md](file:///h:/localdocumentIntelligence/RELEASE.md) checklist step 5 with `scripts/verify_release_install.py`.
 - **Verification:**
   - All 3 workflows YAML + 40-char SHA validation passed (`ci.yml`: `6`/`38`, `build-platforms.yml`: `5`/`36`, `release.yml`: `4`/`12`), full synthetic release verification passed (`10/10` `SHA256SUMS.txt` entries, `371`-component SBOMs, APK/AAB/xcarchive binary layouts), isolated clean-`PATH` Windows FFI smoke load passed (`docintel_ffi.dll`), `cargo fmt --all -- --check` ok, `cargo clippy --workspace --all-targets -- -D warnings` ok, `cargo deny --offline check --hide-inclusion-graph` (`advisories ok, bans ok, licenses ok, sources ok`), `cargo test --workspace` (`190/190` passed across `27` suites), `cargo build -p docintel-ffi` ok, `flutter analyze` (`0` issues), and `flutter test --timeout 30s` (`65/65` passed). Remote post-release Ubuntu/Windows `.deb`/Inno clean-env install runs remain `UNVERIFIED_LOCALLY (CI_REQUIRED)`.
+
+
+
+## [Subphase 10.1.1] - Full 87-Requirement Traceability Audit (`VERIFIED` — Completes Phase 10.1)
+- **Governance:** Promoted Stage 9 Phase `9.7.1` (`6ea4bae`: `REQ-REL-006`) to `APPROVED` (completing Stage 9).
+- **Automated Traceability Verification & Matrix Completion:**
+  - Created [scripts/verify_requirements_traceability.py](file:///h:/localdocumentIntelligence/scripts/verify_requirements_traceability.py) auditing all `87` canonical `REQ-*` IDs in [docs/audit/0.1.4-requirements-gap-analysis.md](file:///h:/localdocumentIntelligence/docs/audit/0.1.4-requirements-gap-analysis.md) against [REQUIREMENTS.md](file:///h:/localdocumentIntelligence/REQUIREMENTS.md) for 1:1 presence, zero duplicates, non-empty design/implementation/test/evidence columns, and resolved workspace file paths (including brace globs).
+  - Updated [REQUIREMENTS.md](file:///h:/localdocumentIntelligence/REQUIREMENTS.md):
+    - Closed the `2` missing canonical entries (`REQ-ARCH-006` `VERIFIED`, `REQ-QA-005` `IN_PROGRESS` pending `10.2.1` independent review).
+    - Expanded `5` abbreviated implementation path tokens (`REQ-ARCH-005`, `REQ-PDF-002`, `REQ-SEC-006`) to exact repo-relative paths.
+    - Updated Section 1 Domain Summary & Rollup across all `13` domains (`87` total: `80 APPROVED`, `1 VERIFIED`, `6 IN_PROGRESS` [`REQ-PLAT-001`..`005` awaiting `10.3.1` & `REQ-QA-005` awaiting `10.2.1`]).
+- **Verification:**
+  - `python -m py_compile scripts/verify_requirements_traceability.py` ok, `python scripts/verify_requirements_traceability.py` (`Canonical=87, Tracked=87, Breakdown={'APPROVED': 80, 'IN_PROGRESS': 6, 'VERIFIED': 1}`, `0` broken file paths), `cargo fmt --all -- --check` ok, `cargo clippy --workspace --all-targets -- -D warnings` ok, `cargo deny --offline check --hide-inclusion-graph` (`advisories ok, bans ok, licenses ok, sources ok`), `cargo test --workspace` (`190/190` passed across `27` suites), `cargo build -p docintel-ffi` ok, `flutter analyze` (`0` issues), and `flutter test --timeout 30s` (`65/65` passed).
