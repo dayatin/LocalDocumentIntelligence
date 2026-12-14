@@ -1,0 +1,905 @@
+//! Document tone restoration: white-balance color-cast normalization, adaptive
+//! quantile/gamma contrast expansion, clean grayscale conversion, and `O(W*H)`
+//! integral-image Sauvola local adaptive binarization (`REQ-IMG-006`).
+
+use docintel_types::{CancelToken, DocIntelError, DocIntelResult};
+
+use crate::types::{ImageBuffer, PixelFormat};
+
+/// Target tone restoration mode for [`restore_document_tone`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToneRestorationMode {
+    /// Remove paper color cast via white balance and expand contrast while preserving
+    /// natural ink/stamp chromaticity (`Rgb8` / `Rgba8`, or contrast-enhanced `Gray8`).
+    ColorRestored,
+    /// Normalize white balance (for RGB/RGBA inputs), convert cleanly to BT.601
+    /// luminance, and apply adaptive contrast restoration, outputting [`PixelFormat::Gray8`].
+    GrayscaleEnhanced,
+    /// Apply optional white balance and contrast normalization followed by local adaptive
+    /// `O(W*H)` integral-image Sauvola binarization, outputting crisp `0`/`255` [`PixelFormat::Gray8`].
+    SauvolaBinarized,
+}
+
+/// Configuration for bright-paper white-balance color-cast correction.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WhiteBalanceConfig {
+    /// Enable paper white-point chromaticity normalization (`default true`).
+    pub enabled: bool,
+    /// Luminance quantile (`0.50..=0.99`, default `0.90`) selecting bright paper pixels
+    /// for illuminant estimation so dark or saturated ink strokes do not skew paper color.
+    pub paper_luma_quantile: f32,
+    /// Maximum multiplicative per-channel gain (`1.0..=3.0`, default `1.65`); lower bound is
+    /// clamped to `1.0 / max_channel_gain` to preserve stability on saturated pages.
+    pub max_channel_gain: f32,
+    /// Minimum average paper luminance (`0..=240`, default `40`) required to apply gains;
+    /// darker images bypass white balance so sensor noise is not amplified.
+    pub min_paper_luma: u8,
+    /// Target neutral paper brightness (`0` = preserve original paper luminance while
+    /// removing color cast; `128..=255` = also lift/scale neutral paper to target level).
+    pub target_paper_luma: u8,
+}
+
+impl Default for WhiteBalanceConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            paper_luma_quantile: 0.90,
+            max_channel_gain: 1.65,
+            min_paper_luma: 40,
+            target_paper_luma: 0,
+        }
+    }
+}
+
+/// Configuration for percentile-bounded adaptive contrast restoration.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ContrastConfig {
+    /// Enable contrast expansion (`default true`).
+    pub enabled: bool,
+    /// Lower luminance quantile (`0.0..=0.40`, default `0.003`) used as ink black-point.
+    /// Kept small so sparse text lines on bright paper are stretched without clipping cores.
+    pub low_quantile: f32,
+    /// Upper luminance quantile (`0.60..=1.0`, default `0.985`) used as paper white-point.
+    pub high_quantile: f32,
+    /// Tone curve exponent applied after normalization (`0.2..=4.0`, default `1.0`).
+    /// Values `> 1.0` deepen faint ink; values `< 1.0` lift shadowed midtones.
+    pub gamma: f32,
+    /// Minimum observed `[low_quantile, high_quantile]` luminance span (`default 12`)
+    /// below which stretching is skipped so nearly uniform blank sheets are not noisy.
+    pub min_dynamic_range: u8,
+}
+
+impl Default for ContrastConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            low_quantile: 0.003,
+            high_quantile: 0.985,
+            gamma: 1.0,
+            min_dynamic_range: 12,
+        }
+    }
+}
+
+/// Configuration for `O(W*H)` integral-image Sauvola local adaptive binarization.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SauvolaConfig {
+    /// Square window half-width radius (`0` = auto `clamp(min(w, h) / 36, 7, 32)`, else `2..=128`).
+    pub window_radius_px: usize,
+    /// Sauvola threshold sensitivity (`0.01..=1.0`, default `0.22`).
+    /// Higher values lower the threshold further in uniform background patches.
+    pub k: f32,
+    /// Standard deviation normalization constant (`16.0..=255.0`, default `128.0` for 8-bit luma).
+    pub dynamic_range_r: f32,
+    /// Optional ink polarity inversion (`false` = dark `0` ink on `255` white paper).
+    pub invert_polarity: bool,
+}
+
+impl Default for SauvolaConfig {
+    fn default() -> Self {
+        Self {
+            window_radius_px: 0,
+            k: 0.22,
+            dynamic_range_r: 128.0,
+            invert_polarity: false,
+        }
+    }
+}
+
+/// Unified configuration for [`restore_document_tone`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ToneRestorationConfig {
+    /// Requested output restoration mode.
+    pub mode: ToneRestorationMode,
+    /// Paper white-balance normalization settings.
+    pub white_balance: WhiteBalanceConfig,
+    /// Contrast stretch and gamma settings.
+    pub contrast: ContrastConfig,
+    /// Local adaptive Sauvola binarization settings (used in [`ToneRestorationMode::SauvolaBinarized`]).
+    pub sauvola: SauvolaConfig,
+}
+
+impl Default for ToneRestorationConfig {
+    fn default() -> Self {
+        Self {
+            mode: ToneRestorationMode::ColorRestored,
+            white_balance: WhiteBalanceConfig::default(),
+            contrast: ContrastConfig::default(),
+            sauvola: SauvolaConfig::default(),
+        }
+    }
+}
+
+/// Quantitative metrics summarizing tone restoration effects.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ToneRestorationStats {
+    /// Estimated mean paper RGB before white-balance normalization.
+    pub estimated_paper_rgb_before: [f64; 3],
+    /// Estimated mean paper RGB after white-balance (before contrast/binarization).
+    pub estimated_paper_rgb_after_wb: [f64; 3],
+    /// Input luminance span `[P_high - P_low]` measured at contrast quantiles.
+    pub contrast_span_before: f64,
+    /// Output luminance span `[P_high - P_low]` measured at contrast quantiles.
+    pub contrast_span_after: f64,
+    /// Whether contrast stretching altered dynamic range (`false` if flat/blank or disabled).
+    pub contrast_stretch_applied: bool,
+    /// Effective Sauvola window radius in pixels (`0` when not binarizing).
+    pub sauvola_radius_px: usize,
+    /// Fraction of dark pixels (`luma < 128`) in the restored output (`0.0..=1.0`).
+    pub dark_pixel_ratio: f64,
+}
+
+/// Result produced by [`restore_document_tone`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToneRestorationResult {
+    /// Restored document image.
+    pub image: ImageBuffer,
+    /// Quantitative restoration diagnostics.
+    pub stats: ToneRestorationStats,
+}
+
+/// Estimates bright-paper chromaticity and applies clamped per-channel white balance,
+/// neutralizing warm/cool paper tints while preserving alpha and stroke colors.
+pub fn apply_document_white_balance(
+    image: &ImageBuffer,
+    config: &WhiteBalanceConfig,
+    cancel: &CancelToken,
+) -> DocIntelResult<(ImageBuffer, [f64; 3], [f64; 3])> {
+    cancel.check("wb_start")?;
+    validate_white_balance_config(config)?;
+
+    let before_rgb = estimate_paper_rgb(image, config.paper_luma_quantile);
+    if !config.enabled || image.format == PixelFormat::Gray8 {
+        return Ok((image.clone(), before_rgb, before_rgb));
+    }
+
+    let paper_luma = 0.299 * before_rgb[0] + 0.587 * before_rgb[1] + 0.114 * before_rgb[2];
+    if paper_luma < f64::from(config.min_paper_luma) {
+        return Ok((image.clone(), before_rgb, before_rgb));
+    }
+
+    let target_luma = if config.target_paper_luma == 0 {
+        paper_luma
+    } else {
+        f64::from(config.target_paper_luma)
+    };
+
+    let max_g = f64::from(config.max_channel_gain);
+    let min_g = 1.0 / max_g;
+    let gains = [
+        (target_luma / before_rgb[0].max(1.0)).clamp(min_g, max_g),
+        (target_luma / before_rgb[1].max(1.0)).clamp(min_g, max_g),
+        (target_luma / before_rgb[2].max(1.0)).clamp(min_g, max_g),
+    ];
+
+    let ch = image.format.channels();
+    let mut out = Vec::with_capacity(image.data.len());
+    for (idx, px) in image.data.chunks_exact(ch).enumerate() {
+        if idx % 65_536 == 0 {
+            cancel.check("wb_pixels")?;
+        }
+        out.push((f64::from(px[0]) * gains[0]).round().clamp(0.0, 255.0) as u8);
+        out.push((f64::from(px[1]) * gains[1]).round().clamp(0.0, 255.0) as u8);
+        out.push((f64::from(px[2]) * gains[2]).round().clamp(0.0, 255.0) as u8);
+        if ch == 4 {
+            out.push(px[3]);
+        }
+    }
+
+    let balanced = ImageBuffer::new(
+        image.width,
+        image.height,
+        image.format,
+        out,
+        image.header.clone(),
+    )?;
+    let after_rgb = estimate_paper_rgb(&balanced, config.paper_luma_quantile);
+    Ok((balanced, before_rgb, after_rgb))
+}
+
+/// Applies quantile-bounded contrast stretching and optional gamma tone shaping without
+/// amplifying noise on flat blank pages. Preserves input [`PixelFormat`] and alpha.
+pub fn stretch_document_contrast(
+    image: &ImageBuffer,
+    config: &ContrastConfig,
+    cancel: &CancelToken,
+) -> DocIntelResult<(ImageBuffer, bool, f64, f64)> {
+    cancel.check("contrast_start")?;
+    validate_contrast_config(config)?;
+
+    let gray = image.to_gray8();
+    let hist = luma_histogram(&gray);
+    let total = gray.len();
+    let lo = histogram_quantile(&hist, total, config.low_quantile);
+    let hi = histogram_quantile(&hist, total, config.high_quantile);
+    let span_before = f64::from(hi.saturating_sub(lo));
+
+    if !config.enabled || hi.saturating_sub(lo) < config.min_dynamic_range {
+        return Ok((image.clone(), false, span_before, span_before));
+    }
+
+    let lut = build_contrast_lut(lo, hi, config.gamma);
+    let ch = image.format.channels();
+    let color_ch = if image.format == PixelFormat::Rgba8 {
+        3
+    } else {
+        ch
+    };
+    let mut out = Vec::with_capacity(image.data.len());
+    for (idx, px) in image.data.chunks_exact(ch).enumerate() {
+        if idx % 65_536 == 0 {
+            cancel.check("contrast_pixels")?;
+        }
+        for &v in &px[..color_ch] {
+            out.push(lut[v as usize]);
+        }
+        if ch == 4 {
+            out.push(px[3]);
+        }
+    }
+
+    let stretched = ImageBuffer::new(
+        image.width,
+        image.height,
+        image.format,
+        out,
+        image.header.clone(),
+    )?;
+    let out_gray = stretched.to_gray8();
+    let out_hist = luma_histogram(&out_gray);
+    let out_lo = histogram_quantile(&out_hist, out_gray.len(), config.low_quantile);
+    let out_hi = histogram_quantile(&out_hist, out_gray.len(), config.high_quantile);
+    let span_after = f64::from(out_hi.saturating_sub(out_lo));
+
+    Ok((stretched, true, span_before, span_after))
+}
+
+/// Converts any supported [`ImageBuffer`] into a luminance [`PixelFormat::Gray8`] buffer.
+pub fn convert_to_grayscale(
+    image: &ImageBuffer,
+    cancel: &CancelToken,
+) -> DocIntelResult<ImageBuffer> {
+    cancel.check("grayscale_convert")?;
+    let gray = image.to_gray8();
+    ImageBuffer::new(
+        image.width,
+        image.height,
+        PixelFormat::Gray8,
+        gray,
+        image.header.clone(),
+    )
+}
+
+/// Binarizes a document image using exact `O(W*H)` integral-image Sauvola local adaptive
+/// thresholding: `T(x, y) = m(x, y) * (1 + k * ((s(x, y) / R) - 1))`.
+///
+/// Always outputs crisp `0` / `255` values in [`PixelFormat::Gray8`].
+pub fn binarize_sauvola(
+    image: &ImageBuffer,
+    config: &SauvolaConfig,
+    cancel: &CancelToken,
+) -> DocIntelResult<(ImageBuffer, usize)> {
+    cancel.check("sauvola_start")?;
+    validate_sauvola_config(config)?;
+    if image.width < 2 || image.height < 2 {
+        return Err(DocIntelError::invalid_input(
+            "IMAGE_TOO_SMALL",
+            "Sauvola binarization requires at least 2x2 pixels",
+        ));
+    }
+
+    let w = image.width as usize;
+    let h = image.height as usize;
+    let radius = resolve_sauvola_radius(w, h, config.window_radius_px);
+    let gray = image.to_gray8();
+    let (sum, sum_sq) = build_integral_tables(&gray, w, h, cancel)?;
+
+    let k = f64::from(config.k);
+    let r = f64::from(config.dynamic_range_r);
+    let (ink_val, bg_val) = if config.invert_polarity {
+        (255u8, 0u8)
+    } else {
+        (0u8, 255u8)
+    };
+
+    let mut out = vec![bg_val; w * h];
+    let stride = w + 1;
+    for y in 0..h {
+        if y % 64 == 0 {
+            cancel.check("sauvola_threshold")?;
+        }
+        let y0 = y.saturating_sub(radius);
+        let y1 = (y + radius).min(h - 1);
+        let row0 = y0 * stride;
+        let row1 = (y1 + 1) * stride;
+        let wy = (y1 - y0 + 1) as f64;
+
+        for x in 0..w {
+            let x0 = x.saturating_sub(radius);
+            let x1 = (x + radius).min(w - 1);
+            let count = wy * ((x1 - x0 + 1) as f64);
+
+            let win_sum = sum[row1 + x1 + 1] + sum[row0 + x0] - sum[row1 + x0] - sum[row0 + x1 + 1];
+            let win_sq = sum_sq[row1 + x1 + 1] + sum_sq[row0 + x0]
+                - sum_sq[row1 + x0]
+                - sum_sq[row0 + x1 + 1];
+
+            let mean = (win_sum as f64) / count;
+            let variance = ((win_sq as f64) / count - mean * mean).max(0.0);
+            let stddev = variance.sqrt();
+            let threshold = mean * (1.0 + k * ((stddev / r) - 1.0));
+
+            let px = gray[y * w + x];
+            out[y * w + x] = if f64::from(px) < threshold {
+                ink_val
+            } else {
+                bg_val
+            };
+        }
+    }
+
+    let result = ImageBuffer::new(
+        image.width,
+        image.height,
+        PixelFormat::Gray8,
+        out,
+        image.header.clone(),
+    )?;
+    Ok((result, radius))
+}
+
+/// Runs the configured end-to-end document tone restoration mode (`ColorRestored`,
+/// `GrayscaleEnhanced`, or `SauvolaBinarized`) and reports quantitative metrics.
+pub fn restore_document_tone(
+    image: &ImageBuffer,
+    config: &ToneRestorationConfig,
+    cancel: &CancelToken,
+) -> DocIntelResult<ToneRestorationResult> {
+    cancel.check("tone_restore_start")?;
+    validate_white_balance_config(&config.white_balance)?;
+    validate_contrast_config(&config.contrast)?;
+    if config.mode == ToneRestorationMode::SauvolaBinarized {
+        validate_sauvola_config(&config.sauvola)?;
+    }
+
+    let (balanced, paper_before, paper_after_wb) =
+        apply_document_white_balance(image, &config.white_balance, cancel)?;
+
+    let (contrasted, stretch_applied, span_before, mut span_after) =
+        stretch_document_contrast(&balanced, &config.contrast, cancel)?;
+
+    let (final_image, sauvola_radius_px) = match config.mode {
+        ToneRestorationMode::ColorRestored => (contrasted, 0),
+        ToneRestorationMode::GrayscaleEnhanced => (convert_to_grayscale(&contrasted, cancel)?, 0),
+        ToneRestorationMode::SauvolaBinarized => {
+            let (bin, radius) = binarize_sauvola(&contrasted, &config.sauvola, cancel)?;
+            let bin_hist = luma_histogram(&bin.data);
+            let b_lo = histogram_quantile(&bin_hist, bin.data.len(), config.contrast.low_quantile);
+            let b_hi = histogram_quantile(&bin_hist, bin.data.len(), config.contrast.high_quantile);
+            span_after = f64::from(b_hi.saturating_sub(b_lo));
+            (bin, radius)
+        }
+    };
+
+    let out_gray = final_image.to_gray8();
+    let dark_count = out_gray.iter().filter(|&&v| v < 128).count();
+    let dark_pixel_ratio = if out_gray.is_empty() {
+        0.0
+    } else {
+        (dark_count as f64) / (out_gray.len() as f64)
+    };
+
+    Ok(ToneRestorationResult {
+        image: final_image,
+        stats: ToneRestorationStats {
+            estimated_paper_rgb_before: paper_before,
+            estimated_paper_rgb_after_wb: paper_after_wb,
+            contrast_span_before: span_before,
+            contrast_span_after: span_after,
+            contrast_stretch_applied: stretch_applied,
+            sauvola_radius_px,
+            dark_pixel_ratio,
+        },
+    })
+}
+
+fn validate_white_balance_config(cfg: &WhiteBalanceConfig) -> DocIntelResult<()> {
+    if !cfg.paper_luma_quantile.is_finite()
+        || cfg.paper_luma_quantile < 0.50
+        || cfg.paper_luma_quantile > 0.99
+    {
+        return Err(DocIntelError::invalid_input(
+            "INVALID_WB_QUANTILE",
+            "paper_luma_quantile must be within 0.50..=0.99",
+        ));
+    }
+    if !cfg.max_channel_gain.is_finite() || cfg.max_channel_gain < 1.0 || cfg.max_channel_gain > 3.0
+    {
+        return Err(DocIntelError::invalid_input(
+            "INVALID_WB_GAIN",
+            "max_channel_gain must be within 1.0..=3.0",
+        ));
+    }
+    if cfg.min_paper_luma > 240 {
+        return Err(DocIntelError::invalid_input(
+            "INVALID_WB_MIN_LUMA",
+            "min_paper_luma must be <= 240",
+        ));
+    }
+    if cfg.target_paper_luma != 0 && cfg.target_paper_luma < 128 {
+        return Err(DocIntelError::invalid_input(
+            "INVALID_WB_TARGET",
+            "target_paper_luma must be 0 (preserve) or 128..=255",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_contrast_config(cfg: &ContrastConfig) -> DocIntelResult<()> {
+    if !cfg.low_quantile.is_finite() || cfg.low_quantile < 0.0 || cfg.low_quantile > 0.40 {
+        return Err(DocIntelError::invalid_input(
+            "INVALID_CONTRAST_LOW_Q",
+            "low_quantile must be within 0.0..=0.40",
+        ));
+    }
+    if !cfg.high_quantile.is_finite() || cfg.high_quantile < 0.60 || cfg.high_quantile > 1.0 {
+        return Err(DocIntelError::invalid_input(
+            "INVALID_CONTRAST_HIGH_Q",
+            "high_quantile must be within 0.60..=1.0",
+        ));
+    }
+    if cfg.low_quantile >= cfg.high_quantile {
+        return Err(DocIntelError::invalid_input(
+            "INVALID_CONTRAST_RANGE",
+            "low_quantile must be strictly less than high_quantile",
+        ));
+    }
+    if !cfg.gamma.is_finite() || cfg.gamma < 0.2 || cfg.gamma > 4.0 {
+        return Err(DocIntelError::invalid_input(
+            "INVALID_CONTRAST_GAMMA",
+            "gamma must be within 0.2..=4.0",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_sauvola_config(cfg: &SauvolaConfig) -> DocIntelResult<()> {
+    if cfg.window_radius_px != 0 && (cfg.window_radius_px < 2 || cfg.window_radius_px > 128) {
+        return Err(DocIntelError::invalid_input(
+            "INVALID_SAUVOLA_RADIUS",
+            "window_radius_px must be 0 (auto) or 2..=128",
+        ));
+    }
+    if !cfg.k.is_finite() || cfg.k < 0.01 || cfg.k > 1.0 {
+        return Err(DocIntelError::invalid_input(
+            "INVALID_SAUVOLA_K",
+            "Sauvola sensitivity k must be within 0.01..=1.0",
+        ));
+    }
+    if !cfg.dynamic_range_r.is_finite() || cfg.dynamic_range_r < 16.0 || cfg.dynamic_range_r > 255.0
+    {
+        return Err(DocIntelError::invalid_input(
+            "INVALID_SAUVOLA_R",
+            "dynamic_range_r must be within 16.0..=255.0",
+        ));
+    }
+    Ok(())
+}
+
+fn resolve_sauvola_radius(w: usize, h: usize, configured: usize) -> usize {
+    if configured != 0 {
+        return configured.min(w.max(h));
+    }
+    (w.min(h) / 36).clamp(7, 32)
+}
+
+fn luma_histogram(gray: &[u8]) -> [usize; 256] {
+    let mut hist = [0usize; 256];
+    for &v in gray {
+        hist[v as usize] += 1;
+    }
+    hist
+}
+
+fn histogram_quantile(hist: &[usize; 256], total: usize, quantile: f32) -> u8 {
+    if total == 0 {
+        return 0;
+    }
+    let target = ((total as f64) * f64::from(quantile))
+        .round()
+        .clamp(0.0, (total - 1) as f64) as usize;
+    let mut acc = 0usize;
+    for (val, &count) in hist.iter().enumerate() {
+        acc += count;
+        if acc > target {
+            return val as u8;
+        }
+    }
+    255
+}
+
+fn estimate_paper_rgb(image: &ImageBuffer, luma_quantile: f32) -> [f64; 3] {
+    let gray = image.to_gray8();
+    if gray.is_empty() {
+        return [0.0, 0.0, 0.0];
+    }
+    let hist = luma_histogram(&gray);
+    let threshold = histogram_quantile(&hist, gray.len(), luma_quantile);
+
+    let ch = image.format.channels();
+    let mut sum_r = 0u64;
+    let mut sum_g = 0u64;
+    let mut sum_b = 0u64;
+    let mut count = 0u64;
+
+    for (idx, px) in image.data.chunks_exact(ch).enumerate() {
+        if gray[idx] >= threshold {
+            if ch == 1 {
+                let v = u64::from(px[0]);
+                sum_r += v;
+                sum_g += v;
+                sum_b += v;
+            } else {
+                sum_r += u64::from(px[0]);
+                sum_g += u64::from(px[1]);
+                sum_b += u64::from(px[2]);
+            }
+            count += 1;
+        }
+    }
+
+    if count == 0 {
+        return [255.0, 255.0, 255.0];
+    }
+    let c = count as f64;
+    [(sum_r as f64) / c, (sum_g as f64) / c, (sum_b as f64) / c]
+}
+
+fn build_contrast_lut(lo: u8, hi: u8, gamma: f32) -> [u8; 256] {
+    let mut lut = [0u8; 256];
+    let span = f64::from(hi.saturating_sub(lo)).max(1.0);
+    let gamma_f = f64::from(gamma);
+    for (i, slot) in lut.iter_mut().enumerate() {
+        if i <= usize::from(lo) {
+            *slot = 0;
+        } else if i >= usize::from(hi) {
+            *slot = 255;
+        } else {
+            let norm = (f64::from((i as u8) - lo) / span).clamp(0.0, 1.0);
+            let shaped = if (gamma_f - 1.0).abs() < 1e-6 {
+                norm
+            } else {
+                norm.powf(gamma_f)
+            };
+            *slot = (shaped * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    lut
+}
+
+fn build_integral_tables(
+    gray: &[u8],
+    w: usize,
+    h: usize,
+    cancel: &CancelToken,
+) -> DocIntelResult<(Vec<u64>, Vec<u64>)> {
+    let stride = w + 1;
+    let total = stride * (h + 1);
+    let mut sum = vec![0u64; total];
+    let mut sum_sq = vec![0u64; total];
+
+    for y in 0..h {
+        if y % 64 == 0 {
+            cancel.check("sauvola_integral")?;
+        }
+        let mut row_sum = 0u64;
+        let mut row_sq = 0u64;
+        let src_row = y * w;
+        let dst_row = (y + 1) * stride;
+        let prev_row = y * stride;
+
+        for x in 0..w {
+            let v = u64::from(gray[src_row + x]);
+            row_sum += v;
+            row_sq += v * v;
+            sum[dst_row + x + 1] = sum[prev_row + x + 1] + row_sum;
+            sum_sq[dst_row + x + 1] = sum_sq[prev_row + x + 1] + row_sq;
+        }
+    }
+
+    Ok((sum, sum_sq))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn warm_tinted_document(w: u32, h: u32) -> DocIntelResult<ImageBuffer> {
+        let mut data = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let is_text = (28..44).contains(&y)
+                    && (24..136).contains(&x)
+                    && ((x / 10) % 2 == 0 || y < 34);
+                let is_blue_stamp = (96..118).contains(&y) && (90..136).contains(&x);
+
+                if is_text {
+                    // Warm-tinted dark ink
+                    data.extend_from_slice(&[58, 50, 34, 240]);
+                } else if is_blue_stamp {
+                    // Cobalt blue ink under tungsten cast
+                    data.extend_from_slice(&[42, 68, 138, 255]);
+                } else {
+                    // Warm yellow-orange tungsten paper cast: R >> B
+                    data.extend_from_slice(&[236, 206, 146, 255]);
+                }
+            }
+        }
+        ImageBuffer::new(w, h, PixelFormat::Rgba8, data, None)
+    }
+
+    fn low_contrast_faint_scan(w: u32, h: u32) -> DocIntelResult<ImageBuffer> {
+        let mut data = Vec::with_capacity((w * h * 3) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let is_text =
+                    (24..42).contains(&y) && (20..140).contains(&x) && (y < 29 || (x % 12) < 4);
+                let is_h_rule = y == 64 && (16..144).contains(&x);
+                if is_text || is_h_rule {
+                    // Washed-out gray text `[122, 122, 122]`
+                    data.extend_from_slice(&[122, 122, 122]);
+                } else {
+                    // Dim low-contrast background `[176, 174, 170]`
+                    data.extend_from_slice(&[176, 174, 170]);
+                }
+            }
+        }
+        ImageBuffer::new(w, h, PixelFormat::Rgb8, data, None)
+    }
+
+    fn uneven_lighting_text_scan(w: u32, h: u32) -> DocIntelResult<ImageBuffer> {
+        let mut data = Vec::with_capacity((w * h) as usize);
+        for y in 0..h {
+            let illumination = 115.0 + 120.0 * ((x_factor(w, y)) as f64);
+            for x in 0..w {
+                let bg = (110.0
+                    + 125.0 * (f64::from(x) / f64::from(w.max(1))) * 0.65
+                    + 0.35 * illumination)
+                    .clamp(90.0, 248.0);
+                let glyph_stroke = ((24..40).contains(&y)
+                    && (18..146).contains(&x)
+                    && (y < 28 || (x % 9) < 3))
+                    || ((76..92).contains(&y) && (18..146).contains(&x) && ((x % 8) < 2 || y > 87));
+                let luma = if glyph_stroke {
+                    (bg * 0.42).clamp(18.0, 145.0)
+                } else {
+                    bg
+                };
+                data.push(luma.round() as u8);
+            }
+        }
+        ImageBuffer::new(w, h, PixelFormat::Gray8, data, None)
+    }
+
+    fn x_factor(w: u32, y: u32) -> f32 {
+        (y as f32) / (w.max(1) as f32)
+    }
+
+    #[test]
+    fn white_balance_neutralizes_warm_paper_cast_and_preserves_alpha() -> DocIntelResult<()> {
+        let img = warm_tinted_document(160, 140)?;
+        let cancel = CancelToken::new();
+        let cfg = WhiteBalanceConfig::default();
+
+        let (balanced, before_rgb, after_rgb) = apply_document_white_balance(&img, &cfg, &cancel)?;
+
+        let cast_before = (before_rgb[0] - before_rgb[2]).abs();
+        let cast_after = (after_rgb[0] - after_rgb[2]).abs();
+        assert!(
+            cast_before > 80.0,
+            "fixture must start with warm cast: {before_rgb:?}"
+        );
+        assert!(
+            cast_after < 8.0,
+            "paper white balance should neutralize R-B cast (before={cast_before:.1}, after={cast_after:.1})"
+        );
+
+        // Alpha channel and blue stamp dominance preserved.
+        assert_eq!(balanced.data[30 * 160 * 4 + 26 * 4 + 3], 240);
+        let stamp_px = &balanced.data[(105 * 160 + 110) * 4..][..4];
+        assert!(
+            stamp_px[2] > stamp_px[0] + 60,
+            "blue stamp chroma should stay strongly blue: {stamp_px:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn color_and_grayscale_restoration_expand_low_contrast_text_without_clipping(
+    ) -> DocIntelResult<()> {
+        let img = low_contrast_faint_scan(160, 96)?;
+        let cancel = CancelToken::new();
+
+        let color_res = restore_document_tone(
+            &img,
+            &ToneRestorationConfig {
+                mode: ToneRestorationMode::ColorRestored,
+                ..ToneRestorationConfig::default()
+            },
+            &cancel,
+        )?;
+        assert_eq!(color_res.image.format, PixelFormat::Rgb8);
+        assert!(color_res.stats.contrast_stretch_applied);
+        assert!(
+            color_res.stats.contrast_span_before < 70.0,
+            "low-contrast fixture span should start compressed: {}",
+            color_res.stats.contrast_span_before
+        );
+        assert!(
+            color_res.stats.contrast_span_after > 200.0,
+            "restored contrast span should approach full dynamic range: {}",
+            color_res.stats.contrast_span_after
+        );
+
+        // Verify dark text deepened and 1-px horizontal rule stayed intact.
+        let rule_px = color_res.image.data[(64 * 160 + 80) * 3];
+        let paper_px = color_res.image.data[(80 * 160 + 80) * 3];
+        assert!(
+            rule_px < 40,
+            "1px rule ink should deepen cleanly: {rule_px}"
+        );
+        assert!(
+            paper_px > 235,
+            "paper should lift to bright white: {paper_px}"
+        );
+
+        let gray_res = restore_document_tone(
+            &img,
+            &ToneRestorationConfig {
+                mode: ToneRestorationMode::GrayscaleEnhanced,
+                ..ToneRestorationConfig::default()
+            },
+            &cancel,
+        )?;
+        assert_eq!(gray_res.image.format, PixelFormat::Gray8);
+        assert!(gray_res.stats.contrast_span_after > 200.0);
+        assert!(gray_res.image.data[64 * 160 + 80] < 40);
+        assert!(gray_res.image.data[80 * 160 + 80] > 235);
+        Ok(())
+    }
+
+    #[test]
+    fn sauvola_binarization_recovers_ink_under_steep_illumination_gradient() -> DocIntelResult<()> {
+        let img = uneven_lighting_text_scan(168, 112)?;
+        let cancel = CancelToken::new();
+
+        let res = restore_document_tone(
+            &img,
+            &ToneRestorationConfig {
+                mode: ToneRestorationMode::SauvolaBinarized,
+                contrast: ContrastConfig {
+                    // Preserve gradient for local adaptive Sauvola stress-test.
+                    enabled: false,
+                    ..ContrastConfig::default()
+                },
+                sauvola: SauvolaConfig {
+                    window_radius_px: 12,
+                    k: 0.22,
+                    ..SauvolaConfig::default()
+                },
+                ..ToneRestorationConfig::default()
+            },
+            &cancel,
+        )?;
+
+        assert_eq!(res.image.format, PixelFormat::Gray8);
+        assert_eq!(res.stats.sauvola_radius_px, 12);
+        assert!(res.image.data.iter().all(|&v| v == 0 || v == 255));
+
+        // Left dim edge stroke (`x=27, y=26`) and right bright edge stroke (`x=135, y=26`)
+        // must both binarize cleanly to ink `0`, while open background stays `255`.
+        assert_eq!(res.image.data[26 * 168 + 27], 0);
+        assert_eq!(res.image.data[26 * 168 + 135], 0);
+        assert_eq!(res.image.data[55 * 168 + 20], 255);
+        assert_eq!(res.image.data[55 * 168 + 145], 255);
+        assert!(
+            res.stats.dark_pixel_ratio > 0.02 && res.stats.dark_pixel_ratio < 0.25,
+            "ink density should reflect glyphs without background speckles: {}",
+            res.stats.dark_pixel_ratio
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn flat_blank_sheet_does_not_amplify_noise_under_contrast_or_sauvola() -> DocIntelResult<()> {
+        // Blank sheet with mild +-2 LSB sensor jitter around 228.
+        let mut data = Vec::with_capacity(96 * 96);
+        for i in 0..(96 * 96) {
+            let jitter = ((i * 13 + 7) % 5) as u8;
+            data.push(226 + jitter);
+        }
+        let blank = ImageBuffer::new(96, 96, PixelFormat::Gray8, data, None)?;
+        let cancel = CancelToken::new();
+
+        let stretch = restore_document_tone(
+            &blank,
+            &ToneRestorationConfig {
+                mode: ToneRestorationMode::GrayscaleEnhanced,
+                ..ToneRestorationConfig::default()
+            },
+            &cancel,
+        )?;
+        assert!(!stretch.stats.contrast_stretch_applied);
+
+        let bin = restore_document_tone(
+            &blank,
+            &ToneRestorationConfig {
+                mode: ToneRestorationMode::SauvolaBinarized,
+                ..ToneRestorationConfig::default()
+            },
+            &cancel,
+        )?;
+        assert_eq!(bin.stats.dark_pixel_ratio, 0.0);
+        assert!(bin.image.data.iter().all(|&v| v == 255));
+        Ok(())
+    }
+
+    #[test]
+    fn validation_and_cancellation_guards_reject_invalid_inputs() -> DocIntelResult<()> {
+        let img = low_contrast_faint_scan(32, 32)?;
+        let cancel = CancelToken::new();
+
+        let bad_sauvola = restore_document_tone(
+            &img,
+            &ToneRestorationConfig {
+                mode: ToneRestorationMode::SauvolaBinarized,
+                sauvola: SauvolaConfig {
+                    k: 1.5,
+                    ..SauvolaConfig::default()
+                },
+                ..ToneRestorationConfig::default()
+            },
+            &cancel,
+        );
+        assert!(bad_sauvola.is_err());
+
+        let bad_contrast = restore_document_tone(
+            &img,
+            &ToneRestorationConfig {
+                contrast: ContrastConfig {
+                    low_quantile: 0.35,
+                    high_quantile: 0.30,
+                    ..ContrastConfig::default()
+                },
+                ..ToneRestorationConfig::default()
+            },
+            &cancel,
+        );
+        assert!(bad_contrast.is_err());
+
+        cancel.cancel();
+        let canceled = restore_document_tone(&img, &ToneRestorationConfig::default(), &cancel);
+        assert!(canceled.is_err());
+        Ok(())
+    }
+}

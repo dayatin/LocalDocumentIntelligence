@@ -5,6 +5,7 @@
 pub mod crop;
 pub mod decode;
 pub mod denoise;
+pub mod enhance;
 pub mod geometry;
 pub mod illumination;
 pub mod types;
@@ -20,6 +21,11 @@ pub use decode::{
 pub use denoise::{
     compute_quality_metrics, denoise_document_image, DenoiseConfig, DenoiseReport, DenoiseResult,
     ImageQualityMetrics,
+};
+pub use enhance::{
+    apply_document_white_balance, binarize_sauvola, convert_to_grayscale, restore_document_tone,
+    stretch_document_contrast, ContrastConfig, SauvolaConfig, ToneRestorationConfig,
+    ToneRestorationMode, ToneRestorationResult, ToneRestorationStats, WhiteBalanceConfig,
 };
 pub use geometry::{
     compute_homography, deskew_image, estimate_skew_angle, rectify_perspective,
