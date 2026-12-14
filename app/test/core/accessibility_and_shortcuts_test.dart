@@ -102,7 +102,7 @@ class _A11yBatchBackend extends BatchRestorationBackend {
   }
 }
 
-class _A11yViewerBackend implements PdfViewerBackend {
+class _A11yViewerBackend extends PdfViewerBackend {
   @override
   Future<FfiOpenedPdfDocument> openDocument(String path) async {
     return const FfiOpenedPdfDocument(

@@ -3,6 +3,7 @@
 pub mod api;
 pub mod guard;
 mod ocr_bridge;
+mod reconstruct_bridge;
 
 #[allow(
     clippy::all,

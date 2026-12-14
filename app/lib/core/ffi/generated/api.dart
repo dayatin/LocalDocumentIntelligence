@@ -8,9 +8,9 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'api.freezed.dart';
 
-// These functions are ignored because they are not marked as `pub`: `apply_restoration_tuning`, `boxes_overlap`, `build_tuned_restoration_config`, `canonicalize_best_effort`, `clone_pdf_session`, `emit_event`, `finalize_comparison_and_persist`, `fnv1a_hash`, `invalidate_cached_pdf_path`, `is_paused`, `new`, `normalize_theme_mode`, `now_epoch_secs_i64`, `ocr_block_kind_label`, `open_library_stores`, `open_or_reuse_pdf_for_path`, `page_ocr_to_ffi`, `probed_host_device_tier`, `register`, `run_streaming_batch_core`, `run_streaming_model_download_core`, `run_streaming_ocr_core`, `set_paused`, `to_ffi_library_doc`, `wait_while_paused`, `wake`, `with_pdf_runtime`
+// These functions are ignored because they are not marked as `pub`: `apply_restoration_tuning`, `boxes_overlap`, `build_tuned_restoration_config`, `canonicalize_best_effort`, `clone_pdf_session`, `emit_event`, `finalize_comparison_and_persist`, `fnv1a_hash`, `format_diff_reason_label`, `format_provenance_label`, `invalidate_cached_pdf_path`, `is_paused`, `new`, `normalize_theme_mode`, `now_epoch_secs_i64`, `ocr_block_kind_label`, `open_library_stores`, `open_or_reuse_pdf_for_path`, `page_ocr_to_ffi`, `probed_host_device_tier`, `register`, `run_streaming_batch_core`, `run_streaming_model_download_core`, `run_streaming_ocr_core`, `set_paused`, `to_ffi_library_doc`, `to_ffi_reconstruct_report`, `to_run_config`, `wait_while_paused`, `wake`, `with_pdf_runtime`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `JobPauseSignal`, `JobRegistrationGuard`, `PdfSessionEntry`, `PdfSessionRuntime`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`
 
 /// Returns workspace runtime topology confirming offline isolation outside `docintel-models`.
 Future<List<FfiSubsystemInfo>> getRuntimeTopology() =>
@@ -652,6 +652,46 @@ Future<FfiSearchablePdfExportResult> exportSearchablePdf({
   languages: languages,
   dpi: dpi,
   pageIndices: pageIndices,
+  tier: tier,
+);
+
+/// Runs complete offline reconstruction (IR -> semantic layout -> DOCX + PDF + Markdown + diff report)
+/// without writing user export files yet (`v2-4.1.1`, `REQ-REC-001`..`REQ-REC-007`).
+Future<FfiReconstructionReport> reconstructDocumentPreview({
+  required String srcPath,
+  String? modelsDir,
+  Uint32List? pageIndices,
+  required List<String> languages,
+  required FfiReconstructOptions options,
+  required FfiDeviceTier tier,
+}) => RustLib.instance.api.crateApiReconstructDocumentPreview(
+  srcPath: srcPath,
+  modelsDir: modelsDir,
+  pageIndices: pageIndices,
+  languages: languages,
+  options: options,
+  tier: tier,
+);
+
+/// Runs offline reconstruction and atomically writes a validated `.docx`, editable `.pdf`,
+/// `.md`, or `docintel.reconstruct_diff.v1.json` artifact to `dst_path` (`v2-4.1.1`).
+Future<FfiReconstructExportResult> exportReconstructedDocument({
+  required String srcPath,
+  required String dstPath,
+  required FfiReconstructFormat format,
+  String? modelsDir,
+  Uint32List? pageIndices,
+  required List<String> languages,
+  required FfiReconstructOptions options,
+  required FfiDeviceTier tier,
+}) => RustLib.instance.api.crateApiExportReconstructedDocument(
+  srcPath: srcPath,
+  dstPath: dstPath,
+  format: format,
+  modelsDir: modelsDir,
+  pageIndices: pageIndices,
+  languages: languages,
+  options: options,
   tier: tier,
 );
 
@@ -3133,6 +3173,372 @@ class FfiPdfPageSizePt {
           runtimeType == other.runtimeType &&
           widthPt == other.widthPt &&
           heightPt == other.heightPt;
+}
+
+/// Outcome returned when writing a reconstructed `.docx`, `.pdf`, `.md`, or `.json` artifact (`v2-4.1.1`).
+class FfiReconstructExportResult {
+  /// Local output file path written atomically.
+  final String outputPath;
+
+  /// Format written.
+  final FfiReconstructFormat format;
+
+  /// Total bytes written on disk.
+  final BigInt outputBytes;
+
+  /// Full diff/provenance report matching the exported artifact.
+  final FfiReconstructionReport report;
+
+  const FfiReconstructExportResult({
+    required this.outputPath,
+    required this.format,
+    required this.outputBytes,
+    required this.report,
+  });
+
+  @override
+  int get hashCode =>
+      outputPath.hashCode ^
+      format.hashCode ^
+      outputBytes.hashCode ^
+      report.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiReconstructExportResult &&
+          runtimeType == other.runtimeType &&
+          outputPath == other.outputPath &&
+          format == other.format &&
+          outputBytes == other.outputBytes &&
+          report == other.report;
+}
+
+/// Target document reconstruction output format (`v2-4.1.1`, `REQ-REC-006`).
+enum FfiReconstructFormat {
+  /// Editable ECMA-376 OOXML Word document (`.docx`).
+  docx,
+
+  /// Editable reconstructed PDF with embedded `OFL-1.1` fonts & outlines (`.pdf`).
+  reconstructedPdf,
+
+  /// Structured reading-order Markdown (`.md`).
+  markdown,
+
+  /// Versioned diff & provenance JSON report (`docintel.reconstruct_diff.v1.json`).
+  diffJson,
+}
+
+/// Normalized overlay highlight describing inferred or uncertain content for Viewer inspection (`v2-4.1.1`).
+class FfiReconstructHighlightSpan {
+  /// Zero-based page index.
+  final int pageIndex;
+
+  /// Reading-order position on `page_index`.
+  final int readingOrder;
+
+  /// Normalized block bounding box (`0.0..=1.0`).
+  final FfiNormalizedBox bbox;
+
+  /// Truncated UTF-8 excerpt (`<= 96` chars, redacted from file paths).
+  final String textExcerpt;
+
+  /// Confidence score (`0.0..=1.0`).
+  final double confidence;
+
+  /// Provenance tag (`"RecoveredDirect"`, `"RecoveredOcr"`, `"InferredLayout"`, `"InferredTypography"`).
+  final String provenance;
+
+  /// Machine-readable highlight reasons (`"InferredLayoutBlock"`, `"LowConfidenceSpan"`, etc.).
+  final List<String> reasons;
+
+  const FfiReconstructHighlightSpan({
+    required this.pageIndex,
+    required this.readingOrder,
+    required this.bbox,
+    required this.textExcerpt,
+    required this.confidence,
+    required this.provenance,
+    required this.reasons,
+  });
+
+  @override
+  int get hashCode =>
+      pageIndex.hashCode ^
+      readingOrder.hashCode ^
+      bbox.hashCode ^
+      textExcerpt.hashCode ^
+      confidence.hashCode ^
+      provenance.hashCode ^
+      reasons.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiReconstructHighlightSpan &&
+          runtimeType == other.runtimeType &&
+          pageIndex == other.pageIndex &&
+          readingOrder == other.readingOrder &&
+          bbox == other.bbox &&
+          textExcerpt == other.textExcerpt &&
+          confidence == other.confidence &&
+          provenance == other.provenance &&
+          reasons == other.reasons;
+}
+
+/// Configuration options for offline document reconstruction & diff validation (`v2-4.1.1`).
+class FfiReconstructOptions {
+  /// Include OOXML provenance/uncertainty review comments inside generated `.docx` files.
+  final bool includeProvenanceComments;
+
+  /// Embed recovered/preserved PNG figures inside `.docx` and reconstructed `.pdf`.
+  final bool embedFigures;
+
+  /// Embed `OFL-1.1` `/FontFile2` fallback fonts inside reconstructed `.pdf`.
+  final bool embedOflFonts;
+
+  /// Draw header shading and vector grid borders around tables in reconstructed `.pdf`.
+  final bool drawTableRules;
+
+  /// Emit hierarchical `/Outlines` bookmark tree from reconstructed headings in `.pdf`.
+  final bool emitOutlines;
+
+  /// Confidence threshold (`0.0..=1.0`) below which spans are highlighted as uncertain.
+  final double uncertaintyThreshold;
+
+  /// Render DPI (`72..=300`) for raster visual SSIM/PSNR validation & scanned OCR fallback.
+  final int renderDpi;
+
+  const FfiReconstructOptions({
+    required this.includeProvenanceComments,
+    required this.embedFigures,
+    required this.embedOflFonts,
+    required this.drawTableRules,
+    required this.emitOutlines,
+    required this.uncertaintyThreshold,
+    required this.renderDpi,
+  });
+
+  @override
+  int get hashCode =>
+      includeProvenanceComments.hashCode ^
+      embedFigures.hashCode ^
+      embedOflFonts.hashCode ^
+      drawTableRules.hashCode ^
+      emitOutlines.hashCode ^
+      uncertaintyThreshold.hashCode ^
+      renderDpi.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiReconstructOptions &&
+          runtimeType == other.runtimeType &&
+          includeProvenanceComments == other.includeProvenanceComments &&
+          embedFigures == other.embedFigures &&
+          embedOflFonts == other.embedOflFonts &&
+          drawTableRules == other.drawTableRules &&
+          emitOutlines == other.emitOutlines &&
+          uncertaintyThreshold == other.uncertaintyThreshold &&
+          renderDpi == other.renderDpi;
+}
+
+/// Per-page quantitative visual & textual fidelity metrics produced during reconstruction diff (`v2-4.1.1`).
+class FfiReconstructPageDiff {
+  /// Zero-based reconstructed page index.
+  final int pageIndex;
+
+  /// Reconstructed PDF character similarity (`1.0 - CER`), when available.
+  final double? pdfTextSimilarity;
+
+  /// Visual Structural Similarity Index (`0.0..=1.0`) vs original baseline, when available.
+  final double? visualSsim;
+
+  /// Visual Peak Signal-to-Noise Ratio (`dB`) vs original baseline, when available.
+  final double? visualPsnrDb;
+
+  /// Missing canonical tokens relative to reconstructed text.
+  final int missingTokensCount;
+
+  /// Count of inferred, handwritten, uncertain, or drifted spans highlighted on this page.
+  final int highlightedSpansCount;
+
+  const FfiReconstructPageDiff({
+    required this.pageIndex,
+    this.pdfTextSimilarity,
+    this.visualSsim,
+    this.visualPsnrDb,
+    required this.missingTokensCount,
+    required this.highlightedSpansCount,
+  });
+
+  @override
+  int get hashCode =>
+      pageIndex.hashCode ^
+      pdfTextSimilarity.hashCode ^
+      visualSsim.hashCode ^
+      visualPsnrDb.hashCode ^
+      missingTokensCount.hashCode ^
+      highlightedSpansCount.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiReconstructPageDiff &&
+          runtimeType == other.runtimeType &&
+          pageIndex == other.pageIndex &&
+          pdfTextSimilarity == other.pdfTextSimilarity &&
+          visualSsim == other.visualSsim &&
+          visualPsnrDb == other.visualPsnrDb &&
+          missingTokensCount == other.missingTokensCount &&
+          highlightedSpansCount == other.highlightedSpansCount;
+}
+
+/// Complete offline reconstruction preview, Markdown output, and quantitative diff summary (`v2-4.1.1`).
+class FfiReconstructionReport {
+  /// Overall automated quality acceptance flag.
+  final bool passed;
+
+  /// Human-readable gate failure reasons when `passed == false`.
+  final List<String> failureReasons;
+
+  /// Complete structured Markdown rendering of reconstructed semantic blocks.
+  final String markdownPreview;
+
+  /// Pretty-printed JSON diff report (`docintel.reconstruct_diff.v1`).
+  final String jsonDiffReport;
+
+  /// True when `.docx` OOXML ZIP/XML validation succeeded.
+  final bool docxPackageValid;
+
+  /// Total paragraphs and tables emitted into the `.docx` body.
+  final int docxBodyElements;
+
+  /// Total media assets embedded into `.docx`.
+  final int docxEmbeddedMedia;
+
+  /// Total OOXML provenance review comments emitted.
+  final int docxCommentsCount;
+
+  /// Reconstructed PDF page count.
+  final int pdfPageCount;
+
+  /// Embedded `OFL-1.1` `/FontFile2` font count in reconstructed PDF.
+  final int pdfEmbeddedFonts;
+
+  /// Hierarchical `/Outlines` bookmark count in reconstructed PDF.
+  final int pdfOutlinesCount;
+
+  /// Mean reconstructed PDF text similarity (`1.0 - CER`), when available.
+  final double? meanPdfTextSimilarity;
+
+  /// Whole-document `.docx` text similarity (`1.0 - CER`), when available.
+  final double? docxTextSimilarity;
+
+  /// Mean visual SSIM across pages, when available.
+  final double? meanVisualSsim;
+
+  /// Mean visual PSNR (`dB`) across pages, when available.
+  final double? meanVisualPsnrDb;
+
+  /// Count of directly extracted blocks (`RecoveredDirect`).
+  final int directBlocksCount;
+
+  /// Count of OCR-recovered blocks (`RecoveredOcr`).
+  final int ocrBlocksCount;
+
+  /// Count of inferred layout or typography blocks.
+  final int inferredBlocksCount;
+
+  /// Count of uncertain text spans below configured threshold.
+  final int uncertainSpansCount;
+
+  /// Page-by-page quantitative diff metrics.
+  final List<FfiReconstructPageDiff> pages;
+
+  /// Spatial overlay highlights for Viewer Reconstruct & Diff tab.
+  final List<FfiReconstructHighlightSpan> highlightedSpans;
+
+  /// End-to-end reconstruction + validation time (`ms`).
+  final double elapsedMs;
+
+  const FfiReconstructionReport({
+    required this.passed,
+    required this.failureReasons,
+    required this.markdownPreview,
+    required this.jsonDiffReport,
+    required this.docxPackageValid,
+    required this.docxBodyElements,
+    required this.docxEmbeddedMedia,
+    required this.docxCommentsCount,
+    required this.pdfPageCount,
+    required this.pdfEmbeddedFonts,
+    required this.pdfOutlinesCount,
+    this.meanPdfTextSimilarity,
+    this.docxTextSimilarity,
+    this.meanVisualSsim,
+    this.meanVisualPsnrDb,
+    required this.directBlocksCount,
+    required this.ocrBlocksCount,
+    required this.inferredBlocksCount,
+    required this.uncertainSpansCount,
+    required this.pages,
+    required this.highlightedSpans,
+    required this.elapsedMs,
+  });
+
+  @override
+  int get hashCode =>
+      passed.hashCode ^
+      failureReasons.hashCode ^
+      markdownPreview.hashCode ^
+      jsonDiffReport.hashCode ^
+      docxPackageValid.hashCode ^
+      docxBodyElements.hashCode ^
+      docxEmbeddedMedia.hashCode ^
+      docxCommentsCount.hashCode ^
+      pdfPageCount.hashCode ^
+      pdfEmbeddedFonts.hashCode ^
+      pdfOutlinesCount.hashCode ^
+      meanPdfTextSimilarity.hashCode ^
+      docxTextSimilarity.hashCode ^
+      meanVisualSsim.hashCode ^
+      meanVisualPsnrDb.hashCode ^
+      directBlocksCount.hashCode ^
+      ocrBlocksCount.hashCode ^
+      inferredBlocksCount.hashCode ^
+      uncertainSpansCount.hashCode ^
+      pages.hashCode ^
+      highlightedSpans.hashCode ^
+      elapsedMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiReconstructionReport &&
+          runtimeType == other.runtimeType &&
+          passed == other.passed &&
+          failureReasons == other.failureReasons &&
+          markdownPreview == other.markdownPreview &&
+          jsonDiffReport == other.jsonDiffReport &&
+          docxPackageValid == other.docxPackageValid &&
+          docxBodyElements == other.docxBodyElements &&
+          docxEmbeddedMedia == other.docxEmbeddedMedia &&
+          docxCommentsCount == other.docxCommentsCount &&
+          pdfPageCount == other.pdfPageCount &&
+          pdfEmbeddedFonts == other.pdfEmbeddedFonts &&
+          pdfOutlinesCount == other.pdfOutlinesCount &&
+          meanPdfTextSimilarity == other.meanPdfTextSimilarity &&
+          docxTextSimilarity == other.docxTextSimilarity &&
+          meanVisualSsim == other.meanVisualSsim &&
+          meanVisualPsnrDb == other.meanVisualPsnrDb &&
+          directBlocksCount == other.directBlocksCount &&
+          ocrBlocksCount == other.ocrBlocksCount &&
+          inferredBlocksCount == other.inferredBlocksCount &&
+          uncertainSpansCount == other.uncertainSpansCount &&
+          pages == other.pages &&
+          highlightedSpans == other.highlightedSpans &&
+          elapsedMs == other.elapsedMs;
 }
 
 /// FFI-safe RGBA bitmap buffer rendered for thumbnails or full-page previews.

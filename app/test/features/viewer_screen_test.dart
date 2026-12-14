@@ -30,13 +30,17 @@ Future<ui.Image> _testSyncImageDecoder(
   return image;
 }
 
-class _TestPdfViewerBackend implements PdfViewerBackend {
+class _TestPdfViewerBackend extends PdfViewerBackend {
   final List<int> renderedDpis = <int>[];
   bool ocrEngineReady = true;
   bool ocrIndexedInFts = true;
   String? lastSearchableDstPath;
   String? lastCancelledOcrJobId;
   int ocrPageCallCount = 0;
+  int reconstructPreviewCalls = 0;
+  FfiReconstructOptions? lastReconstructOptions;
+  final List<(FfiReconstructFormat, String)> reconstructExportCalls =
+      <(FfiReconstructFormat, String)>[];
   String? lastClosedDocId;
   int _nextAnnotNum = 1;
   final List<FfiPdfAnnotation> _storedAnnots = <FfiPdfAnnotation>[];
@@ -522,13 +526,120 @@ class _TestPdfViewerBackend implements PdfViewerBackend {
       elapsedMs: 25.0,
     );
   }
+
+  FfiReconstructionReport _buildSampleReconstructReport() {
+    return const FfiReconstructionReport(
+      passed: true,
+      failureReasons: <String>[],
+      markdownPreview: '# Reconstructed Heading\n\nRecovered paragraph body.',
+      jsonDiffReport: '{\n  "schema": "docintel.reconstruct_diff.v1",\n  "passed": true\n}',
+      docxPackageValid: true,
+      docxBodyElements: 6,
+      docxEmbeddedMedia: 1,
+      docxCommentsCount: 1,
+      pdfPageCount: 2,
+      pdfEmbeddedFonts: 2,
+      pdfOutlinesCount: 2,
+      meanPdfTextSimilarity: 0.962,
+      docxTextSimilarity: 0.958,
+      meanVisualSsim: 0.941,
+      meanVisualPsnrDb: 28.4,
+      directBlocksCount: 4,
+      ocrBlocksCount: 1,
+      inferredBlocksCount: 1,
+      uncertainSpansCount: 1,
+      pages: <FfiReconstructPageDiff>[
+        FfiReconstructPageDiff(
+          pageIndex: 0,
+          pdfTextSimilarity: 0.985,
+          visualSsim: 0.955,
+          visualPsnrDb: 29.8,
+          missingTokensCount: 0,
+          highlightedSpansCount: 0,
+        ),
+        FfiReconstructPageDiff(
+          pageIndex: 1,
+          pdfTextSimilarity: 0.939,
+          visualSsim: 0.927,
+          visualPsnrDb: 27.0,
+          missingTokensCount: 1,
+          highlightedSpansCount: 1,
+        ),
+      ],
+      highlightedSpans: <FfiReconstructHighlightSpan>[
+        FfiReconstructHighlightSpan(
+          pageIndex: 1,
+          readingOrder: 2,
+          bbox: FfiNormalizedBox(x0: 0.12, y0: 0.25, x1: 0.72, y1: 0.36),
+          textExcerpt: 'Handwritten Total USD 420.00',
+          confidence: 0.61,
+          provenance: 'ocr_recovered',
+          reasons: <String>['below_confidence_threshold'],
+        ),
+      ],
+      elapsedMs: 18.5,
+    );
+  }
+
+  @override
+  Future<FfiReconstructionReport> reconstructDocumentPreview({
+    required String srcPath,
+    String? modelsDir,
+    List<int>? pageIndices,
+    List<String> languages = const <String>['en'],
+    FfiReconstructOptions options = const FfiReconstructOptions(
+      includeProvenanceComments: true,
+      embedFigures: true,
+      embedOflFonts: true,
+      drawTableRules: true,
+      emitOutlines: true,
+      uncertaintyThreshold: 0.72,
+      renderDpi: 96,
+    ),
+  }) async {
+    reconstructPreviewCalls += 1;
+    lastReconstructOptions = options;
+    return _buildSampleReconstructReport();
+  }
+
+  @override
+  Future<FfiReconstructExportResult> exportReconstructedDocument({
+    required String srcPath,
+    required String dstPath,
+    required FfiReconstructFormat format,
+    String? modelsDir,
+    List<int>? pageIndices,
+    List<String> languages = const <String>['en'],
+    FfiReconstructOptions options = const FfiReconstructOptions(
+      includeProvenanceComments: true,
+      embedFigures: true,
+      embedOflFonts: true,
+      drawTableRules: true,
+      emitOutlines: true,
+      uncertaintyThreshold: 0.72,
+      renderDpi: 96,
+    ),
+  }) async {
+    reconstructExportCalls.add((format, dstPath));
+    lastReconstructOptions = options;
+    return FfiReconstructExportResult(
+      outputPath: dstPath,
+      format: format,
+      outputBytes: BigInt.from(16384),
+      report: _buildSampleReconstructReport(),
+    );
+  }
 }
 
 class _FakeFilePickerService extends FilePickerService {
-  const _FakeFilePickerService(this.files, {this.savePath})
-      : super(const NativeFileSelectorBackend());
+  const _FakeFilePickerService(
+    this.files, {
+    this.savePath,
+    this.useSuggestedName = false,
+  }) : super(const NativeFileSelectorBackend());
   final List<SelectedDocumentFile> files;
   final String? savePath;
+  final bool useSuggestedName;
 
   @override
   Future<List<SelectedDocumentFile>> pickDocuments() async => files;
@@ -538,7 +649,7 @@ class _FakeFilePickerService extends FilePickerService {
     required String suggestedName,
     required String extension,
   }) async =>
-      savePath;
+      useSuggestedName ? 'C:/tmp/$suggestedName' : savePath;
 }
 
 void main() {
@@ -1297,6 +1408,139 @@ void main() {
       find.textContaining('No verified OCR model bundle installed in Models.'),
       findsOneWidget,
     );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'DocumentViewerScreen Reconstruct & Diff inspects metrics, switches subviews, highlights overlays, and exports DOCX/PDF/MD/JSON (v2-4.1.1)',
+      (WidgetTester tester) async {
+    final _TestPdfViewerBackend backend = _TestPdfViewerBackend();
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        key: const ValueKey<String>('viewer-reconstruct-scope'),
+        overrides: [
+          pdfViewerBackendProvider.overrideWithValue(backend),
+          rgbaImageDecoderProvider.overrideWithValue(_testSyncImageDecoder),
+          libraryWorkspaceDirOverrideProvider.overrideWithValue('C:/tmp/ws'),
+          modelsDirOverrideProvider.overrideWithValue('C:/tmp/models'),
+          filePickerServiceProvider.overrideWithValue(
+            const _FakeFilePickerService(
+              <SelectedDocumentFile>[],
+              useSuggestedName: true,
+            ),
+          ),
+        ],
+        child: const MaterialApp(
+          home: Scaffold(
+            body: DocumentViewerScreen(
+              filePath: 'C:/docs/annual_report.pdf',
+              displayName: 'annual_report.pdf',
+              docId: 'doc-reconstruct-1',
+              workspaceDirPath: 'C:/tmp/ws',
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Open Reconstruct & Diff panel -> auto-runs preview diff.
+    await tester.tap(find.byKey(const Key('viewer-toggle-reconstruct-button')));
+    await tester.pumpAndSettle();
+
+    expect(backend.reconstructPreviewCalls, 1);
+    expect(find.byKey(const Key('viewer-reconstruct-panel')), findsOneWidget);
+    expect(find.byKey(const Key('reconstruct-metrics-summary')), findsOneWidget);
+    expect(find.text('Gate Passed'), findsOneWidget);
+    expect(find.text('PDF 96.2%'), findsOneWidget);
+    expect(find.text('DOCX 95.8%'), findsOneWidget);
+    expect(find.text('SSIM 0.941'), findsOneWidget);
+    expect(find.text('Direct 4'), findsOneWidget);
+    expect(find.text('OCR 1'), findsOneWidget);
+    expect(find.text('Inferred 1'), findsOneWidget);
+    expect(find.text('Uncertain 1'), findsOneWidget);
+
+    // Clicking highlighted diff span jumps from Page 1 to Page 2 and shows canvas overlay.
+    final Finder spanItem = find.byKey(const Key('reconstruct-span-item-2'));
+    await tester.ensureVisible(spanItem);
+    await tester.tap(spanItem);
+    await tester.pumpAndSettle();
+    expect(find.text('Page 2 / 3'), findsOneWidget);
+    expect(find.byKey(const Key('viewer-diff-overlay-2')), findsOneWidget);
+
+    // Switch subviews: Markdown and JSON.
+    final Finder mdChip = find.byKey(const Key('reconstruct-subview-markdown'));
+    await tester.ensureVisible(mdChip);
+    await tester.tap(mdChip);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('reconstruct-markdown-view')), findsOneWidget);
+    expect(find.textContaining('# Reconstructed Heading'), findsOneWidget);
+
+    final Finder jsonChip = find.byKey(const Key('reconstruct-subview-json'));
+    await tester.ensureVisible(jsonChip);
+    await tester.tap(jsonChip);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('reconstruct-json-view')), findsOneWidget);
+    expect(find.textContaining('docintel.reconstruct_diff.v1'), findsOneWidget);
+
+    // Toggle Comments and OFL Fonts chips and refresh preview -> passed via options.
+    final Finder commentsChip =
+        find.byKey(const Key('reconstruct-toggle-comments'));
+    await tester.ensureVisible(commentsChip);
+    await tester.tap(commentsChip);
+    await tester.pumpAndSettle();
+    final Finder oflChip = find.byKey(const Key('reconstruct-toggle-ofl'));
+    await tester.ensureVisible(oflChip);
+    await tester.tap(oflChip);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('reconstruct-refresh-button')));
+    await tester.pumpAndSettle();
+    expect(backend.reconstructPreviewCalls, 2);
+    expect(backend.lastReconstructOptions?.includeProvenanceComments, isFalse);
+    expect(backend.lastReconstructOptions?.embedOflFonts, isFalse);
+
+    // Export DOCX, Editable PDF, Markdown, Diff JSON via save-path picker.
+    for (final (Key btnKey, FfiReconstructFormat fmt, String expectedSuffix)
+        in <(Key, FfiReconstructFormat, String)>[
+      (
+        const Key('reconstruct-export-docx-btn'),
+        FfiReconstructFormat.docx,
+        'annual_report_reconstructed.docx',
+      ),
+      (
+        const Key('reconstruct-export-pdf-btn'),
+        FfiReconstructFormat.reconstructedPdf,
+        'annual_report_editable.pdf',
+      ),
+      (
+        const Key('reconstruct-export-md-btn'),
+        FfiReconstructFormat.markdown,
+        'annual_report_reconstructed.md',
+      ),
+      (
+        const Key('reconstruct-export-json-btn'),
+        FfiReconstructFormat.diffJson,
+        'annual_report_diff.json',
+      ),
+    ]) {
+      final Finder btn = find.byKey(btnKey);
+      await tester.ensureVisible(btn);
+      await tester.tap(btn);
+      await tester.pumpAndSettle();
+      expect(
+        backend.reconstructExportCalls,
+        contains((fmt, 'C:/tmp/$expectedSuffix')),
+      );
+    }
+
+    // Verify compact mobile layout (390x844) renders Reconstruct & Diff without overflow.
+    tester.view.physicalSize = const Size(390, 844);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('viewer-reconstruct-panel')), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

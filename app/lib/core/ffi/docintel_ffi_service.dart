@@ -77,6 +77,12 @@ export 'generated/api.dart'
         FfiPdfMetadata,
         FfiPdfMetadataPatch,
         FfiPdfPageSizePt,
+        FfiReconstructExportResult,
+        FfiReconstructFormat,
+        FfiReconstructHighlightSpan,
+        FfiReconstructOptions,
+        FfiReconstructPageDiff,
+        FfiReconstructionReport,
         FfiRenderedPdfBitmap,
         FfiRenderedPdfTile,
         FfiResourceLimits,
@@ -865,6 +871,64 @@ class DocIntelFfiService {
       languages: languages,
       dpi: dpi,
       pageIndices: pageIndices == null ? null : Uint32List.fromList(pageIndices),
+      tier: tier ?? effectiveDeviceTier,
+    );
+  }
+
+  Future<ffi_api.FfiReconstructionReport> reconstructDocumentPreview({
+    required String srcPath,
+    String? modelsDir,
+    List<int>? pageIndices,
+    List<String> languages = const <String>['en'],
+    ffi_api.FfiReconstructOptions options = const ffi_api.FfiReconstructOptions(
+      includeProvenanceComments: true,
+      embedFigures: true,
+      embedOflFonts: true,
+      drawTableRules: true,
+      emitOutlines: true,
+      uncertaintyThreshold: 0.72,
+      renderDpi: 96,
+    ),
+    ffi_api.FfiDeviceTier? tier,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.reconstructDocumentPreview(
+      srcPath: srcPath,
+      modelsDir: modelsDir,
+      pageIndices: pageIndices == null ? null : Uint32List.fromList(pageIndices),
+      languages: languages,
+      options: options,
+      tier: tier ?? effectiveDeviceTier,
+    );
+  }
+
+  Future<ffi_api.FfiReconstructExportResult> exportReconstructedDocument({
+    required String srcPath,
+    required String dstPath,
+    required ffi_api.FfiReconstructFormat format,
+    String? modelsDir,
+    List<int>? pageIndices,
+    List<String> languages = const <String>['en'],
+    ffi_api.FfiReconstructOptions options = const ffi_api.FfiReconstructOptions(
+      includeProvenanceComments: true,
+      embedFigures: true,
+      embedOflFonts: true,
+      drawTableRules: true,
+      emitOutlines: true,
+      uncertaintyThreshold: 0.72,
+      renderDpi: 96,
+    ),
+    ffi_api.FfiDeviceTier? tier,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.exportReconstructedDocument(
+      srcPath: srcPath,
+      dstPath: dstPath,
+      format: format,
+      modelsDir: modelsDir,
+      pageIndices: pageIndices == null ? null : Uint32List.fromList(pageIndices),
+      languages: languages,
+      options: options,
       tier: tier ?? effectiveDeviceTier,
     );
   }

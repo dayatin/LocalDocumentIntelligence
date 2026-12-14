@@ -4509,7 +4509,7 @@ fn page_ocr_to_ffi(
     }
 }
 
-fn open_or_reuse_pdf_for_path(
+pub(crate) fn open_or_reuse_pdf_for_path(
     src_path: &Path,
     limits: &ResourceLimits,
 ) -> Result<(Arc<PdfiumEngine>, Arc<PdfHandle>), DocIntelError> {
@@ -5037,6 +5037,332 @@ pub fn export_searchable_pdf(
             output_bytes,
             engine_id,
             elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
+        })
+    })
+}
+
+/// Target document reconstruction output format (`v2-4.1.1`, `REQ-REC-006`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FfiReconstructFormat {
+    /// Editable ECMA-376 OOXML Word document (`.docx`).
+    Docx,
+    /// Editable reconstructed PDF with embedded `OFL-1.1` fonts & outlines (`.pdf`).
+    ReconstructedPdf,
+    /// Structured reading-order Markdown (`.md`).
+    Markdown,
+    /// Versioned diff & provenance JSON report (`docintel.reconstruct_diff.v1.json`).
+    DiffJson,
+}
+
+/// Configuration options for offline document reconstruction & diff validation (`v2-4.1.1`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FfiReconstructOptions {
+    /// Include OOXML provenance/uncertainty review comments inside generated `.docx` files.
+    pub include_provenance_comments: bool,
+    /// Embed recovered/preserved PNG figures inside `.docx` and reconstructed `.pdf`.
+    pub embed_figures: bool,
+    /// Embed `OFL-1.1` `/FontFile2` fallback fonts inside reconstructed `.pdf`.
+    pub embed_ofl_fonts: bool,
+    /// Draw header shading and vector grid borders around tables in reconstructed `.pdf`.
+    pub draw_table_rules: bool,
+    /// Emit hierarchical `/Outlines` bookmark tree from reconstructed headings in `.pdf`.
+    pub emit_outlines: bool,
+    /// Confidence threshold (`0.0..=1.0`) below which spans are highlighted as uncertain.
+    pub uncertainty_threshold: f32,
+    /// Render DPI (`72..=300`) for raster visual SSIM/PSNR validation & scanned OCR fallback.
+    pub render_dpi: u32,
+}
+
+/// Per-page quantitative visual & textual fidelity metrics produced during reconstruction diff (`v2-4.1.1`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FfiReconstructPageDiff {
+    /// Zero-based reconstructed page index.
+    pub page_index: u32,
+    /// Reconstructed PDF character similarity (`1.0 - CER`), when available.
+    pub pdf_text_similarity: Option<f64>,
+    /// Visual Structural Similarity Index (`0.0..=1.0`) vs original baseline, when available.
+    pub visual_ssim: Option<f64>,
+    /// Visual Peak Signal-to-Noise Ratio (`dB`) vs original baseline, when available.
+    pub visual_psnr_db: Option<f64>,
+    /// Missing canonical tokens relative to reconstructed text.
+    pub missing_tokens_count: u32,
+    /// Count of inferred, handwritten, uncertain, or drifted spans highlighted on this page.
+    pub highlighted_spans_count: u32,
+}
+
+/// Normalized overlay highlight describing inferred or uncertain content for Viewer inspection (`v2-4.1.1`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FfiReconstructHighlightSpan {
+    /// Zero-based page index.
+    pub page_index: u32,
+    /// Reading-order position on `page_index`.
+    pub reading_order: u32,
+    /// Normalized block bounding box (`0.0..=1.0`).
+    pub bbox: FfiNormalizedBox,
+    /// Truncated UTF-8 excerpt (`<= 96` chars, redacted from file paths).
+    pub text_excerpt: String,
+    /// Confidence score (`0.0..=1.0`).
+    pub confidence: f32,
+    /// Provenance tag (`"RecoveredDirect"`, `"RecoveredOcr"`, `"InferredLayout"`, `"InferredTypography"`).
+    pub provenance: String,
+    /// Machine-readable highlight reasons (`"InferredLayoutBlock"`, `"LowConfidenceSpan"`, etc.).
+    pub reasons: Vec<String>,
+}
+
+/// Complete offline reconstruction preview, Markdown output, and quantitative diff summary (`v2-4.1.1`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FfiReconstructionReport {
+    /// Overall automated quality acceptance flag.
+    pub passed: bool,
+    /// Human-readable gate failure reasons when `passed == false`.
+    pub failure_reasons: Vec<String>,
+    /// Complete structured Markdown rendering of reconstructed semantic blocks.
+    pub markdown_preview: String,
+    /// Pretty-printed JSON diff report (`docintel.reconstruct_diff.v1`).
+    pub json_diff_report: String,
+    /// True when `.docx` OOXML ZIP/XML validation succeeded.
+    pub docx_package_valid: bool,
+    /// Total paragraphs and tables emitted into the `.docx` body.
+    pub docx_body_elements: u32,
+    /// Total media assets embedded into `.docx`.
+    pub docx_embedded_media: u32,
+    /// Total OOXML provenance review comments emitted.
+    pub docx_comments_count: u32,
+    /// Reconstructed PDF page count.
+    pub pdf_page_count: u32,
+    /// Embedded `OFL-1.1` `/FontFile2` font count in reconstructed PDF.
+    pub pdf_embedded_fonts: u32,
+    /// Hierarchical `/Outlines` bookmark count in reconstructed PDF.
+    pub pdf_outlines_count: u32,
+    /// Mean reconstructed PDF text similarity (`1.0 - CER`), when available.
+    pub mean_pdf_text_similarity: Option<f64>,
+    /// Whole-document `.docx` text similarity (`1.0 - CER`), when available.
+    pub docx_text_similarity: Option<f64>,
+    /// Mean visual SSIM across pages, when available.
+    pub mean_visual_ssim: Option<f64>,
+    /// Mean visual PSNR (`dB`) across pages, when available.
+    pub mean_visual_psnr_db: Option<f64>,
+    /// Count of directly extracted blocks (`RecoveredDirect`).
+    pub direct_blocks_count: u32,
+    /// Count of OCR-recovered blocks (`RecoveredOcr`).
+    pub ocr_blocks_count: u32,
+    /// Count of inferred layout or typography blocks.
+    pub inferred_blocks_count: u32,
+    /// Count of uncertain text spans below configured threshold.
+    pub uncertain_spans_count: u32,
+    /// Page-by-page quantitative diff metrics.
+    pub pages: Vec<FfiReconstructPageDiff>,
+    /// Spatial overlay highlights for Viewer Reconstruct & Diff tab.
+    pub highlighted_spans: Vec<FfiReconstructHighlightSpan>,
+    /// End-to-end reconstruction + validation time (`ms`).
+    pub elapsed_ms: f64,
+}
+
+/// Outcome returned when writing a reconstructed `.docx`, `.pdf`, `.md`, or `.json` artifact (`v2-4.1.1`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FfiReconstructExportResult {
+    /// Local output file path written atomically.
+    pub output_path: String,
+    /// Format written.
+    pub format: FfiReconstructFormat,
+    /// Total bytes written on disk.
+    pub output_bytes: u64,
+    /// Full diff/provenance report matching the exported artifact.
+    pub report: FfiReconstructionReport,
+}
+
+fn to_run_config(
+    options: &FfiReconstructOptions,
+) -> crate::reconstruct_bridge::ReconstructRunConfig {
+    crate::reconstruct_bridge::ReconstructRunConfig {
+        include_provenance_comments: options.include_provenance_comments,
+        embed_figures: options.embed_figures,
+        embed_ofl_fonts: options.embed_ofl_fonts,
+        draw_table_rules: options.draw_table_rules,
+        emit_outlines: options.emit_outlines,
+        uncertainty_threshold: options.uncertainty_threshold,
+        render_dpi: u16::try_from(options.render_dpi.clamp(72, 300)).unwrap_or(150),
+    }
+}
+
+fn format_provenance_label(p: docintel_types::Provenance) -> &'static str {
+    match p {
+        docintel_types::Provenance::RecoveredDirect => "RecoveredDirect",
+        docintel_types::Provenance::RecoveredOcr => "RecoveredOcr",
+        docintel_types::Provenance::InferredLayout => "InferredLayout",
+        docintel_types::Provenance::InferredTypography => "InferredTypography",
+    }
+}
+
+fn format_diff_reason_label(r: docintel_core::reconstruct::DiffHighlightReason) -> &'static str {
+    match r {
+        docintel_core::reconstruct::DiffHighlightReason::InferredLayoutBlock => {
+            "InferredLayoutBlock"
+        }
+        docintel_core::reconstruct::DiffHighlightReason::InferredTypographyBlock => {
+            "InferredTypographyBlock"
+        }
+        docintel_core::reconstruct::DiffHighlightReason::LowConfidenceSpan => "LowConfidenceSpan",
+        docintel_core::reconstruct::DiffHighlightReason::HandwrittenSpan => "HandwrittenSpan",
+        docintel_core::reconstruct::DiffHighlightReason::ContentDriftWarning => {
+            "ContentDriftWarning"
+        }
+    }
+}
+
+fn to_ffi_reconstruct_report(
+    exec: &crate::reconstruct_bridge::ExecutedReconstruction,
+) -> FfiReconstructionReport {
+    let diff = &exec.diff_report;
+    let prov = &diff.provenance_summary;
+    FfiReconstructionReport {
+        passed: diff.passed,
+        failure_reasons: diff.failure_reasons.clone(),
+        markdown_preview: exec.markdown_text.clone(),
+        json_diff_report: exec.json_diff_report.clone(),
+        docx_package_valid: diff.docx_package_valid.unwrap_or(false),
+        docx_body_elements: exec.docx_body_elements,
+        docx_embedded_media: exec.docx_embedded_media,
+        docx_comments_count: exec.docx_comments,
+        pdf_page_count: exec.pdf_page_count,
+        pdf_embedded_fonts: exec.pdf_embedded_fonts,
+        pdf_outlines_count: exec.pdf_outlines_count,
+        mean_pdf_text_similarity: diff.mean_pdf_text_similarity,
+        docx_text_similarity: diff.docx_text_similarity,
+        mean_visual_ssim: diff.mean_visual_ssim,
+        mean_visual_psnr_db: diff.mean_visual_psnr_db,
+        direct_blocks_count: prov.recovered_direct_blocks,
+        ocr_blocks_count: prov.recovered_ocr_blocks,
+        inferred_blocks_count: prov.inferred_layout_blocks + prov.inferred_typography_blocks,
+        uncertain_spans_count: prov.uncertain_spans,
+        pages: diff
+            .pages
+            .iter()
+            .map(|p| FfiReconstructPageDiff {
+                page_index: p.page_index.0,
+                pdf_text_similarity: p.pdf_text_similarity,
+                visual_ssim: p.visual_ssim,
+                visual_psnr_db: p.visual_psnr_db,
+                missing_tokens_count: u32::try_from(p.missing_tokens_count).unwrap_or(u32::MAX),
+                highlighted_spans_count: u32::try_from(p.highlighted_spans_count)
+                    .unwrap_or(u32::MAX),
+            })
+            .collect(),
+        highlighted_spans: diff
+            .highlighted_spans
+            .iter()
+            .map(|s| FfiReconstructHighlightSpan {
+                page_index: s.page_index.0,
+                reading_order: s.reading_order,
+                bbox: FfiNormalizedBox {
+                    x0: s.bbox.x0,
+                    y0: s.bbox.y0,
+                    x1: s.bbox.x1,
+                    y1: s.bbox.y1,
+                },
+                text_excerpt: s.text_excerpt.clone(),
+                confidence: s.confidence,
+                provenance: format_provenance_label(s.provenance).to_string(),
+                reasons: s
+                    .reasons
+                    .iter()
+                    .map(|r| format_diff_reason_label(*r).to_string())
+                    .collect(),
+            })
+            .collect(),
+        elapsed_ms: exec.elapsed_ms,
+    }
+}
+
+/// Runs complete offline reconstruction (IR -> semantic layout -> DOCX + PDF + Markdown + diff report)
+/// without writing user export files yet (`v2-4.1.1`, `REQ-REC-001`..`REQ-REC-007`).
+pub fn reconstruct_document_preview(
+    src_path: String,
+    models_dir: Option<String>,
+    page_indices: Option<Vec<u32>>,
+    languages: Vec<String>,
+    options: FfiReconstructOptions,
+    tier: FfiDeviceTier,
+) -> Result<FfiReconstructionReport, String> {
+    ffi_boundary("reconstruct", || {
+        let trimmed = src_path.trim();
+        if trimmed.is_empty() {
+            return Err(DocIntelError::invalid_input(
+                "EMPTY_RECONSTRUCT_PATH",
+                "source path must not be empty",
+            ));
+        }
+        let cancel = CancelToken::new();
+        let run_cfg = to_run_config(&options);
+        let exec = crate::reconstruct_bridge::run_reconstruction_pipeline(
+            Path::new(trimmed),
+            models_dir.as_deref(),
+            page_indices.as_deref(),
+            &languages,
+            tier.into(),
+            &run_cfg,
+            &cancel,
+        )?;
+        Ok(to_ffi_reconstruct_report(&exec))
+    })
+}
+
+/// Runs offline reconstruction and atomically writes a validated `.docx`, editable `.pdf`,
+/// `.md`, or `docintel.reconstruct_diff.v1.json` artifact to `dst_path` (`v2-4.1.1`).
+#[allow(clippy::too_many_arguments)]
+pub fn export_reconstructed_document(
+    src_path: String,
+    dst_path: String,
+    format: FfiReconstructFormat,
+    models_dir: Option<String>,
+    page_indices: Option<Vec<u32>>,
+    languages: Vec<String>,
+    options: FfiReconstructOptions,
+    tier: FfiDeviceTier,
+) -> Result<FfiReconstructExportResult, String> {
+    ffi_boundary("reconstruct", || {
+        let trimmed_src = src_path.trim();
+        let trimmed_dst = dst_path.trim();
+        if trimmed_src.is_empty() || trimmed_dst.is_empty() {
+            return Err(DocIntelError::invalid_input(
+                "EMPTY_RECONSTRUCT_EXPORT_PATH",
+                "source and destination paths must not be empty",
+            ));
+        }
+        let cancel = CancelToken::new();
+        let run_cfg = to_run_config(&options);
+        let exec = crate::reconstruct_bridge::run_reconstruction_pipeline(
+            Path::new(trimmed_src),
+            models_dir.as_deref(),
+            page_indices.as_deref(),
+            &languages,
+            tier.into(),
+            &run_cfg,
+            &cancel,
+        )?;
+
+        let dst = Path::new(trimmed_dst);
+        let output_bytes = match format {
+            FfiReconstructFormat::Docx => ocr_bridge::write_bytes_atomic(dst, &exec.docx_bytes)?,
+            FfiReconstructFormat::ReconstructedPdf => {
+                let limits = ResourceLimits::for_tier(tier.into());
+                docintel_core::pdf::persist_validated_pdf_atomic(&exec.pdf_bytes, dst, &limits)?;
+                invalidate_cached_pdf_path(dst);
+                u64::try_from(exec.pdf_bytes.len()).unwrap_or(u64::MAX)
+            }
+            FfiReconstructFormat::Markdown => {
+                ocr_bridge::write_bytes_atomic(dst, exec.markdown_text.as_bytes())?
+            }
+            FfiReconstructFormat::DiffJson => {
+                ocr_bridge::write_bytes_atomic(dst, exec.json_diff_report.as_bytes())?
+            }
+        };
+
+        Ok(FfiReconstructExportResult {
+            output_path: trimmed_dst.to_string(),
+            format,
+            output_bytes,
+            report: to_ffi_reconstruct_report(&exec),
         })
     })
 }
@@ -7124,6 +7450,113 @@ mod tests {
                 let _ = close_pdf_document(doc.doc_id);
             }
         }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reconstruct_document_preview_and_export_work_end_to_end() {
+        let dir =
+            std::env::temp_dir().join(format!("docintel_ffi_reconstruct_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(std::fs::create_dir_all(&dir).is_ok());
+
+        let pdf_bytes = docintel_core::pdf::corpus::build_text_and_image_pdf();
+        assert!(!pdf_bytes.is_empty());
+        let src_pdf = dir.join("native_sample.pdf");
+        assert!(std::fs::write(&src_pdf, &pdf_bytes).is_ok());
+
+        let opts = FfiReconstructOptions {
+            include_provenance_comments: true,
+            embed_figures: true,
+            embed_ofl_fonts: true,
+            draw_table_rules: true,
+            emit_outlines: true,
+            uncertainty_threshold: 0.75,
+            render_dpi: 120,
+        };
+
+        let preview = reconstruct_document_preview(
+            src_pdf.to_string_lossy().to_string(),
+            None,
+            None,
+            vec!["en".to_string()],
+            opts.clone(),
+            FfiDeviceTier::StandardMobileOrLaptop,
+        );
+        assert!(preview.is_ok(), "reconstruct preview failed: {preview:?}");
+        if let Ok(rep) = preview {
+            assert!(rep.docx_package_valid);
+            assert!(rep.docx_body_elements > 0);
+            assert_eq!(rep.pdf_page_count, 2);
+            assert!(rep.pdf_embedded_fonts >= 1);
+            assert!(!rep.markdown_preview.trim().is_empty());
+            assert!(rep
+                .json_diff_report
+                .contains("docintel.reconstruct_diff.v1"));
+            assert_eq!(rep.pages.len(), 2);
+        }
+
+        let docx_out = dir.join("reconstructed.docx");
+        let docx_res = export_reconstructed_document(
+            src_pdf.to_string_lossy().to_string(),
+            docx_out.to_string_lossy().to_string(),
+            FfiReconstructFormat::Docx,
+            None,
+            None,
+            vec!["en".to_string()],
+            opts.clone(),
+            FfiDeviceTier::StandardMobileOrLaptop,
+        );
+        assert!(docx_res.is_ok(), "docx export failed: {docx_res:?}");
+        if let Ok(exp) = docx_res {
+            assert!(exp.output_bytes > 500);
+            assert!(docx_out.exists());
+            let bytes = std::fs::read(&docx_out).unwrap_or_default();
+            assert!(bytes.starts_with(b"PK\x03\x04"));
+        }
+
+        let pdf_out = dir.join("reconstructed.pdf");
+        let pdf_res = export_reconstructed_document(
+            src_pdf.to_string_lossy().to_string(),
+            pdf_out.to_string_lossy().to_string(),
+            FfiReconstructFormat::ReconstructedPdf,
+            None,
+            None,
+            vec!["en".to_string()],
+            opts.clone(),
+            FfiDeviceTier::StandardMobileOrLaptop,
+        );
+        assert!(
+            pdf_res.is_ok(),
+            "reconstructed pdf export failed: {pdf_res:?}"
+        );
+        if let Ok(exp) = pdf_res {
+            assert!(exp.output_bytes > 500);
+            let reopened = open_pdf_document(
+                pdf_out.to_string_lossy().to_string(),
+                FfiDeviceTier::StandardMobileOrLaptop,
+            );
+            assert!(reopened.is_ok());
+            if let Ok(doc) = reopened {
+                assert_eq!(doc.page_count, exp.report.pdf_page_count);
+                let _ = close_pdf_document(doc.doc_id);
+            }
+        }
+
+        let md_out = dir.join("reconstructed.md");
+        let md_res = export_reconstructed_document(
+            src_pdf.to_string_lossy().to_string(),
+            md_out.to_string_lossy().to_string(),
+            FfiReconstructFormat::Markdown,
+            None,
+            None,
+            vec!["en".to_string()],
+            opts,
+            FfiDeviceTier::StandardMobileOrLaptop,
+        );
+        assert!(md_res.is_ok(), "markdown export failed: {md_res:?}");
+        assert!(md_out.exists());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

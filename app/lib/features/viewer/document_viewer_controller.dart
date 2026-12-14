@@ -143,6 +143,44 @@ abstract class PdfViewerBackend {
     int dpi,
     List<int>? pageIndices,
   });
+
+  Future<FfiReconstructionReport> reconstructDocumentPreview({
+    required String srcPath,
+    String? modelsDir,
+    List<int>? pageIndices,
+    List<String> languages = const <String>['en'],
+    FfiReconstructOptions options = const FfiReconstructOptions(
+      includeProvenanceComments: true,
+      embedFigures: true,
+      embedOflFonts: true,
+      drawTableRules: true,
+      emitOutlines: true,
+      uncertaintyThreshold: 0.72,
+      renderDpi: 96,
+    ),
+  }) {
+    throw UnimplementedError();
+  }
+
+  Future<FfiReconstructExportResult> exportReconstructedDocument({
+    required String srcPath,
+    required String dstPath,
+    required FfiReconstructFormat format,
+    String? modelsDir,
+    List<int>? pageIndices,
+    List<String> languages = const <String>['en'],
+    FfiReconstructOptions options = const FfiReconstructOptions(
+      includeProvenanceComments: true,
+      embedFigures: true,
+      embedOflFonts: true,
+      drawTableRules: true,
+      emitOutlines: true,
+      uncertaintyThreshold: 0.72,
+      renderDpi: 96,
+    ),
+  }) {
+    throw UnimplementedError();
+  }
 }
 
 /// Production FFI backend wired to [DocIntelFfiService] + PDFium.
@@ -385,6 +423,58 @@ class FfiPdfViewerBackend implements PdfViewerBackend {
         dpi: dpi,
         pageIndices: pageIndices,
       );
+
+  @override
+  Future<FfiReconstructionReport> reconstructDocumentPreview({
+    required String srcPath,
+    String? modelsDir,
+    List<int>? pageIndices,
+    List<String> languages = const <String>['en'],
+    FfiReconstructOptions options = const FfiReconstructOptions(
+      includeProvenanceComments: true,
+      embedFigures: true,
+      embedOflFonts: true,
+      drawTableRules: true,
+      emitOutlines: true,
+      uncertaintyThreshold: 0.72,
+      renderDpi: 96,
+    ),
+  }) =>
+      _ffi.reconstructDocumentPreview(
+        srcPath: srcPath,
+        modelsDir: modelsDir,
+        pageIndices: pageIndices,
+        languages: languages,
+        options: options,
+      );
+
+  @override
+  Future<FfiReconstructExportResult> exportReconstructedDocument({
+    required String srcPath,
+    required String dstPath,
+    required FfiReconstructFormat format,
+    String? modelsDir,
+    List<int>? pageIndices,
+    List<String> languages = const <String>['en'],
+    FfiReconstructOptions options = const FfiReconstructOptions(
+      includeProvenanceComments: true,
+      embedFigures: true,
+      embedOflFonts: true,
+      drawTableRules: true,
+      emitOutlines: true,
+      uncertaintyThreshold: 0.72,
+      renderDpi: 96,
+    ),
+  }) =>
+      _ffi.exportReconstructedDocument(
+        srcPath: srcPath,
+        dstPath: dstPath,
+        format: format,
+        modelsDir: modelsDir,
+        pageIndices: pageIndices,
+        languages: languages,
+        options: options,
+      );
 }
 
 final Provider<PdfViewerBackend> pdfViewerBackendProvider =
@@ -416,7 +506,14 @@ class DocumentViewerState {
     this.showOutline = false,
     this.showAnnotationsPanel = false,
     this.showInspector = false,
+    this.showReconstructPanel = false,
     this.isInspectingPage = false,
+    this.isReconstructing = false,
+    this.reconstructIncludeComments = true,
+    this.reconstructEmbedOflFonts = true,
+    this.reconstructReport,
+    this.reconstructStatusMessage,
+    this.highlightedDiffOrder,
     this.isRunningOcr = false,
     this.activeOcrJobId,
     this.ocrCompletedPages = 0,
@@ -454,7 +551,14 @@ class DocumentViewerState {
   final bool showOutline;
   final bool showAnnotationsPanel;
   final bool showInspector;
+  final bool showReconstructPanel;
   final bool isInspectingPage;
+  final bool isReconstructing;
+  final bool reconstructIncludeComments;
+  final bool reconstructEmbedOflFonts;
+  final FfiReconstructionReport? reconstructReport;
+  final String? reconstructStatusMessage;
+  final int? highlightedDiffOrder;
   final bool isRunningOcr;
   final String? activeOcrJobId;
   final int ocrCompletedPages;
@@ -519,7 +623,17 @@ class DocumentViewerState {
     bool? showOutline,
     bool? showAnnotationsPanel,
     bool? showInspector,
+    bool? showReconstructPanel,
     bool? isInspectingPage,
+    bool? isReconstructing,
+    bool? reconstructIncludeComments,
+    bool? reconstructEmbedOflFonts,
+    FfiReconstructionReport? reconstructReport,
+    bool clearReconstructReport = false,
+    String? reconstructStatusMessage,
+    bool clearReconstructStatusMessage = false,
+    int? highlightedDiffOrder,
+    bool clearHighlightedDiff = false,
     bool? isRunningOcr,
     String? activeOcrJobId,
     bool clearActiveOcrJob = false,
@@ -566,7 +680,22 @@ class DocumentViewerState {
       showOutline: showOutline ?? this.showOutline,
       showAnnotationsPanel: showAnnotationsPanel ?? this.showAnnotationsPanel,
       showInspector: showInspector ?? this.showInspector,
+      showReconstructPanel: showReconstructPanel ?? this.showReconstructPanel,
       isInspectingPage: isInspectingPage ?? this.isInspectingPage,
+      isReconstructing: isReconstructing ?? this.isReconstructing,
+      reconstructIncludeComments:
+          reconstructIncludeComments ?? this.reconstructIncludeComments,
+      reconstructEmbedOflFonts:
+          reconstructEmbedOflFonts ?? this.reconstructEmbedOflFonts,
+      reconstructReport: clearReconstructReport
+          ? null
+          : (reconstructReport ?? this.reconstructReport),
+      reconstructStatusMessage: clearReconstructStatusMessage
+          ? null
+          : (reconstructStatusMessage ?? this.reconstructStatusMessage),
+      highlightedDiffOrder: clearHighlightedDiff
+          ? null
+          : (highlightedDiffOrder ?? this.highlightedDiffOrder),
       isRunningOcr: isRunningOcr ?? this.isRunningOcr,
       activeOcrJobId:
           clearActiveOcrJob ? null : (activeOcrJobId ?? this.activeOcrJobId),
@@ -808,6 +937,10 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
           showOutline: false,
           showAnnotationsPanel: false,
           showInspector: false,
+          showReconstructPanel: false,
+          clearReconstructReport: true,
+          clearReconstructStatusMessage: true,
+          clearHighlightedDiff: true,
           clearError: true,
         );
       } catch (err) {
@@ -926,6 +1059,7 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
       showOutline: next,
       showAnnotationsPanel: next ? false : state.showAnnotationsPanel,
       showInspector: next ? false : state.showInspector,
+      showReconstructPanel: next ? false : state.showReconstructPanel,
     );
   }
 
@@ -935,6 +1069,7 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
       showAnnotationsPanel: next,
       showOutline: next ? false : state.showOutline,
       showInspector: next ? false : state.showInspector,
+      showReconstructPanel: next ? false : state.showReconstructPanel,
     );
   }
 
@@ -945,6 +1080,7 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
       showInspector: next,
       showOutline: next ? false : state.showOutline,
       showAnnotationsPanel: next ? false : state.showAnnotationsPanel,
+      showReconstructPanel: next ? false : state.showReconstructPanel,
       clearHighlightedBlock: !next,
     );
     if (next &&
@@ -952,6 +1088,145 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
         state.document != null &&
         state.pageInspection?.pageIndex != state.currentPageIndex) {
       unawaited(refreshPageInspection());
+    }
+  }
+
+  /// Toggles the Reconstruct & Diff panel and diff provenance overlays (`v2-4.1.1`).
+  void toggleReconstructPanel() {
+    final bool next = !state.showReconstructPanel;
+    state = state.copyWith(
+      showReconstructPanel: next,
+      showOutline: next ? false : state.showOutline,
+      showAnnotationsPanel: next ? false : state.showAnnotationsPanel,
+      showInspector: next ? false : state.showInspector,
+      clearHighlightedDiff: !next,
+    );
+  }
+
+  void setReconstructIncludeComments(bool value) {
+    state = state.copyWith(reconstructIncludeComments: value);
+  }
+
+  void setReconstructEmbedOflFonts(bool value) {
+    state = state.copyWith(reconstructEmbedOflFonts: value);
+  }
+
+  void selectDiffHighlight(int? readingOrder) {
+    if (readingOrder == null) {
+      state = state.copyWith(clearHighlightedDiff: true);
+      return;
+    }
+    state = state.copyWith(highlightedDiffOrder: readingOrder);
+  }
+
+  FfiReconstructOptions get _activeReconstructOptions => FfiReconstructOptions(
+        includeProvenanceComments: state.reconstructIncludeComments,
+        embedFigures: true,
+        embedOflFonts: state.reconstructEmbedOflFonts,
+        drawTableRules: true,
+        emitOutlines: true,
+        uncertaintyThreshold: 0.72,
+        renderDpi: 96,
+      );
+
+  /// Runs offline semantic reconstruction + visual/text/provenance diff preview (`v2-4.1.1`).
+  Future<FfiReconstructionReport?> runReconstructionPreview({
+    String? modelsDir,
+    List<String> languages = const <String>['en'],
+  }) async {
+    final String? path = state.filePath;
+    if (path == null || state.isImageDocument || state.document == null) {
+      return null;
+    }
+    final int epoch = _renderEpoch;
+    state = state.copyWith(
+      isReconstructing: true,
+      clearError: true,
+      clearReconstructStatusMessage: true,
+    );
+    try {
+      final FfiReconstructionReport report =
+          await _backend.reconstructDocumentPreview(
+        srcPath: path,
+        modelsDir: modelsDir,
+        languages: languages,
+        options: _activeReconstructOptions,
+      );
+      if (epoch != _renderEpoch) {
+        return null;
+      }
+      state = state.copyWith(
+        isReconstructing: false,
+        reconstructReport: report,
+        reconstructStatusMessage: report.passed
+            ? 'Reconstruction verified (${report.pdfPageCount} pages in ${report.elapsedMs.round()} ms).'
+            : 'Reconstruction completed with ${report.failureReasons.length} diff warning(s).',
+      );
+      return report;
+    } catch (err) {
+      if (epoch != _renderEpoch) {
+        return null;
+      }
+      state = state.copyWith(
+        isReconstructing: false,
+        reconstructStatusMessage: 'Reconstruction preview failed: $err',
+      );
+      return null;
+    }
+  }
+
+  /// Exports reconstructed `.docx`, editable `.pdf`, `.md`, or `.json` diff artifact (`v2-4.1.1`).
+  Future<FfiReconstructExportResult?> exportReconstructedArtifact({
+    required String dstPath,
+    required FfiReconstructFormat format,
+    String? modelsDir,
+    List<String> languages = const <String>['en'],
+  }) async {
+    final String? path = state.filePath;
+    if (path == null || state.isImageDocument || state.document == null) {
+      return null;
+    }
+    final int epoch = _renderEpoch;
+    state = state.copyWith(
+      isReconstructing: true,
+      clearError: true,
+      clearReconstructStatusMessage: true,
+    );
+    try {
+      final FfiReconstructExportResult res =
+          await _backend.exportReconstructedDocument(
+        srcPath: path,
+        dstPath: dstPath,
+        format: format,
+        modelsDir: modelsDir,
+        languages: languages,
+        options: _activeReconstructOptions,
+      );
+      if (epoch != _renderEpoch) {
+        return null;
+      }
+      final String fmtLabel = switch (res.format) {
+        FfiReconstructFormat.docx => 'DOCX',
+        FfiReconstructFormat.reconstructedPdf => 'Editable PDF',
+        FfiReconstructFormat.markdown => 'Markdown',
+        FfiReconstructFormat.diffJson => 'Diff JSON',
+      };
+      state = state.copyWith(
+        isReconstructing: false,
+        reconstructReport: res.report,
+        reconstructStatusMessage:
+            'Exported $fmtLabel (${(res.outputBytes.toInt() / 1024).ceil()} KB).',
+      );
+      return res;
+    } catch (err) {
+      if (epoch != _renderEpoch) {
+        return null;
+      }
+      state = state.copyWith(
+        isReconstructing: false,
+        reconstructStatusMessage: 'Reconstruction export failed: $err',
+      );
+      return null;
     }
   }
 
@@ -1274,6 +1549,8 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
           tool == ViewerAnnotationTool.pan ? state.showOutline : false,
       showInspector:
           tool == ViewerAnnotationTool.pan ? state.showInspector : false,
+      showReconstructPanel:
+          tool == ViewerAnnotationTool.pan ? state.showReconstructPanel : false,
     );
   }
 

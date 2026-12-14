@@ -73,3 +73,8 @@
 ## 2026-12-14 — Subphase `v2-3.2.1`
 
 - [ ] `[V2-P0-5]` Partial milestone (`v2-3.2.1` Scan Restoration Studio completed; `v2-4.1.1`..`v2-4.2.1` remaining): added `rectify_manual_perspective` 4-point DLT homography support in `docintel-image`, exposed `FfiNormalizedQuad`, `FfiRestorationTuning`, `FfiRestoredPdfResult`, `restore_scan_preview_tuned`, `export_restored_pdf`, and `stream_image_batch_restoration_tuned` via `docintel-ffi` + FRB v2, built the unified Scan Restoration Studio in `BatchController`/`BatchScreen` (PDF page navigation & DPI selector, debounced auto-updating Before/After split preview, Sauvola/gamma/sharpen sliders + Manual Perspective Quad controls, configurable image/PDF save-path exports + optional Library re-import), and wired both PDF & image launch actions from `LibraryScreen` and `DocumentViewerScreen`.
+
+
+## 2026-12-14 — Subphase `v2-4.1.1`
+
+- [ ] `[V2-P0-5]` Partial milestone (`v2-4.1.1` Document Reconstruction UI completed; `v2-4.2.1` Local AI & PDF Merge/Split UI remaining): added zero-network reconstruction orchestration in `crates/docintel-ffi/src/reconstruct_bridge.rs`, exposed `reconstruct_document_preview` and `export_reconstructed_document` (`DOCX`, `ReconstructedPdf`, `Markdown`, `DiffJson`) over `docintel-ffi` + FRB v2 (`DocIntelFfiService`), and integrated the **Reconstruct & Diff** panel (`Diffs`/`Markdown`/`JSON` subviews, SSIM/PSNR/text-similarity/provenance metrics, clickable span overlays, `Comments`/`OFL Fonts` toggles, save-path exports) into `DocumentViewerController` & `DocumentViewerScreen`.

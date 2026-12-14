@@ -519,7 +519,7 @@ class _ScriptedBatchBackend extends BatchRestorationBackend {
   }
 }
 
-class _FailingViewerBackend implements PdfViewerBackend {
+class _FailingViewerBackend extends PdfViewerBackend {
   bool shouldFailMutation = false;
 
   @override

@@ -45,6 +45,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool dco_decode_bool(dynamic raw);
 
   @protected
+  double dco_decode_box_autoadd_f_64(dynamic raw);
+
+  @protected
   FfiAppSettings dco_decode_box_autoadd_ffi_app_settings(dynamic raw);
 
   @protected
@@ -83,6 +86,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FfiPdfMetadataPatch dco_decode_box_autoadd_ffi_pdf_metadata_patch(
+    dynamic raw,
+  );
+
+  @protected
+  FfiReconstructOptions dco_decode_box_autoadd_ffi_reconstruct_options(
     dynamic raw,
   );
 
@@ -266,6 +274,28 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FfiPdfPageSizePt dco_decode_ffi_pdf_page_size_pt(dynamic raw);
 
   @protected
+  FfiReconstructExportResult dco_decode_ffi_reconstruct_export_result(
+    dynamic raw,
+  );
+
+  @protected
+  FfiReconstructFormat dco_decode_ffi_reconstruct_format(dynamic raw);
+
+  @protected
+  FfiReconstructHighlightSpan dco_decode_ffi_reconstruct_highlight_span(
+    dynamic raw,
+  );
+
+  @protected
+  FfiReconstructOptions dco_decode_ffi_reconstruct_options(dynamic raw);
+
+  @protected
+  FfiReconstructPageDiff dco_decode_ffi_reconstruct_page_diff(dynamic raw);
+
+  @protected
+  FfiReconstructionReport dco_decode_ffi_reconstruction_report(dynamic raw);
+
+  @protected
   FfiRenderedPdfBitmap dco_decode_ffi_rendered_pdf_bitmap(dynamic raw);
 
   @protected
@@ -381,6 +411,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<FfiPdfPageSizePt> dco_decode_list_ffi_pdf_page_size_pt(dynamic raw);
 
   @protected
+  List<FfiReconstructHighlightSpan>
+  dco_decode_list_ffi_reconstruct_highlight_span(dynamic raw);
+
+  @protected
+  List<FfiReconstructPageDiff> dco_decode_list_ffi_reconstruct_page_diff(
+    dynamic raw,
+  );
+
+  @protected
   List<FfiRenderedPdfTile> dco_decode_list_ffi_rendered_pdf_tile(dynamic raw);
 
   @protected
@@ -405,6 +444,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   String? dco_decode_opt_String(dynamic raw);
+
+  @protected
+  double? dco_decode_opt_box_autoadd_f_64(dynamic raw);
 
   @protected
   FfiComparisonQualityMetrics?
@@ -475,6 +517,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool sse_decode_bool(SseDeserializer deserializer);
 
   @protected
+  double sse_decode_box_autoadd_f_64(SseDeserializer deserializer);
+
+  @protected
   FfiAppSettings sse_decode_box_autoadd_ffi_app_settings(
     SseDeserializer deserializer,
   );
@@ -523,6 +568,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FfiPdfMetadataPatch sse_decode_box_autoadd_ffi_pdf_metadata_patch(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiReconstructOptions sse_decode_box_autoadd_ffi_reconstruct_options(
     SseDeserializer deserializer,
   );
 
@@ -766,6 +816,36 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  FfiReconstructExportResult sse_decode_ffi_reconstruct_export_result(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiReconstructFormat sse_decode_ffi_reconstruct_format(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiReconstructHighlightSpan sse_decode_ffi_reconstruct_highlight_span(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiReconstructOptions sse_decode_ffi_reconstruct_options(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiReconstructPageDiff sse_decode_ffi_reconstruct_page_diff(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiReconstructionReport sse_decode_ffi_reconstruction_report(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   FfiRenderedPdfBitmap sse_decode_ffi_rendered_pdf_bitmap(
     SseDeserializer deserializer,
   );
@@ -929,6 +1009,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<FfiReconstructHighlightSpan>
+  sse_decode_list_ffi_reconstruct_highlight_span(SseDeserializer deserializer);
+
+  @protected
+  List<FfiReconstructPageDiff> sse_decode_list_ffi_reconstruct_page_diff(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<FfiRenderedPdfTile> sse_decode_list_ffi_rendered_pdf_tile(
     SseDeserializer deserializer,
   );
@@ -957,6 +1046,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   String? sse_decode_opt_String(SseDeserializer deserializer);
+
+  @protected
+  double? sse_decode_opt_box_autoadd_f_64(SseDeserializer deserializer);
 
   @protected
   FfiComparisonQualityMetrics?
@@ -1037,6 +1129,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_bool(bool self, SseSerializer serializer);
 
   @protected
+  void sse_encode_box_autoadd_f_64(double self, SseSerializer serializer);
+
+  @protected
   void sse_encode_box_autoadd_ffi_app_settings(
     FfiAppSettings self,
     SseSerializer serializer,
@@ -1093,6 +1188,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_ffi_pdf_metadata_patch(
     FfiPdfMetadataPatch self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_ffi_reconstruct_options(
+    FfiReconstructOptions self,
     SseSerializer serializer,
   );
 
@@ -1400,6 +1501,42 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_ffi_reconstruct_export_result(
+    FfiReconstructExportResult self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_reconstruct_format(
+    FfiReconstructFormat self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_reconstruct_highlight_span(
+    FfiReconstructHighlightSpan self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_reconstruct_options(
+    FfiReconstructOptions self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_reconstruct_page_diff(
+    FfiReconstructPageDiff self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_reconstruction_report(
+    FfiReconstructionReport self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_ffi_rendered_pdf_bitmap(
     FfiRenderedPdfBitmap self,
     SseSerializer serializer,
@@ -1601,6 +1738,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_ffi_reconstruct_highlight_span(
+    List<FfiReconstructHighlightSpan> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_ffi_reconstruct_page_diff(
+    List<FfiReconstructPageDiff> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_ffi_rendered_pdf_tile(
     List<FfiRenderedPdfTile> self,
     SseSerializer serializer,
@@ -1641,6 +1790,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_opt_String(String? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_f_64(double? self, SseSerializer serializer);
 
   @protected
   void sse_encode_opt_box_autoadd_ffi_comparison_quality_metrics(

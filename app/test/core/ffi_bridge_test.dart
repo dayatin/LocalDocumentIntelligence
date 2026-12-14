@@ -1228,6 +1228,142 @@ void main() {
     expect(reopened.pageCount, equals(1));
     await service.closePdfDocument(reopened.docId);
   });
+
+  test('Live FFI reconstructDocumentPreview and exportReconstructedDocument emit schema-valid DOCX/PDF/MD/JSON offline (v2-4.1.1)', () async {
+    final Directory tempDir =
+        Directory.systemTemp.createTempSync('docintel_ffi_reconstruct_');
+    addTearDown(() {
+      if (tempDir.existsSync()) {
+        tempDir.deleteSync(recursive: true);
+      }
+    });
+    final ProviderContainer container = ProviderContainer();
+    addTearDown(container.dispose);
+    final DocIntelFfiService service = container.read(docIntelFfiProvider);
+    await service.ensureInitialized();
+
+    final String srcPdf =
+        '${tempDir.path}${Platform.pathSeparator}reconstruct_src.pdf';
+    File(srcPdf).writeAsBytesSync(_buildDartTwoPageTextPdf(), flush: true);
+
+    const FfiReconstructOptions opts = FfiReconstructOptions(
+      includeProvenanceComments: true,
+      embedFigures: true,
+      embedOflFonts: true,
+      drawTableRules: true,
+      emitOutlines: true,
+      uncertaintyThreshold: 0.72,
+      renderDpi: 96,
+    );
+
+    final FfiReconstructionReport preview =
+        await service.reconstructDocumentPreview(
+      srcPath: srcPdf,
+      options: opts,
+    );
+    expect(preview.docxPackageValid, isTrue);
+    expect(preview.pdfPageCount, equals(2));
+    expect(preview.pages.length, equals(2));
+    expect(preview.directBlocksCount, greaterThan(0));
+    expect(preview.markdownPreview, contains('Local Document Intelligence'));
+    expect(preview.jsonDiffReport, contains('docintel.reconstruct_diff.v1'));
+
+    final String outDocx =
+        '${tempDir.path}${Platform.pathSeparator}reconstructed.docx';
+    final FfiReconstructExportResult docxRes =
+        await service.exportReconstructedDocument(
+      srcPath: srcPdf,
+      dstPath: outDocx,
+      format: FfiReconstructFormat.docx,
+      options: opts,
+    );
+    expect(docxRes.format, equals(FfiReconstructFormat.docx));
+    expect(docxRes.outputBytes, greaterThan(BigInt.from(200)));
+    final List<int> docxBytes = File(outDocx).readAsBytesSync();
+    expect(docxBytes.take(4).toList(), equals(<int>[0x50, 0x4b, 0x03, 0x04]));
+
+    final String outPdf =
+        '${tempDir.path}${Platform.pathSeparator}reconstructed_editable.pdf';
+    final FfiReconstructExportResult pdfRes =
+        await service.exportReconstructedDocument(
+      srcPath: srcPdf,
+      dstPath: outPdf,
+      format: FfiReconstructFormat.reconstructedPdf,
+      options: opts,
+    );
+    expect(pdfRes.format, equals(FfiReconstructFormat.reconstructedPdf));
+    expect(pdfRes.outputBytes, greaterThan(BigInt.from(200)));
+    final FfiOpenedPdfDocument reopened =
+        await service.openPdfDocument(path: outPdf);
+    expect(reopened.pageCount, equals(2));
+    await service.closePdfDocument(reopened.docId);
+
+    final String outMd =
+        '${tempDir.path}${Platform.pathSeparator}reconstructed.md';
+    await service.exportReconstructedDocument(
+      srcPath: srcPdf,
+      dstPath: outMd,
+      format: FfiReconstructFormat.markdown,
+      options: opts,
+    );
+    expect(File(outMd).readAsStringSync(), contains('Financial Summary'));
+
+    final String outJson =
+        '${tempDir.path}${Platform.pathSeparator}reconstructed_diff.json';
+    await service.exportReconstructedDocument(
+      srcPath: srcPdf,
+      dstPath: outJson,
+      format: FfiReconstructFormat.diffJson,
+      options: opts,
+    );
+    expect(
+      File(outJson).readAsStringSync(),
+      contains('docintel.reconstruct_diff.v1'),
+    );
+  });
+}
+
+Uint8List _buildDartTwoPageTextPdf() {
+  final List<int> pdf = <int>[];
+  pdf.addAll('%PDF-1.4\n'.codeUnits);
+  final List<int> offsets = <int>[];
+  void pushObj(int id, String body) {
+    offsets.add(pdf.length);
+    pdf.addAll('$id 0 obj\n$body\nendobj\n'.codeUnits);
+  }
+
+  const String p1 =
+      'BT\n/F1 14 Tf\n72 740 Td\n(Local Document Intelligence) Tj\n0 -24 Td\n/F1 11 Tf\n(Offline reconstruction preserves reading order and provenance.) Tj\nET\n';
+  const String p2 =
+      'BT\n/F1 14 Tf\n72 740 Td\n(Financial Summary) Tj\n0 -24 Td\n/F1 11 Tf\n(Total quarterly revenue reached USD 128000.) Tj\nET\n';
+
+  pushObj(1, '<< /Type /Catalog /Pages 2 0 R >>');
+  pushObj(2, '<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>');
+  pushObj(
+    3,
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>',
+  );
+  pushObj(
+    4,
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> >> /Contents 7 0 R >>',
+  );
+  pushObj(
+    5,
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+  );
+  pushObj(6, '<< /Length ${p1.length} >>\nstream\n$p1\nendstream');
+  pushObj(7, '<< /Length ${p2.length} >>\nstream\n$p2\nendstream');
+
+  final int xrefPos = pdf.length;
+  pdf.addAll('xref\n0 ${offsets.length + 1}\n0000000000 65535 f \n'.codeUnits);
+  for (final int off in offsets) {
+    pdf.addAll('${off.toString().padLeft(10, '0')} 00000 n \n'.codeUnits);
+  }
+  pdf.addAll(
+    'trailer\n<< /Size ${offsets.length + 1} /Root 1 0 R >>\nstartxref\n$xrefPos\n%%EOF\n'
+        .codeUnits,
+  );
+  return Uint8List.fromList(pdf);
 }
 
 void _pbVarint(int n, List<int> out) {

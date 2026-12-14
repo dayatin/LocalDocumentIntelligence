@@ -197,6 +197,91 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
     );
   }
 
+  Future<void> _toggleReconstructPanel(DocumentViewerState viewState) async {
+    final DocumentViewerController controller =
+        ref.read(documentViewerProvider.notifier);
+    final bool opening = !viewState.showReconstructPanel;
+    controller.toggleReconstructPanel();
+    if (!opening ||
+        viewState.filePath == null ||
+        viewState.isImageDocument ||
+        viewState.document == null ||
+        viewState.reconstructReport != null ||
+        viewState.isReconstructing) {
+      return;
+    }
+    final String modelsDir =
+        await ref.read(libraryControllerProvider.notifier).resolveModelsDir();
+    if (!mounted) {
+      return;
+    }
+    await controller.runReconstructionPreview(modelsDir: modelsDir);
+  }
+
+  Future<void> _refreshReconstructionPreview() async {
+    final String modelsDir =
+        await ref.read(libraryControllerProvider.notifier).resolveModelsDir();
+    if (!mounted) {
+      return;
+    }
+    await ref
+        .read(documentViewerProvider.notifier)
+        .runReconstructionPreview(modelsDir: modelsDir);
+  }
+
+  Future<void> _promptAndExportReconstructed(
+    DocumentViewerState viewState,
+    FfiReconstructFormat format,
+  ) async {
+    if (viewState.filePath == null ||
+        viewState.isImageDocument ||
+        viewState.document == null) {
+      return;
+    }
+    final String rawBase = viewState.displayName.replaceAll(
+      RegExp(r'\.pdf$', caseSensitive: false),
+      '',
+    );
+    final String stem = rawBase.trim().isEmpty ? 'document' : rawBase.trim();
+    final (String suffix, String ext, String label) = switch (format) {
+      FfiReconstructFormat.docx => ('_reconstructed.docx', 'docx', 'DOCX'),
+      FfiReconstructFormat.reconstructedPdf =>
+        ('_editable.pdf', 'pdf', 'Editable PDF'),
+      FfiReconstructFormat.markdown => ('_reconstructed.md', 'md', 'Markdown'),
+      FfiReconstructFormat.diffJson => ('_diff.json', 'json', 'Diff JSON'),
+    };
+    final String? dstPath =
+        await ref.read(filePickerServiceProvider).pickExportSavePath(
+              suggestedName: '$stem$suffix',
+              extension: ext,
+            );
+    if (!mounted || dstPath == null || dstPath.trim().isEmpty) {
+      return;
+    }
+    final String modelsDir =
+        await ref.read(libraryControllerProvider.notifier).resolveModelsDir();
+    if (!mounted) {
+      return;
+    }
+    final FfiReconstructExportResult? res = await ref
+        .read(documentViewerProvider.notifier)
+        .exportReconstructedArtifact(
+          dstPath: dstPath.trim(),
+          format: format,
+          modelsDir: modelsDir,
+        );
+    if (!mounted || res == null) {
+      return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          'Exported $label (${(res.outputBytes.toInt() / 1024).ceil()} KB)',
+        ),
+      ),
+    );
+  }
+
   Future<void> _promptAndExport(DocumentViewerState viewState) async {
     final String? srcPath = viewState.filePath;
     if (srcPath == null || viewState.document == null) {
@@ -511,6 +596,16 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                         icon: const Icon(Icons.troubleshoot_outlined),
                       ),
                       IconButton(
+                        key: const Key('viewer-toggle-reconstruct-button'),
+                        tooltip: 'Reconstruct & diff (.docx, PDF, Markdown)',
+                        isSelected: viewState.showReconstructPanel,
+                        onPressed: viewState.document != null &&
+                                !viewState.isImageDocument
+                            ? () => _toggleReconstructPanel(viewState)
+                            : null,
+                        icon: const Icon(Icons.difference_outlined),
+                      ),
+                      IconButton(
                         key: const Key('viewer-rotate-left-button'),
                         tooltip: 'Rotate page 90° counter-clockwise',
                         onPressed: viewState.document != null &&
@@ -727,7 +822,8 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                 viewState.isRenderingPage ||
                 viewState.isSavingAnnotation ||
                 viewState.isInspectingPage ||
-                viewState.isRunningOcr)
+                viewState.isRunningOcr ||
+                viewState.isReconstructing)
               const LinearProgressIndicator(minHeight: 2),
             Expanded(
               child: viewState.errorMessage != null
@@ -783,6 +879,8 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                               onTapNote: _promptAndAddNote,
                               onSelectInspectorBlock:
                                   controller.selectInspectorBlock,
+                              onSelectDiffHighlight:
+                                  controller.selectDiffHighlight,
                             ),
                           ),
                         ),
@@ -830,6 +928,27 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                                   _promptAndExportSearchablePdf(viewState),
                             ),
                           ),
+                        ] else if (viewState.showReconstructPanel) ...<Widget>[
+                          const VerticalDivider(width: 1),
+                          SizedBox(
+                            width: isCompact ? 188 : 312,
+                            child: _ReconstructAndDiffPanel(
+                              viewState: viewState,
+                              onRefresh: _refreshReconstructionPreview,
+                              onToggleComments:
+                                  controller.setReconstructIncludeComments,
+                              onToggleOflFonts:
+                                  controller.setReconstructEmbedOflFonts,
+                              onJumpToPage: controller.goToPage,
+                              onSelectDiffHighlight:
+                                  controller.selectDiffHighlight,
+                              onExportFormat: (FfiReconstructFormat format) =>
+                                  _promptAndExportReconstructed(
+                                viewState,
+                                format,
+                              ),
+                            ),
+                          ),
                         ],
                       ],
                     ),
@@ -864,6 +983,7 @@ class _PageViewportCanvas extends StatefulWidget {
     required this.onCommitInk,
     required this.onTapNote,
     required this.onSelectInspectorBlock,
+    required this.onSelectDiffHighlight,
   });
 
   final DocumentViewerState viewState;
@@ -879,6 +999,7 @@ class _PageViewportCanvas extends StatefulWidget {
   final Future<void> Function(List<FfiNormalizedPoint> points) onCommitInk;
   final Future<void> Function(double normX, double normY) onTapNote;
   final ValueChanged<int?> onSelectInspectorBlock;
+  final ValueChanged<int?> onSelectDiffHighlight;
 
   @override
   State<_PageViewportCanvas> createState() => _PageViewportCanvasState();
@@ -986,6 +1107,19 @@ class _PageViewportCanvasState extends State<_PageViewportCanvas> {
                   showReadingOrder: viewState.showReadingOrderOverlay,
                   ignorePointer: drawingActive,
                 ),
+              if (viewState.showReconstructPanel &&
+                  viewState.reconstructReport != null)
+                for (final FfiReconstructHighlightSpan span
+                    in viewState.reconstructReport!.highlightedSpans)
+                  if (span.pageIndex == viewState.currentPageIndex)
+                    _buildDiffHighlightOverlayBox(
+                      span: span,
+                      pageW: pageW,
+                      pageH: pageH,
+                      isSelected:
+                          viewState.highlightedDiffOrder == span.readingOrder,
+                      ignorePointer: drawingActive,
+                    ),
               CustomPaint(
                 painter: _DraftAnnotationPainter(
                   tool: viewState.activeTool,
@@ -1172,6 +1306,47 @@ class _PageViewportCanvasState extends State<_PageViewportCanvas> {
                       ],
                     )
                   : null,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDiffHighlightOverlayBox({
+    required FfiReconstructHighlightSpan span,
+    required double pageW,
+    required double pageH,
+    required bool isSelected,
+    required bool ignorePointer,
+  }) {
+    final double nx0 = span.bbox.x0.clamp(0.0, 1.0);
+    final double ny0 = span.bbox.y0.clamp(0.0, 1.0);
+    final double nx1 = span.bbox.x1.clamp(nx0, 1.0);
+    final double ny1 = span.bbox.y1.clamp(ny0, 1.0);
+    const Color stroke = Color(0xFFD97706);
+
+    return Positioned(
+      left: nx0 * pageW,
+      top: ny0 * pageH,
+      width: (nx1 - nx0) * pageW,
+      height: (ny1 - ny0) * pageH,
+      child: IgnorePointer(
+        ignoring: ignorePointer,
+        child: Semantics(
+          label:
+              'Reconstructed diff span ${span.readingOrder + 1}, ${(span.confidence * 100).round()} percent confidence',
+          child: GestureDetector(
+            onTap: () => widget.onSelectDiffHighlight(span.readingOrder),
+            child: Container(
+              key: Key('viewer-diff-overlay-${span.readingOrder}'),
+              decoration: BoxDecoration(
+                color: stroke.withValues(alpha: isSelected ? 0.28 : 0.14),
+                border: Border.all(
+                  color: stroke,
+                  width: isSelected ? 2.5 : 1.5,
+                ),
+              ),
             ),
           ),
         ),
@@ -2606,6 +2781,547 @@ class _ProcessingInspectorPanel extends StatelessWidget {
                     ),
                   ),
               ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+enum _ReconstructSubView { diffs, markdown, json }
+
+class _ReconstructAndDiffPanel extends StatefulWidget {
+  const _ReconstructAndDiffPanel({
+    required this.viewState,
+    required this.onRefresh,
+    required this.onToggleComments,
+    required this.onToggleOflFonts,
+    required this.onJumpToPage,
+    required this.onSelectDiffHighlight,
+    required this.onExportFormat,
+  });
+
+  final DocumentViewerState viewState;
+  final VoidCallback onRefresh;
+  final ValueChanged<bool> onToggleComments;
+  final ValueChanged<bool> onToggleOflFonts;
+  final Future<void> Function(int pageIndex) onJumpToPage;
+  final ValueChanged<int?> onSelectDiffHighlight;
+  final ValueChanged<FfiReconstructFormat> onExportFormat;
+
+  @override
+  State<_ReconstructAndDiffPanel> createState() =>
+      _ReconstructAndDiffPanelState();
+}
+
+class _ReconstructAndDiffPanelState extends State<_ReconstructAndDiffPanel> {
+  _ReconstructSubView _subView = _ReconstructSubView.diffs;
+
+  Widget _buildMetricPill(
+    BuildContext context, {
+    required String label,
+    Color? accent,
+  }) {
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    final TextTheme text = Theme.of(context).textTheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+      decoration: BoxDecoration(
+        color: accent != null
+            ? accent.withValues(alpha: 0.12)
+            : colors.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(AppTokens.radiusSm),
+        border: Border.all(
+          color: accent?.withValues(alpha: 0.45) ?? colors.outlineVariant,
+        ),
+      ),
+      child: Text(
+        label,
+        style: text.labelSmall?.copyWith(
+          color: accent ?? colors.onSurface,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final DocumentViewerState viewState = widget.viewState;
+    final FfiReconstructionReport? report = viewState.reconstructReport;
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    final TextTheme text = Theme.of(context).textTheme;
+    final bool canRun =
+        viewState.document != null && !viewState.isImageDocument;
+
+    return Container(
+      key: const Key('viewer-reconstruct-panel'),
+      color: colors.surfaceContainerLow,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+              AppTokens.spaceSm,
+              AppTokens.spaceSm,
+              AppTokens.spaceXs,
+              AppTokens.spaceXs,
+            ),
+            child: Row(
+              children: <Widget>[
+                Expanded(
+                  child: Text(
+                    'Reconstruct & Diff',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: text.titleSmall,
+                  ),
+                ),
+                IconButton(
+                  key: const Key('reconstruct-refresh-button'),
+                  tooltip: 'Re-run semantic reconstruction & diff',
+                  onPressed:
+                      canRun && !viewState.isReconstructing ? widget.onRefresh : null,
+                  icon: const Icon(Icons.refresh, size: 18),
+                ),
+              ],
+            ),
+          ),
+          const Divider(height: 1),
+          Expanded(
+            child: SingleChildScrollView(
+              key: const Key('reconstruct-panel-scroll'),
+              padding: const EdgeInsets.all(AppTokens.spaceSm),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                        if (viewState.reconstructStatusMessage != null) ...<Widget>[
+                          Container(
+                            key: const Key('reconstruct-status-banner'),
+                            padding: const EdgeInsets.all(AppTokens.spaceXs),
+                            decoration: BoxDecoration(
+                              color: colors.secondaryContainer,
+                              borderRadius:
+                                  BorderRadius.circular(AppTokens.radiusSm),
+                            ),
+                            child: Text(
+                              viewState.reconstructStatusMessage!,
+                              style: text.bodySmall?.copyWith(
+                                color: colors.onSecondaryContainer,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: AppTokens.spaceXs),
+                        ],
+                        Wrap(
+                          spacing: AppTokens.spaceXs,
+                          runSpacing: AppTokens.spaceXs,
+                          children: <Widget>[
+                            FilterChip(
+                              key: const Key('reconstruct-toggle-comments'),
+                              label: const Text('Comments'),
+                              selected: viewState.reconstructIncludeComments,
+                              onSelected: viewState.isReconstructing
+                                  ? null
+                                  : widget.onToggleComments,
+                            ),
+                            FilterChip(
+                              key: const Key('reconstruct-toggle-ofl'),
+                              label: const Text('OFL Fonts'),
+                              selected: viewState.reconstructEmbedOflFonts,
+                              onSelected: viewState.isReconstructing
+                                  ? null
+                                  : widget.onToggleOflFonts,
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: AppTokens.spaceXs),
+                        Text(
+                          'Offline Export Artifacts',
+                          style: text.labelMedium?.copyWith(
+                            color: colors.onSurfaceVariant,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Wrap(
+                          spacing: AppTokens.spaceXs,
+                          runSpacing: AppTokens.spaceXs,
+                          children: <Widget>[
+                            FilledButton.tonalIcon(
+                              key: const Key('reconstruct-export-docx-btn'),
+                              onPressed: canRun && !viewState.isReconstructing
+                                  ? () => widget.onExportFormat(
+                                        FfiReconstructFormat.docx,
+                                      )
+                                  : null,
+                              icon: const Icon(Icons.description_outlined, size: 16),
+                              label: const Text('Export DOCX'),
+                            ),
+                            OutlinedButton.icon(
+                              key: const Key('reconstruct-export-pdf-btn'),
+                              onPressed: canRun && !viewState.isReconstructing
+                                  ? () => widget.onExportFormat(
+                                        FfiReconstructFormat.reconstructedPdf,
+                                      )
+                                  : null,
+                              icon: const Icon(Icons.picture_as_pdf_outlined, size: 16),
+                              label: const Text('Editable PDF'),
+                            ),
+                            OutlinedButton.icon(
+                              key: const Key('reconstruct-export-md-btn'),
+                              onPressed: canRun && !viewState.isReconstructing
+                                  ? () => widget.onExportFormat(
+                                        FfiReconstructFormat.markdown,
+                                      )
+                                  : null,
+                              icon: const Icon(Icons.code_outlined, size: 16),
+                              label: const Text('Markdown'),
+                            ),
+                            OutlinedButton.icon(
+                              key: const Key('reconstruct-export-json-btn'),
+                              onPressed: canRun && !viewState.isReconstructing
+                                  ? () => widget.onExportFormat(
+                                        FfiReconstructFormat.diffJson,
+                                      )
+                                  : null,
+                              icon: const Icon(Icons.data_object_outlined, size: 16),
+                              label: const Text('Diff JSON'),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: AppTokens.spaceSm),
+                        if (report == null)
+                          Card(
+                            key: const Key('reconstruct-empty-card'),
+                            margin: EdgeInsets.zero,
+                            child: Padding(
+                              padding: const EdgeInsets.all(AppTokens.spaceSm),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: <Widget>[
+                                  Text(
+                                    'Semantic Reconstruction Preview',
+                                    style: text.labelLarge,
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    'Rebuilds paragraphs, tables, figures, provenance tags, and SSIM/text similarity diffs offline.',
+                                    style: text.bodySmall,
+                                  ),
+                                  const SizedBox(height: AppTokens.spaceXs),
+                                  FilledButton.icon(
+                                    key: const Key('reconstruct-run-preview-btn'),
+                                    onPressed: canRun &&
+                                            !viewState.isReconstructing
+                                        ? widget.onRefresh
+                                        : null,
+                                    icon: const Icon(Icons.play_arrow, size: 18),
+                                    label: const Text('Run Preview Diff'),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          )
+                        else ...<Widget>[
+                          Wrap(
+                            key: const Key('reconstruct-metrics-summary'),
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: <Widget>[
+                              _buildMetricPill(
+                                context,
+                                label: report.passed
+                                    ? 'Gate Passed'
+                                    : '${report.failureReasons.length} Warning(s)',
+                                accent: report.passed
+                                    ? const Color(0xFF15803D)
+                                    : const Color(0xFFB45309),
+                              ),
+                              if (report.meanPdfTextSimilarity != null)
+                                _buildMetricPill(
+                                  context,
+                                  label:
+                                      'PDF ${(report.meanPdfTextSimilarity! * 100).toStringAsFixed(1)}%',
+                                ),
+                              if (report.docxTextSimilarity != null)
+                                _buildMetricPill(
+                                  context,
+                                  label:
+                                      'DOCX ${(report.docxTextSimilarity! * 100).toStringAsFixed(1)}%',
+                                ),
+                              if (report.meanVisualSsim != null)
+                                _buildMetricPill(
+                                  context,
+                                  label:
+                                      'SSIM ${report.meanVisualSsim!.toStringAsFixed(3)}',
+                                ),
+                              if (report.meanVisualPsnrDb != null)
+                                _buildMetricPill(
+                                  context,
+                                  label:
+                                      'PSNR ${report.meanVisualPsnrDb!.toStringAsFixed(1)} dB',
+                                ),
+                              _buildMetricPill(
+                                context,
+                                label: 'Direct ${report.directBlocksCount}',
+                              ),
+                              _buildMetricPill(
+                                context,
+                                label: 'OCR ${report.ocrBlocksCount}',
+                              ),
+                              _buildMetricPill(
+                                context,
+                                label: 'Inferred ${report.inferredBlocksCount}',
+                              ),
+                              _buildMetricPill(
+                                context,
+                                label: 'Uncertain ${report.uncertainSpansCount}',
+                                accent: report.uncertainSpansCount > 0
+                                    ? const Color(0xFFD97706)
+                                    : null,
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: AppTokens.spaceXs),
+                          Wrap(
+                            spacing: AppTokens.spaceXs,
+                            runSpacing: AppTokens.spaceXs,
+                            children: <Widget>[
+                              ChoiceChip(
+                                key: const Key('reconstruct-subview-diffs'),
+                                label: const Text('Diffs'),
+                                selected: _subView == _ReconstructSubView.diffs,
+                                onSelected: (_) => setState(
+                                  () => _subView = _ReconstructSubView.diffs,
+                                ),
+                              ),
+                              ChoiceChip(
+                                key: const Key('reconstruct-subview-markdown'),
+                                label: const Text('Markdown'),
+                                selected:
+                                    _subView == _ReconstructSubView.markdown,
+                                onSelected: (_) => setState(
+                                  () => _subView = _ReconstructSubView.markdown,
+                                ),
+                              ),
+                              ChoiceChip(
+                                key: const Key('reconstruct-subview-json'),
+                                label: const Text('JSON'),
+                                selected: _subView == _ReconstructSubView.json,
+                                onSelected: (_) => setState(
+                                  () => _subView = _ReconstructSubView.json,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: AppTokens.spaceXs),
+                          if (_subView == _ReconstructSubView.diffs) ...<Widget>[
+                            if (report.failureReasons.isNotEmpty) ...<Widget>[
+                              Container(
+                                key: const Key('reconstruct-warnings-box'),
+                                padding: const EdgeInsets.all(AppTokens.spaceXs),
+                                decoration: BoxDecoration(
+                                  color: colors.errorContainer,
+                                  borderRadius:
+                                      BorderRadius.circular(AppTokens.radiusSm),
+                                ),
+                                child: Text(
+                                  report.failureReasons.join('\n'),
+                                  style: text.bodySmall?.copyWith(
+                                    color: colors.onErrorContainer,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: AppTokens.spaceXs),
+                            ],
+                            for (final FfiReconstructPageDiff p in report.pages)
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 6),
+                                child: Material(
+                                  key: Key('reconstruct-page-diff-${p.pageIndex}'),
+                                  color: colors.surface,
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(
+                                      AppTokens.radiusSm,
+                                    ),
+                                    side: BorderSide(color: colors.outlineVariant),
+                                  ),
+                                  child: InkWell(
+                                    borderRadius: BorderRadius.circular(
+                                      AppTokens.radiusSm,
+                                    ),
+                                    onTap: () => widget.onJumpToPage(p.pageIndex),
+                                    child: Padding(
+                                      padding:
+                                          const EdgeInsets.all(AppTokens.spaceXs),
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: <Widget>[
+                                          Text(
+                                            'Page ${p.pageIndex + 1}',
+                                            style: text.labelMedium?.copyWith(
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 2),
+                                          Text(
+                                            <String>[
+                                              if (p.pdfTextSimilarity != null)
+                                                'Text ${(p.pdfTextSimilarity! * 100).toStringAsFixed(1)}%',
+                                              if (p.visualSsim != null)
+                                                'SSIM ${p.visualSsim!.toStringAsFixed(3)}',
+                                              if (p.visualPsnrDb != null)
+                                                'PSNR ${p.visualPsnrDb!.toStringAsFixed(1)}dB',
+                                              'Missing ${p.missingTokensCount}',
+                                            ].join(' · '),
+                                            style: text.bodySmall,
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            if (report.highlightedSpans.isEmpty)
+                              Text(
+                                'No uncertain or flagged diff spans.',
+                                style: text.bodySmall?.copyWith(
+                                  color: colors.onSurfaceVariant,
+                                ),
+                              )
+                            else ...<Widget>[
+                              const SizedBox(height: 4),
+                              Text(
+                                'Flagged Provenance & Uncertain Spans (${report.highlightedSpans.length})',
+                                style: text.labelMedium?.copyWith(
+                                  color: colors.onSurfaceVariant,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              for (final FfiReconstructHighlightSpan span
+                                  in report.highlightedSpans)
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 6),
+                                  child: Material(
+                                    key: Key(
+                                      'reconstruct-span-item-${span.readingOrder}',
+                                    ),
+                                    color: viewState.highlightedDiffOrder ==
+                                            span.readingOrder
+                                        ? const Color(0xFFD97706)
+                                            .withValues(alpha: 0.14)
+                                        : colors.surface,
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(
+                                        AppTokens.radiusSm,
+                                      ),
+                                      side: BorderSide(
+                                        color: viewState.highlightedDiffOrder ==
+                                                span.readingOrder
+                                            ? const Color(0xFFD97706)
+                                            : colors.outlineVariant,
+                                      ),
+                                    ),
+                                    child: InkWell(
+                                      borderRadius: BorderRadius.circular(
+                                        AppTokens.radiusSm,
+                                      ),
+                                      onTap: () async {
+                                        if (viewState.currentPageIndex !=
+                                            span.pageIndex) {
+                                          await widget.onJumpToPage(
+                                            span.pageIndex,
+                                          );
+                                        }
+                                        widget.onSelectDiffHighlight(
+                                          span.readingOrder,
+                                        );
+                                      },
+                                      child: Padding(
+                                        padding: const EdgeInsets.all(
+                                          AppTokens.spaceXs,
+                                        ),
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: <Widget>[
+                                            Text(
+                                              '#${span.readingOrder + 1} · P.${span.pageIndex + 1} · ${(span.confidence * 100).round()}% · ${span.provenance}',
+                                              style: text.labelSmall?.copyWith(
+                                                color: const Color(0xFFB45309),
+                                                fontWeight: FontWeight.w700,
+                                              ),
+                                            ),
+                                            if (span.textExcerpt
+                                                .isNotEmpty) ...<Widget>[
+                                              const SizedBox(height: 2),
+                                              Text(
+                                                span.textExcerpt,
+                                                maxLines: 2,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: text.bodySmall,
+                                              ),
+                                            ],
+                                            if (span
+                                                .reasons.isNotEmpty) ...<Widget>[
+                                              const SizedBox(height: 2),
+                                              Text(
+                                                span.reasons.join(', '),
+                                                style: text.labelSmall?.copyWith(
+                                                  color: colors.onSurfaceVariant,
+                                                ),
+                                              ),
+                                            ],
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ] else if (_subView ==
+                              _ReconstructSubView.markdown) ...<Widget>[
+                            Container(
+                              key: const Key('reconstruct-markdown-view'),
+                              padding: const EdgeInsets.all(AppTokens.spaceXs),
+                              decoration: BoxDecoration(
+                                color: colors.surface,
+                                borderRadius:
+                                    BorderRadius.circular(AppTokens.radiusSm),
+                                border: Border.all(color: colors.outlineVariant),
+                              ),
+                              child: SelectableText(
+                                report.markdownPreview.isEmpty
+                                    ? '(Empty Markdown preview)'
+                                    : report.markdownPreview,
+                                style: text.bodySmall,
+                              ),
+                            ),
+                          ] else ...<Widget>[
+                            Container(
+                              key: const Key('reconstruct-json-view'),
+                              padding: const EdgeInsets.all(AppTokens.spaceXs),
+                              decoration: BoxDecoration(
+                                color: colors.surface,
+                                borderRadius:
+                                    BorderRadius.circular(AppTokens.radiusSm),
+                                border: Border.all(color: colors.outlineVariant),
+                              ),
+                              child: SelectableText(
+                                report.jsonDiffReport.isEmpty
+                                    ? '{}'
+                                    : report.jsonDiffReport,
+                                style: text.bodySmall,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ],
+                    ),
             ),
           ),
         ],
