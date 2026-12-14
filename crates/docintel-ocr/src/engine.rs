@@ -7,19 +7,22 @@ use std::time::Instant;
 use docintel_ai::{
     ExecutionProviderPref, InferenceRuntime, SessionDescriptor, SessionId, TensorMap, TensorValue,
 };
-use docintel_image::{scale_document_image, ImageBuffer, ScalingConfig};
+use docintel_image::{scale_document_image, ImageBuffer, Point2f, ScalingConfig};
 use docintel_types::{
     CancelToken, Confidence, DocIntelError, DocIntelResult, NormalizedBBox, PageIndex, Provenance,
     ResourceLimits,
 };
 
 use crate::ctc::{decode_ctc_batch, prepare_rec_batch_tensor, CtcConfig};
-use crate::dbnet::{extract_dbnet_regions, DbNetConfig};
+use crate::dbnet::{extract_dbnet_regions, DbNetConfig, DetectedTextRegion};
 use crate::languages::{
     detect_dominant_script, normalize_ocr_unicode, primary_script_for_languages,
     reorder_visual_rtl_line_to_logical,
 };
 use crate::layout::{analyze_page_layout, LayoutConfig};
+use crate::math::{
+    extract_formulas_from_lines, unicode_math_to_latex, ExtractedFormula, MathConfig,
+};
 use crate::registry::{LocalOcrModelRegistry, ResolvedOcrModelPair};
 use crate::table::{
     detect_ruled_table_grids, extract_tables_from_page, suppress_ruled_lines_for_detection,
@@ -49,6 +52,7 @@ pub struct PaddleOrtRuntimeLink {
     det_session: SessionId,
     rec_session: SessionId,
     cls_session: Option<SessionId>,
+    math_session: Option<SessionId>,
 }
 
 impl PaddleOrtRuntimeLink {
@@ -82,6 +86,20 @@ impl PaddleOrtRuntimeLink {
             },
             None => None,
         };
+        let math_session = match bundle.math_recognizer {
+            Some(ref math_ref) => match runtime.load_session(math_ref, ep_pref) {
+                Ok(id) => Some(id),
+                Err(err) => {
+                    let _ = runtime.unload_session(det_session);
+                    let _ = runtime.unload_session(rec_session);
+                    if let Some(cls) = cls_session {
+                        let _ = runtime.unload_session(cls);
+                    }
+                    return Err(err);
+                }
+            },
+            None => None,
+        };
 
         Ok(Self {
             runtime,
@@ -89,6 +107,7 @@ impl PaddleOrtRuntimeLink {
             det_session,
             rec_session,
             cls_session,
+            math_session,
         })
     }
 
@@ -110,6 +129,11 @@ impl PaddleOrtRuntimeLink {
     /// Returns optional ONNX Runtime session ID for the angle classifier model.
     pub const fn cls_session_id(&self) -> Option<SessionId> {
         self.cls_session
+    }
+
+    /// Returns optional ONNX Runtime session ID for the formula/math recognizer model.
+    pub const fn math_session_id(&self) -> Option<SessionId> {
+        self.math_session
     }
 
     /// Inspects tensor metadata (`SessionDescriptor`) for a loaded session via `docintel-ai`.
@@ -146,6 +170,18 @@ impl PaddleOrtRuntimeLink {
             None => Ok(None),
         }
     }
+
+    /// Executes optional formula/math ONNX inference through `InferenceRuntime`.
+    pub fn run_math_recognizer(
+        &self,
+        inputs: TensorMap,
+        cancel: &CancelToken,
+    ) -> DocIntelResult<Option<TensorMap>> {
+        match self.math_session {
+            Some(sid) => self.runtime.run(sid, inputs, cancel).map(Some),
+            None => Ok(None),
+        }
+    }
 }
 
 impl Drop for PaddleOrtRuntimeLink {
@@ -154,6 +190,9 @@ impl Drop for PaddleOrtRuntimeLink {
         let _ = self.runtime.unload_session(self.rec_session);
         if let Some(cls) = self.cls_session {
             let _ = self.runtime.unload_session(cls);
+        }
+        if let Some(math_id) = self.math_session {
+            let _ = self.runtime.unload_session(math_id);
         }
     }
 }
@@ -171,6 +210,8 @@ pub struct PaddleOcrEngine {
     ctc: CtcConfig,
     layout: LayoutConfig,
     table: TableConfig,
+    math: MathConfig,
+    math_input_name: String,
 }
 
 impl PaddleOcrEngine {
@@ -219,6 +260,8 @@ impl PaddleOcrEngine {
             ctc,
             layout: LayoutConfig::default(),
             table: TableConfig::default(),
+            math: MathConfig::default(),
+            math_input_name: "x".to_string(),
         })
     }
 
@@ -233,6 +276,25 @@ impl PaddleOcrEngine {
     pub fn with_table_config(mut self, table: TableConfig) -> DocIntelResult<Self> {
         table.validate()?;
         self.table = table;
+        Ok(self)
+    }
+
+    /// Overrides the default [`MathConfig`] and optional math ONNX input tensor name.
+    pub fn with_math_config(
+        mut self,
+        math: MathConfig,
+        math_input_name: impl Into<String>,
+    ) -> DocIntelResult<Self> {
+        math.validate()?;
+        let name = math_input_name.into();
+        if name.trim().is_empty() {
+            return Err(DocIntelError::invalid_input(
+                "EMPTY_TENSOR_NAME",
+                "math ONNX input tensor name must not be empty",
+            ));
+        }
+        self.math = math;
+        self.math_input_name = name;
         Ok(self)
     }
 
@@ -378,11 +440,18 @@ impl OcrEngine for PaddleOcrEngine {
         let rtl = layout_cfg_rtl(&self.layout, script.is_rtl());
         let table_res =
             extract_tables_from_page(&ocr_lines, &ruled_grids, rtl, &self.table, cancel)?;
+        let mut formula_res = extract_formulas_from_lines(&ocr_lines, &self.math, cancel)?;
+        if !formula_res.formulas.is_empty()
+            && self.link.math_session_id().is_some()
+            && !self.link.bundle.math_charset.is_empty()
+        {
+            self.refine_formulas_via_onnx(img, opts, &mut formula_res.formulas, cancel)?;
+        }
 
         let mut layout_cfg = self.layout;
         layout_cfg.rtl_column_order = rtl;
         let mut layout_res = analyze_page_layout(ocr_lines, &layout_cfg)?;
-        if !table_res.tables.is_empty() {
+        if !table_res.tables.is_empty() || !formula_res.formulas.is_empty() {
             for blk in &mut layout_res.blocks {
                 let cx = (blk.bbox.x0 + blk.bbox.x1) * 0.5;
                 let cy = (blk.bbox.y0 + blk.bbox.y1) * 0.5;
@@ -390,6 +459,10 @@ impl OcrEngine for PaddleOcrEngine {
                     cx >= t.bbox.x0 && cx <= t.bbox.x1 && cy >= t.bbox.y0 && cy <= t.bbox.y1
                 }) {
                     blk.kind = OcrBlockKind::TableCell;
+                } else if formula_res.formulas.iter().any(|f| {
+                    cx >= f.bbox.x0 && cx <= f.bbox.x1 && cy >= f.bbox.y0 && cy <= f.bbox.y1
+                }) {
+                    blk.kind = OcrBlockKind::Formula;
                 }
             }
         }
@@ -407,11 +480,76 @@ impl OcrEngine for PaddleOcrEngine {
             full_text: layout_res.full_text,
             blocks: layout_res.blocks,
             tables: table_res.tables,
+            formulas: formula_res.formulas,
             mean_confidence: mean_conf,
             uncertain_word_count: uncertain_words,
             elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
             provenance: Provenance::RecoveredOcr,
         })
+    }
+}
+
+impl PaddleOcrEngine {
+    fn refine_formulas_via_onnx(
+        &self,
+        img: &ImageBuffer,
+        opts: &OcrOptions,
+        formulas: &mut [ExtractedFormula],
+        cancel: &CancelToken,
+    ) -> DocIntelResult<()> {
+        let mut formula_regions = Vec::with_capacity(formulas.len());
+        let mut formula_boxes = Vec::with_capacity(formulas.len());
+        for f in formulas.iter() {
+            let b = f.bbox;
+            formula_boxes.push(b);
+            formula_regions.push(DetectedTextRegion {
+                bbox: b,
+                quad: [
+                    Point2f { x: b.x0, y: b.y0 },
+                    Point2f { x: b.x1, y: b.y0 },
+                    Point2f { x: b.x1, y: b.y1 },
+                    Point2f { x: b.x0, y: b.y1 },
+                ],
+                score: f.confidence.value(),
+                angle_deg: 0.0,
+            });
+        }
+
+        let (batch_tensor, valid_widths, batch_width_px) =
+            prepare_rec_batch_tensor(img, &formula_regions, &self.ctc, &self.limits, cancel)?;
+        let mut inputs = TensorMap::new();
+        inputs.insert(self.math_input_name.clone(), batch_tensor);
+
+        let Some(outputs) = self.link.run_math_recognizer(inputs, cancel)? else {
+            return Ok(());
+        };
+        let Some(logits) = outputs.values().next() else {
+            return Ok(());
+        };
+
+        let decoded = decode_ctc_batch(
+            logits,
+            &self.link.bundle.math_charset,
+            &valid_widths,
+            batch_width_px,
+            &formula_boxes,
+            opts,
+            &self.ctc,
+        )?;
+
+        for (formula, rec_line) in formulas.iter_mut().zip(decoded) {
+            let trimmed = rec_line.text.trim();
+            if !trimmed.is_empty() {
+                formula.raw_text = trimmed.to_string();
+                formula.latex = unicode_math_to_latex(trimmed);
+                formula.confidence = rec_line.confidence;
+                formula.uncertain = rec_line.uncertain
+                    || rec_line
+                        .confidence
+                        .is_uncertain(self.math.uncertainty_threshold);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -1724,6 +1862,158 @@ mod tests {
         assert_eq!(parsed["records"][0]["Doc"], "206");
         assert_eq!(parsed["records"][0]["2026"], "620");
         assert!(res.blocks.iter().any(|b| b.kind == OcrBlockKind::TableCell));
+        Ok(())
+    }
+
+    #[test]
+    fn end_to_end_math_onnx_and_structural_parser_recover_latex_and_formula_ir(
+    ) -> DocIntelResult<()> {
+        use docintel_types::ir::BlockKind;
+
+        let dir = tempdir().map_err(|_| DocIntelError::IoFailure {
+            code: "TEST_IO".into(),
+        })?;
+        let det_bytes = build_dbnet_reducemean_detector_onnx();
+        let rec_bytes = build_conv_ctc_recognizer_onnx();
+        let math_bytes = build_conv_ctc_recognizer_onnx();
+        let dict_bytes = b"x\n2\n+\n\xcf\x80\n=\n6\n"; // x, 2, +, π, =, 6
+        let math_dict_bytes = "x\n²\n+\nπ\n=\n6\n".as_bytes();
+
+        fs::write(dir.path().join("det.onnx"), &det_bytes).map_err(|_| {
+            DocIntelError::IoFailure {
+                code: "TEST_IO".into(),
+            }
+        })?;
+        fs::write(dir.path().join("rec.onnx"), &rec_bytes).map_err(|_| {
+            DocIntelError::IoFailure {
+                code: "TEST_IO".into(),
+            }
+        })?;
+        fs::write(dir.path().join("math_rec.onnx"), &math_bytes).map_err(|_| {
+            DocIntelError::IoFailure {
+                code: "TEST_IO".into(),
+            }
+        })?;
+        fs::write(dir.path().join("dict.txt"), dict_bytes).map_err(|_| {
+            DocIntelError::IoFailure {
+                code: "TEST_IO".into(),
+            }
+        })?;
+        fs::write(dir.path().join("math_dict.txt"), math_dict_bytes).map_err(|_| {
+            DocIntelError::IoFailure {
+                code: "TEST_IO".into(),
+            }
+        })?;
+
+        let manifest = OcrModelManifest {
+            schema_version: 1,
+            pack_id: "ppocr-v4-math".to_string(),
+            artifacts: vec![
+                OcrModelArtifact {
+                    role: OcrModelRole::TextDetection,
+                    model_id: "det-math".to_string(),
+                    version: "4.0.0".to_string(),
+                    license: "Apache-2.0".to_string(),
+                    onnx_sha256: sha256_hex(&det_bytes),
+                    onnx_rel_path: "det.onnx".to_string(),
+                    charset_rel_path: None,
+                    charset_sha256: None,
+                    languages: vec!["en".to_string()],
+                    model_tier: Some("tiny".to_string()),
+                },
+                OcrModelArtifact {
+                    role: OcrModelRole::TextRecognition,
+                    model_id: "rec-math-text".to_string(),
+                    version: "4.0.0".to_string(),
+                    license: "Apache-2.0".to_string(),
+                    onnx_sha256: sha256_hex(&rec_bytes),
+                    onnx_rel_path: "rec.onnx".to_string(),
+                    charset_rel_path: Some("dict.txt".to_string()),
+                    charset_sha256: Some(sha256_hex(dict_bytes)),
+                    languages: vec!["en".to_string()],
+                    model_tier: Some("tiny".to_string()),
+                },
+                OcrModelArtifact {
+                    role: OcrModelRole::MathRecognition,
+                    model_id: "math-latex-cnn".to_string(),
+                    version: "4.0.0".to_string(),
+                    license: "MIT".to_string(),
+                    onnx_sha256: sha256_hex(&math_bytes),
+                    onnx_rel_path: "math_rec.onnx".to_string(),
+                    charset_rel_path: Some("math_dict.txt".to_string()),
+                    charset_sha256: Some(sha256_hex(math_dict_bytes)),
+                    languages: vec!["en".to_string()],
+                    model_tier: Some("tiny".to_string()),
+                },
+            ],
+        };
+
+        let registry = LocalOcrModelRegistry::new();
+        registry.register_manifest(dir.path(), manifest)?;
+        let runtime: Arc<dyn InferenceRuntime> = Arc::new(OrtRuntime::discover()?);
+        let link = Arc::new(PaddleOrtRuntimeLink::from_registry(
+            runtime,
+            &registry,
+            "ppocr-v4-math",
+            &["en".to_string()],
+            ExecutionProviderPref::Auto,
+        )?);
+        assert!(link.math_session_id().is_some());
+
+        let engine = PaddleOcrEngine::with_configs(
+            link,
+            "x",
+            "x",
+            ResourceLimits::default(),
+            DbNetConfig {
+                unclip_ratio: 1.0,
+                box_thresh: 0.35,
+                ..DbNetConfig::default()
+            },
+            CtcConfig::default(),
+        )?;
+
+        // Render centered equation: "x2 + π = 6" (text rec) refined by MathRecognition ONNX to "x² + π = 6" -> LaTeX "x^2 + \pi = 6".
+        let w = 256u32;
+        let h = 112u32;
+        let mut data = vec![248u8; (w * h * 3) as usize];
+        let ink = 8u8;
+        for x in 48..144 {
+            let off = ((24 + 47) * (w as usize) + x) * 3;
+            data[off] = ink;
+            data[off + 1] = ink;
+            data[off + 2] = ink;
+        }
+        // Glyphs (dict: 0=x, 1=2/², 2=+, 3=π, 4==, 5=6) with 3-step spaces between tokens:
+        draw_glyph_token(&mut data, w as usize, 48, 24, Some(0), ink); // x
+        draw_glyph_token(&mut data, w as usize, 56, 24, Some(1), ink); // 2 / ²
+        draw_glyph_token(&mut data, w as usize, 88, 24, Some(2), ink); // +
+        draw_glyph_token(&mut data, w as usize, 120, 24, Some(3), ink); // π
+        draw_glyph_token(&mut data, w as usize, 152, 24, Some(4), ink); // =
+        draw_glyph_token(&mut data, w as usize, 184, 24, Some(5), ink); // 6
+                                                                        // Extend baseline under the remaining glyphs to connect equation on one line:
+        for x in 48..192 {
+            let off = ((24 + 47) * (w as usize) + x) * 3;
+            data[off] = ink;
+            data[off + 1] = ink;
+            data[off + 2] = ink;
+        }
+
+        let img = ImageBuffer::new(w, h, PixelFormat::Rgb8, data, None)?;
+        let res = engine.recognize_page(&img, &OcrOptions::default(), &CancelToken::new())?;
+
+        assert_eq!(res.formulas.len(), 1);
+        let formula = &res.formulas[0];
+        assert_eq!(formula.raw_text, "x² + π = 6");
+        assert_eq!(formula.latex, "x^2 + \\pi = 6");
+        assert!(!formula.uncertain);
+        assert_eq!(res.blocks[0].kind, OcrBlockKind::Formula);
+        assert_eq!(
+            formula.to_ir_block(0).kind,
+            BlockKind::Formula {
+                latex: "x^2 + \\pi = 6".to_string()
+            }
+        );
         Ok(())
     }
 }

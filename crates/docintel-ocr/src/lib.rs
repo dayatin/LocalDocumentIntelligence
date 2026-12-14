@@ -7,6 +7,7 @@ pub mod dbnet;
 pub mod engine;
 pub mod languages;
 pub mod layout;
+pub mod math;
 pub mod registry;
 pub mod table;
 pub mod tesseract;
@@ -26,6 +27,10 @@ pub use languages::{
     OcrScriptFamily,
 };
 pub use layout::{analyze_page_layout, LayoutAnalysisResult, LayoutConfig};
+pub use math::{
+    extract_formulas_from_lines, line_words_to_latex, looks_like_math_line, unicode_math_to_latex,
+    ExtractedFormula, FormulaExtractionResult, FormulaKind, MathConfig,
+};
 pub use registry::{
     sha256_hex, validate_ocr_license, verify_file_sha256, LocalOcrModelRegistry, OcrModelArtifact,
     OcrModelManifest, OcrModelRole, ResolvedOcrModelPair,

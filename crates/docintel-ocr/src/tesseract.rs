@@ -19,6 +19,7 @@ use docintel_types::{
 use crate::engine::OcrEngine;
 use crate::languages::{primary_script_for_languages, resolve_tesseract_lang_arg};
 use crate::layout::{analyze_page_layout, LayoutConfig};
+use crate::math::{extract_formulas_from_lines, MathConfig};
 use crate::table::{detect_ruled_table_grids, extract_tables_from_page, TableConfig};
 use crate::types::{OcrBlockKind, OcrLine, OcrOptions, OcrWord, PageOcrResult};
 
@@ -315,12 +316,14 @@ pub fn parse_tesseract_tsv(
         &TableConfig::default(),
         &CancelToken::new(),
     )?;
+    let math_res =
+        extract_formulas_from_lines(&ocr_lines, &MathConfig::default(), &CancelToken::new())?;
     let layout_cfg = LayoutConfig {
         rtl_column_order: rtl,
         ..LayoutConfig::default()
     };
     let mut layout = analyze_page_layout(ocr_lines, &layout_cfg)?;
-    if !table_res.tables.is_empty() {
+    if !table_res.tables.is_empty() || !math_res.formulas.is_empty() {
         for blk in &mut layout.blocks {
             let cx = (blk.bbox.x0 + blk.bbox.x1) * 0.5;
             let cy = (blk.bbox.y0 + blk.bbox.y1) * 0.5;
@@ -330,6 +333,12 @@ pub fn parse_tesseract_tsv(
                 .any(|t| cx >= t.bbox.x0 && cx <= t.bbox.x1 && cy >= t.bbox.y0 && cy <= t.bbox.y1)
             {
                 blk.kind = OcrBlockKind::TableCell;
+            } else if math_res
+                .formulas
+                .iter()
+                .any(|f| cx >= f.bbox.x0 && cx <= f.bbox.x1 && cy >= f.bbox.y0 && cy <= f.bbox.y1)
+            {
+                blk.kind = OcrBlockKind::Formula;
             }
         }
     }
@@ -347,6 +356,7 @@ pub fn parse_tesseract_tsv(
         full_text: layout.full_text,
         blocks: layout.blocks,
         tables: table_res.tables,
+        formulas: math_res.formulas,
         mean_confidence: mean_conf,
         uncertain_word_count,
         elapsed_ms,

@@ -108,8 +108,12 @@ pub struct ResolvedOcrModelPair {
     pub recognizer: VerifiedModelRef,
     /// Verified optional orientation classifier ONNX model ref.
     pub classifier: Option<VerifiedModelRef>,
+    /// Verified optional formula/LaTeX ONNX model ref (`4.6`).
+    pub math_recognizer: Option<VerifiedModelRef>,
     /// Line-delimited recognition vocabulary (`index 0` reserved cleanly for CTC blank when configured).
     pub charset: Vec<String>,
+    /// Optional token vocabulary for [`ResolvedOcrModelPair::math_recognizer`].
+    pub math_charset: Vec<String>,
 }
 
 /// Thread-safe offline registry mapping pack IDs to verified local OCR bundles (`0` network calls).
@@ -227,6 +231,17 @@ impl LocalOcrModelRegistry {
             Some(cls_art) => Some(verify_artifact_onnx(&bundle_dir, cls_art)?),
             None => None,
         };
+        let (math_ref, math_charset) = match manifest
+            .artifacts
+            .iter()
+            .find(|a| a.role == OcrModelRole::MathRecognition)
+        {
+            Some(math_art) => (
+                Some(verify_artifact_onnx(&bundle_dir, math_art)?),
+                load_and_verify_charset(&bundle_dir, math_art)?,
+            ),
+            None => (None, Vec::new()),
+        };
 
         let charset = load_and_verify_charset(&bundle_dir, rec_art)?;
 
@@ -235,7 +250,9 @@ impl LocalOcrModelRegistry {
             detector: det_ref,
             recognizer: rec_ref,
             classifier: cls_ref,
+            math_recognizer: math_ref,
             charset,
+            math_charset,
         })
     }
 
