@@ -66,7 +66,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.12.0';
 
   @override
-  int get rustContentHash => -857993970;
+  int get rustContentHash => 1712821684;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -152,6 +152,11 @@ abstract class RustLibApi extends BaseApi {
     required String modelsDir,
   });
 
+  Future<List<String>> crateApiListModelVersions({
+    required String modelsDir,
+    required String packageId,
+  });
+
   Future<List<FfiPdfAnnotation>> crateApiListPdfAnnotations({
     required String path,
     int? pageIndex,
@@ -161,6 +166,13 @@ abstract class RustLibApi extends BaseApi {
   Future<FfiOpenedPdfDocument> crateApiOpenPdfDocument({
     required String path,
     required FfiDeviceTier tier,
+  });
+
+  Future<void> crateApiRegisterTrustedModelKey({
+    required String modelsDir,
+    required String keyId,
+    required String publicKeyHex,
+    required bool enforceStrict,
   });
 
   Future<void> crateApiRemoveInstalledModel({
@@ -193,6 +205,12 @@ abstract class RustLibApi extends BaseApi {
     required FfiRestorationConfig config,
     required int maxPreviewEdgePx,
     required FfiDeviceTier tier,
+  });
+
+  Future<FfiInstalledModelRecord> crateApiRollbackModelPackage({
+    required String modelsDir,
+    required String packageId,
+    String? targetVersion,
   });
 
   Stream<FfiJobEvent> crateApiRunCancellableProbeStream({
@@ -809,6 +827,40 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<List<String>> crateApiListModelVersions({
+    required String modelsDir,
+    required String packageId,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(modelsDir, serializer);
+          sse_encode_String(packageId, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 17,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_String,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiListModelVersionsConstMeta,
+        argValues: [modelsDir, packageId],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiListModelVersionsConstMeta => const TaskConstMeta(
+    debugName: "list_model_versions",
+    argNames: ["modelsDir", "packageId"],
+  );
+
+  @override
   Future<List<FfiPdfAnnotation>> crateApiListPdfAnnotations({
     required String path,
     int? pageIndex,
@@ -824,7 +876,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 17,
+            funcId: 18,
             port: port_,
           );
         },
@@ -858,7 +910,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 18,
+            funcId: 19,
             port: port_,
           );
         },
@@ -879,6 +931,45 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
+  Future<void> crateApiRegisterTrustedModelKey({
+    required String modelsDir,
+    required String keyId,
+    required String publicKeyHex,
+    required bool enforceStrict,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(modelsDir, serializer);
+          sse_encode_String(keyId, serializer);
+          sse_encode_String(publicKeyHex, serializer);
+          sse_encode_bool(enforceStrict, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 20,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiRegisterTrustedModelKeyConstMeta,
+        argValues: [modelsDir, keyId, publicKeyHex, enforceStrict],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiRegisterTrustedModelKeyConstMeta =>
+      const TaskConstMeta(
+        debugName: "register_trusted_model_key",
+        argNames: ["modelsDir", "keyId", "publicKeyHex", "enforceStrict"],
+      );
+
+  @override
   Future<void> crateApiRemoveInstalledModel({
     required String modelsDir,
     required String packageId,
@@ -892,7 +983,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 19,
+            funcId: 21,
             port: port_,
           );
         },
@@ -933,7 +1024,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 20,
+            funcId: 22,
             port: port_,
           );
         },
@@ -980,7 +1071,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 21,
+            funcId: 23,
             port: port_,
           );
         },
@@ -1039,7 +1130,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 22,
+            funcId: 24,
             port: port_,
           );
         },
@@ -1061,6 +1152,43 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<FfiInstalledModelRecord> crateApiRollbackModelPackage({
+    required String modelsDir,
+    required String packageId,
+    String? targetVersion,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(modelsDir, serializer);
+          sse_encode_String(packageId, serializer);
+          sse_encode_opt_String(targetVersion, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 25,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_ffi_installed_model_record,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiRollbackModelPackageConstMeta,
+        argValues: [modelsDir, packageId, targetVersion],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiRollbackModelPackageConstMeta =>
+      const TaskConstMeta(
+        debugName: "rollback_model_package",
+        argNames: ["modelsDir", "packageId", "targetVersion"],
+      );
+
+  @override
   Stream<FfiJobEvent> crateApiRunCancellableProbeStream({
     required String jobId,
     required int totalSteps,
@@ -1079,7 +1207,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             pdeCallFfi(
               generalizedFrbRustBinding,
               serializer,
-              funcId: 23,
+              funcId: 26,
               port: port_,
             );
           },
@@ -1120,7 +1248,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 24,
+            funcId: 27,
             port: port_,
           );
         },
@@ -1157,7 +1285,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 25,
+            funcId: 28,
             port: port_,
           );
         },
@@ -1195,7 +1323,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 26,
+            funcId: 29,
             port: port_,
           );
         },
@@ -1231,7 +1359,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 27,
+            funcId: 30,
             port: port_,
           );
         },
@@ -1262,7 +1390,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 28,
+            funcId: 31,
             port: port_,
           );
         },
@@ -1297,7 +1425,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 29,
+            funcId: 32,
             port: port_,
           );
         },
@@ -1526,8 +1654,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   FfiInstalledModelRecord dco_decode_ffi_installed_model_record(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 11)
-      throw Exception('unexpected arr length: expect 11 but see ${arr.length}');
+    if (arr.length != 13)
+      throw Exception('unexpected arr length: expect 13 but see ${arr.length}');
     return FfiInstalledModelRecord(
       packageId: dco_decode_String(arr[0]),
       version: dco_decode_String(arr[1]),
@@ -1539,7 +1667,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       source: dco_decode_ffi_model_install_source(arr[7]),
       totalBytes: dco_decode_u_64(arr[8]),
       verifiedSha256: dco_decode_String(arr[9]),
-      installedAtEpochSecs: dco_decode_u_64(arr[10]),
+      signerKeyId: dco_decode_opt_String(arr[10]),
+      signatureVerified: dco_decode_bool(arr[11]),
+      installedAtEpochSecs: dco_decode_u_64(arr[12]),
     );
   }
 
@@ -2432,6 +2562,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_source = sse_decode_ffi_model_install_source(deserializer);
     var var_totalBytes = sse_decode_u_64(deserializer);
     var var_verifiedSha256 = sse_decode_String(deserializer);
+    var var_signerKeyId = sse_decode_opt_String(deserializer);
+    var var_signatureVerified = sse_decode_bool(deserializer);
     var var_installedAtEpochSecs = sse_decode_u_64(deserializer);
     return FfiInstalledModelRecord(
       packageId: var_packageId,
@@ -2444,6 +2576,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       source: var_source,
       totalBytes: var_totalBytes,
       verifiedSha256: var_verifiedSha256,
+      signerKeyId: var_signerKeyId,
+      signatureVerified: var_signatureVerified,
       installedAtEpochSecs: var_installedAtEpochSecs,
     );
   }
@@ -3542,6 +3676,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_ffi_model_install_source(self.source, serializer);
     sse_encode_u_64(self.totalBytes, serializer);
     sse_encode_String(self.verifiedSha256, serializer);
+    sse_encode_opt_String(self.signerKeyId, serializer);
+    sse_encode_bool(self.signatureVerified, serializer);
     sse_encode_u_64(self.installedAtEpochSecs, serializer);
   }
 

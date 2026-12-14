@@ -1,20 +1,25 @@
-//! Isolated local model registry, offline model import, and opt-in resumable HTTPS downloads
-//! (`REQ-AI-005`, `0.2.3`).
+//! Isolated local model registry, offline model import, Ed25519 + SHA-256 verification,
+//! versioning & atomic rollback, and opt-in resumable HTTPS downloads (`REQ-AI-005`, `REQ-AI-006`, `REQ-SEC-005`).
 //!
 //! This is the ONLY workspace crate permitted opt-in network dependencies (`deny.toml`),
 //! and it must NEVER accept document objects, page buffers, filenames, or OCR text.
 
 pub mod downloader;
 pub mod registry;
+pub mod signing;
 pub mod types;
 
 pub use downloader::OptInHttpsDownloader;
 pub use registry::{LocalModelCatalog, DEFAULT_OFFLINE_MAX_ARTIFACT_BYTES};
+pub use signing::{
+    canonical_manifest_signing_bytes, sign_manifest_with_seed, verifying_key_hex_from_seed,
+    SignatureEnforcement, TrustedKeyring,
+};
 pub use types::{
     compute_package_digest, sha256_bytes, sha256_file_streaming, validate_download_url,
     validate_permissive_license, validate_safe_segment, validate_sha256_hex, DownloadPolicy,
     DownloadProgress, InstallSource, InstalledModelRecord, ModelFileEntry, ModelPackageKind,
-    ModelPackageManifest, ModelPackageTier, OfflineSingleFileSpec,
+    ModelPackageManifest, ModelPackageTier, OfflineSingleFileSpec, PackageVersionHistory,
 };
 
 use docintel_types::SubsystemInfo;

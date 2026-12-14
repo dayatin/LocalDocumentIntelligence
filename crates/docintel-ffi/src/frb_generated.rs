@@ -38,7 +38,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.12.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -857993970;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1712821684;
 
 // Section: executor
 
@@ -633,6 +633,41 @@ fn wire__crate__api__list_installed_models_impl(
         },
     )
 }
+fn wire__crate__api__list_model_versions_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "list_model_versions",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_models_dir = <String>::sse_decode(&mut deserializer);
+            let api_package_id = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, String>((move || {
+                    let output_ok =
+                        crate::api::list_model_versions(api_models_dir, api_package_id)?;
+                    Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
 fn wire__crate__api__list_pdf_annotations_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -697,6 +732,47 @@ fn wire__crate__api__open_pdf_document_impl(
             move |context| {
                 transform_result_sse::<_, String>((move || {
                     let output_ok = crate::api::open_pdf_document(api_path, api_tier)?;
+                    Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__api__register_trusted_model_key_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "register_trusted_model_key",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_models_dir = <String>::sse_decode(&mut deserializer);
+            let api_key_id = <String>::sse_decode(&mut deserializer);
+            let api_public_key_hex = <String>::sse_decode(&mut deserializer);
+            let api_enforce_strict = <bool>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, String>((move || {
+                    let output_ok = crate::api::register_trusted_model_key(
+                        api_models_dir,
+                        api_key_id,
+                        api_public_key_hex,
+                        api_enforce_strict,
+                    )?;
                     Ok(output_ok)
                 })())
             }
@@ -866,6 +942,45 @@ fn wire__crate__api__restore_image_preview_impl(
                         api_config,
                         api_max_preview_edge_px,
                         api_tier,
+                    )?;
+                    Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__api__rollback_model_package_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "rollback_model_package",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_models_dir = <String>::sse_decode(&mut deserializer);
+            let api_package_id = <String>::sse_decode(&mut deserializer);
+            let api_target_version = <Option<String>>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, String>((move || {
+                    let output_ok = crate::api::rollback_model_package(
+                        api_models_dir,
+                        api_package_id,
+                        api_target_version,
                     )?;
                     Ok(output_ok)
                 })())
@@ -1363,6 +1478,8 @@ impl SseDecode for crate::api::FfiInstalledModelRecord {
         let mut var_source = <crate::api::FfiModelInstallSource>::sse_decode(deserializer);
         let mut var_totalBytes = <u64>::sse_decode(deserializer);
         let mut var_verifiedSha256 = <String>::sse_decode(deserializer);
+        let mut var_signerKeyId = <Option<String>>::sse_decode(deserializer);
+        let mut var_signatureVerified = <bool>::sse_decode(deserializer);
         let mut var_installedAtEpochSecs = <u64>::sse_decode(deserializer);
         return crate::api::FfiInstalledModelRecord {
             package_id: var_packageId,
@@ -1375,6 +1492,8 @@ impl SseDecode for crate::api::FfiInstalledModelRecord {
             source: var_source,
             total_bytes: var_totalBytes,
             verified_sha256: var_verifiedSha256,
+            signer_key_id: var_signerKeyId,
+            signature_verified: var_signatureVerified,
             installed_at_epoch_secs: var_installedAtEpochSecs,
         };
     }
@@ -2311,23 +2430,26 @@ fn pde_ffi_dispatcher_primary_impl(
             data_len,
         ),
         16 => wire__crate__api__list_installed_models_impl(port, ptr, rust_vec_len, data_len),
-        17 => wire__crate__api__list_pdf_annotations_impl(port, ptr, rust_vec_len, data_len),
-        18 => wire__crate__api__open_pdf_document_impl(port, ptr, rust_vec_len, data_len),
-        19 => wire__crate__api__remove_installed_model_impl(port, ptr, rust_vec_len, data_len),
-        20 => wire__crate__api__render_pdf_page_preview_impl(port, ptr, rust_vec_len, data_len),
-        21 => wire__crate__api__render_pdf_viewport_tiles_impl(port, ptr, rust_vec_len, data_len),
-        22 => wire__crate__api__restore_image_preview_impl(port, ptr, rust_vec_len, data_len),
-        23 => {
+        17 => wire__crate__api__list_model_versions_impl(port, ptr, rust_vec_len, data_len),
+        18 => wire__crate__api__list_pdf_annotations_impl(port, ptr, rust_vec_len, data_len),
+        19 => wire__crate__api__open_pdf_document_impl(port, ptr, rust_vec_len, data_len),
+        20 => wire__crate__api__register_trusted_model_key_impl(port, ptr, rust_vec_len, data_len),
+        21 => wire__crate__api__remove_installed_model_impl(port, ptr, rust_vec_len, data_len),
+        22 => wire__crate__api__render_pdf_page_preview_impl(port, ptr, rust_vec_len, data_len),
+        23 => wire__crate__api__render_pdf_viewport_tiles_impl(port, ptr, rust_vec_len, data_len),
+        24 => wire__crate__api__restore_image_preview_impl(port, ptr, rust_vec_len, data_len),
+        25 => wire__crate__api__rollback_model_package_impl(port, ptr, rust_vec_len, data_len),
+        26 => {
             wire__crate__api__run_cancellable_probe_stream_impl(port, ptr, rust_vec_len, data_len)
         }
-        24 => wire__crate__api__run_image_batch_restoration_impl(port, ptr, rust_vec_len, data_len),
-        25 => wire__crate__api__strip_pdf_metadata_impl(port, ptr, rust_vec_len, data_len),
-        26 => wire__crate__api__update_pdf_metadata_impl(port, ptr, rust_vec_len, data_len),
-        27 => {
+        27 => wire__crate__api__run_image_batch_restoration_impl(port, ptr, rust_vec_len, data_len),
+        28 => wire__crate__api__strip_pdf_metadata_impl(port, ptr, rust_vec_len, data_len),
+        29 => wire__crate__api__update_pdf_metadata_impl(port, ptr, rust_vec_len, data_len),
+        30 => {
             wire__crate__api__validate_image_dimensions_ffi_impl(port, ptr, rust_vec_len, data_len)
         }
-        28 => wire__crate__api__validate_relative_path_ffi_impl(port, ptr, rust_vec_len, data_len),
-        29 => wire__crate__api__verify_installed_model_impl(port, ptr, rust_vec_len, data_len),
+        31 => wire__crate__api__validate_relative_path_ffi_impl(port, ptr, rust_vec_len, data_len),
+        32 => wire__crate__api__verify_installed_model_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -2548,6 +2670,8 @@ impl flutter_rust_bridge::IntoDart for crate::api::FfiInstalledModelRecord {
             self.source.into_into_dart().into_dart(),
             self.total_bytes.into_into_dart().into_dart(),
             self.verified_sha256.into_into_dart().into_dart(),
+            self.signer_key_id.into_into_dart().into_dart(),
+            self.signature_verified.into_into_dart().into_dart(),
             self.installed_at_epoch_secs.into_into_dart().into_dart(),
         ]
         .into_dart()
@@ -3497,6 +3621,8 @@ impl SseEncode for crate::api::FfiInstalledModelRecord {
         <crate::api::FfiModelInstallSource>::sse_encode(self.source, serializer);
         <u64>::sse_encode(self.total_bytes, serializer);
         <String>::sse_encode(self.verified_sha256, serializer);
+        <Option<String>>::sse_encode(self.signer_key_id, serializer);
+        <bool>::sse_encode(self.signature_verified, serializer);
         <u64>::sse_encode(self.installed_at_epoch_secs, serializer);
     }
 }

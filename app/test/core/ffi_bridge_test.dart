@@ -500,6 +500,12 @@ void main() {
     );
     expect(verified.packageId, 'ppocr-v4-ffi-tiny');
 
+    final List<String> versions = await service.listModelVersions(
+      modelsDir: modelsRoot.path,
+      packageId: 'ppocr-v4-ffi-tiny',
+    );
+    expect(versions, <String>['1.0.0']);
+
     // Offline Lock strictly blocks remote HTTPS download at FFI boundary.
     await expectLater(
       () => service.downloadVerifiedModelBundle(
@@ -507,6 +513,23 @@ void main() {
         manifestUrl: 'https://models.example.invalid/pack/manifest.json',
         offlineLockEnabled: true,
         userOptInConfirmed: true,
+      ),
+      throwsA(anything),
+    );
+
+    // Register a valid Ed25519 public key (RFC 8032 test vector #1) with strict enforcement,
+    // confirming unsigned bundles are rejected across live FFI DLL.
+    await service.registerTrustedModelKey(
+      modelsDir: modelsRoot.path,
+      keyId: 'rfc8032-test-key',
+      publicKeyHex:
+          'd75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a',
+      enforceStrict: true,
+    );
+    await expectLater(
+      () => service.importOfflineModelBundle(
+        modelsDir: modelsRoot.path,
+        bundleDir: bundleSrc.path,
       ),
       throwsA(anything),
     );

@@ -1857,6 +1857,10 @@ pub struct FfiInstalledModelRecord {
     pub total_bytes: u64,
     /// Package-level verified SHA-256 summary hex digest.
     pub verified_sha256: String,
+    /// Verified Ed25519 signer key identifier when cryptographically signed.
+    pub signer_key_id: Option<String>,
+    /// True when the manifest signature was cryptographically verified with Ed25519.
+    pub signature_verified: bool,
     /// Unix epoch installation timestamp in seconds.
     pub installed_at_epoch_secs: u64,
 }
@@ -1874,6 +1878,8 @@ impl From<InstalledModelRecord> for FfiInstalledModelRecord {
             source: rec.source.into(),
             total_bytes: rec.total_bytes,
             verified_sha256: rec.verified_sha256,
+            signer_key_id: rec.signer_key_id,
+            signature_verified: rec.signature_verified,
             installed_at_epoch_secs: rec.installed_at_epoch_secs,
         }
     }
@@ -1954,6 +1960,46 @@ pub fn remove_installed_model(models_dir: String, package_id: String) -> Result<
     ffi_boundary("models", || {
         let catalog = LocalModelCatalog::open(Path::new(&models_dir))?;
         catalog.remove_installed(&package_id)
+    })
+}
+
+/// Registers a trusted 32-byte Ed25519 publisher key in `models_dir` and optionally enables strict
+/// cryptographic signature enforcement (`REQ-AI-006`, `REQ-SEC-005`).
+pub fn register_trusted_model_key(
+    models_dir: String,
+    key_id: String,
+    public_key_hex: String,
+    enforce_strict: bool,
+) -> Result<(), String> {
+    ffi_boundary("models", || {
+        let catalog = LocalModelCatalog::open(Path::new(&models_dir))?;
+        catalog.register_trusted_key(&key_id, &public_key_hex, enforce_strict)
+    })
+}
+
+/// Lists all installed semantic versions for `package_id` (active version first).
+pub fn list_model_versions(models_dir: String, package_id: String) -> Result<Vec<String>, String> {
+    ffi_boundary("models", || {
+        let catalog = LocalModelCatalog::open(Path::new(&models_dir))?;
+        catalog.list_versions(&package_id)
+    })
+}
+
+/// Atomically rolls back `package_id` to `target_version` (or the immediately prior healthy
+/// version when `None`) after verifying SHA-256 and Ed25519 integrity on disk (`REQ-AI-006`).
+pub fn rollback_model_package(
+    models_dir: String,
+    package_id: String,
+    target_version: Option<String>,
+) -> Result<FfiInstalledModelRecord, String> {
+    ffi_boundary("models", || {
+        let catalog = LocalModelCatalog::open(Path::new(&models_dir))?;
+        let rec = catalog.rollback_package(
+            &package_id,
+            target_version.as_deref(),
+            &CancelToken::new(),
+        )?;
+        Ok(rec.into())
     })
 }
 
@@ -2566,6 +2612,110 @@ mod tests {
                 .unwrap_or(99),
             0
         );
+
+        // Signed Ed25519 multi-version install -> tamper rejection -> atomic rollback via FFI.
+        let seed = [0x33u8; 32];
+        let pub_hex = docintel_models::verifying_key_hex_from_seed(&seed);
+        assert!(register_trusted_model_key(
+            models_dir.to_string_lossy().to_string(),
+            "ffi-prod-key".to_string(),
+            pub_hex,
+            true,
+        )
+        .is_ok());
+
+        for (ver, bytes) in [
+            ("1.0.0", b"V1_FFI".as_slice()),
+            ("1.1.0", b"V2_FFI".as_slice()),
+        ] {
+            let bdir = dir.join(format!("signed_{ver}"));
+            let _ = std::fs::create_dir_all(&bdir);
+            assert!(std::fs::write(bdir.join("model.onnx"), bytes).is_ok());
+            let mut m = docintel_models::ModelPackageManifest {
+                schema_version: 1,
+                package_id: "signed-ffi-pkg".to_string(),
+                version: ver.to_string(),
+                kind: ModelPackageKind::OcrBundle,
+                tier: ModelPackageTier::Tiny,
+                license: "Apache-2.0".to_string(),
+                languages: vec!["en".to_string()],
+                files: vec![docintel_models::ModelFileEntry {
+                    relative_path: "model.onnx".to_string(),
+                    sha256: docintel_models::sha256_bytes(bytes),
+                    size_bytes: bytes.len() as u64,
+                    download_url: None,
+                }],
+                signer_key_id: None,
+                signature_hex: None,
+            };
+            assert!(
+                docintel_models::sign_manifest_with_seed(&mut m, "ffi-prod-key", &seed).is_ok()
+            );
+            assert!(std::fs::write(
+                bdir.join("manifest.json"),
+                m.to_json_pretty().unwrap_or_default()
+            )
+            .is_ok());
+            let res = import_offline_model_bundle(
+                models_dir.to_string_lossy().to_string(),
+                bdir.to_string_lossy().to_string(),
+            );
+            assert!(res.is_ok(), "signed import {ver} failed: {res:?}");
+            if let Ok(r) = res {
+                assert!(r.signature_verified);
+                assert_eq!(r.signer_key_id.as_deref(), Some("ffi-prod-key"));
+            }
+        }
+
+        // Tampered unsigned bundle rejected cleanly in strict mode leaving 1.1.0 active.
+        let bad_dir = dir.join("tampered_v12");
+        let _ = std::fs::create_dir_all(&bad_dir);
+        assert!(std::fs::write(bad_dir.join("model.onnx"), b"BAD").is_ok());
+        let bad_m = docintel_models::ModelPackageManifest {
+            schema_version: 1,
+            package_id: "signed-ffi-pkg".to_string(),
+            version: "1.2.0".to_string(),
+            kind: ModelPackageKind::OcrBundle,
+            tier: ModelPackageTier::Tiny,
+            license: "Apache-2.0".to_string(),
+            languages: vec!["en".to_string()],
+            files: vec![docintel_models::ModelFileEntry {
+                relative_path: "model.onnx".to_string(),
+                sha256: docintel_models::sha256_bytes(b"BAD"),
+                size_bytes: 3,
+                download_url: None,
+            }],
+            signer_key_id: None,
+            signature_hex: None,
+        };
+        assert!(std::fs::write(
+            bad_dir.join("manifest.json"),
+            bad_m.to_json_pretty().unwrap_or_default()
+        )
+        .is_ok());
+        assert!(import_offline_model_bundle(
+            models_dir.to_string_lossy().to_string(),
+            bad_dir.to_string_lossy().to_string(),
+        )
+        .is_err());
+
+        let vers = list_model_versions(
+            models_dir.to_string_lossy().to_string(),
+            "signed-ffi-pkg".to_string(),
+        );
+        assert_eq!(vers, Ok(vec!["1.1.0".to_string(), "1.0.0".to_string()]));
+
+        let rolled = rollback_model_package(
+            models_dir.to_string_lossy().to_string(),
+            "signed-ffi-pkg".to_string(),
+            None,
+        );
+        assert!(rolled.is_ok());
+        if let Ok(r) = rolled {
+            assert_eq!(r.version, "1.0.0");
+            assert!(r.signature_verified);
+        }
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

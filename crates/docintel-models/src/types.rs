@@ -80,7 +80,11 @@ pub struct ModelPackageManifest {
     pub languages: Vec<String>,
     /// Files included in the package.
     pub files: Vec<ModelFileEntry>,
-    /// Optional hex-encoded Ed25519 manifest signature (verified unconditionally in `6.6`).
+    /// Optional trusted key identifier whose Ed25519 key signed this manifest.
+    #[serde(default)]
+    pub signer_key_id: Option<String>,
+    /// Hex-encoded Ed25519 manifest signature verified strictly before registry promotion (`6.6.1`).
+    #[serde(default)]
     pub signature_hex: Option<String>,
 }
 
@@ -101,6 +105,15 @@ impl ModelPackageManifest {
             model_id: "manifest.json".to_string(),
         })?;
         Self::from_json_str(&raw)
+    }
+
+    /// Serializes this manifest into pretty-printed JSON.
+    pub fn to_json_pretty(&self) -> DocIntelResult<String> {
+        serde_json::to_string_pretty(self).map_err(|err| DocIntelError::EngineFailure {
+            subsystem: "models".to_string(),
+            code: "MANIFEST_SERIALIZE_FAILED".to_string(),
+            detail: err.to_string(),
+        })
     }
 
     /// Validates schema version, identifiers, Tier 1–3 permissive license, file traversal safety,
@@ -210,10 +223,29 @@ pub struct InstalledModelRecord {
     pub total_bytes: u64,
     /// Package-level SHA-256 summary computed over sorted `(relative_path, sha256)` pairs.
     pub verified_sha256: String,
+    /// Verified publisher `signer_key_id` when signed with Ed25519 (`6.6.1`).
+    #[serde(default)]
+    pub signer_key_id: Option<String>,
+    /// `true` when an Ed25519 manifest signature was cryptographically verified before installation.
+    #[serde(default)]
+    pub signature_verified: bool,
     /// Unix epoch installation timestamp in seconds.
     pub installed_at_epoch_secs: u64,
     /// Verified manifest file entries.
     pub files: Vec<ModelFileEntry>,
+}
+
+/// Multi-version history entry persisted per `package_id` enabling atomic upgrades & rollback (`6.6.1`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackageVersionHistory {
+    /// Unique package identifier.
+    pub package_id: String,
+    /// Currently active verified version string.
+    pub active_version: String,
+    /// Ordered rollback stack of previously installed healthy versions (most recent last).
+    pub previous_versions: Vec<String>,
+    /// All installed immutable version records keyed by `version`.
+    pub versions: std::collections::BTreeMap<String, InstalledModelRecord>,
 }
 
 /// Security and privacy policy gating optional network downloads (`REQ-AI-005`, `0.1.3`).
@@ -225,6 +257,8 @@ pub struct DownloadPolicy {
     pub user_opt_in_confirmed: bool,
     /// Enforces `https://` transport (`true` default; set `false` only for loopback test servers).
     pub require_https: bool,
+    /// Requires valid Ed25519 manifest signature under catalog's [`TrustedKeyring`] (`true` default).
+    pub require_signed_manifest: bool,
     /// Maximum single artifact size allowed in bytes (`1 GiB` default).
     pub max_artifact_bytes: u64,
     /// Connection establishment timeout in milliseconds.
@@ -239,6 +273,7 @@ impl Default for DownloadPolicy {
             offline_lock_enabled: true,
             user_opt_in_confirmed: false,
             require_https: true,
+            require_signed_manifest: true,
             max_artifact_bytes: 1024 * 1024 * 1024,
             connect_timeout_ms: 15_000,
             read_timeout_ms: 60_000,

@@ -58,10 +58,40 @@ class _FakeModelsFfiService extends DocIntelFfiService {
       source: FfiModelInstallSource.offlineLocalFile,
       totalBytes: BigInt.from(2048),
       verifiedSha256: 'a'.padRight(64, 'b'),
+      signerKeyId: 'docintel-release-1',
+      signatureVerified: true,
       installedAtEpochSecs: BigInt.from(1700000000),
     );
     _installed.add(rec);
     return rec;
+  }
+
+  @override
+  Future<FfiInstalledModelRecord> rollbackModelPackage({
+    required String modelsDir,
+    required String packageId,
+    String? targetVersion,
+  }) async {
+    final int idx = _installed
+        .indexWhere((FfiInstalledModelRecord r) => r.packageId == packageId);
+    final FfiInstalledModelRecord prev = _installed[idx];
+    final FfiInstalledModelRecord rolled = FfiInstalledModelRecord(
+      packageId: prev.packageId,
+      version: targetVersion ?? '3.9.0',
+      kind: prev.kind,
+      tier: prev.tier,
+      license: prev.license,
+      languages: prev.languages,
+      installDir: prev.installDir,
+      source: prev.source,
+      totalBytes: prev.totalBytes,
+      verifiedSha256: prev.verifiedSha256,
+      signerKeyId: prev.signerKeyId,
+      signatureVerified: prev.signatureVerified,
+      installedAtEpochSecs: prev.installedAtEpochSecs,
+    );
+    _installed[idx] = rolled;
+    return rolled;
   }
 
   @override
@@ -101,6 +131,8 @@ class _FakeModelsFfiService extends DocIntelFfiService {
       source: FfiModelInstallSource.optInHttpsDownload,
       totalBytes: BigInt.from(4096),
       verifiedSha256: 'c'.padRight(64, 'd'),
+      signerKeyId: 'docintel-release-1',
+      signatureVerified: true,
       installedAtEpochSecs: BigInt.from(1700000001),
     );
     _installed.add(rec);
@@ -194,6 +226,15 @@ void main() {
     await tester.tap(verifyBtn);
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('models-status-banner')), findsOneWidget);
+
+    // Rollback action switches cleanly to prior verified version (3.9.0).
+    final Finder rollbackBtn =
+        find.byKey(const Key('rollback-model-ppocr-v4-latin-tiny'));
+    await tester.ensureVisible(rollbackBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(rollbackBtn);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('(3.9.0)'), findsOneWidget);
 
     // Remove action uninstalls cleanly back to empty state.
     final Finder removeBtn =

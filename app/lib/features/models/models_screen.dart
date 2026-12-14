@@ -278,7 +278,7 @@ class _ModelsScreenState extends ConsumerState<ModelsScreen> {
                             title: Text('${rec.packageId} (${rec.version})'),
                             subtitle: Text(
                               '${rec.tier.name.toUpperCase()} · ${rec.license} · '
-                              '${rec.source == FfiModelInstallSource.offlineLocalFile ? 'Offline Import' : 'Opt-In HTTPS'} · '
+                              '${rec.signatureVerified ? 'Ed25519 Signed (${rec.signerKeyId ?? 'trusted'})' : 'Local SHA-256'} · '
                               'SHA ${rec.verifiedSha256.substring(0, rec.verifiedSha256.length >= 12 ? 12 : rec.verifiedSha256.length)}',
                             ),
                             trailing: Wrap(
@@ -286,12 +286,21 @@ class _ModelsScreenState extends ConsumerState<ModelsScreen> {
                               children: <Widget>[
                                 IconButton(
                                   key: Key('verify-model-${rec.packageId}'),
-                                  tooltip: 'Verify SHA-256',
+                                  tooltip: 'Verify Ed25519 & SHA-256',
                                   onPressed: modelState.isBusy
                                       ? null
                                       : () => controller
                                           .verifyModel(rec.packageId),
                                   icon: const Icon(Icons.verified_outlined),
+                                ),
+                                IconButton(
+                                  key: Key('rollback-model-${rec.packageId}'),
+                                  tooltip: 'Rollback Previous Version',
+                                  onPressed: modelState.isBusy
+                                      ? null
+                                      : () => controller
+                                          .rollbackModel(rec.packageId),
+                                  icon: const Icon(Icons.history),
                                 ),
                                 IconButton(
                                   key: Key('remove-model-${rec.packageId}'),

@@ -278,6 +278,41 @@ Future<void> removeInstalledModel({
   packageId: packageId,
 );
 
+/// Registers a trusted 32-byte Ed25519 publisher key in `models_dir` and optionally enables strict
+/// cryptographic signature enforcement (`REQ-AI-006`, `REQ-SEC-005`).
+Future<void> registerTrustedModelKey({
+  required String modelsDir,
+  required String keyId,
+  required String publicKeyHex,
+  required bool enforceStrict,
+}) => RustLib.instance.api.crateApiRegisterTrustedModelKey(
+  modelsDir: modelsDir,
+  keyId: keyId,
+  publicKeyHex: publicKeyHex,
+  enforceStrict: enforceStrict,
+);
+
+/// Lists all installed semantic versions for `package_id` (active version first).
+Future<List<String>> listModelVersions({
+  required String modelsDir,
+  required String packageId,
+}) => RustLib.instance.api.crateApiListModelVersions(
+  modelsDir: modelsDir,
+  packageId: packageId,
+);
+
+/// Atomically rolls back `package_id` to `target_version` (or the immediately prior healthy
+/// version when `None`) after verifying SHA-256 and Ed25519 integrity on disk (`REQ-AI-006`).
+Future<FfiInstalledModelRecord> rollbackModelPackage({
+  required String modelsDir,
+  required String packageId,
+  String? targetVersion,
+}) => RustLib.instance.api.crateApiRollbackModelPackage(
+  modelsDir: modelsDir,
+  packageId: packageId,
+  targetVersion: targetVersion,
+);
+
 /// Performs an opt-in, resumable HTTPS manifest + package download into `models_dir`.
 ///
 /// Strictly blocked before opening any socket when `offline_lock_enabled == true` or
@@ -719,6 +754,12 @@ class FfiInstalledModelRecord {
   /// Package-level verified SHA-256 summary hex digest.
   final String verifiedSha256;
 
+  /// Verified Ed25519 signer key identifier when cryptographically signed.
+  final String? signerKeyId;
+
+  /// True when the manifest signature was cryptographically verified with Ed25519.
+  final bool signatureVerified;
+
   /// Unix epoch installation timestamp in seconds.
   final BigInt installedAtEpochSecs;
 
@@ -733,6 +774,8 @@ class FfiInstalledModelRecord {
     required this.source,
     required this.totalBytes,
     required this.verifiedSha256,
+    this.signerKeyId,
+    required this.signatureVerified,
     required this.installedAtEpochSecs,
   });
 
@@ -748,6 +791,8 @@ class FfiInstalledModelRecord {
       source.hashCode ^
       totalBytes.hashCode ^
       verifiedSha256.hashCode ^
+      signerKeyId.hashCode ^
+      signatureVerified.hashCode ^
       installedAtEpochSecs.hashCode;
 
   @override
@@ -765,6 +810,8 @@ class FfiInstalledModelRecord {
           source == other.source &&
           totalBytes == other.totalBytes &&
           verifiedSha256 == other.verifiedSha256 &&
+          signerKeyId == other.signerKeyId &&
+          signatureVerified == other.signatureVerified &&
           installedAtEpochSecs == other.installedAtEpochSecs;
 }
 

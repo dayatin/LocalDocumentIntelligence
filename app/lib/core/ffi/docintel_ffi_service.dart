@@ -413,6 +413,45 @@ class DocIntelFfiService {
       userOptInConfirmed: userOptInConfirmed,
     );
   }
+
+  Future<void> registerTrustedModelKey({
+    required String modelsDir,
+    required String keyId,
+    required String publicKeyHex,
+    bool enforceStrict = true,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.registerTrustedModelKey(
+      modelsDir: modelsDir,
+      keyId: keyId,
+      publicKeyHex: publicKeyHex,
+      enforceStrict: enforceStrict,
+    );
+  }
+
+  Future<List<String>> listModelVersions({
+    required String modelsDir,
+    required String packageId,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.listModelVersions(
+      modelsDir: modelsDir,
+      packageId: packageId,
+    );
+  }
+
+  Future<ffi_api.FfiInstalledModelRecord> rollbackModelPackage({
+    required String modelsDir,
+    required String packageId,
+    String? targetVersion,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.rollbackModelPackage(
+      modelsDir: modelsDir,
+      packageId: packageId,
+      targetVersion: targetVersion,
+    );
+  }
 }
 
 final Provider<DocIntelFfiService> docIntelFfiProvider =

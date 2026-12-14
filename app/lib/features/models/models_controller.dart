@@ -208,6 +208,34 @@ class ModelsController extends Notifier<ModelsState> {
     }
   }
 
+  /// Atomically rolls back [packageId] to the previous verified healthy version.
+  Future<void> rollbackModel(String packageId, {String? targetVersion}) async {
+    state = state.copyWith(isBusy: true, clearMessages: true);
+    try {
+      final String modelsDir = await _ensureModelsDir();
+      final DocIntelFfiService ffi = ref.read(docIntelFfiProvider);
+      final FfiInstalledModelRecord rolled = await ffi.rollbackModelPackage(
+        modelsDir: modelsDir,
+        packageId: packageId,
+        targetVersion: targetVersion,
+      );
+      final List<FfiInstalledModelRecord> updated =
+          await ffi.listInstalledModels(modelsDir: modelsDir);
+      state = state.copyWith(
+        modelsDirPath: modelsDir,
+        models: updated,
+        isBusy: false,
+        statusMessage:
+            'Rolled back ${rolled.packageId} cleanly to ${rolled.version}.',
+      );
+    } catch (err) {
+      state = state.copyWith(
+        isBusy: false,
+        errorMessage: 'Rollback unavailable for $packageId: $err',
+      );
+    }
+  }
+
   /// Performs an opt-in HTTPS manifest + model bundle download when Offline Lock is disabled.
   Future<void> downloadVerifiedBundle({
     required String manifestUrl,

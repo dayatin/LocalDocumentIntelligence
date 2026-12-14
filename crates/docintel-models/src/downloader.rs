@@ -118,6 +118,7 @@ impl OptInHttpsDownloader {
                 "remote model downloads require explicit user opt-in confirmation",
             ));
         }
+        let _ = catalog.verify_manifest_signature(manifest, policy.require_signed_manifest)?;
 
         let pkg_stage_dir = catalog
             .staging_root()
@@ -152,6 +153,7 @@ impl OptInHttpsDownloader {
             manifest,
             &pkg_stage_dir,
             InstallSource::OptInHttpsDownload,
+            policy.require_signed_manifest,
             cancel,
         )?;
 
@@ -541,8 +543,12 @@ mod tests {
         let saw_range_srv = Arc::clone(&saw_range);
         let expected_sha_srv = expected_sha.clone();
 
+        let seed_srv = [0x24u8; 32];
+        let seed_cli = seed_srv;
+        let pub_hex_cli = crate::signing::verifying_key_hex_from_seed(&seed_cli);
+
         let server = thread::spawn(move || {
-            let manifest = ModelPackageManifest {
+            let mut manifest = ModelPackageManifest {
                 schema_version: 1,
                 package_id: "resumable-test-model".to_string(),
                 version: "1.0.0".to_string(),
@@ -556,8 +562,10 @@ mod tests {
                     size_bytes: payload_srv.len() as u64,
                     download_url: Some(format!("http://{addr}/model.onnx")),
                 }],
+                signer_key_id: None,
                 signature_hex: None,
             };
+            let _ = crate::signing::sign_manifest_with_seed(&mut manifest, "release-1", &seed_srv);
             let manifest_body = serde_json::to_vec(&manifest).unwrap_or_default();
 
             // Handle 3 HTTP requests: manifest (#1), interrupted model (#2), resumed Range model (#3).
@@ -625,11 +633,14 @@ mod tests {
         });
 
         let work = tempdir().map_err(|_| DocIntelError::IoFailure { code: "TMP".into() })?;
-        let catalog = LocalModelCatalog::open(work.path())?;
+        let mut keyring = crate::signing::TrustedKeyring::new();
+        keyring.add_key_hex("release-1", &pub_hex_cli)?;
+        let catalog = LocalModelCatalog::open_strict(work.path(), keyring)?;
         let opt_in_policy = DownloadPolicy {
             offline_lock_enabled: false,
             user_opt_in_confirmed: true,
             require_https: false,
+            require_signed_manifest: true,
             ..DownloadPolicy::default()
         };
         let downloader = OptInHttpsDownloader::new(&opt_in_policy);
@@ -649,7 +660,7 @@ mod tests {
                 if code == "HTTPS_STREAM_INTERRUPTED" || code == "HTTPS_DOWNLOAD_INCOMPLETE"
         ));
 
-        let manifest = ModelPackageManifest {
+        let mut manifest = ModelPackageManifest {
             schema_version: 1,
             package_id: "resumable-test-model".to_string(),
             version: "1.0.0".to_string(),
@@ -663,8 +674,10 @@ mod tests {
                 size_bytes: payload.len() as u64,
                 download_url: Some(format!("http://{addr}/model.onnx")),
             }],
+            signer_key_id: None,
             signature_hex: None,
         };
+        crate::signing::sign_manifest_with_seed(&mut manifest, "release-1", &seed_cli)?;
 
         // Attempt 2 sends `Range: bytes=49152-` and resumes cleanly without re-downloading!
         let mut progress_events = Vec::new();
@@ -675,6 +688,8 @@ mod tests {
             &cancel,
             &mut |p| progress_events.push(p),
         )?;
+        assert!(installed.signature_verified);
+        assert_eq!(installed.signer_key_id.as_deref(), Some("release-1"));
 
         let _ = server.join();
         assert_eq!(saw_range.load(Ordering::Acquire), split_at);
