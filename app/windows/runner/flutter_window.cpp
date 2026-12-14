@@ -184,7 +184,9 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
       DispatchDroppedFiles(reinterpret_cast<HDROP>(wparam));
       return 0;
     case WM_FONTCHANGE:
-      flutter_controller_->engine()->ReloadSystemFonts();
+      if (flutter_controller_ && flutter_controller_->engine()) {
+        flutter_controller_->engine()->ReloadSystemFonts();
+      }
       break;
   }
 

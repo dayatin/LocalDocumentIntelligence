@@ -61,7 +61,6 @@ class FileOpenBridge {
     'tif',
     'tiff',
     'webp',
-    'bmp',
   };
 
   static Future<void> Function(List<String> paths)? _handler;

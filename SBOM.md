@@ -23,3 +23,9 @@ Run locally anytime via `python scripts/generate_sbom.py --check-policy --check-
 - **CycloneDX 1.5 Components (`dist/sbom/sbom.cdx.json`):** `384` total (`11` workspace crates at `1.0.0`, external Cargo crates from `Cargo.lock`, `106` Dart/Flutter packages, SHA-256 pinned native binaries across `PDFium chromium/8206` & `ONNX Runtime 1.23.2` incl. `android-x86_64`, plus `noto-fallback-catalog` `OFL-1.1`), `167` dependency graph nodes.
 - **SPDX 2.3 Packages (`dist/sbom/sbom.spdx.json`):** `385` packages (incl. root `docintel@1.0.0`) and `679` relationships.
 - **Policy Status:** `0` Tier 1–3 license or isolation violations (`cargo deny --offline check --hide-inclusion-graph`: `advisories ok, bans ok, licenses ok, sources ok`).
+
+## 4. Verified Production Inventory (`v1.1.0`)
+
+- **CycloneDX 1.5 Components (`dist/sbom/sbom.cdx.json`):** `384` total (`11` workspace crates at `1.1.0`, external Cargo crates from `Cargo.lock`, `106` Dart/Flutter packages, SHA-256 pinned native binaries across `PDFium chromium/8206` & `ONNX Runtime 1.23.2` incl. `android-x86_64`, plus `noto-fallback-catalog` `OFL-1.1`), `167` dependency graph nodes (`metadata.component.version = 1.1.0`).
+- **SPDX 2.3 Packages (`dist/sbom/sbom.spdx.json`):** `385` packages (incl. root `docintel@1.1.0`) and `679` relationships.
+- **Policy & Signing Contracts:** `0` Tier 1–3 license or isolation violations (`cargo deny --offline check --hide-inclusion-graph`), `python scripts/verify_signing_workflow.py` ok, and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) synchronized with `Cargo.lock`, `app/pubspec.lock`, and `native_deps.lock.json`.

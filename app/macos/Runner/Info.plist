@@ -61,7 +61,6 @@
 				<string>public.jpeg</string>
 				<string>public.tiff</string>
 				<string>org.webmproject.webp</string>
-				<string>com.microsoft.bmp</string>
 			</array>
 			<key>CFBundleTypeExtensions</key>
 			<array>
@@ -71,7 +70,6 @@
 				<string>tif</string>
 				<string>tiff</string>
 				<string>webp</string>
-				<string>bmp</string>
 			</array>
 		</dict>
 	</array>

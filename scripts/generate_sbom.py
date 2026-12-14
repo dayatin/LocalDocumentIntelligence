@@ -401,6 +401,11 @@ def check_policy(components: list[ComponentRecord], pre_violations: list[str]) -
     return violations
 
 
+def load_workspace_version() -> str:
+    cargo_toml = tomllib.loads((REPO_ROOT / "Cargo.toml").read_text(encoding="utf-8"))
+    return str(cargo_toml.get("workspace", {}).get("package", {}).get("version", "1.1.0"))
+
+
 def lock_fingerprint() -> str:
     h = hashlib.sha256()
     for rel in ("Cargo.lock", "app/pubspec.lock", "native_deps.lock.json"):
@@ -408,7 +413,7 @@ def lock_fingerprint() -> str:
     return h.hexdigest()
 
 
-def build_cyclonedx(components: list[ComponentRecord], digest: str) -> dict[str, Any]:
+def build_cyclonedx(components: list[ComponentRecord], digest: str, app_version: str) -> dict[str, Any]:
     bom_uuid = uuid.uuid5(uuid.NAMESPACE_URL, f"https://docintel.local/sbom/{digest}")
     cdx_components = []
     deps = []
@@ -438,10 +443,10 @@ def build_cyclonedx(components: list[ComponentRecord], digest: str) -> dict[str,
         "version": 1,
         "metadata": {
             "component": {
-                "bom-ref": "app:docintel@1.0.0",
+                "bom-ref": f"app:docintel@{app_version}",
                 "type": "application",
                 "name": "docintel",
-                "version": "1.0.0",
+                "version": app_version,
                 "licenses": [{"expression": "Apache-2.0"}],
             }
         },
@@ -454,7 +459,7 @@ def spdx_id(bom_ref: str) -> str:
     return "SPDXRef-" + re.sub(r"[^A-Za-z0-9.-]", "-", bom_ref)
 
 
-def build_spdx(components: list[ComponentRecord], digest: str) -> dict[str, Any]:
+def build_spdx(components: list[ComponentRecord], digest: str, app_version: str) -> dict[str, Any]:
     packages = []
     relationships = [
         {
@@ -465,7 +470,7 @@ def build_spdx(components: list[ComponentRecord], digest: str) -> dict[str, Any]
         {
             "spdxElementId": "SPDXRef-docintel-app",
             "name": "docintel",
-            "versionInfo": "1.0.0",
+            "versionInfo": app_version,
             "downloadLocation": "NOASSERTION",
             "licenseConcluded": "Apache-2.0",
             "licenseDeclared": "Apache-2.0",
@@ -623,12 +628,19 @@ def main() -> int:
             f"[sbom-policy] OK: 0 license/isolation violations across {len(all_components)} components."
         )
 
+    app_version = load_workspace_version()
     digest = lock_fingerprint()
     args.out_dir.mkdir(parents=True, exist_ok=True)
     cdx_path = args.out_dir / "sbom.cdx.json"
     spdx_path = args.out_dir / "sbom.spdx.json"
-    cdx_path.write_text(json.dumps(build_cyclonedx(all_components, digest), indent=2) + "\n", encoding="utf-8")
-    spdx_path.write_text(json.dumps(build_spdx(all_components, digest), indent=2) + "\n", encoding="utf-8")
+    cdx_path.write_text(
+        json.dumps(build_cyclonedx(all_components, digest, app_version), indent=2) + "\n",
+        encoding="utf-8",
+    )
+    spdx_path.write_text(
+        json.dumps(build_spdx(all_components, digest, app_version), indent=2) + "\n",
+        encoding="utf-8",
+    )
     print(f"[sbom] Wrote {cdx_path} and {spdx_path} ({len(all_components)} components).")
 
     notices_text = render_notices(all_components, digest)
