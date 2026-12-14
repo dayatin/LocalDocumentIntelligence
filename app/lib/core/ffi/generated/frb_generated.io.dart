@@ -37,6 +37,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool dco_decode_bool(dynamic raw);
 
   @protected
+  FfiAppSettings dco_decode_box_autoadd_ffi_app_settings(dynamic raw);
+
+  @protected
   FfiBatchImageOutcome dco_decode_box_autoadd_ffi_batch_image_outcome(
     dynamic raw,
   );
@@ -72,6 +75,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   double dco_decode_f_64(dynamic raw);
+
+  @protected
+  FfiAppSettings dco_decode_ffi_app_settings(dynamic raw);
 
   @protected
   FfiBatchImageOutcome dco_decode_ffi_batch_image_outcome(dynamic raw);
@@ -357,6 +363,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool sse_decode_bool(SseDeserializer deserializer);
 
   @protected
+  FfiAppSettings sse_decode_box_autoadd_ffi_app_settings(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   FfiBatchImageOutcome sse_decode_box_autoadd_ffi_batch_image_outcome(
     SseDeserializer deserializer,
   );
@@ -396,6 +407,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   double sse_decode_f_64(SseDeserializer deserializer);
+
+  @protected
+  FfiAppSettings sse_decode_ffi_app_settings(SseDeserializer deserializer);
 
   @protected
   FfiBatchImageOutcome sse_decode_ffi_batch_image_outcome(
@@ -783,6 +797,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_bool(bool self, SseSerializer serializer);
 
   @protected
+  void sse_encode_box_autoadd_ffi_app_settings(
+    FfiAppSettings self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_ffi_batch_image_outcome(
     FfiBatchImageOutcome self,
     SseSerializer serializer,
@@ -826,6 +846,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_f_64(double self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ffi_app_settings(
+    FfiAppSettings self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_ffi_batch_image_outcome(

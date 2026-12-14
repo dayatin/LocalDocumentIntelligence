@@ -880,4 +880,62 @@ void main() {
     expect(await service.pauseJob('dart_stream_batch_1'), isFalse);
     expect(await service.resumeJob('dart_stream_batch_1'), isFalse);
   });
+
+  test('app settings persist across SQLite reload and Offline Lock blocks HTTPS downloads via FFI',
+      () async {
+    final Directory tmpDir =
+        await Directory.systemTemp.createTemp('docintel_dart_settings_ffi_');
+    addTearDown(() async {
+      if (tmpDir.existsSync()) {
+        await tmpDir.delete(recursive: true);
+      }
+    });
+    final String wsDir =
+        '${tmpDir.path}${Platform.pathSeparator}library_workspace';
+    final String modelsDir = '${tmpDir.path}${Platform.pathSeparator}models';
+
+    final FfiAppSettings defaults =
+        await service.getAppSettings(workspaceDir: wsDir);
+    expect(defaults.offlineLockEnabled, isTrue);
+    expect(defaults.themeMode, 'system');
+    expect(defaults.highContrastEnabled, isFalse);
+
+    await service.saveAppSettings(
+      workspaceDir: wsDir,
+      settings: const FfiAppSettings(
+        offlineLockEnabled: false,
+        themeMode: 'dark',
+        highContrastEnabled: true,
+      ),
+    );
+
+    final FfiAppSettings reloaded =
+        await service.getAppSettings(workspaceDir: wsDir);
+    expect(reloaded.offlineLockEnabled, isFalse);
+    expect(reloaded.themeMode, 'dark');
+    expect(reloaded.highContrastEnabled, isTrue);
+
+    // Offline Lock = true blocks any HTTPS manifest download at the Rust boundary.
+    await service.saveAppSettings(
+      workspaceDir: wsDir,
+      settings: const FfiAppSettings(
+        offlineLockEnabled: true,
+        themeMode: 'dark',
+        highContrastEnabled: false,
+      ),
+    );
+    final FfiAppSettings locked =
+        await service.getAppSettings(workspaceDir: wsDir);
+    expect(locked.offlineLockEnabled, isTrue);
+
+    await expectLater(
+      service.downloadVerifiedModelBundle(
+        modelsDir: modelsDir,
+        manifestUrl: 'https://example.invalid/model_manifest.json',
+        offlineLockEnabled: locked.offlineLockEnabled,
+        userOptInConfirmed: true,
+      ),
+      throwsA(anything),
+    );
+  });
 }

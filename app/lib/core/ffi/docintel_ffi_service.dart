@@ -8,6 +8,7 @@ import 'generated/frb_generated.dart';
 
 export 'generated/api.dart'
     show
+        FfiAppSettings,
         FfiBatchImageOutcome,
         FfiBatchImageSpec,
         FfiBatchRestorationSummary,
@@ -663,6 +664,24 @@ class DocIntelFfiService {
       path: path,
       pageIndex: pageIndex,
       tier: tier,
+    );
+  }
+
+  Future<ffi_api.FfiAppSettings> getAppSettings({
+    required String workspaceDir,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.getAppSettings(workspaceDir: workspaceDir);
+  }
+
+  Future<ffi_api.FfiAppSettings> saveAppSettings({
+    required String workspaceDir,
+    required ffi_api.FfiAppSettings settings,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.saveAppSettings(
+      workspaceDir: workspaceDir,
+      settings: settings,
     );
   }
 }

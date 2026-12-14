@@ -196,8 +196,11 @@ class FfiBatchStreamEvent_Started extends FfiBatchStreamEvent {
   const FfiBatchStreamEvent_Started({required this.jobId, required this.total, required this.effectiveWorkers}): super._();
   
 
+/// Unique job identifier.
  final  String jobId;
+/// Total queued items in this batch.
  final  int total;
+/// Bounded worker thread count allocated for execution.
  final  int effectiveWorkers;
 
 /// Create a copy of FfiBatchStreamEvent
@@ -266,9 +269,13 @@ class FfiBatchStreamEvent_ItemCompleted extends FfiBatchStreamEvent {
   const FfiBatchStreamEvent_ItemCompleted({required this.jobId, required this.completed, required this.total, required this.outcome}): super._();
   
 
+/// Unique job identifier.
  final  String jobId;
+/// Number of items finished so far.
  final  int completed;
+/// Total items in the batch.
  final  int total;
+/// Per-item execution result and quality metrics.
  final  FfiBatchImageOutcome outcome;
 
 /// Create a copy of FfiBatchStreamEvent
@@ -338,8 +345,11 @@ class FfiBatchStreamEvent_Paused extends FfiBatchStreamEvent {
   const FfiBatchStreamEvent_Paused({required this.jobId, required this.completed, required this.total}): super._();
   
 
+/// Unique job identifier.
  final  String jobId;
+/// Completed item count when paused.
  final  int completed;
+/// Total items in the batch.
  final  int total;
 
 /// Create a copy of FfiBatchStreamEvent
@@ -408,8 +418,11 @@ class FfiBatchStreamEvent_Resumed extends FfiBatchStreamEvent {
   const FfiBatchStreamEvent_Resumed({required this.jobId, required this.completed, required this.total}): super._();
   
 
+/// Unique job identifier.
  final  String jobId;
+/// Completed item count upon resume.
  final  int completed;
+/// Total items in the batch.
  final  int total;
 
 /// Create a copy of FfiBatchStreamEvent
@@ -478,6 +491,7 @@ class FfiBatchStreamEvent_Finished extends FfiBatchStreamEvent {
   const FfiBatchStreamEvent_Finished({required this.summary}): super._();
   
 
+/// Aggregate ordered outcomes and timing summary.
  final  FfiBatchRestorationSummary summary;
 
 /// Create a copy of FfiBatchStreamEvent

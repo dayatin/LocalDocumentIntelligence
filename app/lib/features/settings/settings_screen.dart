@@ -87,8 +87,11 @@ class SettingsScreen extends ConsumerWidget {
                 child: SwitchListTile(
                   key: const Key('settings-offline-lock-switch'),
                   title: const Text('Offline Lock'),
-                  subtitle: const Text(
-                    'Block all optional model and language-pack network downloads. Document processing is always 100% offline.',
+                  subtitle: Text(
+                    settings.isPersisted
+                        ? 'Block all optional model and language-pack network downloads. Document processing is always 100% offline (persisted in SQLite).'
+                        : 'Block all optional model and language-pack network downloads. Document processing is always 100% offline.',
+                    key: const Key('settings-persistence-subtitle'),
                   ),
                   value: settings.offlineLockEnabled,
                   onChanged: (bool value) => ref

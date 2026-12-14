@@ -3273,6 +3273,89 @@ pub fn delete_library_document(workspace_dir: String, doc_id: String) -> Result<
     })
 }
 
+/// Persistent local application preferences stored in SQLite (`REQ-UX-008`, `REQ-SEC-003`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FfiAppSettings {
+    /// When true, all optional model/language-pack HTTPS downloads are blocked (`REQ-SEC-003`).
+    pub offline_lock_enabled: bool,
+    /// Persisted Material 3 theme mode (`"system"`, `"light"`, or `"dark"`).
+    pub theme_mode: String,
+    /// Persisted high-contrast surface preference (`REQ-UX-007`).
+    pub high_contrast_enabled: bool,
+}
+
+fn normalize_theme_mode(raw: &str) -> Result<String, DocIntelError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "system" => Ok("system".to_string()),
+        "light" => Ok("light".to_string()),
+        "dark" => Ok("dark".to_string()),
+        _ => Err(DocIntelError::invalid_input(
+            "INVALID_THEME_MODE",
+            "theme_mode must be 'system', 'light', or 'dark'",
+        )),
+    }
+}
+
+/// Loads persisted application preferences from SQLite, defaulting safely to Offline Lock enabled.
+pub fn get_app_settings(workspace_dir: String) -> Result<FfiAppSettings, String> {
+    ffi_boundary("storage", || {
+        let (db, _blobs, _blobs_root) = open_library_stores(&workspace_dir)?;
+        let offline_lock_enabled = db
+            .get_setting("offline_lock")?
+            .map(|v| !v.trim().eq_ignore_ascii_case("false"))
+            .unwrap_or(true);
+        let theme_mode = db
+            .get_setting("theme_mode")?
+            .and_then(|v| normalize_theme_mode(&v).ok())
+            .unwrap_or_else(|| "system".to_string());
+        let high_contrast_enabled = db
+            .get_setting("high_contrast")?
+            .map(|v| v.trim().eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
+        Ok(FfiAppSettings {
+            offline_lock_enabled,
+            theme_mode,
+            high_contrast_enabled,
+        })
+    })
+}
+
+/// Persists application preferences atomically into the local SQLite `settings` table (`REQ-UX-008`).
+pub fn save_app_settings(
+    workspace_dir: String,
+    settings: FfiAppSettings,
+) -> Result<FfiAppSettings, String> {
+    ffi_boundary("storage", || {
+        let normalized_theme = normalize_theme_mode(&settings.theme_mode)?;
+        let (db, _blobs, _blobs_root) = open_library_stores(&workspace_dir)?;
+        let now = now_epoch_secs_i64();
+        db.set_setting(
+            "offline_lock",
+            if settings.offline_lock_enabled {
+                "true"
+            } else {
+                "false"
+            },
+            now,
+        )?;
+        db.set_setting("theme_mode", &normalized_theme, now)?;
+        db.set_setting(
+            "high_contrast",
+            if settings.high_contrast_enabled {
+                "true"
+            } else {
+                "false"
+            },
+            now,
+        )?;
+        Ok(FfiAppSettings {
+            offline_lock_enabled: settings.offline_lock_enabled,
+            theme_mode: normalized_theme,
+            high_contrast_enabled: settings.high_contrast_enabled,
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4303,6 +4386,59 @@ mod tests {
             }
             drop(_guard2);
         }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn app_settings_persist_across_reopen_in_sqlite() {
+        let dir =
+            std::env::temp_dir().join(format!("docintel_ffi_settings_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let ws = dir.to_string_lossy().to_string();
+
+        // Initial load defaults safely to Offline Lock = true, system theme, normal contrast.
+        let initial = get_app_settings(ws.clone());
+        assert!(
+            initial.is_ok(),
+            "initial get_app_settings failed: {initial:?}"
+        );
+        if let Ok(s) = initial {
+            assert!(s.offline_lock_enabled);
+            assert_eq!(s.theme_mode, "system");
+            assert!(!s.high_contrast_enabled);
+        }
+
+        // Save custom preferences -> reopen fresh handle reads exact saved values.
+        let saved = save_app_settings(
+            ws.clone(),
+            FfiAppSettings {
+                offline_lock_enabled: false,
+                theme_mode: "dark".to_string(),
+                high_contrast_enabled: true,
+            },
+        );
+        assert!(saved.is_ok(), "save_app_settings failed: {saved:?}");
+
+        let reloaded = get_app_settings(ws.clone());
+        assert!(reloaded.is_ok());
+        if let Ok(s) = reloaded {
+            assert!(!s.offline_lock_enabled);
+            assert_eq!(s.theme_mode, "dark");
+            assert!(s.high_contrast_enabled);
+        }
+
+        // Reject invalid theme_mode cleanly.
+        let invalid = save_app_settings(
+            ws,
+            FfiAppSettings {
+                offline_lock_enabled: true,
+                theme_mode: "neon".to_string(),
+                high_contrast_enabled: false,
+            },
+        );
+        assert!(invalid.is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

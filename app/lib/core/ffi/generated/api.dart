@@ -8,9 +8,9 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'api.freezed.dart';
 
-// These functions are ignored because they are not marked as `pub`: `boxes_overlap`, `clone_pdf_session`, `emit_event`, `fnv1a_hash`, `is_paused`, `new`, `now_epoch_secs_i64`, `open_library_stores`, `register`, `run_streaming_batch_core`, `set_paused`, `to_ffi_library_doc`, `wait_while_paused`, `wake`, `with_pdf_runtime`
+// These functions are ignored because they are not marked as `pub`: `boxes_overlap`, `clone_pdf_session`, `emit_event`, `fnv1a_hash`, `is_paused`, `new`, `normalize_theme_mode`, `now_epoch_secs_i64`, `open_library_stores`, `register`, `run_streaming_batch_core`, `set_paused`, `to_ffi_library_doc`, `wait_while_paused`, `wake`, `with_pdf_runtime`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `JobPauseSignal`, `JobRegistrationGuard`, `PdfSessionRuntime`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`
 
 /// Returns workspace runtime topology confirming offline isolation outside `docintel-models`.
 Future<List<FfiSubsystemInfo>> getRuntimeTopology() =>
@@ -476,6 +476,52 @@ Future<bool> deleteLibraryDocument({
   docId: docId,
 );
 
+/// Loads persisted application preferences from SQLite, defaulting safely to Offline Lock enabled.
+Future<FfiAppSettings> getAppSettings({required String workspaceDir}) =>
+    RustLib.instance.api.crateApiGetAppSettings(workspaceDir: workspaceDir);
+
+/// Persists application preferences atomically into the local SQLite `settings` table (`REQ-UX-008`).
+Future<FfiAppSettings> saveAppSettings({
+  required String workspaceDir,
+  required FfiAppSettings settings,
+}) => RustLib.instance.api.crateApiSaveAppSettings(
+  workspaceDir: workspaceDir,
+  settings: settings,
+);
+
+/// Persistent local application preferences stored in SQLite (`REQ-UX-008`, `REQ-SEC-003`).
+class FfiAppSettings {
+  /// When true, all optional model/language-pack HTTPS downloads are blocked (`REQ-SEC-003`).
+  final bool offlineLockEnabled;
+
+  /// Persisted Material 3 theme mode (`"system"`, `"light"`, or `"dark"`).
+  final String themeMode;
+
+  /// Persisted high-contrast surface preference (`REQ-UX-007`).
+  final bool highContrastEnabled;
+
+  const FfiAppSettings({
+    required this.offlineLockEnabled,
+    required this.themeMode,
+    required this.highContrastEnabled,
+  });
+
+  @override
+  int get hashCode =>
+      offlineLockEnabled.hashCode ^
+      themeMode.hashCode ^
+      highContrastEnabled.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiAppSettings &&
+          runtimeType == other.runtimeType &&
+          offlineLockEnabled == other.offlineLockEnabled &&
+          themeMode == other.themeMode &&
+          highContrastEnabled == other.highContrastEnabled;
+}
+
 /// Per-item outcome returned from [`run_image_batch_restoration`].
 class FfiBatchImageOutcome {
   /// Item identifier.
@@ -644,35 +690,58 @@ sealed class FfiBatchStreamEvent with _$FfiBatchStreamEvent {
 
   /// Emitted once at batch startup.
   const factory FfiBatchStreamEvent.started({
+    /// Unique job identifier.
     required String jobId,
+
+    /// Total queued items in this batch.
     required int total,
+
+    /// Bounded worker thread count allocated for execution.
     required int effectiveWorkers,
   }) = FfiBatchStreamEvent_Started;
 
   /// Emitted immediately as each queued scan file finishes (`succeeded` or `failed`).
   const factory FfiBatchStreamEvent.itemCompleted({
+    /// Unique job identifier.
     required String jobId,
+
+    /// Number of items finished so far.
     required int completed,
+
+    /// Total items in the batch.
     required int total,
+
+    /// Per-item execution result and quality metrics.
     required FfiBatchImageOutcome outcome,
   }) = FfiBatchStreamEvent_ItemCompleted;
 
   /// Emitted when cooperative pause halts scheduling further unstarted items.
   const factory FfiBatchStreamEvent.paused({
+    /// Unique job identifier.
     required String jobId,
+
+    /// Completed item count when paused.
     required int completed,
+
+    /// Total items in the batch.
     required int total,
   }) = FfiBatchStreamEvent_Paused;
 
   /// Emitted when a cooperatively paused batch resumes scheduling.
   const factory FfiBatchStreamEvent.resumed({
+    /// Unique job identifier.
     required String jobId,
+
+    /// Completed item count upon resume.
     required int completed,
+
+    /// Total items in the batch.
     required int total,
   }) = FfiBatchStreamEvent_Resumed;
 
   /// Terminal event delivering the complete ordered batch summary.
   const factory FfiBatchStreamEvent.finished({
+    /// Aggregate ordered outcomes and timing summary.
     required FfiBatchRestorationSummary summary,
   }) = FfiBatchStreamEvent_Finished;
 }
