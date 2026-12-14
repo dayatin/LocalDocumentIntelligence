@@ -546,3 +546,13 @@
     - [crates/docintel-ai/src/runtime.rs](file:///h:/localdocumentIntelligence/crates/docintel-ai/src/runtime.rs): unloaded `s_raw` and `s_opt` CPU sessions in `ort_runtime_optimizes_graph_and_generates_pruning_manifest_with_zero_drift` prior to loading the EP warmup session so Tier A hosts (`max_loaded_onnx_sessions = 2`) execute deterministically.
 - **Verification:**
   - `cargo test -p docintel-pdf --test corpus_smoke` (`1/1`), `cargo test -p docintel-core --test cross_platform_regression` (`2/2`), `cargo test -p docintel-core --test security_threat_audit` (`3/3`), `cargo fmt --all -- --check` ok, `cargo clippy --workspace --all-targets -- -D warnings` ok, `cargo deny --offline check --hide-inclusion-graph` (`advisories ok, bans ok, licenses ok, sources ok`), `cargo test --workspace` (`190/190` passed across `27` suites), `cargo build -p docintel-ffi` ok, `flutter analyze` (`0` issues), and `flutter test --timeout 30s` (`65/65` passed).
+
+
+
+## [Subphase 10.5.1] - Final Security, Privacy & Zero-Egress Audit (`VERIFIED` — Completes Phase 10.5)
+- **Governance:** Promoted Stage 10 Phase `10.4.1` (`8b05842`) to `APPROVED`.
+- **Security, Privacy & CVE Audit (`REQ-SEC-001`..`008`):**
+  - Fresh `cargo deny check --hide-inclusion-graph` verified **0 high/critical CVEs**, zero banned network/copyleft crates, and strict crate-source rules (`advisories ok, bans ok, licenses ok, sources ok`).
+  - Verified runtime zero-egress (`scripts/verify_offline_isolation.ps1`: `0` TCP/UDP PID sockets under poisoned `HTTP_PROXY`/`HTTPS_PROXY`), cryptographic model signing & Offline Lock (`docintel-models`: `Ed25519` + `SHA-256` + atomic rollback), AEAD vault encryption & redacted error/log hygiene (`security_threat_audit`: `3/3`), SBOM policy & notices (`generate_sbom.py --check-policy --check-notices`: `0` violations across `371` components), and ephemeral signing secret hygiene (`verify_signing_workflow.py`).
+- **Verification:**
+  - `cargo deny check` ok, `verify_offline_isolation.ps1` (`2/2`), `security_threat_audit` (`3/3`), `docintel-models` (`2` suites: `6/6` passed), `generate_sbom.py --check-policy --check-notices` ok, `verify_signing_workflow.py` ok, `cargo fmt --all -- --check` ok, `cargo clippy --workspace --all-targets -- -D warnings` ok, `cargo test --workspace` (`190/190` passed across `27` suites), `cargo build -p docintel-ffi` ok, `flutter analyze` (`0` issues), and `flutter test --timeout 30s` (`65/65` passed).
