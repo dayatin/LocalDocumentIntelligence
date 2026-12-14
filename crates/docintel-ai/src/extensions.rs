@@ -29,9 +29,7 @@ use docintel_types::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::intelligence::{
-    extract_document_category_features, DocumentCategory, DocumentInput, InferenceBackendMode,
-};
+use crate::intelligence::{DocumentCategory, DocumentInput, InferenceBackendMode};
 use crate::runtime::InferenceRuntime;
 use crate::types::{
     ExecutionProviderKind, ExecutionProviderPref, SessionId, TensorMap, TensorValue,
@@ -1681,16 +1679,6 @@ fn finalize_kv_candidates(
             .total_cmp(&a.score)
             .then_with(|| a.field.page_index.cmp(&b.field.page_index))
             .then_with(|| a.field.key.cmp(&b.field.key))
-    });
-
-    let _ = req.category_hint.or_else(|| {
-        let joined = match &req.input {
-            DocumentInput::PlainText(t) => (*t).to_string(),
-            DocumentInput::Pages(p) => p.iter().map(|(_, t)| *t).collect::<Vec<_>>().join(" "),
-            DocumentInput::Ir(_) => String::new(),
-        };
-        let _ = extract_document_category_features(&joined, None);
-        None::<DocumentCategory>
     });
 
     let mut seen: HashSet<(String, String)> = HashSet::new();
