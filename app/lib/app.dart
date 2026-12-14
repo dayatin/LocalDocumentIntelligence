@@ -99,16 +99,34 @@ class _DocIntelAppState extends ConsumerState<DocIntelApp> {
   Widget build(BuildContext context) {
     final GoRouter router = ref.watch(appRouterProvider);
     final ThemeMode themeMode = ref.watch(themeModeProvider);
-    final bool highContrast =
-        ref.watch(appSettingsProvider).highContrastEnabled;
+    final AppSettingsState settings = ref.watch(appSettingsProvider);
+    final bool highContrast = settings.highContrastEnabled;
+    final palette = settings.accentPalette;
+    final bool readerSepia = settings.readerSepiaEnabled;
 
     return MaterialApp.router(
       title: AppInfo.appName,
       debugShowCheckedModeBanner: false,
-      theme: highContrast ? AppTheme.highContrastLight() : AppTheme.light(),
-      darkTheme: highContrast ? AppTheme.highContrastDark() : AppTheme.dark(),
-      highContrastTheme: AppTheme.highContrastLight(),
-      highContrastDarkTheme: AppTheme.highContrastDark(),
+      theme: AppTheme.themeFor(
+        brightness: Brightness.light,
+        palette: palette,
+        highContrast: highContrast,
+        readerSepia: readerSepia,
+      ),
+      darkTheme: AppTheme.themeFor(
+        brightness: Brightness.dark,
+        palette: palette,
+        highContrast: highContrast,
+        readerSepia: readerSepia,
+      ),
+      highContrastTheme: AppTheme.highContrastLight(
+        palette: palette,
+        readerSepia: readerSepia,
+      ),
+      highContrastDarkTheme: AppTheme.highContrastDark(
+        palette: palette,
+        readerSepia: readerSepia,
+      ),
       themeMode: themeMode,
       routerConfig: router,
     );

@@ -1,5 +1,52 @@
 import 'package:flutter/material.dart';
 
+/// Named theme accent palettes persisted locally in SQLite (`v1.1-3.3.1`).
+enum AppAccentPalette {
+  slateIndigo,
+  emeraldPrivacy,
+  warmSepia,
+}
+
+extension AppAccentPaletteX on AppAccentPalette {
+  String get storageKey => switch (this) {
+        AppAccentPalette.slateIndigo => 'slate_indigo',
+        AppAccentPalette.emeraldPrivacy => 'emerald_privacy',
+        AppAccentPalette.warmSepia => 'warm_sepia',
+      };
+
+  String get label => switch (this) {
+        AppAccentPalette.slateIndigo => 'Slate Indigo',
+        AppAccentPalette.emeraldPrivacy => 'Emerald Privacy',
+        AppAccentPalette.warmSepia => 'Warm Paper Sepia',
+      };
+
+  String get subtitle => switch (this) {
+        AppAccentPalette.slateIndigo => 'Precision slate & indigo workspace',
+        AppAccentPalette.emeraldPrivacy => 'Zero-egress emerald & sage',
+        AppAccentPalette.warmSepia => 'Parchment surfaces & amber ink',
+      };
+
+  Color get seedColor => switch (this) {
+        AppAccentPalette.slateIndigo => AppTokens.brandSeed,
+        AppAccentPalette.emeraldPrivacy => const Color(0xFF146C43),
+        AppAccentPalette.warmSepia => const Color(0xFF7C4D1E),
+      };
+
+  Color get accentColor => switch (this) {
+        AppAccentPalette.slateIndigo => AppTokens.brandAccent,
+        AppAccentPalette.emeraldPrivacy => const Color(0xFF0D7A5F),
+        AppAccentPalette.warmSepia => const Color(0xFF8A5A2B),
+      };
+
+  static AppAccentPalette fromStorageKey(String raw) {
+    return switch (raw.trim().toLowerCase()) {
+      'emerald_privacy' || 'emerald-privacy' => AppAccentPalette.emeraldPrivacy,
+      'warm_sepia' || 'warm-sepia' => AppAccentPalette.warmSepia,
+      _ => AppAccentPalette.slateIndigo,
+    };
+  }
+}
+
 /// Core spacing, radius, and sizing tokens for the DocIntel design system.
 class AppTokens {
   const AppTokens._();
@@ -94,4 +141,123 @@ class DocIntelSemanticColors extends ThemeExtension<DocIntelSemanticColors> {
               inferredHighlight,
     );
   }
+}
+
+/// Reader canvas surface and optical sepia tint extension (`v1.1-3.3.1`).
+@immutable
+class DocIntelReaderColors extends ThemeExtension<DocIntelReaderColors> {
+  const DocIntelReaderColors({
+    required this.paperBackground,
+    required this.canvasBackdrop,
+    required this.paperInk,
+    required this.readerSepiaActive,
+  });
+
+  final Color paperBackground;
+  final Color canvasBackdrop;
+  final Color paperInk;
+  final bool readerSepiaActive;
+
+  /// Warm cream multiplier matrix softening harsh white PDF scans without washing dark text.
+  static const List<double> sepiaPaperMatrix = <double>[
+    0.99, 0.0, 0.0, 0.0, 0.0,
+    0.0, 0.955, 0.0, 0.0, 0.0,
+    0.0, 0.0, 0.86, 0.0, 0.0,
+    0.0, 0.0, 0.0, 1.0, 0.0,
+  ];
+
+  static DocIntelReaderColors resolve({
+    required Brightness brightness,
+    required AppAccentPalette palette,
+    required bool readerSepia,
+    required bool highContrast,
+  }) {
+    final bool isDark = brightness == Brightness.dark;
+    if (highContrast) {
+      return DocIntelReaderColors(
+        paperBackground: readerSepia ? const Color(0xFFFAF3E4) : Colors.white,
+        canvasBackdrop: isDark
+            ? Colors.black
+            : (readerSepia ? const Color(0xFFE7DFCF) : const Color(0xFFF3F4F6)),
+        paperInk: const Color(0xFF111827),
+        readerSepiaActive: readerSepia,
+      );
+    }
+    if (readerSepia) {
+      return DocIntelReaderColors(
+        paperBackground: const Color(0xFFFAF3E4),
+        canvasBackdrop:
+            isDark ? const Color(0xFF1E1913) : const Color(0xFFEADFC9),
+        paperInk: const Color(0xFF2B2218),
+        readerSepiaActive: true,
+      );
+    }
+    if (palette == AppAccentPalette.warmSepia) {
+      return DocIntelReaderColors(
+        paperBackground: Colors.white,
+        canvasBackdrop:
+            isDark ? const Color(0xFF1D1814) : const Color(0xFFEFE6D6),
+        paperInk: const Color(0xFF231C14),
+        readerSepiaActive: false,
+      );
+    }
+    return DocIntelReaderColors(
+      paperBackground: Colors.white,
+      canvasBackdrop:
+          isDark ? const Color(0xFF12161C) : const Color(0xFFE7ECF2),
+      paperInk: const Color(0xFF182028),
+      readerSepiaActive: false,
+    );
+  }
+
+  @override
+  DocIntelReaderColors copyWith({
+    Color? paperBackground,
+    Color? canvasBackdrop,
+    Color? paperInk,
+    bool? readerSepiaActive,
+  }) {
+    return DocIntelReaderColors(
+      paperBackground: paperBackground ?? this.paperBackground,
+      canvasBackdrop: canvasBackdrop ?? this.canvasBackdrop,
+      paperInk: paperInk ?? this.paperInk,
+      readerSepiaActive: readerSepiaActive ?? this.readerSepiaActive,
+    );
+  }
+
+  @override
+  DocIntelReaderColors lerp(
+    covariant ThemeExtension<DocIntelReaderColors>? other,
+    double t,
+  ) {
+    if (other is! DocIntelReaderColors) {
+      return this;
+    }
+    return DocIntelReaderColors(
+      paperBackground:
+          Color.lerp(paperBackground, other.paperBackground, t) ??
+              paperBackground,
+      canvasBackdrop:
+          Color.lerp(canvasBackdrop, other.canvasBackdrop, t) ?? canvasBackdrop,
+      paperInk: Color.lerp(paperInk, other.paperInk, t) ?? paperInk,
+      readerSepiaActive: t < 0.5 ? readerSepiaActive : other.readerSepiaActive,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) {
+    return other is DocIntelReaderColors &&
+        other.paperBackground == paperBackground &&
+        other.canvasBackdrop == canvasBackdrop &&
+        other.paperInk == paperInk &&
+        other.readerSepiaActive == readerSepiaActive;
+  }
+
+  @override
+  int get hashCode => Object.hash(
+        paperBackground,
+        canvasBackdrop,
+        paperInk,
+        readerSepiaActive,
+      );
 }

@@ -899,6 +899,8 @@ void main() {
     expect(defaults.offlineLockEnabled, isTrue);
     expect(defaults.themeMode, 'system');
     expect(defaults.highContrastEnabled, isFalse);
+    expect(defaults.accentPalette, 'slate_indigo');
+    expect(defaults.readerSepiaEnabled, isFalse);
 
     await service.saveAppSettings(
       workspaceDir: wsDir,
@@ -906,6 +908,8 @@ void main() {
         offlineLockEnabled: false,
         themeMode: 'dark',
         highContrastEnabled: true,
+        accentPalette: 'emerald_privacy',
+        readerSepiaEnabled: true,
       ),
     );
 
@@ -914,6 +918,8 @@ void main() {
     expect(reloaded.offlineLockEnabled, isFalse);
     expect(reloaded.themeMode, 'dark');
     expect(reloaded.highContrastEnabled, isTrue);
+    expect(reloaded.accentPalette, 'emerald_privacy');
+    expect(reloaded.readerSepiaEnabled, isTrue);
 
     // Offline Lock = true blocks any HTTPS manifest download at the Rust boundary.
     await service.saveAppSettings(
@@ -922,11 +928,15 @@ void main() {
         offlineLockEnabled: true,
         themeMode: 'dark',
         highContrastEnabled: false,
+        accentPalette: 'warm_sepia',
+        readerSepiaEnabled: false,
       ),
     );
     final FfiAppSettings locked =
         await service.getAppSettings(workspaceDir: wsDir);
     expect(locked.offlineLockEnabled, isTrue);
+    expect(locked.accentPalette, 'warm_sepia');
+    expect(locked.readerSepiaEnabled, isFalse);
 
     await expectLater(
       service.downloadVerifiedModelBundle(

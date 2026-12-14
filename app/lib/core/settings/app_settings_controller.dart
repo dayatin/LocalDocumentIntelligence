@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../features/library/library_controller.dart';
 import '../ffi/docintel_ffi_service.dart';
 import '../platform/app_paths.dart';
+import '../theme/app_tokens.dart';
 import '../theme/theme_controller.dart';
 
 /// Persistence contract for application privacy & appearance preferences (`REQ-UX-008`, `REQ-SEC-003`).
@@ -126,12 +127,14 @@ ThemeMode themeModeFromStorageString(String raw) =>
       _ => ThemeMode.system,
     };
 
-/// Application privacy and runtime preferences (`REQ-UX-008`, `REQ-SEC-003`).
+/// Application privacy and runtime preferences (`REQ-UX-008`, `REQ-SEC-003`, `v1.1-3.3.1`).
 @immutable
 class AppSettingsState {
   const AppSettingsState({
     this.offlineLockEnabled = true,
     this.highContrastEnabled = false,
+    this.accentPalette = AppAccentPalette.slateIndigo,
+    this.readerSepiaEnabled = false,
     this.isHydrated = false,
     this.isPersisted = false,
     this.preferredEp = 'auto',
@@ -155,6 +158,12 @@ class AppSettingsState {
   /// Enables enhanced-contrast surface/border palette (`REQ-UX-007`).
   final bool highContrastEnabled;
 
+  /// Active Material 3 accent palette (`Slate Indigo`, `Emerald Privacy`, or `Warm Paper Sepia`).
+  final AppAccentPalette accentPalette;
+
+  /// Enables warm paper sepia tint across the Document Viewer reading canvas (`v1.1-3.3.1`).
+  final bool readerSepiaEnabled;
+
   /// True once startup hydration from persistent storage has finished.
   final bool isHydrated;
 
@@ -177,6 +186,8 @@ class AppSettingsState {
   AppSettingsState copyWith({
     bool? offlineLockEnabled,
     bool? highContrastEnabled,
+    AppAccentPalette? accentPalette,
+    bool? readerSepiaEnabled,
     bool? isHydrated,
     bool? isPersisted,
     String? preferredEp,
@@ -197,6 +208,8 @@ class AppSettingsState {
     return AppSettingsState(
       offlineLockEnabled: offlineLockEnabled ?? this.offlineLockEnabled,
       highContrastEnabled: highContrastEnabled ?? this.highContrastEnabled,
+      accentPalette: accentPalette ?? this.accentPalette,
+      readerSepiaEnabled: readerSepiaEnabled ?? this.readerSepiaEnabled,
       isHydrated: isHydrated ?? this.isHydrated,
       isPersisted: isPersisted ?? this.isPersisted,
       preferredEp: preferredEp ?? this.preferredEp,
@@ -225,6 +238,8 @@ class AppSettingsState {
     return other is AppSettingsState &&
         other.offlineLockEnabled == offlineLockEnabled &&
         other.highContrastEnabled == highContrastEnabled &&
+        other.accentPalette == accentPalette &&
+        other.readerSepiaEnabled == readerSepiaEnabled &&
         other.isHydrated == isHydrated &&
         other.isPersisted == isPersisted &&
         other.preferredEp == preferredEp &&
@@ -245,6 +260,8 @@ class AppSettingsState {
   int get hashCode => Object.hash(
         offlineLockEnabled,
         highContrastEnabled,
+        accentPalette,
+        readerSepiaEnabled,
         isHydrated,
         isPersisted,
         preferredEp,
@@ -289,6 +306,8 @@ class AppSettingsController extends Notifier<AppSettingsState> {
       state = state.copyWith(
         offlineLockEnabled: loaded.offlineLockEnabled,
         highContrastEnabled: loaded.highContrastEnabled,
+        accentPalette: AppAccentPaletteX.fromStorageKey(loaded.accentPalette),
+        readerSepiaEnabled: loaded.readerSepiaEnabled,
         isHydrated: true,
         isPersisted: true,
       );
@@ -335,6 +354,8 @@ class AppSettingsController extends Notifier<AppSettingsState> {
           offlineLockEnabled: state.offlineLockEnabled,
           themeMode: themeModeToStorageString(activeTheme),
           highContrastEnabled: state.highContrastEnabled,
+          accentPalette: state.accentPalette.storageKey,
+          readerSepiaEnabled: state.readerSepiaEnabled,
         ),
       );
       if (ref.mounted) {
@@ -357,6 +378,21 @@ class AppSettingsController extends Notifier<AppSettingsState> {
 
   Future<void> setHighContrast(bool enabled) async {
     state = state.copyWith(highContrastEnabled: enabled);
+    await _persist();
+  }
+
+  Future<void> setAccentPalette(AppAccentPalette palette) async {
+    state = state.copyWith(accentPalette: palette);
+    await _persist();
+  }
+
+  Future<void> setReaderSepia(bool enabled) async {
+    state = state.copyWith(readerSepiaEnabled: enabled);
+    await _persist();
+  }
+
+  Future<void> toggleReaderSepia() async {
+    state = state.copyWith(readerSepiaEnabled: !state.readerSepiaEnabled);
     await _persist();
   }
 

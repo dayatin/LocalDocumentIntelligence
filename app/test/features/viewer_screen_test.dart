@@ -2202,4 +2202,59 @@ void main() {
     expect(find.byKey(const Key('viewer-interactive-canvas')), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+      'DocumentViewerScreen Warm Paper Sepia toolbar toggle applies optical sepia paper tint and updates settings (v1.1-3.3.1)',
+      (WidgetTester tester) async {
+    final _TestPdfViewerBackend backend = _TestPdfViewerBackend();
+    tester.view.physicalSize = const Size(1280, 820);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        key: const ValueKey<String>('viewer-sepia-reader-scope'),
+        overrides: [
+          pdfViewerBackendProvider.overrideWithValue(backend),
+          rgbaImageDecoderProvider.overrideWithValue(_testSyncImageDecoder),
+          libraryWorkspaceDirOverrideProvider.overrideWithValue('C:/tmp/ws'),
+          modelsDirOverrideProvider.overrideWithValue('C:/tmp/models'),
+        ],
+        child: const MaterialApp(
+          home: Scaffold(
+            body: DocumentViewerScreen(
+              filePath: 'C:/docs/annual_report.pdf',
+              displayName: 'annual_report.pdf',
+              docId: 'doc-sepia-reader-1',
+              workspaceDirPath: 'C:/tmp/ws',
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('viewer-reader-sepia-toggle')), findsOneWidget);
+    expect(find.byKey(const Key('viewer-page-paper-sepia-filter')), findsNothing);
+    final Container paperBefore =
+        tester.widget<Container>(find.byKey(const Key('viewer-page-paper')));
+    expect((paperBefore.decoration! as BoxDecoration).color, Colors.white);
+
+    final Finder sepiaBtn = find.byKey(const Key('viewer-reader-sepia-toggle'));
+    await tester.ensureVisible(sepiaBtn);
+    await tester.tap(sepiaBtn);
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const Key('viewer-page-paper-sepia-filter')),
+      findsOneWidget,
+    );
+    final Container paperAfter =
+        tester.widget<Container>(find.byKey(const Key('viewer-page-paper')));
+    expect(
+      (paperAfter.decoration! as BoxDecoration).color,
+      const Color(0xFFFAF3E4),
+    );
+    expect(tester.takeException(), isNull);
+  });
 }

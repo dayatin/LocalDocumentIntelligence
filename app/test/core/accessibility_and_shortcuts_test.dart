@@ -6,8 +6,10 @@ import 'package:docintel_app/core/ffi/docintel_ffi_service.dart';
 import 'package:docintel_app/core/platform/file_picker_service.dart';
 import 'package:docintel_app/core/settings/app_settings_controller.dart';
 import 'package:docintel_app/core/theme/app_theme.dart';
+import 'package:docintel_app/core/theme/app_tokens.dart';
 import 'package:docintel_app/features/batch/batch_restoration_controller.dart';
 import 'package:docintel_app/features/library/library_controller.dart';
+import 'package:docintel_app/features/settings/settings_screen.dart';
 import 'package:docintel_app/features/viewer/document_viewer_controller.dart';
 import 'package:docintel_app/features/viewer/document_viewer_screen.dart';
 import 'package:docintel_app/features/viewer/rgba_image_decoder.dart';
@@ -551,6 +553,53 @@ void main() {
       await expectLater(tester, meetsGuideline(textContrastGuideline));
     } finally {
       a11yHandle.dispose();
+    }
+  });
+
+  testWidgets(
+      'All 3 accent palettes and Warm Paper Sepia Reader Mode satisfy WCAG contrast guidelines across Light and Dark modes (v1.1-3.3.1)',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1280, 820);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final SemanticsHandle handle = tester.ensureSemantics();
+    try {
+      for (final AppAccentPalette palette in AppAccentPalette.values) {
+        for (final Brightness brightness in Brightness.values) {
+          final ThemeData activeTheme = AppTheme.themeFor(
+            brightness: brightness,
+            palette: palette,
+            highContrast: false,
+            readerSepia: true,
+          );
+          await tester.pumpWidget(
+            ProviderScope(
+              key: ValueKey<String>('wcag-${palette.storageKey}-${brightness.name}'),
+              overrides: [
+                docIntelFfiProvider.overrideWithValue(_A11yMockFfi()),
+                libraryWorkspaceDirOverrideProvider.overrideWithValue('C:/tmp/ws'),
+                modelsDirOverrideProvider.overrideWithValue('C:/tmp/models'),
+                batchRestorationBackendProvider
+                    .overrideWithValue(_A11yBatchBackend()),
+              ],
+              child: MaterialApp(
+                theme: activeTheme,
+                home: const Scaffold(
+                  body: SettingsScreen(),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          await expectLater(tester, meetsGuideline(androidTapTargetGuideline));
+          await expectLater(tester, meetsGuideline(iOSTapTargetGuideline));
+          await expectLater(tester, meetsGuideline(textContrastGuideline));
+        }
+      }
+    } finally {
+      handle.dispose();
     }
   });
 }

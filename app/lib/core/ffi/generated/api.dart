@@ -8,7 +8,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'api.freezed.dart';
 
-// These functions are ignored because they are not marked as `pub`: `apply_restoration_tuning`, `boxes_overlap`, `build_search_snippet`, `build_tuned_restoration_config`, `canonicalize_best_effort`, `clone_pdf_session`, `dir_bytes_and_files`, `emit_event`, `finalize_comparison_and_persist`, `fnv1a_hash`, `format_diff_reason_label`, `format_provenance_label`, `invalidate_cached_pdf_path`, `is_paused`, `new`, `normalize_export_format`, `normalize_preferred_ep`, `normalize_theme_mode`, `now_epoch_secs_i64`, `ocr_block_kind_label`, `open_library_stores`, `open_or_reuse_pdf_for_path`, `page_ocr_to_ffi`, `parse_execution_provider_pref`, `probed_host_device_tier`, `register`, `resolve_workspace_ep_pref`, `run_streaming_batch_core`, `run_streaming_model_download_core`, `run_streaming_ocr_core`, `set_paused`, `to_ffi_library_doc`, `to_ffi_reconstruct_report`, `to_run_config`, `verify_offline_subsystems`, `wait_while_paused`, `wake`, `with_pdf_runtime`
+// These functions are ignored because they are not marked as `pub`: `apply_restoration_tuning`, `boxes_overlap`, `build_search_snippet`, `build_tuned_restoration_config`, `canonicalize_best_effort`, `clone_pdf_session`, `dir_bytes_and_files`, `emit_event`, `finalize_comparison_and_persist`, `fnv1a_hash`, `format_diff_reason_label`, `format_provenance_label`, `invalidate_cached_pdf_path`, `is_paused`, `new`, `normalize_accent_palette`, `normalize_export_format`, `normalize_preferred_ep`, `normalize_theme_mode`, `now_epoch_secs_i64`, `ocr_block_kind_label`, `open_library_stores`, `open_or_reuse_pdf_for_path`, `page_ocr_to_ffi`, `parse_execution_provider_pref`, `probed_host_device_tier`, `register`, `resolve_workspace_ep_pref`, `run_streaming_batch_core`, `run_streaming_model_download_core`, `run_streaming_ocr_core`, `set_paused`, `to_ffi_library_doc`, `to_ffi_reconstruct_report`, `to_run_config`, `verify_offline_subsystems`, `wait_while_paused`, `wake`, `with_pdf_runtime`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `JobPauseSignal`, `JobRegistrationGuard`, `PdfSessionEntry`, `PdfSessionRuntime`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`
 
@@ -858,17 +858,27 @@ class FfiAppSettings {
   /// Persisted high-contrast surface preference (`REQ-UX-007`).
   final bool highContrastEnabled;
 
+  /// Persisted accent palette (`"slate_indigo"`, `"emerald_privacy"`, or `"warm_sepia"`).
+  final String accentPalette;
+
+  /// Persisted Warm Paper Sepia reader mode toggle for long-form document reading.
+  final bool readerSepiaEnabled;
+
   const FfiAppSettings({
     required this.offlineLockEnabled,
     required this.themeMode,
     required this.highContrastEnabled,
+    required this.accentPalette,
+    required this.readerSepiaEnabled,
   });
 
   @override
   int get hashCode =>
       offlineLockEnabled.hashCode ^
       themeMode.hashCode ^
-      highContrastEnabled.hashCode;
+      highContrastEnabled.hashCode ^
+      accentPalette.hashCode ^
+      readerSepiaEnabled.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -877,7 +887,9 @@ class FfiAppSettings {
           runtimeType == other.runtimeType &&
           offlineLockEnabled == other.offlineLockEnabled &&
           themeMode == other.themeMode &&
-          highContrastEnabled == other.highContrastEnabled;
+          highContrastEnabled == other.highContrastEnabled &&
+          accentPalette == other.accentPalette &&
+          readerSepiaEnabled == other.readerSepiaEnabled;
 }
 
 /// Per-item outcome returned from [`run_image_batch_restoration`].

@@ -4341,6 +4341,10 @@ pub struct FfiAppSettings {
     pub theme_mode: String,
     /// Persisted high-contrast surface preference (`REQ-UX-007`).
     pub high_contrast_enabled: bool,
+    /// Persisted accent palette (`"slate_indigo"`, `"emerald_privacy"`, or `"warm_sepia"`).
+    pub accent_palette: String,
+    /// Persisted Warm Paper Sepia reader mode toggle for long-form document reading.
+    pub reader_sepia_enabled: bool,
 }
 
 fn normalize_theme_mode(raw: &str) -> Result<String, DocIntelError> {
@@ -4351,6 +4355,18 @@ fn normalize_theme_mode(raw: &str) -> Result<String, DocIntelError> {
         _ => Err(DocIntelError::invalid_input(
             "INVALID_THEME_MODE",
             "theme_mode must be 'system', 'light', or 'dark'",
+        )),
+    }
+}
+
+fn normalize_accent_palette(raw: &str) -> Result<String, DocIntelError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "slate_indigo" | "slate-indigo" => Ok("slate_indigo".to_string()),
+        "emerald_privacy" | "emerald-privacy" => Ok("emerald_privacy".to_string()),
+        "warm_sepia" | "warm-sepia" => Ok("warm_sepia".to_string()),
+        _ => Err(DocIntelError::invalid_input(
+            "INVALID_ACCENT_PALETTE",
+            "accent_palette must be 'slate_indigo', 'emerald_privacy', or 'warm_sepia'",
         )),
     }
 }
@@ -4371,10 +4387,20 @@ pub fn get_app_settings(workspace_dir: String) -> Result<FfiAppSettings, String>
             .get_setting("high_contrast")?
             .map(|v| v.trim().eq_ignore_ascii_case("true"))
             .unwrap_or(false);
+        let accent_palette = db
+            .get_setting("accent_palette")?
+            .and_then(|v| normalize_accent_palette(&v).ok())
+            .unwrap_or_else(|| "slate_indigo".to_string());
+        let reader_sepia_enabled = db
+            .get_setting("reader_sepia")?
+            .map(|v| v.trim().eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
         Ok(FfiAppSettings {
             offline_lock_enabled,
             theme_mode,
             high_contrast_enabled,
+            accent_palette,
+            reader_sepia_enabled,
         })
     })
 }
@@ -4386,6 +4412,7 @@ pub fn save_app_settings(
 ) -> Result<FfiAppSettings, String> {
     ffi_boundary("storage", || {
         let normalized_theme = normalize_theme_mode(&settings.theme_mode)?;
+        let normalized_palette = normalize_accent_palette(&settings.accent_palette)?;
         let (db, _blobs, _blobs_root) = open_library_stores(&workspace_dir)?;
         let now = now_epoch_secs_i64();
         db.set_setting(
@@ -4407,10 +4434,22 @@ pub fn save_app_settings(
             },
             now,
         )?;
+        db.set_setting("accent_palette", &normalized_palette, now)?;
+        db.set_setting(
+            "reader_sepia",
+            if settings.reader_sepia_enabled {
+                "true"
+            } else {
+                "false"
+            },
+            now,
+        )?;
         Ok(FfiAppSettings {
             offline_lock_enabled: settings.offline_lock_enabled,
             theme_mode: normalized_theme,
             high_contrast_enabled: settings.high_contrast_enabled,
+            accent_palette: normalized_palette,
+            reader_sepia_enabled: settings.reader_sepia_enabled,
         })
     })
 }
@@ -7760,6 +7799,8 @@ mod tests {
             assert!(s.offline_lock_enabled);
             assert_eq!(s.theme_mode, "system");
             assert!(!s.high_contrast_enabled);
+            assert_eq!(s.accent_palette, "slate_indigo");
+            assert!(!s.reader_sepia_enabled);
         }
 
         // Save custom preferences -> reopen fresh handle reads exact saved values.
@@ -7769,6 +7810,8 @@ mod tests {
                 offline_lock_enabled: false,
                 theme_mode: "dark".to_string(),
                 high_contrast_enabled: true,
+                accent_palette: "emerald-privacy".to_string(),
+                reader_sepia_enabled: true,
             },
         );
         assert!(saved.is_ok(), "save_app_settings failed: {saved:?}");
@@ -7779,18 +7822,35 @@ mod tests {
             assert!(!s.offline_lock_enabled);
             assert_eq!(s.theme_mode, "dark");
             assert!(s.high_contrast_enabled);
+            assert_eq!(s.accent_palette, "emerald_privacy");
+            assert!(s.reader_sepia_enabled);
         }
 
         // Reject invalid theme_mode cleanly.
         let invalid = save_app_settings(
-            ws,
+            ws.clone(),
             FfiAppSettings {
                 offline_lock_enabled: true,
                 theme_mode: "neon".to_string(),
                 high_contrast_enabled: false,
+                accent_palette: "slate_indigo".to_string(),
+                reader_sepia_enabled: false,
             },
         );
         assert!(invalid.is_err());
+
+        // Reject invalid accent_palette cleanly.
+        let invalid_palette = save_app_settings(
+            ws,
+            FfiAppSettings {
+                offline_lock_enabled: true,
+                theme_mode: "system".to_string(),
+                high_contrast_enabled: false,
+                accent_palette: "ultraviolet".to_string(),
+                reader_sepia_enabled: false,
+            },
+        );
+        assert!(invalid_palette.is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

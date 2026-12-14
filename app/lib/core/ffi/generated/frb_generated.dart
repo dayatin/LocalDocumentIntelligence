@@ -3684,12 +3684,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   FfiAppSettings dco_decode_ffi_app_settings(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 3)
-      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    if (arr.length != 5)
+      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
     return FfiAppSettings(
       offlineLockEnabled: dco_decode_bool(arr[0]),
       themeMode: dco_decode_String(arr[1]),
       highContrastEnabled: dco_decode_bool(arr[2]),
+      accentPalette: dco_decode_String(arr[3]),
+      readerSepiaEnabled: dco_decode_bool(arr[4]),
     );
   }
 
@@ -5775,10 +5777,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_offlineLockEnabled = sse_decode_bool(deserializer);
     var var_themeMode = sse_decode_String(deserializer);
     var var_highContrastEnabled = sse_decode_bool(deserializer);
+    var var_accentPalette = sse_decode_String(deserializer);
+    var var_readerSepiaEnabled = sse_decode_bool(deserializer);
     return FfiAppSettings(
       offlineLockEnabled: var_offlineLockEnabled,
       themeMode: var_themeMode,
       highContrastEnabled: var_highContrastEnabled,
+      accentPalette: var_accentPalette,
+      readerSepiaEnabled: var_readerSepiaEnabled,
     );
   }
 
@@ -8677,6 +8683,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self.offlineLockEnabled, serializer);
     sse_encode_String(self.themeMode, serializer);
     sse_encode_bool(self.highContrastEnabled, serializer);
+    sse_encode_String(self.accentPalette, serializer);
+    sse_encode_bool(self.readerSepiaEnabled, serializer);
   }
 
   @protected

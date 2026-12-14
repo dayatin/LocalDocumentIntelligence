@@ -4,6 +4,7 @@ import 'package:docintel_app/app.dart';
 import 'package:docintel_app/core/ffi/docintel_ffi_service.dart';
 import 'package:docintel_app/core/settings/app_settings_controller.dart';
 import 'package:docintel_app/core/theme/app_theme.dart';
+import 'package:docintel_app/core/theme/app_tokens.dart';
 import 'package:docintel_app/features/library/library_controller.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -15,6 +16,8 @@ class _InMemoryDurableStore extends AppSettingsStore {
     offlineLockEnabled: true,
     themeMode: 'system',
     highContrastEnabled: false,
+    accentPalette: 'slate_indigo',
+    readerSepiaEnabled: false,
   );
   FfiWorkspaceSettings _workspaceSettings = const FfiWorkspaceSettings(
     preferredEp: 'auto',
@@ -478,6 +481,109 @@ void main() {
     expect(
       find.byKey(const Key('settings-ep-benchmark-results')),
       findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'SettingsScreen switches Accent Palettes and Warm Paper Sepia Reader Mode persisting across restart (v1.1-3.3.1)',
+      (WidgetTester tester) async {
+    final _InMemoryDurableStore durableStore = _InMemoryDurableStore();
+
+    tester.view.physicalSize = const Size(1280, 820);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        key: const ValueKey<String>('palette-sepia-boot-1'),
+        overrides: [
+          appSettingsStoreProvider.overrideWithValue(durableStore),
+          docIntelFfiProvider.overrideWithValue(_OfflineSafeMockFfi()),
+          libraryWorkspaceDirOverrideProvider.overrideWithValue('C:/tmp/ws'),
+          modelsDirOverrideProvider.overrideWithValue('C:/tmp/models'),
+        ],
+        child: const DocIntelApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Settings'));
+    await tester.pumpAndSettle();
+
+    expect(
+      tester
+          .widget<ChoiceChip>(
+              find.byKey(const Key('settings-palette-slate-indigo')))
+          .selected,
+      isTrue,
+    );
+
+    // Select Warm Paper Sepia palette + enable Reader Mode switch.
+    final Finder sepiaChip = find.byKey(const Key('settings-palette-warm-sepia'));
+    await tester.ensureVisible(sepiaChip);
+    await tester.tap(sepiaChip);
+    await tester.pumpAndSettle();
+
+    final Finder sepiaSwitch =
+        find.byKey(const Key('settings-reader-sepia-switch'));
+    await tester.ensureVisible(sepiaSwitch);
+    await tester.tap(sepiaSwitch);
+    await tester.pumpAndSettle();
+
+    expect(durableStore._persisted.accentPalette, 'warm_sepia');
+    expect(durableStore._persisted.readerSepiaEnabled, isTrue);
+
+    final MaterialApp liveApp =
+        tester.widget<MaterialApp>(find.byType(MaterialApp));
+    expect(
+      liveApp.theme?.colorScheme.surface,
+      AppTheme.light(
+        palette: AppAccentPalette.warmSepia,
+        readerSepia: true,
+      ).colorScheme.surface,
+    );
+    expect(
+      liveApp.theme?.extension<DocIntelReaderColors>()?.readerSepiaActive,
+      isTrue,
+    );
+
+    // Also verify Emerald Privacy selection.
+    final Finder emeraldChip =
+        find.byKey(const Key('settings-palette-emerald-privacy'));
+    await tester.ensureVisible(emeraldChip);
+    await tester.tap(emeraldChip);
+    await tester.pumpAndSettle();
+    expect(durableStore._persisted.accentPalette, 'emerald_privacy');
+
+    // Simulated cold restart hydrates Emerald Privacy + Reader Sepia directly from persisted store.
+    await tester.pumpWidget(
+      ProviderScope(
+        key: const ValueKey<String>('palette-sepia-boot-2'),
+        overrides: [
+          appSettingsStoreProvider.overrideWithValue(durableStore),
+          docIntelFfiProvider.overrideWithValue(_OfflineSafeMockFfi()),
+          libraryWorkspaceDirOverrideProvider.overrideWithValue('C:/tmp/ws'),
+          modelsDirOverrideProvider.overrideWithValue('C:/tmp/models'),
+        ],
+        child: const DocIntelApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Settings'));
+    await tester.pumpAndSettle();
+
+    expect(
+      tester
+          .widget<ChoiceChip>(
+              find.byKey(const Key('settings-palette-emerald-privacy')))
+          .selected,
+      isTrue,
+    );
+    expect(
+      tester.widget<SwitchListTile>(sepiaSwitch).value,
+      isTrue,
     );
     expect(tester.takeException(), isNull);
   });

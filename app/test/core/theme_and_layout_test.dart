@@ -76,6 +76,40 @@ void main() {
       container.read(themeModeProvider.notifier).setThemeMode(ThemeMode.dark);
       expect(container.read(themeModeProvider), ThemeMode.dark);
     });
+
+    test('AppAccentPalette and DocIntelReaderColors resolve & lerp cleanly (v1.1-3.3.1)',
+        () {
+      expect(
+        AppAccentPaletteX.fromStorageKey('emerald_privacy'),
+        AppAccentPalette.emeraldPrivacy,
+      );
+      expect(
+        AppAccentPaletteX.fromStorageKey('warm-sepia'),
+        AppAccentPalette.warmSepia,
+      );
+      expect(
+        AppAccentPaletteX.fromStorageKey('unknown'),
+        AppAccentPalette.slateIndigo,
+      );
+
+      final ThemeData sepiaLight = AppTheme.light(
+        palette: AppAccentPalette.warmSepia,
+        readerSepia: true,
+      );
+      final ThemeData sepiaDark = AppTheme.dark(
+        palette: AppAccentPalette.warmSepia,
+        readerSepia: true,
+      );
+      final DocIntelReaderColors? rcLight =
+          sepiaLight.extension<DocIntelReaderColors>();
+      final DocIntelReaderColors? rcDark =
+          sepiaDark.extension<DocIntelReaderColors>();
+      expect(rcLight, isNotNull);
+      expect(rcDark, isNotNull);
+      expect(rcLight!.readerSepiaActive, isTrue);
+      expect(rcLight.paperBackground, const Color(0xFFFAF3E4));
+      expect(rcLight.lerp(rcDark, 0.5).canvasBackdrop, isNot(rcLight.canvasBackdrop));
+    });
   });
 
   group('Adaptive viewport and interactive theme switch widget tests', () {

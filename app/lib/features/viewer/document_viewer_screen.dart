@@ -675,6 +675,19 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
     final WindowSizeClass sizeClass = AdaptiveLayout.of(context);
     final ColorScheme colors = Theme.of(context).colorScheme;
     final TextTheme text = Theme.of(context).textTheme;
+    final AppSettingsState appSettings = ref.watch(appSettingsProvider);
+    final DocIntelReaderColors? themeReaderColors =
+        Theme.of(context).extension<DocIntelReaderColors>();
+    final DocIntelReaderColors readerColors = (themeReaderColors != null &&
+            themeReaderColors.readerSepiaActive ==
+                appSettings.readerSepiaEnabled)
+        ? themeReaderColors
+        : DocIntelReaderColors.resolve(
+            brightness: Theme.of(context).brightness,
+            palette: appSettings.accentPalette,
+            readerSepia: appSettings.readerSepiaEnabled,
+            highContrast: appSettings.highContrastEnabled,
+          );
     final bool isCompact = sizeClass == WindowSizeClass.compact;
 
     final Map<ShortcutActivator, VoidCallback> shortcuts =
@@ -1150,6 +1163,29 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                             ),
                         ],
                       ),
+                      IconButton(
+                        key: const Key('viewer-reader-sepia-toggle'),
+                        tooltip: readerColors.readerSepiaActive
+                            ? 'Disable Warm Paper Sepia reader mode'
+                            : 'Enable Warm Paper Sepia reader mode',
+                        isSelected: readerColors.readerSepiaActive,
+                        style: readerColors.readerSepiaActive
+                            ? IconButton.styleFrom(
+                                backgroundColor: colors.primaryContainer,
+                                foregroundColor: colors.onPrimaryContainer,
+                              )
+                            : null,
+                        onPressed: () {
+                          ref
+                              .read(appSettingsProvider.notifier)
+                              .toggleReaderSepia();
+                        },
+                        icon: Icon(
+                          readerColors.readerSepiaActive
+                              ? Icons.menu_book
+                              : Icons.menu_book_outlined,
+                        ),
+                      ),
                       if (viewState.filePath != null)
                         IconButton(
                           key: const Key('viewer-queue-image-batch-button'),
@@ -1350,7 +1386,12 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                         ],
                         Expanded(
                           child: Container(
-                            color: colors.surfaceContainerLowest,
+                            key: const Key('viewer-canvas-backdrop'),
+                            color: (readerColors.readerSepiaActive ||
+                                    appSettings.accentPalette ==
+                                        AppAccentPalette.warmSepia)
+                                ? readerColors.canvasBackdrop
+                                : colors.surfaceContainerLowest,
                             child: viewState.showSplitDiffCanvas &&
                                     viewState.previewImage != null &&
                                     viewState.splitDiffAfterImage != null
@@ -1374,6 +1415,7 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                                   )
                                 : _PageViewportCanvas(
                                     viewState: viewState,
+                                    readerColors: readerColors,
                                     transformController: _transformController,
                                     onInteractionZoom: (double z) =>
                                         controller.setZoom(z),
@@ -1573,6 +1615,7 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
 class _PageViewportCanvas extends StatefulWidget {
   const _PageViewportCanvas({
     required this.viewState,
+    required this.readerColors,
     required this.transformController,
     required this.onInteractionZoom,
     required this.onCommitRect,
@@ -1586,6 +1629,7 @@ class _PageViewportCanvas extends StatefulWidget {
   });
 
   final DocumentViewerState viewState;
+  final DocIntelReaderColors readerColors;
   final TransformationController transformController;
   final ValueChanged<double> onInteractionZoom;
   final Future<void> Function(
@@ -1665,12 +1709,39 @@ class _PageViewportCanvasState extends State<_PageViewportCanvas> {
                     )
                     .toList(growable: false);
 
+        final Widget pageRasterLayers = Stack(
+          fit: StackFit.expand,
+          children: <Widget>[
+            if (viewState.previewImage != null)
+              RawImage(
+                image: viewState.previewImage,
+                fit: BoxFit.fill,
+                filterQuality: FilterQuality.medium,
+              ),
+            if (grid != null &&
+                grid.fullWidthPx > 0 &&
+                grid.fullHeightPx > 0)
+              for (final DecodedPdfTile tile in tiles)
+                Positioned(
+                  left: tile.x / grid.fullWidthPx * pageW,
+                  top: tile.y / grid.fullHeightPx * pageH,
+                  width: tile.width / grid.fullWidthPx * pageW,
+                  height: tile.height / grid.fullHeightPx * pageH,
+                  child: RawImage(
+                    image: tile.image,
+                    fit: BoxFit.fill,
+                    filterQuality: FilterQuality.high,
+                  ),
+                ),
+          ],
+        );
+
         final Widget pagePaper = Container(
           key: const Key('viewer-page-paper'),
           width: pageW,
           height: pageH,
           decoration: BoxDecoration(
-            color: Colors.white,
+            color: widget.readerColors.paperBackground,
             boxShadow: <BoxShadow>[
               BoxShadow(
                 color: Colors.black.withValues(alpha: 0.14),
@@ -1682,27 +1753,16 @@ class _PageViewportCanvasState extends State<_PageViewportCanvas> {
           child: Stack(
             fit: StackFit.expand,
             children: <Widget>[
-              if (viewState.previewImage != null)
-                RawImage(
-                  image: viewState.previewImage,
-                  fit: BoxFit.fill,
-                  filterQuality: FilterQuality.medium,
-                ),
-              if (grid != null &&
-                  grid.fullWidthPx > 0 &&
-                  grid.fullHeightPx > 0)
-                for (final DecodedPdfTile tile in tiles)
-                  Positioned(
-                    left: tile.x / grid.fullWidthPx * pageW,
-                    top: tile.y / grid.fullHeightPx * pageH,
-                    width: tile.width / grid.fullWidthPx * pageW,
-                    height: tile.height / grid.fullHeightPx * pageH,
-                    child: RawImage(
-                      image: tile.image,
-                      fit: BoxFit.fill,
-                      filterQuality: FilterQuality.high,
-                    ),
+              if (widget.readerColors.readerSepiaActive)
+                ColorFiltered(
+                  key: const Key('viewer-page-paper-sepia-filter'),
+                  colorFilter: const ColorFilter.matrix(
+                    DocIntelReaderColors.sepiaPaperMatrix,
                   ),
+                  child: pageRasterLayers,
+                )
+              else
+                pageRasterLayers,
               for (final FfiInspectorOverlayBlock blk in visibleBlocks)
                 _buildInspectorOverlayBox(
                   blk: blk,

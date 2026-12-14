@@ -105,7 +105,56 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                           }
                         },
                       ),
+                      const SizedBox(height: AppTokens.spaceMd),
+                      Text(
+                        'Accent Palette',
+                        style: text.labelLarge,
+                      ),
                       const SizedBox(height: AppTokens.spaceSm),
+                      Wrap(
+                        key: const Key('settings-accent-palette-group'),
+                        spacing: AppTokens.spaceSm,
+                        runSpacing: AppTokens.spaceSm,
+                        children: AppAccentPalette.values
+                            .map((AppAccentPalette palette) {
+                          final bool selected =
+                              settings.accentPalette == palette;
+                          final Key chipKey = switch (palette) {
+                            AppAccentPalette.slateIndigo =>
+                              const Key('settings-palette-slate-indigo'),
+                            AppAccentPalette.emeraldPrivacy =>
+                              const Key('settings-palette-emerald-privacy'),
+                            AppAccentPalette.warmSepia =>
+                              const Key('settings-palette-warm-sepia'),
+                          };
+                          return ChoiceChip(
+                            key: chipKey,
+                            selected: selected,
+                            onSelected: (bool value) {
+                              if (value) {
+                                ctrl.setAccentPalette(palette);
+                              }
+                            },
+                            avatar: CircleAvatar(
+                              backgroundColor: palette.seedColor,
+                              radius: 8,
+                            ),
+                            label: Text(palette.label),
+                            tooltip: palette.subtitle,
+                          );
+                        }).toList(growable: false),
+                      ),
+                      const SizedBox(height: AppTokens.spaceSm),
+                      SwitchListTile(
+                        key: const Key('settings-reader-sepia-switch'),
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('Warm Paper Sepia Reader Mode'),
+                        subtitle: const Text(
+                          'Soften page paper backgrounds (#FAF3E4) with warm sepia tinting for long-form PDF reading.',
+                        ),
+                        value: settings.readerSepiaEnabled,
+                        onChanged: ctrl.setReaderSepia,
+                      ),
                       SwitchListTile(
                         key: const Key('settings-high-contrast-switch'),
                         contentPadding: EdgeInsets.zero,

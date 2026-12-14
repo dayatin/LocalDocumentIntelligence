@@ -3000,10 +3000,14 @@ impl SseDecode for crate::api::FfiAppSettings {
         let mut var_offlineLockEnabled = <bool>::sse_decode(deserializer);
         let mut var_themeMode = <String>::sse_decode(deserializer);
         let mut var_highContrastEnabled = <bool>::sse_decode(deserializer);
+        let mut var_accentPalette = <String>::sse_decode(deserializer);
+        let mut var_readerSepiaEnabled = <bool>::sse_decode(deserializer);
         return crate::api::FfiAppSettings {
             offline_lock_enabled: var_offlineLockEnabled,
             theme_mode: var_themeMode,
             high_contrast_enabled: var_highContrastEnabled,
+            accent_palette: var_accentPalette,
+            reader_sepia_enabled: var_readerSepiaEnabled,
         };
     }
 }
@@ -5740,6 +5744,8 @@ impl flutter_rust_bridge::IntoDart for crate::api::FfiAppSettings {
             self.offline_lock_enabled.into_into_dart().into_dart(),
             self.theme_mode.into_into_dart().into_dart(),
             self.high_contrast_enabled.into_into_dart().into_dart(),
+            self.accent_palette.into_into_dart().into_dart(),
+            self.reader_sepia_enabled.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -8183,6 +8189,8 @@ impl SseEncode for crate::api::FfiAppSettings {
         <bool>::sse_encode(self.offline_lock_enabled, serializer);
         <String>::sse_encode(self.theme_mode, serializer);
         <bool>::sse_encode(self.high_contrast_enabled, serializer);
+        <String>::sse_encode(self.accent_palette, serializer);
+        <bool>::sse_encode(self.reader_sepia_enabled, serializer);
     }
 }
 

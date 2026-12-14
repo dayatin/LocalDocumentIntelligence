@@ -76,6 +76,8 @@ class _MutableLibraryFfi extends DocIntelFfiService {
         offlineLockEnabled: true,
         themeMode: 'system',
         highContrastEnabled: false,
+        accentPalette: 'slate_indigo',
+        readerSepiaEnabled: false,
       );
 
   @override
