@@ -4,8 +4,8 @@ This file is automatically synchronized by `scripts/generate_sbom.py` from `Carg
 
 ## Lockfile Inventory Summary
 
-- **Lockfile SHA-256 Fingerprint:** `1594d0dd14d502e6a6eaf8e9456c70b6d6398c5491e266cc132200626267d78b`
-- **External Rust Crates (`Cargo.lock`):** `253`
+- **Lockfile SHA-256 Fingerprint:** `605b6be674945f94df5e7b5234933b634ec18b549c857197312772e629230013`
+- **External Rust Crates (`Cargo.lock`):** `254`
 - **Dart / Flutter Packages (`app/pubspec.lock`):** `106`
 - **Pinned Native Binaries (`native_deps.lock.json`):** `11`
 - **Bundled Typography Fallback Catalog:** `noto-fallback-catalog` (`OFL-1.1`)
@@ -19,7 +19,7 @@ This file is automatically synchronized by `scripts/generate_sbom.py` from `Carg
 | `MIT` | 45 | Tier 1/2 Approved |
 | `Apache-2.0 OR MIT` | 23 | Tier 1/2 Approved |
 | `Apache-2.0` | 19 | Tier 1/2 Approved |
-| `MIT/Apache-2.0` | 18 | Tier 1/2 Approved |
+| `MIT/Apache-2.0` | 19 | Tier 1/2 Approved |
 | `Apache-2.0 AND BSD-3-Clause` | 5 | Tier 1/2 Approved |
 | `Unlicense OR MIT` | 5 | Tier 1/2 Approved |
 | `(MIT OR Apache-2.0) AND Unicode-3.0` | 3 | Tier 1/2 Approved |
@@ -213,6 +213,7 @@ This file is automatically synchronized by `scripts/generate_sbom.py` from `Carg
 | `openssl` | `0.10.82` | `Apache-2.0` |
 | `openssl-macros` | `0.1.2` | `MIT OR Apache-2.0` |
 | `openssl-probe` | `0.2.2` | `MIT OR Apache-2.0` |
+| `openssl-src` | `300.6.1+3.6.3` | `MIT/Apache-2.0` |
 | `openssl-sys` | `0.9.118` | `MIT` |
 | `ort` | `2.0.0-rc.15` | `MIT OR Apache-2.0` |
 | `ort-sys` | `2.0.0-rc.15` | `MIT OR Apache-2.0` |

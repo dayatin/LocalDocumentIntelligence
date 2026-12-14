@@ -616,3 +616,7 @@
 
 ## [2026-12-14 — Linux VM Power Probe Regression Fix (`v1.0.0-rc.6`)]
 - **`crates/docintel-core/tests/cross_platform_regression.rs` (`regression_cross_platform_os_parsers_and_five_target_manifests`):** Guarded host `power_snap.battery.os_probe_verified` with `#[cfg(target_os = "windows")]` (headless Linux/macOS CI VMs lack `/sys/class/power_supply/*`) while asserting `power_snap.process_rss_bytes.is_some_and(|rss| rss > 0)` on Windows & Linux and preserving full `parse_sysfs_power_and_thermal` validation.
+
+## [2026-12-14 — Android Vendored OpenSSL Fix (`v1.0.0-rc.7`)]
+- **`crates/docintel-models/Cargo.toml` & `Cargo.lock`:** Added `[target.'cfg(target_os = "android")'.dependencies] native-tls = { version = "0.2", default-features = false, features = ["vendored"] }` (pinning `openssl-src v300.6.1+3.6.3`, `MIT OR Apache-2.0`) so `aarch64-linux-android` cross-compilation succeeds without external OpenSSL sysroots while preserving native OS TLS (`schannel`/`Security.framework`/system OpenSSL) on desktop & iOS.
+- **`THIRD_PARTY_NOTICES.md` & `SBOM.md`:** Regenerated SBOM & notices (`383` CycloneDX components / `384` SPDX packages, `0` Tier 1–3 violations across host & `--target aarch64-linux-android`).
