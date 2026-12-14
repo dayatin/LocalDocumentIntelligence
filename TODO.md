@@ -147,3 +147,8 @@
 ## 2026-12-14 — Subphase `v1.1-2.3.1`
 
 - [x] `[V1.1-5]` Resolved in Subphase `v1.1-2.3.1` (completing Phase `v1.1-2.3` & Stage `v1.1-2`): implemented 1-second hardware Execution Provider micro-benchmark (`OrtRuntime::run_ep_micro_benchmark`) in `crates/docintel-ai/src/runtime.rs` using `EpWarmupSpec`, `benchmark_session_median_ns`, and `evaluate_parity_and_speed_gate` across `CPU`, `DirectML`, `CoreML`, and `XNNPACK` with RAII temp cleanup and 900 ms budget guard; exposed `run_ep_micro_benchmark` (`FfiEpBenchmarkReport`, `FfiEpBenchmarkEntry`) over `crates/docintel-ffi/src/api.rs`, regenerated FRB v2 bindings, and rebuilt `docintel_ffi.dll`; wired `Run 1-Second EP Benchmark`, `Use Fastest (...)`, and `_EpMicroBenchmarkPanel` into `AppSettingsController` & `SettingsScreen`; verified `213/213` Rust workspace tests (`27` runners) and `98/98` Flutter tests.
+
+
+## 2026-12-14 — Subphase `v1.1-3.1.1`
+
+- [x] `[V1.1-6]` Resolved in Subphase `v1.1-3.1.1` (completing Phase `v1.1-3.1`): built shared responsive 3-step `ZeroEgressQuickstartCard` (`app/lib/core/widgets/zero_egress_quickstart_card.dart`) wired into empty states of `LibraryScreen` and `ModelsScreen`; updated `LibraryController` (`ensureCoverThumbnail` scaled by `devicePixelRatio`, `selectedDocumentIds`, `deleteSelectedDocuments`, `exportSelectedDocumentsMarkdown`); upgraded `LibraryScreen` document items to elevated hover-responsive `_DocumentPosterCard` poster cards with status pills and wired `library-multiselect-bar` (`Batch OCR`, `Merge`, `Export MD`, `Delete`); verified `99/99` Flutter tests, `offline_network_isolation`, `verify_platform_matrix.py` (`5/5`), and `verify_requirements_traceability.py` (`87/87`).

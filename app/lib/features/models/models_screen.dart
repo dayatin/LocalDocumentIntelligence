@@ -8,6 +8,7 @@ import '../../core/navigation/app_destinations.dart';
 import '../../core/platform/file_picker_service.dart';
 import '../../core/settings/app_settings_controller.dart';
 import '../../core/theme/app_tokens.dart';
+import '../../core/widgets/zero_egress_quickstart_card.dart';
 import 'models_controller.dart';
 
 /// Local AI & OCR model registry screen (`REQ-AI-005`).
@@ -398,12 +399,18 @@ class _ModelsScreenState extends ConsumerState<ModelsScreen> {
                           ),
                         )
                       else if (modelState.models.isEmpty)
-                        Text(
-                          'No local model packages installed yet. Use Import Offline Package or opt-in HTTPS downloads.',
+                        ZeroEgressQuickstartCard(
                           key: const Key('models-empty-state'),
-                          style: text.bodyMedium?.copyWith(
-                            color: colors.onSurfaceVariant,
-                          ),
+                          title: 'Zero-Egress Model Quickstart',
+                          subtitle:
+                              'No local model packages installed yet. Use Import Offline Package or opt-in HTTPS downloads.',
+                          primaryActionLabel: 'Import Offline Package',
+                          primaryActionIcon: Icons.folder_open_outlined,
+                          primaryActionKey:
+                              const Key('models-quickstart-import-button'),
+                          onPrimaryAction: modelState.isBusy
+                              ? null
+                              : _handleOfflinePickAndImport,
                         )
                       else
                         for (final FfiInstalledModelRecord rec

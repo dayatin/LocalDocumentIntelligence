@@ -63,16 +63,68 @@ class _FakeLibraryFfiService extends DocIntelFfiService {
   @override
   Future<void> ensureInitialized({ExternalLibrary? externalLibrary}) async {}
 
+  int lastCoverMaxEdgePx = 0;
+  final List<String> exportedReconstructDstPaths = <String>[];
+
   @override
   Future<FfiRenderedPdfBitmap> renderDocumentCoverThumbnail({
     required String srcPath,
     int maxEdgePx = 144,
     FfiDeviceTier? tier,
   }) async {
+    lastCoverMaxEdgePx = maxEdgePx;
     return FfiRenderedPdfBitmap(
       width: 4,
       height: 4,
       rgbaBytes: Uint8List.fromList(List<int>.filled(4 * 4 * 4, 220)),
+    );
+  }
+
+  @override
+  Future<FfiReconstructExportResult> exportReconstructedDocument({
+    required String srcPath,
+    required String dstPath,
+    required FfiReconstructFormat format,
+    String? modelsDir,
+    List<int>? pageIndices,
+    List<String> languages = const <String>['en'],
+    FfiReconstructOptions options = const FfiReconstructOptions(
+      includeProvenanceComments: true,
+      embedFigures: true,
+      embedOflFonts: true,
+      drawTableRules: true,
+      emitOutlines: true,
+      uncertaintyThreshold: 0.75,
+      renderDpi: 150,
+    ),
+    FfiDeviceTier? tier,
+  }) async {
+    exportedReconstructDstPaths.add(dstPath);
+    return FfiReconstructExportResult(
+      outputPath: dstPath,
+      format: format,
+      outputBytes: BigInt.from(512),
+      report: const FfiReconstructionReport(
+        passed: true,
+        failureReasons: <String>[],
+        docxPackageValid: true,
+        docxBodyElements: 1,
+        docxEmbeddedMedia: 0,
+        docxCommentsCount: 0,
+        pdfPageCount: 1,
+        pdfEmbeddedFonts: 1,
+        pdfOutlinesCount: 0,
+        markdownPreview: '# Exported',
+        jsonDiffReport: '{}',
+        directBlocksCount: 1,
+        ocrBlocksCount: 0,
+        inferredBlocksCount: 0,
+        uncertainSpansCount: 0,
+        tableCount: 0,
+        pages: <FfiReconstructPageDiff>[],
+        highlightedSpans: <FfiReconstructHighlightSpan>[],
+        elapsedMs: 4.0,
+      ),
     );
   }
 
@@ -976,6 +1028,119 @@ void main() {
 
     expect(fakeFfi.lastCancelledJobId, isNotNull);
     expect(find.textContaining('Batch OCR cancelled'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'LibraryScreen shows 3-step Zero-Egress Quickstart, scales cover DPI by devicePixelRatio, renders poster status pills & multi-select bar (v1.1-3.1.1)',
+      (WidgetTester tester) async {
+    final Directory tempDir =
+        Directory.systemTemp.createTempSync('docintel_lib_poster_v1131_');
+    addTearDown(() {
+      if (tempDir.existsSync()) {
+        tempDir.deleteSync(recursive: true);
+      }
+    });
+
+    final String sep = Platform.pathSeparator;
+    final String pathA = '${tempDir.path}${sep}poster_a.pdf';
+    final String pathB = '${tempDir.path}${sep}poster_b.pdf';
+    final String exportAnchor = '${tempDir.path}${sep}batch_out${sep}anchor.md';
+    File(pathA).writeAsBytesSync(<int>[0x25, 0x50, 0x44, 0x46]);
+    File(pathB).writeAsBytesSync(<int>[0x25, 0x50, 0x44, 0x46]);
+
+    Future<ui.Image> syncCoverDecoder(
+      Uint8List rgbaBytes,
+      int width,
+      int height,
+    ) async {
+      final ui.PictureRecorder recorder = ui.PictureRecorder();
+      final Canvas canvas = Canvas(recorder);
+      canvas.drawRect(
+        Rect.fromLTWH(0, 0, width.toDouble(), height.toDouble()),
+        Paint()..color = const Color(0xFFE2E8F0),
+      );
+      final ui.Picture picture = recorder.endRecording();
+      final ui.Image image = picture.toImageSync(width, height);
+      picture.dispose();
+      return image;
+    }
+
+    final _FakeLibraryFfiService fakeFfi = _FakeLibraryFfiService();
+    tester.view.physicalSize = const Size(2560, 1800);
+    tester.view.devicePixelRatio = 2.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        key: const ValueKey<String>('library-poster-v1131-scope'),
+        overrides: [
+          docIntelFfiProvider.overrideWithValue(fakeFfi),
+          rgbaImageDecoderProvider.overrideWithValue(syncCoverDecoder),
+          fileSelectorBackendProvider.overrideWithValue(
+            _TestFileSelectorBackend(
+              pathA,
+              'poster_a.pdf',
+              savePath: exportAnchor,
+              extraFiles: <XFile>[
+                XFile(pathB, name: 'poster_b.pdf'),
+              ],
+            ),
+          ),
+          libraryWorkspaceDirOverrideProvider.overrideWithValue(tempDir.path),
+          modelsDirOverrideProvider.overrideWithValue('${tempDir.path}${sep}models'),
+        ],
+        child: const MaterialApp(home: Scaffold(body: LibraryScreen())),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 1. Empty workspace renders 3-step Zero-Egress Quickstart card cleanly.
+    expect(find.byKey(const Key('library-empty-quickstart-card')), findsOneWidget);
+    expect(find.text('1. Import local PDF / scans'), findsOneWidget);
+    expect(find.text('2. Pick offline OCR / AI tier or drop .onnx'), findsOneWidget);
+    expect(
+      find.text('3. Search, restore & reconstruct 100% offline'),
+      findsOneWidget,
+    );
+
+    // 2. Import 2 PDFs -> high-DPI cover scaled by 2.0x (240 * 2 = 480) & poster pills visible.
+    await tester.tap(find.byKey(const Key('library-quickstart-import-button')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('library-empty-quickstart-card')), findsNothing);
+    expect(fakeFfi.lastCoverMaxEdgePx, equals(480));
+    expect(find.byKey(const Key('library-doc-status-pill-doc-lib-1')), findsOneWidget);
+    expect(find.text('Indexed'), findsWidgets);
+
+    // 3. Multi-select bar -> Select All -> Batch Export MD -> Batch Delete -> empty Quickstart restored.
+    final Finder selectAllBtn =
+        find.byKey(const Key('library-select-all-docs-button'));
+    await tester.ensureVisible(selectAllBtn);
+    await tester.tap(selectAllBtn);
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('library-multiselect-bar')), findsOneWidget);
+    expect(find.text('2 selected'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('library-multiselect-export-btn')));
+    await tester.pumpAndSettle();
+    expect(fakeFfi.exportedReconstructDstPaths, hasLength(2));
+
+    await tester.tap(find.byKey(const Key('library-multiselect-delete-btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('library-batch-delete-dialog')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('confirm-batch-delete-button')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('library-multiselect-bar')), findsNothing);
+    expect(find.byKey(const Key('library-empty-quickstart-card')), findsOneWidget);
+
+    // 4. Compact mobile viewport checks Quickstart renders cleanly without overflow.
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(390, 844);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('library-empty-quickstart-card')), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

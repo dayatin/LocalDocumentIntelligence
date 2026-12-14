@@ -14,6 +14,7 @@ import '../../core/navigation/app_router.dart';
 import '../../core/platform/file_picker_service.dart';
 import '../../core/theme/app_tokens.dart';
 import '../../core/widgets/adaptive_drop_zone.dart';
+import '../../core/widgets/zero_egress_quickstart_card.dart';
 import '../batch/batch_restoration_controller.dart';
 import 'library_controller.dart';
 
@@ -359,6 +360,76 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
         );
   }
 
+  Future<void> _mergeSelectedPdfs(List<FfiLibraryDocument> selectedDocs) async {
+    final List<FfiLibraryDocument> pdfDocs = selectedDocs
+        .where((FfiLibraryDocument d) => d.mimeType == 'application/pdf')
+        .toList(growable: false);
+    if (pdfDocs.length < 2) {
+      return;
+    }
+    final String? dstPath =
+        await ref.read(filePickerServiceProvider).pickExportSavePath(
+              suggestedName: 'merged_selected.pdf',
+              extension: 'pdf',
+            );
+    if (!mounted || dstPath == null || dstPath.trim().isEmpty) {
+      return;
+    }
+    await ref.read(libraryControllerProvider.notifier).mergePdfDocuments(
+          docs: pdfDocs,
+          dstPath: dstPath.trim(),
+          importMerged: true,
+        );
+  }
+
+  Future<void> _promptAndBatchExportSelected() async {
+    final String? saveAnchor =
+        await ref.read(filePickerServiceProvider).pickExportSavePath(
+              suggestedName: 'docintel_batch_export.md',
+              extension: 'md',
+            );
+    if (!mounted || saveAnchor == null || saveAnchor.trim().isEmpty) {
+      return;
+    }
+    final String dstDir = File(saveAnchor.trim()).parent.path;
+    await ref
+        .read(libraryControllerProvider.notifier)
+        .exportSelectedDocumentsMarkdown(dstDir);
+  }
+
+  Future<void> _confirmAndDeleteSelectedDocuments(int count) async {
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext dialogContext) => AlertDialog(
+        key: const Key('library-batch-delete-dialog'),
+        title: Text('Delete $count Selected Document${count == 1 ? '' : 's'}?'),
+        content: const Text(
+          'Remove all selected documents from the local SQLite index and SHA-256 blob store? This cannot be undone.',
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            key: const Key('confirm-batch-delete-button'),
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(dialogContext).colorScheme.error,
+              foregroundColor: Theme.of(dialogContext).colorScheme.onError,
+            ),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Delete Selected'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true && mounted) {
+      await ref
+          .read(libraryControllerProvider.notifier)
+          .deleteSelectedDocuments();
+    }
+  }
+
   Widget _buildDocumentCard({
     required FfiLibraryDocument doc,
     required LibraryState lib,
@@ -366,179 +437,37 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     required ColorScheme colors,
     required TextTheme text,
   }) {
-    final ui.Image? coverThumb = lib.coverThumbnails[doc.id];
-    if (coverThumb == null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) {
-          unawaited(ctrl.ensureCoverThumbnail(doc));
-        }
-      });
-    }
-    return GestureDetector(
-      excludeFromSemantics: true,
-      onSecondaryTapDown: (TapDownDetails details) =>
-          _showDocumentContextMenu(doc, details.globalPosition),
-      onLongPressStart: (LongPressStartDetails details) =>
-          _showDocumentContextMenu(doc, details.globalPosition),
-      child: Card(
-        key: Key('library-doc-card-${doc.id}'),
-        margin: EdgeInsets.zero,
-        color: colors.surfaceContainerLow,
-        child: Padding(
-          padding: const EdgeInsets.all(AppTokens.spaceMd),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Container(
-                    width: 44,
-                    height: 60,
-                    clipBehavior: Clip.antiAlias,
-                    decoration: BoxDecoration(
-                      color: colors.surfaceContainerHighest,
-                      borderRadius: BorderRadius.circular(6),
-                      border: Border.all(color: colors.outlineVariant),
-                    ),
-                    child: coverThumb != null
-                        ? RawImage(
-                            key: Key('library-doc-thumb-${doc.id}'),
-                            image: coverThumb,
-                            fit: BoxFit.cover,
-                            filterQuality: FilterQuality.medium,
-                          )
-                        : Center(
-                            key: Key('library-doc-thumb-placeholder-${doc.id}'),
-                            child: Icon(
-                              doc.mimeType == 'application/pdf'
-                                  ? Icons.picture_as_pdf_outlined
-                                  : Icons.image_outlined,
-                              size: 22,
-                            ),
-                          ),
-                  ),
-                  const SizedBox(width: AppTokens.spaceSm),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        Text(
-                          doc.title,
-                          style: text.titleSmall,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        Text(
-                          '${doc.pageCount} page${doc.pageCount == 1 ? '' : 's'} · ${doc.mimeType} · ${doc.sourceHashSha256.substring(0, 12)}',
-                          style: text.bodySmall?.copyWith(
-                            color: colors.onSurfaceVariant,
-                            fontFeatures: const <ui.FontFeature>[
-                              ui.FontFeature.tabularFigures(),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  Builder(
-                    builder: (BuildContext btnCtx) => IconButton(
-                      key: Key('doc-context-menu-${doc.id}'),
-                      tooltip: 'Document actions menu',
-                      onPressed: () {
-                        final RenderObject? ro = btnCtx.findRenderObject();
-                        if (ro is RenderBox) {
-                          final Offset pos = ro.localToGlobal(
-                            ro.size.bottomRight(Offset.zero),
-                          );
-                          _showDocumentContextMenu(doc, pos);
-                        }
-                      },
-                      icon: const Icon(Icons.more_vert),
-                    ),
-                  ),
-                ],
-              ),
-              if (doc.tags.isNotEmpty) ...<Widget>[
-                const SizedBox(height: AppTokens.spaceSm),
-                Wrap(
-                  spacing: AppTokens.spaceXs,
-                  runSpacing: AppTokens.spaceXs,
-                  children: <Widget>[
-                    for (final String t in doc.tags)
-                      Chip(
-                        label: Text(t),
-                        visualDensity: VisualDensity.compact,
-                      ),
-                  ],
-                ),
-              ],
-              const SizedBox(height: AppTokens.spaceSm),
-              Wrap(
-                spacing: AppTokens.spaceSm,
-                runSpacing: AppTokens.spaceXs,
-                children: <Widget>[
-                  FilledButton.tonalIcon(
-                    key: Key('open-doc-viewer-${doc.id}'),
-                    onPressed: () => _openDocumentInViewer(
-                      path: doc.absoluteBlobPath,
-                      displayName: doc.title,
-                      mimeType: doc.mimeType,
-                      docId: doc.id,
-                      workspaceDirPath: lib.workspaceDirPath,
-                    ),
-                    icon: const Icon(Icons.visibility_outlined),
-                    label: const Text('Open Viewer'),
-                  ),
-                  OutlinedButton.icon(
-                    key: Key('run-ocr-${doc.id}'),
-                    onPressed: lib.isBusy
-                        ? null
-                        : () => ctrl.runOcrForDocument(doc),
-                    icon: const Icon(Icons.document_scanner_outlined),
-                    label: const Text('Run OCR'),
-                  ),
-                  if (doc.mimeType == 'application/pdf')
-                    OutlinedButton.icon(
-                      key: Key('export-searchable-${doc.id}'),
-                      onPressed: lib.isBusy
-                          ? null
-                          : () => _promptAndExportSearchablePdf(doc),
-                      icon: const Icon(Icons.picture_as_pdf_outlined),
-                      label: const Text('Searchable PDF'),
-                    ),
-                  if (doc.mimeType == 'application/pdf')
-                    OutlinedButton.icon(
-                      key: Key('split-pdf-${doc.id}'),
-                      onPressed:
-                          lib.isBusy ? null : () => _promptAndSplitPdf(doc),
-                      icon: const Icon(Icons.call_split_outlined),
-                      label: const Text('Split PDF'),
-                    ),
-                  OutlinedButton.icon(
-                    key: Key('edit-tags-${doc.id}'),
-                    onPressed:
-                        lib.isBusy ? null : () => _showEditTagsDialog(doc),
-                    icon: const Icon(Icons.sell_outlined),
-                    label: const Text('Tags'),
-                  ),
-                  TextButton.icon(
-                    key: Key('delete-doc-${doc.id}'),
-                    onPressed: lib.isBusy
-                        ? null
-                        : () => _confirmAndDeleteDocument(doc),
-                    icon: Icon(Icons.delete_outline, color: colors.error),
-                    label: Text(
-                      'Delete',
-                      style: TextStyle(color: colors.error),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
+    final double devicePixelRatio = MediaQuery.devicePixelRatioOf(context);
+    final bool isSelected = lib.selectedDocumentIds.contains(doc.id);
+    return _DocumentPosterCard(
+      doc: doc,
+      coverThumb: lib.coverThumbnails[doc.id],
+      isSelected: isSelected,
+      isBusy: lib.isBusy,
+      pendingOcrPages: lib.pendingOcrPages,
+      indexedPageCount: lib.indexedPageCount,
+      totalDocumentPages: lib.totalDocumentPages,
+      onEnsureThumbnail: () => ctrl.ensureCoverThumbnail(
+        doc,
+        devicePixelRatio: devicePixelRatio,
       ),
+      onToggleSelected: () => ctrl.toggleDocumentSelection(doc.id),
+      onContextMenu: (Offset globalPosition) =>
+          _showDocumentContextMenu(doc, globalPosition),
+      onOpenViewer: () => _openDocumentInViewer(
+        path: doc.absoluteBlobPath,
+        displayName: doc.title,
+        mimeType: doc.mimeType,
+        docId: doc.id,
+        workspaceDirPath: lib.workspaceDirPath,
+      ),
+      onRunOcr: () => ctrl.runOcrForDocument(doc),
+      onExportSearchable: () => _promptAndExportSearchablePdf(doc),
+      onSplitPdf: () => _promptAndSplitPdf(doc),
+      onEditTags: () => _showEditTagsDialog(doc),
+      onDelete: () => _confirmAndDeleteDocument(doc),
+      colors: colors,
+      text: text,
     );
   }
 
@@ -595,7 +524,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
               children: <Widget>[
                 Card(
                   child: Padding(
-                    padding: const EdgeInsets.all(AppTokens.spaceLg),
+                    padding: const EdgeInsets.all(AppTokens.spaceMd),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: <Widget>[
@@ -626,14 +555,14 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                             ),
                           ],
                         ),
-                        const SizedBox(height: AppTokens.spaceMd),
+                        const SizedBox(height: AppTokens.spaceSm),
                         Text(
                           'Your local document workspace is ready. All PDF rendering, image restoration, OCR, FTS5 search, and AI inference execute 100% locally with zero document-data egress.',
                           style: text.bodyMedium?.copyWith(
                             color: colors.onSurfaceVariant,
                           ),
                         ),
-                        const SizedBox(height: AppTokens.spaceMd),
+                        const SizedBox(height: AppTokens.spaceSm),
                         Wrap(
                           spacing: AppTokens.spaceSm,
                           runSpacing: AppTokens.spaceSm,
@@ -685,7 +614,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                             ),
                           ],
                         ),
-                        const SizedBox(height: AppTokens.spaceMd),
+                        const SizedBox(height: AppTokens.spaceSm),
                         AdaptiveDocumentDropZone(
                           key: const Key('library-drop-zone'),
                           title: 'Drop local PDFs or image scans here',
@@ -710,11 +639,11 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                     ),
                   ),
                 ),
-                const SizedBox(height: AppTokens.spaceMd),
+                const SizedBox(height: AppTokens.spaceSm),
                 Card(
                   key: const Key('library-search-workspace-card'),
                   child: Padding(
-                    padding: const EdgeInsets.all(AppTokens.spaceLg),
+                    padding: const EdgeInsets.all(AppTokens.spaceMd),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: <Widget>[
@@ -933,22 +862,238 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                     ),
                   ),
                 ],
+                Builder(
+                  builder: (BuildContext context) {
+                    final List<SelectedDocumentFile> unimported = selected
+                        .where(
+                          (SelectedDocumentFile f) => !lib.documents.any(
+                            (FfiLibraryDocument d) =>
+                                d.absoluteBlobPath == f.path ||
+                                d.title.toLowerCase() == f.name.toLowerCase(),
+                          ),
+                        )
+                        .toList(growable: false);
+                    if (unimported.isEmpty) {
+                      return const SizedBox.shrink();
+                    }
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        const SizedBox(height: AppTokens.spaceMd),
+                        Card(
+                          key: const Key('library-selected-files-card'),
+                          child: Padding(
+                            padding: const EdgeInsets.all(AppTokens.spaceLg),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: <Widget>[
+                                Text(
+                                  'Selected Local Documents',
+                                  style: text.titleMedium,
+                                ),
+                                const SizedBox(height: AppTokens.spaceSm),
+                                for (final SelectedDocumentFile file in unimported)
+                                  ListTile(
+                                    contentPadding: EdgeInsets.zero,
+                                    leading: const Icon(Icons.description_outlined),
+                                    title: Text(file.name),
+                                    subtitle: Text('${file.sizeBytes} bytes'),
+                                    trailing: FilledButton.tonalIcon(
+                                      key: Key('open-viewer-${file.name}'),
+                                      onPressed: () =>
+                                          context.goNamed('viewer', extra: file),
+                                      icon: const Icon(Icons.visibility_outlined),
+                                      label: const Text('Open Viewer'),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    );
+                  },
+                ),
+                if (lib.documents.isEmpty && !lib.isLoading) ...<Widget>[
+                  const SizedBox(height: AppTokens.spaceMd),
+                  ZeroEgressQuickstartCard(
+                    key: const Key('library-empty-quickstart-card'),
+                    title: 'Zero-Egress Offline Quickstart',
+                    subtitle:
+                        'Your local document workspace is empty. Import PDFs or scans below to get started 100% offline:',
+                    primaryActionLabel: 'Select Local Document',
+                    primaryActionKey:
+                        const Key('library-quickstart-import-button'),
+                    onPrimaryAction: lib.isBusy ? null : _selectDocuments,
+                  ),
+                ],
                 if (lib.documents.isNotEmpty) ...<Widget>[
                   const SizedBox(height: AppTokens.spaceMd),
                   Card(
                     key: const Key('library-workspace-documents-card'),
                     child: Padding(
-                      padding: const EdgeInsets.all(AppTokens.spaceLg),
+                      padding: const EdgeInsets.all(AppTokens.spaceMd),
                       child: Builder(
                         builder: (BuildContext context) {
                           final int cols = AdaptiveLayout.gridColumns(sizeClass);
+                          final List<FfiLibraryDocument> selectedDocs =
+                              lib.selectedDocuments;
+                          final int selectedPdfCount = selectedDocs
+                              .where(
+                                (FfiLibraryDocument d) =>
+                                    d.mimeType == 'application/pdf',
+                              )
+                              .length;
                           return Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: <Widget>[
-                              Text(
-                                'Workspace Documents',
-                                style: text.titleMedium,
+                              Wrap(
+                                spacing: AppTokens.spaceSm,
+                                runSpacing: AppTokens.spaceXs,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                alignment: WrapAlignment.spaceBetween,
+                                children: <Widget>[
+                                  Text(
+                                    'Workspace Documents (${lib.documents.length})',
+                                    style: text.titleMedium?.copyWith(
+                                      fontFeatures: const <ui.FontFeature>[
+                                        ui.FontFeature.tabularFigures(),
+                                      ],
+                                    ),
+                                  ),
+                                  TextButton.icon(
+                                    key: const Key(
+                                      'library-select-all-docs-button',
+                                    ),
+                                    onPressed:
+                                        selectedDocs.length == lib.documents.length
+                                            ? ctrl.clearDocumentSelection
+                                            : ctrl.selectAllDocuments,
+                                    icon: Icon(
+                                      selectedDocs.length == lib.documents.length
+                                          ? Icons.deselect_outlined
+                                          : Icons.select_all_outlined,
+                                      size: 18,
+                                    ),
+                                    label: Text(
+                                      selectedDocs.length == lib.documents.length
+                                          ? 'Deselect All'
+                                          : 'Select All',
+                                    ),
+                                  ),
+                                ],
                               ),
+                              if (selectedDocs.isNotEmpty) ...<Widget>[
+                                const SizedBox(height: AppTokens.spaceSm),
+                                Container(
+                                  key: const Key('library-multiselect-bar'),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: AppTokens.spaceMd,
+                                    vertical: AppTokens.spaceSm,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: colors.primaryContainer,
+                                    borderRadius: BorderRadius.circular(
+                                      AppTokens.radiusMd,
+                                    ),
+                                    border: Border.all(
+                                      color: colors.primary.withValues(alpha: 0.4),
+                                    ),
+                                  ),
+                                  child: Wrap(
+                                    spacing: AppTokens.spaceXs,
+                                    runSpacing: AppTokens.spaceXs,
+                                    crossAxisAlignment:
+                                        WrapCrossAlignment.center,
+                                    children: <Widget>[
+                                      Text(
+                                        '${selectedDocs.length} selected',
+                                        style: text.labelLarge?.copyWith(
+                                          color: colors.onPrimaryContainer,
+                                          fontWeight: FontWeight.w700,
+                                          fontFeatures: const <ui.FontFeature>[
+                                            ui.FontFeature.tabularFigures(),
+                                          ],
+                                        ),
+                                      ),
+                                      FilledButton.tonalIcon(
+                                        key: const Key(
+                                          'library-multiselect-ocr-btn',
+                                        ),
+                                        onPressed: lib.isBusy
+                                            ? null
+                                            : () => ctrl.enqueueBatchOcr(
+                                                  selectedDocs,
+                                                ),
+                                        icon: const Icon(
+                                          Icons.document_scanner_outlined,
+                                          size: 16,
+                                        ),
+                                        label: const Text('Batch OCR'),
+                                      ),
+                                      OutlinedButton.icon(
+                                        key: const Key(
+                                          'library-multiselect-merge-btn',
+                                        ),
+                                        onPressed:
+                                            !lib.isBusy && selectedPdfCount >= 2
+                                                ? () => _mergeSelectedPdfs(
+                                                      selectedDocs,
+                                                    )
+                                                : null,
+                                        icon: const Icon(
+                                          Icons.merge_type_outlined,
+                                          size: 16,
+                                        ),
+                                        label: Text(
+                                          'Merge ($selectedPdfCount)',
+                                        ),
+                                      ),
+                                      OutlinedButton.icon(
+                                        key: const Key(
+                                          'library-multiselect-export-btn',
+                                        ),
+                                        onPressed:
+                                            !lib.isBusy && selectedPdfCount >= 1
+                                                ? _promptAndBatchExportSelected
+                                                : null,
+                                        icon: const Icon(
+                                          Icons.download_outlined,
+                                          size: 16,
+                                        ),
+                                        label: const Text('Export MD'),
+                                      ),
+                                      OutlinedButton.icon(
+                                        key: const Key(
+                                          'library-multiselect-delete-btn',
+                                        ),
+                                        onPressed: lib.isBusy
+                                            ? null
+                                            : () =>
+                                                _confirmAndDeleteSelectedDocuments(
+                                                  selectedDocs.length,
+                                                ),
+                                        icon: Icon(
+                                          Icons.delete_outline,
+                                          size: 16,
+                                          color: colors.error,
+                                        ),
+                                        label: Text(
+                                          'Delete (${selectedDocs.length})',
+                                          style: TextStyle(color: colors.error),
+                                        ),
+                                      ),
+                                      TextButton(
+                                        key: const Key(
+                                          'library-multiselect-clear-btn',
+                                        ),
+                                        onPressed: ctrl.clearDocumentSelection,
+                                        child: const Text('Clear'),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
                               const SizedBox(height: AppTokens.spaceSm),
                               if (cols == 1)
                                 Column(
@@ -1018,58 +1163,6 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                     ),
                   ),
                 ],
-                Builder(
-                  builder: (BuildContext context) {
-                    final List<SelectedDocumentFile> unimported = selected
-                        .where(
-                          (SelectedDocumentFile f) => !lib.documents.any(
-                            (FfiLibraryDocument d) =>
-                                d.absoluteBlobPath == f.path ||
-                                d.title.toLowerCase() == f.name.toLowerCase(),
-                          ),
-                        )
-                        .toList(growable: false);
-                    if (unimported.isEmpty) {
-                      return const SizedBox.shrink();
-                    }
-                    return Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: <Widget>[
-                        const SizedBox(height: AppTokens.spaceMd),
-                        Card(
-                          key: const Key('library-selected-files-card'),
-                          child: Padding(
-                            padding: const EdgeInsets.all(AppTokens.spaceLg),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: <Widget>[
-                                Text(
-                                  'Selected Local Documents',
-                                  style: text.titleMedium,
-                                ),
-                                const SizedBox(height: AppTokens.spaceSm),
-                                for (final SelectedDocumentFile file in unimported)
-                                  ListTile(
-                                    contentPadding: EdgeInsets.zero,
-                                    leading: const Icon(Icons.description_outlined),
-                                    title: Text(file.name),
-                                    subtitle: Text('${file.sizeBytes} bytes'),
-                                    trailing: FilledButton.tonalIcon(
-                                      key: Key('open-viewer-${file.name}'),
-                                      onPressed: () =>
-                                          context.goNamed('viewer', extra: file),
-                                      icon: const Icon(Icons.visibility_outlined),
-                                      label: const Text('Open Viewer'),
-                                    ),
-                                  ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ],
-                    );
-                  },
-                ),
               ],
             ),
           ),
@@ -1569,6 +1662,340 @@ class _BatchOcrQueueDialogState extends State<_BatchOcrQueueDialog> {
           child: Text('Start Batch OCR (${orderedSelected.length})'),
         ),
       ],
+    );
+  }
+}
+
+class _DocumentPosterCard extends StatefulWidget {
+  const _DocumentPosterCard({
+    required this.doc,
+    required this.coverThumb,
+    required this.isSelected,
+    required this.isBusy,
+    required this.pendingOcrPages,
+    required this.indexedPageCount,
+    required this.totalDocumentPages,
+    required this.onEnsureThumbnail,
+    required this.onToggleSelected,
+    required this.onContextMenu,
+    required this.onOpenViewer,
+    required this.onRunOcr,
+    required this.onExportSearchable,
+    required this.onSplitPdf,
+    required this.onEditTags,
+    required this.onDelete,
+    required this.colors,
+    required this.text,
+  });
+
+  final FfiLibraryDocument doc;
+  final ui.Image? coverThumb;
+  final bool isSelected;
+  final bool isBusy;
+  final int pendingOcrPages;
+  final int indexedPageCount;
+  final int totalDocumentPages;
+  final Future<void> Function() onEnsureThumbnail;
+  final VoidCallback onToggleSelected;
+  final ValueChanged<Offset> onContextMenu;
+  final VoidCallback onOpenViewer;
+  final VoidCallback onRunOcr;
+  final VoidCallback onExportSearchable;
+  final VoidCallback onSplitPdf;
+  final VoidCallback onEditTags;
+  final VoidCallback onDelete;
+  final ColorScheme colors;
+  final TextTheme text;
+
+  @override
+  State<_DocumentPosterCard> createState() => _DocumentPosterCardState();
+}
+
+class _DocumentPosterCardState extends State<_DocumentPosterCard> {
+  bool _hovered = false;
+  bool _requestedThumb = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_requestedThumb || widget.coverThumb == null) {
+      _requestedThumb = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          unawaited(widget.onEnsureThumbnail());
+        }
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final FfiLibraryDocument doc = widget.doc;
+    final ColorScheme colors = widget.colors;
+    final TextTheme text = widget.text;
+    final DocIntelSemanticColors semantic =
+        Theme.of(context).extension<DocIntelSemanticColors>() ??
+            DocIntelSemanticColors.light;
+    final bool isPdf = doc.mimeType == 'application/pdf';
+    final bool fullyIndexed =
+        widget.pendingOcrPages == 0 && widget.indexedPageCount > 0;
+    final String shortSha = doc.sourceHashSha256.length >= 10
+        ? doc.sourceHashSha256.substring(0, 10)
+        : doc.sourceHashSha256;
+
+    return MouseRegion(
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        excludeFromSemantics: true,
+        onSecondaryTapDown: (TapDownDetails details) =>
+            widget.onContextMenu(details.globalPosition),
+        onLongPressStart: (LongPressStartDetails details) =>
+            widget.onContextMenu(details.globalPosition),
+        child: Card(
+          key: Key('library-doc-card-${doc.id}'),
+          margin: EdgeInsets.zero,
+          elevation: widget.isSelected ? 4 : (_hovered ? 3 : 1),
+          clipBehavior: Clip.antiAlias,
+          color: colors.surfaceContainerLow,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(AppTokens.radiusMd),
+            side: BorderSide(
+              color: widget.isSelected
+                  ? colors.primary
+                  : (_hovered
+                      ? colors.primary.withValues(alpha: 0.55)
+                      : colors.outlineVariant),
+              width: widget.isSelected ? 2 : 1,
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              SizedBox(
+                height: 96,
+                child: Container(
+                  color: colors.surfaceContainerHighest,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: <Widget>[
+                      if (widget.coverThumb != null)
+                        RawImage(
+                          key: Key('library-doc-thumb-${doc.id}'),
+                          image: widget.coverThumb,
+                          fit: BoxFit.cover,
+                          filterQuality: FilterQuality.medium,
+                        )
+                      else
+                        Center(
+                          key: Key('library-doc-thumb-placeholder-${doc.id}'),
+                          child: Icon(
+                            isPdf
+                                ? Icons.picture_as_pdf_outlined
+                                : Icons.image_outlined,
+                            size: 32,
+                            color: colors.onSurfaceVariant,
+                          ),
+                        ),
+                      Positioned(
+                        top: 4,
+                        left: 4,
+                        child: Material(
+                          color: colors.surface.withValues(alpha: 0.88),
+                          borderRadius: BorderRadius.circular(8),
+                          child: Checkbox(
+                            key: Key('library-doc-select-${doc.id}'),
+                            semanticLabel: 'Select ${doc.title}',
+                            value: widget.isSelected,
+                            onChanged: (_) => widget.onToggleSelected(),
+                          ),
+                        ),
+                      ),
+                      Positioned(
+                        top: 6,
+                        right: 6,
+                        child: _PosterPill(
+                          label:
+                              '${isPdf ? 'PDF' : 'SCAN'} · ${doc.pageCount}p',
+                          backgroundColor:
+                              colors.surface.withValues(alpha: 0.9),
+                          foregroundColor: colors.onSurface,
+                        ),
+                      ),
+                      Positioned(
+                        bottom: 6,
+                        left: 6,
+                        child: _PosterPill(
+                          key: Key('library-doc-status-pill-${doc.id}'),
+                          label: fullyIndexed
+                              ? 'Indexed'
+                              : (widget.pendingOcrPages > 0
+                                  ? 'OCR Pending (${widget.pendingOcrPages}p)'
+                                  : 'Local Sealed'),
+                          backgroundColor: fullyIndexed
+                              ? semantic.offlineVerified.withValues(alpha: 0.92)
+                              : colors.secondaryContainer
+                                  .withValues(alpha: 0.92),
+                          foregroundColor: fullyIndexed
+                              ? colors.onPrimary
+                              : colors.onSecondaryContainer,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
+                              Text(
+                                doc.title,
+                                style: text.titleSmall,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              Text(
+                                '${doc.pageCount}p · ${doc.mimeType} · $shortSha',
+                                style: text.bodySmall?.copyWith(
+                                  color: colors.onSurfaceVariant,
+                                  fontFeatures: const <ui.FontFeature>[
+                                    ui.FontFeature.tabularFigures(),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Builder(
+                          builder: (BuildContext btnCtx) => IconButton(
+                            key: Key('doc-context-menu-${doc.id}'),
+                            tooltip: 'Document actions menu',
+                            onPressed: () {
+                              final RenderObject? ro = btnCtx.findRenderObject();
+                              if (ro is RenderBox) {
+                                final Offset pos = ro.localToGlobal(
+                                  ro.size.bottomRight(Offset.zero),
+                                );
+                                widget.onContextMenu(pos);
+                              }
+                            },
+                            icon: const Icon(Icons.more_vert),
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (doc.tags.isNotEmpty) ...<Widget>[
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 4,
+                        runSpacing: 4,
+                        children: <Widget>[
+                          for (final String t in doc.tags)
+                            Chip(
+                              label: Text(t),
+                              visualDensity: VisualDensity.compact,
+                            ),
+                        ],
+                      ),
+                    ],
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 4,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: <Widget>[
+                        FilledButton.tonalIcon(
+                          key: Key('open-doc-viewer-${doc.id}'),
+                          onPressed: widget.onOpenViewer,
+                          icon: const Icon(Icons.visibility_outlined, size: 18),
+                          label: const Text('Open Viewer'),
+                        ),
+                        IconButton(
+                          key: Key('run-ocr-${doc.id}'),
+                          tooltip: 'Run OCR',
+                          onPressed: widget.isBusy ? null : widget.onRunOcr,
+                          icon: const Icon(Icons.document_scanner_outlined),
+                        ),
+                        if (isPdf)
+                          IconButton(
+                            key: Key('export-searchable-${doc.id}'),
+                            tooltip: 'Export Searchable PDF',
+                            onPressed: widget.isBusy
+                                ? null
+                                : widget.onExportSearchable,
+                            icon: const Icon(Icons.picture_as_pdf_outlined),
+                          ),
+                        if (isPdf)
+                          IconButton(
+                            key: Key('split-pdf-${doc.id}'),
+                            tooltip: 'Split PDF',
+                            onPressed: widget.isBusy ? null : widget.onSplitPdf,
+                            icon: const Icon(Icons.call_split_outlined),
+                          ),
+                        IconButton(
+                          key: Key('edit-tags-${doc.id}'),
+                          tooltip: 'Edit Tags',
+                          onPressed: widget.isBusy ? null : widget.onEditTags,
+                          icon: const Icon(Icons.sell_outlined),
+                        ),
+                        IconButton(
+                          key: Key('delete-doc-${doc.id}'),
+                          tooltip: 'Delete Document',
+                          onPressed: widget.isBusy ? null : widget.onDelete,
+                          icon: Icon(Icons.delete_outline, color: colors.error),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PosterPill extends StatelessWidget {
+  const _PosterPill({
+    super.key,
+    required this.label,
+    required this.backgroundColor,
+    required this.foregroundColor,
+  });
+
+  final String label;
+  final Color backgroundColor;
+  final Color foregroundColor;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: backgroundColor,
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Text(
+        label,
+        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+              color: foregroundColor,
+              fontWeight: FontWeight.w700,
+              fontFeatures: const <ui.FontFeature>[
+                ui.FontFeature.tabularFigures(),
+              ],
+            ),
+      ),
     );
   }
 }

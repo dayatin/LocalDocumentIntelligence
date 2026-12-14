@@ -352,6 +352,7 @@ void main() {
       );
       expect(downloadBtn.onPressed, isNull);
       expect(find.byKey(const Key('models-empty-state')), findsOneWidget);
+      expect(find.text('1. Import local PDF / scans'), findsOneWidget);
       expect(tester.takeException(), isNull);
     }
 

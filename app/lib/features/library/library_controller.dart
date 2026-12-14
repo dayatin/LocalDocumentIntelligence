@@ -92,6 +92,7 @@ class LibraryState {
     this.statusMessage,
     this.errorMessage,
     this.coverThumbnails = const <String, ui.Image>{},
+    this.selectedDocumentIds = const <String>{},
   });
 
   final String workspaceDirPath;
@@ -119,6 +120,11 @@ class LibraryState {
   final String? statusMessage;
   final String? errorMessage;
   final Map<String, ui.Image> coverThumbnails;
+  final Set<String> selectedDocumentIds;
+
+  List<FfiLibraryDocument> get selectedDocuments => documents
+      .where((FfiLibraryDocument d) => selectedDocumentIds.contains(d.id))
+      .toList(growable: false);
 
   int get totalDocumentPages => documents.fold<int>(
         0,
@@ -158,6 +164,8 @@ class LibraryState {
     String? errorMessage,
     bool clearMessages = false,
     Map<String, ui.Image>? coverThumbnails,
+    Set<String>? selectedDocumentIds,
+    bool clearSelectedDocuments = false,
   }) {
     return LibraryState(
       workspaceDirPath: workspaceDirPath ?? this.workspaceDirPath,
@@ -205,6 +213,9 @@ class LibraryState {
       errorMessage:
           clearMessages ? errorMessage : (errorMessage ?? this.errorMessage),
       coverThumbnails: coverThumbnails ?? this.coverThumbnails,
+      selectedDocumentIds: clearSelectedDocuments
+          ? const <String>{}
+          : (selectedDocumentIds ?? this.selectedDocumentIds),
     );
   }
 }
@@ -225,6 +236,7 @@ class LibraryController extends Notifier<LibraryState> {
   final Set<String> _loadingCoverThumbs = <String>{};
   final Set<String> _failedCoverThumbs = <String>{};
   final Map<String, ui.Image> _ownedThumbnails = <String, ui.Image>{};
+  final Map<String, int> _renderedThumbMaxEdge = <String, int>{};
 
   @override
   LibraryState build() {
@@ -243,10 +255,16 @@ class LibraryController extends Notifier<LibraryState> {
     return const LibraryState();
   }
 
-  /// Lazily renders & caches page-0 cover thumbnail for [doc] (`v2-5.2.1`).
-  Future<void> ensureCoverThumbnail(FfiLibraryDocument doc) async {
+  /// Lazily renders & caches page-0 cover thumbnail for [doc] scaled by [devicePixelRatio] (`v2-5.2.1`, `v1.1-3.1.1`).
+  Future<void> ensureCoverThumbnail(
+    FfiLibraryDocument doc, {
+    double devicePixelRatio = 1.0,
+  }) async {
+    final int targetEdgePx = (240 * devicePixelRatio).round().clamp(144, 640);
+    final int existingEdge = _renderedThumbMaxEdge[doc.id] ?? 0;
     if (_disposed ||
-        state.coverThumbnails.containsKey(doc.id) ||
+        (state.coverThumbnails.containsKey(doc.id) &&
+            targetEdgePx <= existingEdge) ||
         _loadingCoverThumbs.contains(doc.id) ||
         _failedCoverThumbs.contains(doc.id) ||
         doc.absoluteBlobPath.trim().isEmpty) {
@@ -258,7 +276,7 @@ class LibraryController extends Notifier<LibraryState> {
       final RgbaImageDecoder decode = ref.read(rgbaImageDecoderProvider);
       final FfiRenderedPdfBitmap bmp = await ffi.renderDocumentCoverThumbnail(
         srcPath: doc.absoluteBlobPath,
-        maxEdgePx: 144,
+        maxEdgePx: targetEdgePx,
       );
       if (_disposed || bmp.width <= 0 || bmp.height <= 0) {
         return;
@@ -277,6 +295,7 @@ class LibraryController extends Notifier<LibraryState> {
       final ui.Image? prev = _ownedThumbnails.remove(doc.id);
       prev?.dispose();
       _ownedThumbnails[doc.id] = image;
+      _renderedThumbMaxEdge[doc.id] = targetEdgePx;
       nextThumbs[doc.id] = image;
       state = state.copyWith(coverThumbnails: nextThumbs);
     } catch (_) {
@@ -576,7 +595,10 @@ class LibraryController extends Notifier<LibraryState> {
       nextThumbs.remove(docId);
       final ui.Image? staleThumb = _ownedThumbnails.remove(docId);
       staleThumb?.dispose();
+      _renderedThumbMaxEdge.remove(docId);
       _failedCoverThumbs.remove(docId);
+      final Set<String> nextSelected =
+          Set<String>.from(state.selectedDocumentIds)..remove(docId);
       final FfiLibraryWorkspaceOverview overview = await ffi.getLibraryWorkspace(
         workspaceDir: wsDir,
         tagFilter: state.selectedTagFilter,
@@ -596,6 +618,7 @@ class LibraryController extends Notifier<LibraryState> {
         indexedPageCount: overview.indexedPageCount,
         searchHits: hits,
         coverThumbnails: nextThumbs,
+        selectedDocumentIds: nextSelected,
         isBusy: false,
         statusMessage: removed ? 'Deleted document from local workspace.' : null,
       );
@@ -604,6 +627,156 @@ class LibraryController extends Notifier<LibraryState> {
         isBusy: false,
         errorMessage: 'Delete failed: $err',
       );
+    }
+  }
+
+  /// Toggles membership of [docId] in the Library multi-select batch bar (`v1.1-3.1.1`).
+  void toggleDocumentSelection(String docId) {
+    final Set<String> next = Set<String>.from(state.selectedDocumentIds);
+    if (!next.add(docId)) {
+      next.remove(docId);
+    }
+    state = state.copyWith(selectedDocumentIds: next);
+  }
+
+  /// Selects all currently visible documents in `LibraryState.documents` (`v1.1-3.1.1`).
+  void selectAllDocuments() {
+    state = state.copyWith(
+      selectedDocumentIds:
+          state.documents.map((FfiLibraryDocument d) => d.id).toSet(),
+    );
+  }
+
+  /// Clears all selected documents (`v1.1-3.1.1`).
+  void clearDocumentSelection() {
+    if (state.selectedDocumentIds.isEmpty) {
+      return;
+    }
+    state = state.copyWith(clearSelectedDocuments: true);
+  }
+
+  /// Atomically deletes all selected documents from SQLite/FTS5 and BlobStore (`v1.1-3.1.1`).
+  Future<void> deleteSelectedDocuments() async {
+    final List<String> targets = state.selectedDocuments
+        .map((FfiLibraryDocument d) => d.id)
+        .toList(growable: false);
+    if (targets.isEmpty) {
+      return;
+    }
+    state = state.copyWith(isBusy: true, clearMessages: true);
+    try {
+      final String wsDir = await _ensureWorkspaceDir();
+      final DocIntelFfiService ffi = ref.read(docIntelFfiProvider);
+      final Map<String, ui.Image> nextThumbs =
+          Map<String, ui.Image>.from(state.coverThumbnails);
+      int removedCount = 0;
+      for (final String docId in targets) {
+        final bool removed = await ffi.deleteLibraryDocument(
+          workspaceDir: wsDir,
+          docId: docId,
+        );
+        if (removed) {
+          removedCount += 1;
+        }
+        nextThumbs.remove(docId);
+        final ui.Image? staleThumb = _ownedThumbnails.remove(docId);
+        staleThumb?.dispose();
+        _renderedThumbMaxEdge.remove(docId);
+        _failedCoverThumbs.remove(docId);
+      }
+      final FfiLibraryWorkspaceOverview overview = await ffi.getLibraryWorkspace(
+        workspaceDir: wsDir,
+        tagFilter: state.selectedTagFilter,
+      );
+      List<FfiLibrarySearchHit> hits = state.searchHits;
+      if (state.searchQuery.trim().isNotEmpty) {
+        hits = await ffi.searchLibraryFts(
+          workspaceDir: wsDir,
+          query: state.searchQuery,
+          tagFilter: state.selectedTagFilter,
+        );
+      }
+      state = state.copyWith(
+        workspaceDirPath: wsDir,
+        documents: overview.documents,
+        availableTags: overview.availableTags,
+        indexedPageCount: overview.indexedPageCount,
+        searchHits: hits,
+        coverThumbnails: nextThumbs,
+        clearSelectedDocuments: true,
+        isBusy: false,
+        statusMessage:
+            'Deleted $removedCount document${removedCount == 1 ? '' : 's'} from local workspace.',
+      );
+    } catch (err) {
+      if (!_disposed) {
+        state = state.copyWith(
+          isBusy: false,
+          errorMessage: 'Batch delete failed: $err',
+        );
+      }
+    }
+  }
+
+  /// Batch-exports selected PDF documents into [dstDir] as reconstructed Markdown (`v1.1-3.1.1`).
+  Future<int> exportSelectedDocumentsMarkdown(String dstDir) async {
+    final List<FfiLibraryDocument> pdfDocs = state.selectedDocuments
+        .where((FfiLibraryDocument d) => d.mimeType == 'application/pdf')
+        .toList(growable: false);
+    if (pdfDocs.isEmpty) {
+      state = state.copyWith(
+        errorMessage: 'Select at least one PDF document for batch Markdown export.',
+      );
+      return 0;
+    }
+    state = state.copyWith(isBusy: true, clearMessages: true);
+    try {
+      final String modelsDir = await _ensureModelsDir();
+      final AppSettingsState appSettings = ref.read(appSettingsProvider);
+      final DocIntelFfiService ffi = ref.read(docIntelFfiProvider);
+      int exportedCount = 0;
+      for (final FfiLibraryDocument doc in pdfDocs) {
+        final String rawStem = doc.title
+            .replaceAll(RegExp(r'\.pdf$', caseSensitive: false), '')
+            .trim()
+            .replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
+        final String stem = rawStem.isEmpty ? doc.id : rawStem;
+        final String dstPath =
+            '$dstDir${Platform.pathSeparator}${stem}_exported.md';
+        await ffi.exportReconstructedDocument(
+          srcPath: doc.absoluteBlobPath,
+          dstPath: dstPath,
+          format: FfiReconstructFormat.markdown,
+          modelsDir: modelsDir,
+          languages: appSettings.defaultOcrLanguages,
+          options: FfiReconstructOptions(
+            includeProvenanceComments: true,
+            embedFigures: false,
+            embedOflFonts: false,
+            drawTableRules: true,
+            emitOutlines: true,
+            uncertaintyThreshold: 0.75,
+            renderDpi: appSettings.defaultOcrDpi,
+          ),
+        );
+        exportedCount += 1;
+      }
+      if (!_disposed) {
+        state = state.copyWith(
+          isBusy: false,
+          statusMessage:
+              'Exported $exportedCount selected PDF document${exportedCount == 1 ? '' : 's'} as Markdown.',
+        );
+      }
+      return exportedCount;
+    } catch (err) {
+      if (!_disposed) {
+        state = state.copyWith(
+          isBusy: false,
+          errorMessage: 'Batch export failed: $err',
+        );
+      }
+      return 0;
     }
   }
 
