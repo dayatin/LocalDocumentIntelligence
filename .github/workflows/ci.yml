@@ -342,3 +342,59 @@ jobs:
           CARGO_NET_OFFLINE: 'true'
         shell: pwsh
         run: pwsh -File scripts/verify_offline_isolation.ps1
+
+  sbom-license-audit:
+    name: sbom-license-audit (CycloneDX + SPDX + cargo-deny)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+
+      - name: Setup pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: '1.100.1'
+
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
+        with:
+          tool: cargo-deny
+
+      - name: Cache Cargo registry and advisory DB
+        uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+        with:
+          shared-key: sbom-audit
+
+      - name: Setup pinned Flutter SDK for Dart pub license resolution
+        uses: subosito/flutter-action@835556bdbcaad4a6dc140fd68af2662b10a53df4 # v2
+        with:
+          flutter-version: '3.44.6'
+          channel: 'stable'
+          cache: true
+
+      - name: Restore Dart package_config and fetch locked Cargo metadata/advisories
+        run: |
+          cargo fetch --locked
+          cargo deny fetch db
+          (cd app && flutter pub get)
+
+      - name: Run cargo-deny offline license, ban, advisory & source audit
+        run: cargo deny --offline check --hide-inclusion-graph
+
+      - name: Generate CycloneDX + SPDX SBOMs and verify notices & Tier 1-3 policy
+        run: python scripts/generate_sbom.py --out-dir dist/sbom --check-policy --check-notices
+
+      - name: Upload SBOM & license notice artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sbom-license-artifacts
+          path: |
+            dist/sbom/sbom.cdx.json
+            dist/sbom/sbom.spdx.json
+            THIRD_PARTY_NOTICES.md
+          if-no-files-found: error

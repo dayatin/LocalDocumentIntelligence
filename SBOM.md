@@ -8,12 +8,12 @@
 - **Native Prebuilt Binaries (`native_deps.lock.json`):** `0` (pinned in Stage `1.1.2` / `2.1.1` / `6.1.1`)
 - **Bundled AI/OCR Models:** `0`
 
-## 2. Automated SBOM Generation Pipeline (Stage 1+ & Stage 9.4)
+## 2. Automated SBOM Generation Pipeline (Stage 9.4)
 
-On every release build and PR touching lockfiles, CI will generate machine-readable **CycloneDX (`sbom.cdx.json`)** and **SPDX (`sbom.spdx.json`)** artifacts covering:
-1. All Cargo crates from `Cargo.lock` (`cargo-cyclonedx` / `cargo-auditable`).
-2. All Dart/Flutter packages from `app/pubspec.lock`.
-3. All pinned prebuilt native libraries from `native_deps.lock.json` (version + SHA-256).
-4. All bundled fonts and signed model manifest digests.
+On every push, PR to `main`, and release build, the `sbom-license-audit` job in [.github/workflows/ci.yml](file:///h:/localdocumentIntelligence/.github/workflows/ci.yml) runs `cargo deny --offline check` and `python scripts/generate_sbom.py --check-policy --check-notices` to generate schema-compliant **CycloneDX 1.5 (`dist/sbom/sbom.cdx.json`)** and **SPDX 2.3 (`dist/sbom/sbom.spdx.json`)** artifacts plus synchronized notices covering:
+1. All Cargo workspace and third-party crates from `Cargo.lock` (`cargo metadata --format-version 1 --locked --offline`).
+2. All Dart/Flutter packages from `app/pubspec.lock` and local pub-cache `LICENSE` headers.
+3. All SHA-256 pinned prebuilt native libraries from `native_deps.lock.json` (`PDFium chromium/8206`, `ONNX Runtime 1.23.2`).
+4. The static typography fallback catalog contract (`noto-fallback-catalog`, `OFL-1.1`).
 
-All generated SBOMs are published alongside standalone platform artifacts and `SHA256SUMS.txt` on GitHub Releases.
+Run locally anytime via `python scripts/generate_sbom.py --check-policy --check-notices` (pass `--write-notices` when lockfiles intentionally change to refresh [THIRD_PARTY_NOTICES.md](file:///h:/localdocumentIntelligence/THIRD_PARTY_NOTICES.md)). All generated SBOMs are published alongside standalone platform artifacts and `SHA256SUMS.txt` on GitHub Releases.

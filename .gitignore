@@ -75,3 +75,7 @@ Desktop.ini
 .idea/
 *.swp
 *.swo
+
+# Generated release packages, SBOM outputs & local coverage reports
+dist/
+/coverage/
