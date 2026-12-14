@@ -1,5 +1,3 @@
-import 'dart:ui' as ui;
-
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -7,6 +5,7 @@ import '../../core/ffi/docintel_ffi_service.dart';
 import '../../core/layout/breakpoints.dart';
 import '../../core/platform/file_picker_service.dart';
 import '../../core/theme/app_tokens.dart';
+import '../../core/widgets/synchronized_comparison_view.dart';
 import 'batch_restoration_controller.dart';
 
 /// Offline streaming batch image restoration & before/after quality inspector (`REQ-IMG-008`, `REQ-UX-003`).
@@ -364,23 +363,28 @@ class _ComparisonInspectorCard extends StatelessWidget {
               crossAxisAlignment: WrapCrossAlignment.center,
               children: <Widget>[
                 Text('Before / After Inspector', style: text.titleMedium),
-                SegmentedButton<bool>(
-                  segments: const <ButtonSegment<bool>>[
-                    ButtonSegment<bool>(
-                      value: false,
+                SegmentedButton<ComparisonViewMode>(
+                  segments: const <ButtonSegment<ComparisonViewMode>>[
+                    ButtonSegment<ComparisonViewMode>(
+                      value: ComparisonViewMode.split,
                       label: Text('Split'),
                       icon: Icon(Icons.compare_outlined),
                     ),
-                    ButtonSegment<bool>(
-                      value: true,
+                    ButtonSegment<ComparisonViewMode>(
+                      value: ComparisonViewMode.sideBySide,
                       label: Text('Side-by-Side'),
                       icon: Icon(Icons.view_column_outlined),
                     ),
+                    ButtonSegment<ComparisonViewMode>(
+                      value: ComparisonViewMode.overlay,
+                      label: Text('Overlay'),
+                      icon: Icon(Icons.layers_outlined),
+                    ),
                   ],
-                  selected: <bool>{state.sideBySide},
-                  onSelectionChanged: (Set<bool> selection) {
+                  selected: <ComparisonViewMode>{state.comparisonMode},
+                  onSelectionChanged: (Set<ComparisonViewMode> selection) {
                     if (selection.isNotEmpty) {
-                      controller.setSideBySide(selection.first);
+                      controller.setComparisonMode(selection.first);
                     }
                   },
                 ),
@@ -410,24 +414,17 @@ class _ComparisonInspectorCard extends StatelessWidget {
                 ),
               )
             else ...<Widget>[
-              if (state.sideBySide)
-                _SideBySidePreview(
-                  before: state.beforeImage!,
-                  after: state.afterImage!,
-                )
-              else ...<Widget>[
-                _SplitComparisonCanvas(
-                  before: state.beforeImage!,
-                  after: state.afterImage!,
-                  split: state.splitPosition,
-                  onChanged: controller.setSplitPosition,
-                ),
-                Slider(
-                  key: const Key('comparison-split-slider'),
-                  value: state.splitPosition,
-                  onChanged: controller.setSplitPosition,
-                ),
-              ],
+              SynchronizedComparisonView(
+                beforeImage: state.beforeImage!,
+                afterImage: state.afterImage!,
+                mode: state.comparisonMode,
+                splitPosition: state.splitPosition,
+                overlayOpacity: state.overlayOpacity,
+                syncZoomEnabled: state.syncZoomEnabled,
+                onSplitChanged: controller.setSplitPosition,
+                onOverlayOpacityChanged: controller.setOverlayOpacity,
+                onSyncZoomChanged: controller.setSyncZoomEnabled,
+              ),
               const SizedBox(height: AppTokens.spaceSm),
               _QualityMetricsGrid(
                 metrics: comp.metrics,
@@ -437,117 +434,6 @@ class _ComparisonInspectorCard extends StatelessWidget {
           ],
         ),
       ),
-    );
-  }
-}
-
-class _SplitComparisonCanvas extends StatelessWidget {
-  const _SplitComparisonCanvas({
-    required this.before,
-    required this.after,
-    required this.split,
-    required this.onChanged,
-  });
-
-  final ui.Image before;
-  final ui.Image after;
-  final double split;
-  final ValueChanged<double> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    final ColorScheme colors = Theme.of(context).colorScheme;
-    final double aspect = before.width > 0 && before.height > 0
-        ? before.width / before.height
-        : 1.33;
-
-    return AspectRatio(
-      aspectRatio: aspect.clamp(0.5, 2.2),
-      child: LayoutBuilder(
-        builder: (BuildContext context, BoxConstraints constraints) {
-          final double width = constraints.maxWidth;
-          final double dividerX = (width * split).clamp(0.0, width);
-          return GestureDetector(
-            onHorizontalDragUpdate: (DragUpdateDetails d) {
-              if (width > 0) {
-                onChanged((d.localPosition.dx / width).clamp(0.0, 1.0));
-              }
-            },
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(AppTokens.radiusMd),
-              child: Stack(
-                fit: StackFit.expand,
-                children: <Widget>[
-                  RawImage(image: before, fit: BoxFit.contain),
-                  ClipRect(
-                    clipper: _LeftSplitClipper(fraction: split),
-                    child: RawImage(image: after, fit: BoxFit.contain),
-                  ),
-                  Positioned(
-                    left: (dividerX - 1).clamp(0.0, width - 2),
-                    top: 0,
-                    bottom: 0,
-                    child: Container(width: 2, color: colors.primary),
-                  ),
-                  const Positioned(
-                    left: 8,
-                    top: 8,
-                    child: _BadgeChip(label: 'AFTER'),
-                  ),
-                  const Positioned(
-                    right: 8,
-                    top: 8,
-                    child: _BadgeChip(label: 'BEFORE'),
-                  ),
-                ],
-              ),
-            ),
-          );
-        },
-      ),
-    );
-  }
-}
-
-class _SideBySidePreview extends StatelessWidget {
-  const _SideBySidePreview({
-    required this.before,
-    required this.after,
-  });
-
-  final ui.Image before;
-  final ui.Image after;
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      children: <Widget>[
-        Expanded(
-          child: Column(
-            children: <Widget>[
-              Text('Before', style: Theme.of(context).textTheme.labelMedium),
-              const SizedBox(height: AppTokens.spaceXs),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(AppTokens.radiusSm),
-                child: RawImage(image: before, fit: BoxFit.contain),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(width: AppTokens.spaceSm),
-        Expanded(
-          child: Column(
-            children: <Widget>[
-              Text('After', style: Theme.of(context).textTheme.labelMedium),
-              const SizedBox(height: AppTokens.spaceXs),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(AppTokens.radiusSm),
-                child: RawImage(image: after, fit: BoxFit.contain),
-              ),
-            ],
-          ),
-        ),
-      ],
     );
   }
 }
@@ -631,32 +517,6 @@ class _MetricPill extends StatelessWidget {
   }
 }
 
-class _BadgeChip extends StatelessWidget {
-  const _BadgeChip({required this.label});
-
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: Colors.black.withValues(alpha: 0.65),
-        borderRadius: BorderRadius.circular(4),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-        child: Text(
-          label,
-          style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                color: Colors.white,
-                fontWeight: FontWeight.w600,
-              ),
-        ),
-      ),
-    );
-  }
-}
-
 class _ErrorBanner extends StatelessWidget {
   const _ErrorBanner({required this.message});
 
@@ -685,20 +545,4 @@ class _ErrorBanner extends StatelessWidget {
       ),
     );
   }
-}
-
-class _LeftSplitClipper extends CustomClipper<Rect> {
-  const _LeftSplitClipper({required this.fraction});
-
-  final double fraction;
-
-  @override
-  Rect getClip(Size size) {
-    final double w = (size.width * fraction.clamp(0.0, 1.0)).clamp(0.0, size.width);
-    return Rect.fromLTWH(0, 0, w, size.height);
-  }
-
-  @override
-  bool shouldReclip(_LeftSplitClipper oldClipper) =>
-      oldClipper.fraction != fraction;
 }

@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/ffi/docintel_ffi_service.dart';
 import '../../core/platform/file_picker_service.dart';
+import '../../core/widgets/synchronized_comparison_view.dart';
 import '../viewer/rgba_image_decoder.dart';
 
 /// Abstract backend decoupling [BatchRestorationController] for live FFI and unit tests.
@@ -90,7 +91,9 @@ class BatchRestorationState {
     this.beforeImage,
     this.afterImage,
     this.splitPosition = 0.5,
-    this.sideBySide = false,
+    this.comparisonMode = ComparisonViewMode.split,
+    this.overlayOpacity = 0.55,
+    this.syncZoomEnabled = true,
     this.errorMessage,
   });
 
@@ -110,8 +113,12 @@ class BatchRestorationState {
   final ui.Image? beforeImage;
   final ui.Image? afterImage;
   final double splitPosition;
-  final bool sideBySide;
+  final ComparisonViewMode comparisonMode;
+  final double overlayOpacity;
+  final bool syncZoomEnabled;
   final String? errorMessage;
+
+  bool get sideBySide => comparisonMode == ComparisonViewMode.sideBySide;
 
   FfiRestorationConfig toFfiConfig() => FfiRestorationConfig(
         preset: preset,
@@ -144,10 +151,19 @@ class BatchRestorationState {
     ui.Image? afterImage,
     bool clearPreview = false,
     double? splitPosition,
+    ComparisonViewMode? comparisonMode,
+    double? overlayOpacity,
+    bool? syncZoomEnabled,
     bool? sideBySide,
     String? errorMessage,
     bool clearError = false,
   }) {
+    final ComparisonViewMode nextMode = comparisonMode ??
+        (sideBySide != null
+            ? (sideBySide
+                ? ComparisonViewMode.sideBySide
+                : ComparisonViewMode.split)
+            : this.comparisonMode);
     return BatchRestorationState(
       queuedFiles: queuedFiles ?? this.queuedFiles,
       preset: preset ?? this.preset,
@@ -166,7 +182,9 @@ class BatchRestorationState {
       beforeImage: clearPreview ? null : (beforeImage ?? this.beforeImage),
       afterImage: clearPreview ? null : (afterImage ?? this.afterImage),
       splitPosition: splitPosition ?? this.splitPosition,
-      sideBySide: sideBySide ?? this.sideBySide,
+      comparisonMode: nextMode,
+      overlayOpacity: overlayOpacity ?? this.overlayOpacity,
+      syncZoomEnabled: syncZoomEnabled ?? this.syncZoomEnabled,
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
     );
   }
@@ -310,8 +328,22 @@ class BatchRestorationController extends Notifier<BatchRestorationState> {
     state = state.copyWith(splitPosition: value.clamp(0.0, 1.0));
   }
 
+  void setComparisonMode(ComparisonViewMode mode) {
+    state = state.copyWith(comparisonMode: mode);
+  }
+
+  void setOverlayOpacity(double value) {
+    state = state.copyWith(overlayOpacity: value.clamp(0.0, 1.0));
+  }
+
+  void setSyncZoomEnabled(bool enabled) {
+    state = state.copyWith(syncZoomEnabled: enabled);
+  }
+
   void setSideBySide(bool enabled) {
-    state = state.copyWith(sideBySide: enabled);
+    setComparisonMode(
+      enabled ? ComparisonViewMode.sideBySide : ComparisonViewMode.split,
+    );
   }
 
   Future<void> runBatch({String? outputDirOverride}) async {
