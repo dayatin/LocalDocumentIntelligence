@@ -913,3 +913,8 @@
   - `app/lib/core/platform/file_open_service.dart`, `app/macos/Runner/Info.plist`, `app/windows/runner/flutter_window.cpp`: Remediated Independent Review findings (aligned supported image extensions cleanly by removing `.bmp` and guarded `WM_FONTCHANGE` against null controller/engine).
   - `PERFORMANCE.md`: Recorded `v1.1.0` empirical `docintel-bench` release benchmarks (`v2_large_pdf_bench`: `22.58 ms` 351p extract; `stage8_ep_bench`: `0.746 ms` ORT `Level3`, `3.13x` speedup; `stage8_stress_bench` 120p: `18.53 MB` peak RSS; `stage8_profile`: `53.10 MB` peak RSS).
 - **Verification:** Independent `v1.1` Release Reviewer `PASS` (`0` BLOCKER/HIGH); `cargo fmt --all -- --check` ok, `cargo clippy --workspace --all-targets -- -D warnings` (`0`), `cargo deny --offline check --hide-inclusion-graph` ok, `cargo test --workspace --locked` (`213/213` across `27` runners), `flutter analyze` (`0`), `flutter test --timeout 30s` (`104/104`), `python scripts/generate_sbom.py --out-dir dist/sbom --check-policy --check-notices` (`384` components, `0` violations), `python scripts/verify_signing_workflow.py` ok, `python scripts/verify_release_install.py --test-local-clean-env` ok, `verify_platform_matrix.py` (`5/5`), `verify_requirements_traceability.py` (`87/87` `APPROVED`), and `0` broken links across `54` tracked `.md` files.
+
+
+
+## [Release v1.1.0 GA Sign-Off Approved] - Stage `v1.1-0` through Stage `v1.1-4` Complete
+- **Subphase `v1.1-4.1.1` Status Updated:** Marked `APPROVED` (commit `78d50ca`) upon explicit user `proceed` approval. All `10` planned `v1.1` subphases (`v1.1-0.1.1`..`v1.1-4.1.1`) are complete and signed off for `v1.1.0`.
