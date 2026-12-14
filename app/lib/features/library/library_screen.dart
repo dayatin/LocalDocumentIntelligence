@@ -103,6 +103,27 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
           ),
         ),
         const PopupMenuItem<String>(
+          key: Key('ctx-menu-run-ocr'),
+          value: 'ocr',
+          child: ListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(Icons.document_scanner_outlined),
+            title: Text('Run Local OCR'),
+          ),
+        ),
+        if (doc.mimeType == 'application/pdf')
+          const PopupMenuItem<String>(
+            key: Key('ctx-menu-export-searchable'),
+            value: 'searchable',
+            child: ListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(Icons.picture_as_pdf_outlined),
+              title: Text('Export Searchable PDF'),
+            ),
+          ),
+        const PopupMenuItem<String>(
           key: Key('ctx-menu-send-batch'),
           value: 'batch',
           child: ListTile(
@@ -146,11 +167,18 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     }
     switch (action) {
       case 'open':
+        final LibraryState libState = ref.read(libraryControllerProvider);
         _openDocumentInViewer(
           path: doc.absoluteBlobPath,
           displayName: doc.title,
           mimeType: doc.mimeType,
+          docId: doc.id,
+          workspaceDirPath: libState.workspaceDirPath,
         );
+      case 'ocr':
+        await ref.read(libraryControllerProvider.notifier).runOcrForDocument(doc);
+      case 'searchable':
+        await _promptAndExportSearchablePdf(doc);
       case 'batch':
         final File ioFile = File(doc.absoluteBlobPath);
         ref.read(batchRestorationProvider.notifier).addFiles(
@@ -212,11 +240,32 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     }
   }
 
+  Future<void> _promptAndExportSearchablePdf(FfiLibraryDocument doc) async {
+    final String rawStem = doc.title.replaceAll(
+      RegExp(r'\.pdf$', caseSensitive: false),
+      '',
+    );
+    final String stem = rawStem.trim().isEmpty ? 'document' : rawStem.trim();
+    final String? dstPath =
+        await ref.read(filePickerServiceProvider).pickExportSavePath(
+              suggestedName: '${stem}_searchable.pdf',
+              extension: 'pdf',
+            );
+    if (!mounted || dstPath == null || dstPath.trim().isEmpty) {
+      return;
+    }
+    await ref
+        .read(libraryControllerProvider.notifier)
+        .exportDocumentAsSearchablePdf(doc, dstPath: dstPath.trim());
+  }
+
   void _openDocumentInViewer({
     required String path,
     required String displayName,
     int initialPageIndex = 0,
     String? mimeType,
+    String? docId,
+    String? workspaceDirPath,
   }) {
     context.goNamed(
       'viewer',
@@ -225,6 +274,8 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
         displayName: displayName,
         initialPageIndex: initialPageIndex,
         mimeType: mimeType,
+        docId: docId,
+        workspaceDirPath: workspaceDirPath,
       ),
     );
   }
@@ -309,9 +360,14 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                               label: const Text('Select Local Document'),
                             ),
                             Chip(
+                              key: const Key('library-index-summary-chip'),
                               avatar: const Icon(Icons.storage_outlined, size: 18),
                               label: Text(
-                                '${lib.documents.length} docs · ${lib.indexedPageCount} indexed pages',
+                                lib.documents.isEmpty
+                                    ? '0 docs · 0 indexed pages'
+                                    : (lib.pendingOcrPages > 0
+                                        ? '${lib.documents.length} docs · ${lib.indexedPageCount} / ${lib.totalDocumentPages} indexed · ${lib.pendingOcrPages} pending OCR'
+                                        : '${lib.documents.length} docs · ${lib.indexedPageCount} / ${lib.totalDocumentPages} indexed'),
                               ),
                             ),
                           ],
@@ -442,6 +498,58 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                     ),
                   ),
                 ),
+                if (lib.activeOcrJobId != null) ...<Widget>[
+                  const SizedBox(height: AppTokens.spaceMd),
+                  Card(
+                    key: const Key('library-ocr-progress-card'),
+                    color: colors.secondaryContainer,
+                    child: Padding(
+                      padding: const EdgeInsets.all(AppTokens.spaceMd),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Row(
+                            children: <Widget>[
+                              Icon(
+                                Icons.document_scanner_outlined,
+                                color: colors.onSecondaryContainer,
+                              ),
+                              const SizedBox(width: AppTokens.spaceSm),
+                              Expanded(
+                                child: Text(
+                                  'Running Offline OCR: ${lib.activeOcrDocTitle ?? ''} (${lib.activeOcrCompleted} / ${lib.activeOcrTotal} pages)',
+                                  style: text.titleSmall?.copyWith(
+                                    color: colors.onSecondaryContainer,
+                                  ),
+                                ),
+                              ),
+                              if (lib.activeOcrEngineId != null) ...<Widget>[
+                                Chip(
+                                  label: Text(lib.activeOcrEngineId!),
+                                  visualDensity: VisualDensity.compact,
+                                ),
+                                const SizedBox(width: AppTokens.spaceSm),
+                              ],
+                              OutlinedButton.icon(
+                                key: const Key('library-ocr-cancel-button'),
+                                onPressed: ctrl.cancelActiveOcr,
+                                icon: const Icon(Icons.cancel_outlined, size: 18),
+                                label: const Text('Cancel'),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: AppTokens.spaceSm),
+                          LinearProgressIndicator(
+                            value: lib.activeOcrTotal > 0
+                                ? (lib.activeOcrCompleted / lib.activeOcrTotal)
+                                    .clamp(0.0, 1.0)
+                                : null,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
                 if (lib.searchQuery.trim().isNotEmpty) ...<Widget>[
                   const SizedBox(height: AppTokens.spaceMd),
                   Card(
@@ -488,6 +596,8 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                                         displayName: doc.title,
                                         initialPageIndex: hit.pageIndex,
                                         mimeType: doc.mimeType,
+                                        docId: doc.id,
+                                        workspaceDirPath: lib.workspaceDirPath,
                                       );
                                     }
                                   },
@@ -615,12 +725,41 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                                             path: doc.absoluteBlobPath,
                                             displayName: doc.title,
                                             mimeType: doc.mimeType,
+                                            docId: doc.id,
+                                            workspaceDirPath:
+                                                lib.workspaceDirPath,
                                           ),
                                           icon: const Icon(
                                             Icons.visibility_outlined,
                                           ),
                                           label: const Text('Open Viewer'),
                                         ),
+                                        OutlinedButton.icon(
+                                          key: Key('run-ocr-${doc.id}'),
+                                          onPressed: lib.isBusy
+                                              ? null
+                                              : () => ctrl.runOcrForDocument(doc),
+                                          icon: const Icon(
+                                            Icons.document_scanner_outlined,
+                                          ),
+                                          label: const Text('Run OCR'),
+                                        ),
+                                        if (doc.mimeType == 'application/pdf')
+                                          OutlinedButton.icon(
+                                            key: Key(
+                                              'export-searchable-${doc.id}',
+                                            ),
+                                            onPressed: lib.isBusy
+                                                ? null
+                                                : () =>
+                                                    _promptAndExportSearchablePdf(
+                                                      doc,
+                                                    ),
+                                            icon: const Icon(
+                                              Icons.picture_as_pdf_outlined,
+                                            ),
+                                            label: const Text('Searchable PDF'),
+                                          ),
                                         OutlinedButton.icon(
                                           key: Key('edit-tags-${doc.id}'),
                                           onPressed: lib.isBusy

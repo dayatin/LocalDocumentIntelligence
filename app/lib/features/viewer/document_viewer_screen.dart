@@ -12,6 +12,7 @@ import '../../core/platform/file_picker_service.dart';
 import '../../core/theme/app_tokens.dart';
 import '../../core/widgets/ocr_uncertainty_indicator.dart';
 import '../batch/batch_restoration_controller.dart';
+import '../library/library_controller.dart';
 import 'document_viewer_controller.dart';
 
 /// Adaptive interactive PDF viewer screen with progressive tile rendering, zoom/pan,
@@ -22,6 +23,8 @@ class DocumentViewerScreen extends ConsumerStatefulWidget {
     required this.displayName,
     this.initialPageIndex = 0,
     this.mimeType,
+    this.docId,
+    this.workspaceDirPath,
     super.key,
   });
 
@@ -29,6 +32,8 @@ class DocumentViewerScreen extends ConsumerStatefulWidget {
   final String displayName;
   final int initialPageIndex;
   final String? mimeType;
+  final String? docId;
+  final String? workspaceDirPath;
 
   @override
   ConsumerState<DocumentViewerScreen> createState() =>
@@ -52,6 +57,8 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
             displayName: widget.displayName,
             initialPageIndex: widget.initialPageIndex,
             mimeType: widget.mimeType,
+            docId: widget.docId,
+            workspaceDirPath: widget.workspaceDirPath,
           );
     });
   }
@@ -61,7 +68,8 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.filePath != widget.filePath ||
         oldWidget.initialPageIndex != widget.initialPageIndex ||
-        oldWidget.mimeType != widget.mimeType) {
+        oldWidget.mimeType != widget.mimeType ||
+        oldWidget.docId != widget.docId) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) {
           return;
@@ -71,6 +79,8 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
               displayName: widget.displayName,
               initialPageIndex: widget.initialPageIndex,
               mimeType: widget.mimeType,
+              docId: widget.docId,
+              workspaceDirPath: widget.workspaceDirPath,
             );
       });
     }
@@ -109,6 +119,82 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
           y: normY,
           contents: noteText,
         );
+  }
+
+  Future<void> _runOcrCurrentPage() async {
+    final String modelsDir =
+        await ref.read(libraryControllerProvider.notifier).resolveModelsDir();
+    if (!mounted) {
+      return;
+    }
+    final FfiOcrPageResult? res = await ref
+        .read(documentViewerProvider.notifier)
+        .runOcrCurrentPage(modelsDir: modelsDir);
+    if (!mounted) {
+      return;
+    }
+    if (res != null && res.indexedInFts) {
+      await ref.read(libraryControllerProvider.notifier).refresh(quiet: true);
+    }
+  }
+
+  Future<void> _runOcrFullDocument() async {
+    final LibraryController libCtrl =
+        ref.read(libraryControllerProvider.notifier);
+    final String modelsDir = await libCtrl.resolveModelsDir();
+    if (!mounted) {
+      return;
+    }
+    final FfiOcrDocumentSummary? summary = await ref
+        .read(documentViewerProvider.notifier)
+        .runOcrFullDocument(modelsDir: modelsDir);
+    if (!mounted) {
+      return;
+    }
+    if (summary != null) {
+      await libCtrl.refresh(quiet: true);
+    }
+  }
+
+  Future<void> _promptAndExportSearchablePdf(
+    DocumentViewerState viewState,
+  ) async {
+    if (viewState.filePath == null ||
+        viewState.isImageDocument ||
+        viewState.document == null) {
+      return;
+    }
+    final String rawBase = viewState.displayName.replaceAll(
+      RegExp(r'\.pdf$', caseSensitive: false),
+      '',
+    );
+    final String stem = rawBase.trim().isEmpty ? 'document' : rawBase.trim();
+    final String? dstPath =
+        await ref.read(filePickerServiceProvider).pickExportSavePath(
+              suggestedName: '${stem}_searchable.pdf',
+              extension: 'pdf',
+            );
+    if (!mounted || dstPath == null || dstPath.trim().isEmpty) {
+      return;
+    }
+    final String modelsDir =
+        await ref.read(libraryControllerProvider.notifier).resolveModelsDir();
+    if (!mounted) {
+      return;
+    }
+    final FfiSearchablePdfExportResult? res = await ref
+        .read(documentViewerProvider.notifier)
+        .exportAsSearchablePdf(dstPath: dstPath.trim(), modelsDir: modelsDir);
+    if (!mounted || res == null) {
+      return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          'Exported Searchable PDF (${res.ocrPagesApplied}/${res.pageCount} OCR pages)',
+        ),
+      ),
+    );
   }
 
   Future<void> _promptAndExport(DocumentViewerState viewState) async {
@@ -500,6 +586,62 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                             : null,
                         icon: const Icon(Icons.file_download_outlined),
                       ),
+                      PopupMenuButton<String>(
+                        key: const Key('viewer-ocr-menu-button'),
+                        tooltip: 'Local OCR & Searchable PDF',
+                        enabled: (viewState.document != null ||
+                                viewState.isImageDocument) &&
+                            !viewState.isRunningOcr &&
+                            !viewState.isSavingAnnotation,
+                        icon: const Icon(Icons.document_scanner_outlined),
+                        onSelected: (String action) {
+                          switch (action) {
+                            case 'page':
+                              _runOcrCurrentPage();
+                            case 'all':
+                              _runOcrFullDocument();
+                            case 'searchable':
+                              _promptAndExportSearchablePdf(viewState);
+                          }
+                        },
+                        itemBuilder: (BuildContext context) =>
+                            <PopupMenuEntry<String>>[
+                          const PopupMenuItem<String>(
+                            key: Key('viewer-ocr-page-menuitem'),
+                            value: 'page',
+                            child: ListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              leading: Icon(Icons.document_scanner_outlined),
+                              title: Text('OCR Current Page'),
+                            ),
+                          ),
+                          if (!viewState.isImageDocument &&
+                              viewState.workspaceDocId != null)
+                            const PopupMenuItem<String>(
+                              key: Key('viewer-ocr-all-menuitem'),
+                              value: 'all',
+                              child: ListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                leading: Icon(Icons.auto_stories_outlined),
+                                title: Text('OCR Full Document (FTS5)'),
+                              ),
+                            ),
+                          if (!viewState.isImageDocument &&
+                              viewState.document != null)
+                            const PopupMenuItem<String>(
+                              key: Key('viewer-export-searchable-menuitem'),
+                              value: 'searchable',
+                              child: ListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                leading: Icon(Icons.picture_as_pdf_outlined),
+                                title: Text('Export Searchable PDF'),
+                              ),
+                            ),
+                        ],
+                      ),
                       if (viewState.isImageDocument &&
                           viewState.filePath != null)
                         IconButton(
@@ -566,7 +708,8 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
             if (viewState.isLoading ||
                 viewState.isRenderingPage ||
                 viewState.isSavingAnnotation ||
-                viewState.isInspectingPage)
+                viewState.isInspectingPage ||
+                viewState.isRunningOcr)
               const LinearProgressIndicator(minHeight: 2),
             Expanded(
               child: viewState.errorMessage != null
@@ -662,6 +805,11 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                               onToggleUncertainOnly:
                                   controller.setShowUncertaintyOnly,
                               onSelectBlock: controller.selectInspectorBlock,
+                              onRunOcrPage: _runOcrCurrentPage,
+                              onRunOcrAll: _runOcrFullDocument,
+                              onCancelOcr: controller.cancelOcrJob,
+                              onExportSearchablePdf: () =>
+                                  _promptAndExportSearchablePdf(viewState),
                             ),
                           ),
                         ],
@@ -1957,6 +2105,10 @@ class _ProcessingInspectorPanel extends StatelessWidget {
     required this.onToggleReadingOrder,
     required this.onToggleUncertainOnly,
     required this.onSelectBlock,
+    required this.onRunOcrPage,
+    required this.onRunOcrAll,
+    required this.onCancelOcr,
+    required this.onExportSearchablePdf,
   });
 
   final DocumentViewerState viewState;
@@ -1964,6 +2116,10 @@ class _ProcessingInspectorPanel extends StatelessWidget {
   final ValueChanged<bool> onToggleReadingOrder;
   final ValueChanged<bool> onToggleUncertainOnly;
   final ValueChanged<int?> onSelectBlock;
+  final VoidCallback onRunOcrPage;
+  final VoidCallback onRunOcrAll;
+  final VoidCallback onCancelOcr;
+  final VoidCallback onExportSearchablePdf;
 
   String _kindLabel(FfiInspectorBlockKind kind) => switch (kind) {
         FfiInspectorBlockKind.heading => 'Heading',
@@ -2035,11 +2191,15 @@ class _ProcessingInspectorPanel extends StatelessWidget {
             ),
           ),
           const Divider(height: 1),
-          Padding(
-            padding: const EdgeInsets.all(AppTokens.spaceSm),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
+          Expanded(
+            child: CustomScrollView(
+              slivers: <Widget>[
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.all(AppTokens.spaceSm),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
                 if (inspection != null) ...<Widget>[
                   if (inspection.blocks.isNotEmpty &&
                       inspection.blocks.every(
@@ -2162,143 +2322,273 @@ class _ProcessingInspectorPanel extends StatelessWidget {
                     ),
                   ],
                 ),
+                const SizedBox(height: AppTokens.spaceXs),
+                Wrap(
+                  spacing: AppTokens.spaceXs,
+                  runSpacing: AppTokens.spaceXs,
+                  children: <Widget>[
+                    FilledButton.tonalIcon(
+                      key: const Key('inspector-ocr-page-button'),
+                      onPressed: viewState.isRunningOcr ? null : onRunOcrPage,
+                      icon: const Icon(Icons.document_scanner_outlined, size: 16),
+                      label: const Text('OCR Page'),
+                    ),
+                    if (!viewState.isImageDocument &&
+                        viewState.workspaceDocId != null)
+                      OutlinedButton.icon(
+                        key: const Key('inspector-ocr-all-button'),
+                        onPressed: viewState.isRunningOcr ? null : onRunOcrAll,
+                        icon: const Icon(Icons.auto_stories_outlined, size: 16),
+                        label: const Text('OCR All'),
+                      ),
+                    if (!viewState.isImageDocument &&
+                        viewState.document != null)
+                      OutlinedButton.icon(
+                        key: const Key('inspector-export-searchable-button'),
+                        onPressed: viewState.isRunningOcr
+                            ? null
+                            : onExportSearchablePdf,
+                        icon: const Icon(Icons.picture_as_pdf_outlined, size: 16),
+                        label: const Text('Searchable PDF'),
+                      ),
+                  ],
+                ),
+                if (viewState.isRunningOcr) ...<Widget>[
+                  const SizedBox(height: AppTokens.spaceXs),
+                  Container(
+                    key: const Key('inspector-ocr-progress-banner'),
+                    padding: const EdgeInsets.all(AppTokens.spaceXs),
+                    decoration: BoxDecoration(
+                      color: colors.surfaceContainerHighest,
+                      borderRadius: BorderRadius.circular(AppTokens.radiusSm),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        Row(
+                          children: <Widget>[
+                            Expanded(
+                              child: Text(
+                                viewState.ocrTotalPages > 0
+                                    ? 'OCR ${viewState.ocrCompletedPages}/${viewState.ocrTotalPages} pages...'
+                                    : 'Running offline OCR...',
+                                style: text.labelSmall,
+                              ),
+                            ),
+                            if (viewState.activeOcrJobId != null)
+                              TextButton(
+                                key: const Key('inspector-ocr-cancel-button'),
+                                onPressed: onCancelOcr,
+                                child: const Text('Cancel'),
+                              ),
+                          ],
+                        ),
+                        LinearProgressIndicator(
+                          value: viewState.ocrTotalPages > 0
+                              ? (viewState.ocrCompletedPages /
+                                      viewState.ocrTotalPages)
+                                  .clamp(0.0, 1.0)
+                              : null,
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+                if (viewState.ocrStatusMessage != null) ...<Widget>[
+                  const SizedBox(height: AppTokens.spaceXs),
+                  Container(
+                    key: const Key('inspector-ocr-status-banner'),
+                    padding: const EdgeInsets.all(AppTokens.spaceXs),
+                    decoration: BoxDecoration(
+                      color: colors.surfaceContainerHighest,
+                      borderRadius: BorderRadius.circular(AppTokens.radiusSm),
+                    ),
+                    child: Text(
+                      viewState.ocrStatusMessage!,
+                      style: text.bodySmall,
+                    ),
+                  ),
+                ],
+                if (viewState.lastOcrPageResult != null &&
+                    viewState.lastOcrPageResult!.pageIndex ==
+                        viewState.currentPageIndex) ...<Widget>[
+                  const SizedBox(height: AppTokens.spaceXs),
+                  Container(
+                    key: const Key('inspector-ocr-result-card'),
+                    constraints: const BoxConstraints(maxHeight: 140),
+                    padding: const EdgeInsets.all(AppTokens.spaceXs),
+                    decoration: BoxDecoration(
+                      color: colors.surface,
+                      border: Border.all(color: colors.outlineVariant),
+                      borderRadius: BorderRadius.circular(AppTokens.radiusSm),
+                    ),
+                    child: SingleChildScrollView(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(
+                            'OCR Text (${viewState.lastOcrPageResult!.engineId} · ${(viewState.lastOcrPageResult!.meanConfidence * 100).round()}%${viewState.lastOcrPageResult!.indexedInFts ? ' · FTS5' : ''})',
+                            style: text.labelSmall?.copyWith(
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          SelectableText(
+                            viewState.lastOcrPageResult!.fullText.trim().isEmpty
+                                ? '(No text blocks recovered on this page)'
+                                : viewState.lastOcrPageResult!.fullText,
+                            style: text.bodySmall,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
-          const Divider(height: 1),
-          Expanded(
-            child: viewState.isInspectingPage && inspection == null
-                ? const Center(child: CircularProgressIndicator())
-                : inspection == null
-                    ? Center(
-                        child: Padding(
-                          padding: const EdgeInsets.all(AppTokens.spaceMd),
-                          child: Text(
-                            'Tap refresh to inspect OCR, layout blocks, and confidence overlays.',
-                            style: text.bodySmall?.copyWith(
-                              color: colors.onSurfaceVariant,
-                            ),
+                ),
+                const SliverToBoxAdapter(child: Divider(height: 1)),
+                if (viewState.isInspectingPage && inspection == null)
+                  const SliverFillRemaining(
+                    hasScrollBody: false,
+                    child: Center(child: CircularProgressIndicator()),
+                  )
+                else if (inspection == null)
+                  SliverFillRemaining(
+                    hasScrollBody: false,
+                    child: Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(AppTokens.spaceMd),
+                        child: Text(
+                          'Tap refresh to inspect OCR, layout blocks, and confidence overlays.',
+                          style: text.bodySmall?.copyWith(
+                            color: colors.onSurfaceVariant,
                           ),
                         ),
-                      )
-                    : visibleBlocks.isEmpty
-                        ? Center(
-                            child: Padding(
-                              padding: const EdgeInsets.all(AppTokens.spaceMd),
-                              child: Text(
-                                viewState.showUncertaintyOnly
-                                    ? 'No uncertain or handwritten regions detected on this page.'
-                                    : 'No layout blocks detected on this page.',
-                                style: text.bodySmall?.copyWith(
-                                  color: colors.onSurfaceVariant,
-                                ),
-                              ),
+                      ),
+                    ),
+                  )
+                else if (visibleBlocks.isEmpty)
+                  SliverFillRemaining(
+                    hasScrollBody: false,
+                    child: Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(AppTokens.spaceMd),
+                        child: Text(
+                          viewState.showUncertaintyOnly
+                              ? 'No uncertain or handwritten regions detected on this page.'
+                              : 'No layout blocks detected on this page.',
+                          style: text.bodySmall?.copyWith(
+                            color: colors.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                    ),
+                  )
+                else
+                  SliverPadding(
+                    padding: const EdgeInsets.all(AppTokens.spaceXs),
+                    sliver: SliverList.separated(
+                      itemCount: visibleBlocks.length,
+                      separatorBuilder: (BuildContext _, int _) =>
+                          const SizedBox(height: AppTokens.spaceXs),
+                      itemBuilder: (BuildContext context, int index) {
+                        final FfiInspectorOverlayBlock blk = visibleBlocks[index];
+                        final bool selected =
+                            viewState.highlightedBlockOrder == blk.readingOrder;
+                        final Color accent = _inspectorOverlayColor(blk);
+                        return Material(
+                          key: Key(
+                            'inspector-block-item-${blk.readingOrder}',
+                          ),
+                          color: selected
+                              ? accent.withValues(alpha: 0.14)
+                              : colors.surface,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(
+                              AppTokens.radiusSm,
                             ),
-                          )
-                        : ListView.separated(
-                            padding: const EdgeInsets.all(AppTokens.spaceXs),
-                            itemCount: visibleBlocks.length,
-                            separatorBuilder: (BuildContext _, int _) =>
-                                const SizedBox(height: AppTokens.spaceXs),
-                            itemBuilder: (BuildContext context, int index) {
-                              final FfiInspectorOverlayBlock blk =
-                                  visibleBlocks[index];
-                              final bool selected =
-                                  viewState.highlightedBlockOrder ==
-                                      blk.readingOrder;
-                              final Color accent = _inspectorOverlayColor(blk);
-                              return Material(
-                                key: Key(
-                                  'inspector-block-item-${blk.readingOrder}',
-                                ),
-                                color: selected
-                                    ? accent.withValues(alpha: 0.14)
-                                    : colors.surface,
-                                shape: RoundedRectangleBorder(
-                                  borderRadius:
-                                      BorderRadius.circular(AppTokens.radiusSm),
-                                  side: BorderSide(
-                                    color: selected
-                                        ? accent
-                                        : colors.outlineVariant,
-                                    width: selected ? 1.5 : 1,
-                                  ),
-                                ),
-                                child: InkWell(
-                                  borderRadius: BorderRadius.circular(
-                                    AppTokens.radiusSm,
-                                  ),
-                                  onTap: () => onSelectBlock(blk.readingOrder),
-                                  child: Padding(
-                                    padding:
-                                        const EdgeInsets.all(AppTokens.spaceXs),
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: <Widget>[
-                                        Wrap(
-                                          spacing: AppTokens.spaceXs,
-                                          crossAxisAlignment:
-                                              WrapCrossAlignment.center,
-                                          children: <Widget>[
-                                            Container(
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                horizontal: 5,
-                                                vertical: 1,
-                                              ),
-                                              decoration: BoxDecoration(
-                                                color: accent,
-                                                borderRadius:
-                                                    BorderRadius.circular(4),
-                                              ),
-                                              child: Text(
-                                                '#${blk.readingOrder + 1}',
-                                                style: const TextStyle(
-                                                  color: Colors.white,
-                                                  fontSize: 11,
-                                                  fontWeight: FontWeight.w700,
-                                                ),
-                                              ),
-                                            ),
-                                            Text(
-                                              _kindLabel(blk.kind),
-                                              style: text.labelMedium?.copyWith(
-                                                fontWeight: FontWeight.w600,
-                                              ),
-                                            ),
-                                            Text(
-                                              '${(blk.confidence * 100).round()}%',
-                                              style: text.labelSmall?.copyWith(
-                                                color: accent,
-                                                fontWeight: FontWeight.w700,
-                                              ),
-                                            ),
-                                          ],
+                            side: BorderSide(
+                              color: selected ? accent : colors.outlineVariant,
+                              width: selected ? 1.5 : 1,
+                            ),
+                          ),
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(
+                              AppTokens.radiusSm,
+                            ),
+                            onTap: () => onSelectBlock(blk.readingOrder),
+                            child: Padding(
+                              padding: const EdgeInsets.all(AppTokens.spaceXs),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: <Widget>[
+                                  Wrap(
+                                    spacing: AppTokens.spaceXs,
+                                    crossAxisAlignment:
+                                        WrapCrossAlignment.center,
+                                    children: <Widget>[
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 5,
+                                          vertical: 1,
                                         ),
-                                        const SizedBox(height: 3),
-                                        Text(
-                                          _provenanceLabel(blk.provenance),
-                                          style: text.labelSmall?.copyWith(
-                                            color: colors.onSurfaceVariant,
+                                        decoration: BoxDecoration(
+                                          color: accent,
+                                          borderRadius:
+                                              BorderRadius.circular(4),
+                                        ),
+                                        child: Text(
+                                          '#${blk.readingOrder + 1}',
+                                          style: const TextStyle(
+                                            color: Colors.white,
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w700,
                                           ),
                                         ),
-                                        if (blk.textPreview.isNotEmpty) ...<Widget>[
-                                          const SizedBox(height: 3),
-                                          Text(
-                                            blk.textPreview,
-                                            maxLines: 2,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: text.bodySmall,
-                                          ),
-                                        ],
-                                      ],
+                                      ),
+                                      Text(
+                                        _kindLabel(blk.kind),
+                                        style: text.labelMedium?.copyWith(
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                      Text(
+                                        '${(blk.confidence * 100).round()}%',
+                                        style: text.labelSmall?.copyWith(
+                                          color: accent,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 3),
+                                  Text(
+                                    _provenanceLabel(blk.provenance),
+                                    style: text.labelSmall?.copyWith(
+                                      color: colors.onSurfaceVariant,
                                     ),
                                   ),
-                                ),
-                              );
-                            },
+                                  if (blk.textPreview.isNotEmpty) ...<Widget>[
+                                    const SizedBox(height: 3),
+                                    Text(
+                                      blk.textPreview,
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: text.bodySmall,
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
                           ),
+                        );
+                      },
+                    ),
+                  ),
+              ],
+            ),
           ),
         ],
       ),

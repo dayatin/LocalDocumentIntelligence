@@ -61,3 +61,7 @@
 ## 2026-12-14 — Subphase `v2-2.1.1`
 
 - [ ] `[V2-P0-4]` Partial milestone (`v2-2.1.1` backend & FFI completed; `v2-2.2.1` Flutter OCR UI remaining): bridged `docintel-models::LocalModelCatalog` into `docintel-ocr::LocalOcrModelRegistry` + `PaddleOcrEngine` (w/ Tesseract CLI fallback) in `crates/docintel-ffi/src/ocr_bridge.rs`, exposed `get_ocr_engine_status`, `ocr_pdf_page`, `stream_ocr_library_document`, and `export_searchable_pdf` with FRB v2 Dart/Rust bindings (`DocIntelFfiService`), and verified offline ONNX + FTS5 indexing + `3 Tr` searchable PDF exports end-to-end across Rust and live `docintel_ffi.dll` Dart tests. Remaining in `v2-2.2.1`: wire Run OCR / Streaming OCR progress & Searchable PDF export controls into `LibraryScreen` & `DocumentViewerScreen`.
+
+## 2026-12-14 — Subphase `v2-2.2.1`
+
+- [x] `[V2-P0-4]` Fully resolved (`v2-2.1.1` + `v2-2.2.1`): wired `Run OCR`, live streaming progress/cancel (`library-ocr-progress-card`), `Searchable PDF` save-path export, and accurate `X / N indexed · P pending OCR` badge in `LibraryScreen`/`LibraryController`, plus single-page OCR (`OCR Page`), full-document streaming OCR (`OCR All`), `Searchable PDF`, missing-model diagnostics, and recovered OCR text + FTS5 card in `DocumentViewerScreen`/`DocumentViewerController`.

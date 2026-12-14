@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -12,6 +13,7 @@ import '../../core/platform/file_picker_service.dart';
 class LibraryState {
   const LibraryState({
     this.workspaceDirPath = '',
+    this.modelsDirPath = '',
     this.documents = const <FfiLibraryDocument>[],
     this.availableTags = const <String>[],
     this.searchHits = const <FfiLibrarySearchHit>[],
@@ -20,11 +22,19 @@ class LibraryState {
     this.searchQuery = '',
     this.isLoading = false,
     this.isBusy = false,
+    this.ocrEngineStatus,
+    this.activeOcrJobId,
+    this.activeOcrDocId,
+    this.activeOcrDocTitle,
+    this.activeOcrCompleted = 0,
+    this.activeOcrTotal = 0,
+    this.activeOcrEngineId,
     this.statusMessage,
     this.errorMessage,
   });
 
   final String workspaceDirPath;
+  final String modelsDirPath;
   final List<FfiLibraryDocument> documents;
   final List<String> availableTags;
   final List<FfiLibrarySearchHit> searchHits;
@@ -33,11 +43,27 @@ class LibraryState {
   final String searchQuery;
   final bool isLoading;
   final bool isBusy;
+  final FfiOcrEngineStatus? ocrEngineStatus;
+  final String? activeOcrJobId;
+  final String? activeOcrDocId;
+  final String? activeOcrDocTitle;
+  final int activeOcrCompleted;
+  final int activeOcrTotal;
+  final String? activeOcrEngineId;
   final String? statusMessage;
   final String? errorMessage;
 
+  int get totalDocumentPages => documents.fold<int>(
+        0,
+        (int sum, FfiLibraryDocument d) => sum + d.pageCount,
+      );
+
+  int get pendingOcrPages =>
+      (totalDocumentPages - indexedPageCount).clamp(0, totalDocumentPages);
+
   LibraryState copyWith({
     String? workspaceDirPath,
+    String? modelsDirPath,
     List<FfiLibraryDocument>? documents,
     List<String>? availableTags,
     List<FfiLibrarySearchHit>? searchHits,
@@ -47,12 +73,21 @@ class LibraryState {
     String? searchQuery,
     bool? isLoading,
     bool? isBusy,
+    FfiOcrEngineStatus? ocrEngineStatus,
+    String? activeOcrJobId,
+    String? activeOcrDocId,
+    String? activeOcrDocTitle,
+    int? activeOcrCompleted,
+    int? activeOcrTotal,
+    String? activeOcrEngineId,
+    bool clearActiveOcrJob = false,
     String? statusMessage,
     String? errorMessage,
     bool clearMessages = false,
   }) {
     return LibraryState(
       workspaceDirPath: workspaceDirPath ?? this.workspaceDirPath,
+      modelsDirPath: modelsDirPath ?? this.modelsDirPath,
       documents: documents ?? this.documents,
       availableTags: availableTags ?? this.availableTags,
       searchHits: searchHits ?? this.searchHits,
@@ -63,6 +98,21 @@ class LibraryState {
       searchQuery: searchQuery ?? this.searchQuery,
       isLoading: isLoading ?? this.isLoading,
       isBusy: isBusy ?? this.isBusy,
+      ocrEngineStatus: ocrEngineStatus ?? this.ocrEngineStatus,
+      activeOcrJobId:
+          clearActiveOcrJob ? null : (activeOcrJobId ?? this.activeOcrJobId),
+      activeOcrDocId:
+          clearActiveOcrJob ? null : (activeOcrDocId ?? this.activeOcrDocId),
+      activeOcrDocTitle: clearActiveOcrJob
+          ? null
+          : (activeOcrDocTitle ?? this.activeOcrDocTitle),
+      activeOcrCompleted:
+          clearActiveOcrJob ? 0 : (activeOcrCompleted ?? this.activeOcrCompleted),
+      activeOcrTotal:
+          clearActiveOcrJob ? 0 : (activeOcrTotal ?? this.activeOcrTotal),
+      activeOcrEngineId: clearActiveOcrJob
+          ? null
+          : (activeOcrEngineId ?? this.activeOcrEngineId),
       statusMessage:
           clearMessages ? statusMessage : (statusMessage ?? this.statusMessage),
       errorMessage:
@@ -75,10 +125,25 @@ class LibraryState {
 final Provider<String?> libraryWorkspaceDirOverrideProvider =
     Provider<String?>((Ref ref) => null);
 
-/// Coordinates local document workspace import, tagging, FTS5 search, and deletion via `docintel-ffi`.
+/// Optional override pointing OCR controllers to a custom models directory without `path_provider`.
+final Provider<String?> modelsDirOverrideProvider =
+    Provider<String?>((Ref ref) => null);
+
+/// Coordinates local document workspace import, tagging, FTS5 search, OCR indexing, and deletion via `docintel-ffi`.
 class LibraryController extends Notifier<LibraryState> {
+  StreamSubscription<FfiOcrStreamEvent>? _ocrSub;
+  bool _disposed = false;
+
   @override
-  LibraryState build() => const LibraryState();
+  LibraryState build() {
+    _disposed = false;
+    ref.onDispose(() {
+      _disposed = true;
+      unawaited(_ocrSub?.cancel());
+      _ocrSub = null;
+    });
+    return const LibraryState();
+  }
 
   Future<String> _ensureWorkspaceDir() async {
     if (state.workspaceDirPath.isNotEmpty) {
@@ -92,18 +157,59 @@ class LibraryController extends Notifier<LibraryState> {
     return '${paths.dataDir.path}${Platform.pathSeparator}library_workspace';
   }
 
-  /// Loads or refreshes persisted documents, tags, and FTS5 index metrics from SQLite.
+  Future<String> _ensureModelsDir() async {
+    if (state.modelsDirPath.isNotEmpty) {
+      return state.modelsDirPath;
+    }
+    final String? override = ref.read(modelsDirOverrideProvider);
+    if (override != null && override.trim().isNotEmpty) {
+      return override.trim();
+    }
+    final String? wsOverride = ref.read(libraryWorkspaceDirOverrideProvider);
+    if (wsOverride != null && wsOverride.trim().isNotEmpty) {
+      return '${wsOverride.trim()}${Platform.pathSeparator}models';
+    }
+    final AppPaths paths = await ref.read(appPathsProvider.future);
+    return paths.modelsDir.path;
+  }
+
+  /// Resolves the active local models catalog directory for OCR workflows.
+  Future<String> resolveModelsDir() => _ensureModelsDir();
+
+  /// Resolves the active local workspace directory for SQLite FTS5 indexing.
+  Future<String> resolveWorkspaceDir() => _ensureWorkspaceDir();
+
+  /// Loads or refreshes persisted documents, tags, OCR readiness, and FTS5 metrics from SQLite.
   Future<void> refresh({bool quiet = false}) async {
     if (!quiet) {
       state = state.copyWith(isLoading: true, clearMessages: true);
     }
     try {
       final String wsDir = await _ensureWorkspaceDir();
+      if (_disposed) {
+        return;
+      }
       final DocIntelFfiService ffi = ref.read(docIntelFfiProvider);
       final FfiLibraryWorkspaceOverview overview = await ffi.getLibraryWorkspace(
         workspaceDir: wsDir,
         tagFilter: state.selectedTagFilter,
       );
+      if (_disposed) {
+        return;
+      }
+      String modelsDir = state.modelsDirPath;
+      FfiOcrEngineStatus? ocrStatus = state.ocrEngineStatus;
+      try {
+        modelsDir = await _ensureModelsDir();
+        if (!_disposed) {
+          ocrStatus = await ffi.getOcrEngineStatus(modelsDir: modelsDir);
+        }
+      } catch (_) {
+        // Ignore bridge initialization failures when FFI native library is mocked or unavailable in pure widget tests.
+      }
+      if (_disposed) {
+        return;
+      }
       List<FfiLibrarySearchHit> hits = state.searchHits;
       if (state.searchQuery.trim().isNotEmpty) {
         hits = await ffi.searchLibraryFts(
@@ -112,19 +218,26 @@ class LibraryController extends Notifier<LibraryState> {
           tagFilter: state.selectedTagFilter,
         );
       }
+      if (_disposed) {
+        return;
+      }
       state = state.copyWith(
         workspaceDirPath: wsDir,
+        modelsDirPath: modelsDir,
         documents: overview.documents,
         availableTags: overview.availableTags,
         indexedPageCount: overview.indexedPageCount,
+        ocrEngineStatus: ocrStatus,
         searchHits: hits,
         isLoading: false,
       );
     } catch (err) {
-      state = state.copyWith(
-        isLoading: false,
-        errorMessage: quiet ? null : 'Workspace load error: $err',
-      );
+      if (!_disposed) {
+        state = state.copyWith(
+          isLoading: false,
+          errorMessage: quiet ? null : 'Workspace load error: $err',
+        );
+      }
     }
   }
 
@@ -339,6 +452,195 @@ class LibraryController extends Notifier<LibraryState> {
         isBusy: false,
         errorMessage: 'Delete failed: $err',
       );
+    }
+  }
+
+  /// Streams offline local OCR across all pages of [doc], updating SQLite FTS5 incrementally
+  /// and supporting cooperative cancellation via [cancelActiveOcr].
+  Future<void> runOcrForDocument(
+    FfiLibraryDocument doc, {
+    bool skipPagesWithEmbeddedText = true,
+  }) async {
+    if (state.activeOcrJobId != null) {
+      return;
+    }
+    final String jobId = 'ocr-${doc.id}-${DateTime.now().microsecondsSinceEpoch}';
+    state = state.copyWith(
+      isBusy: true,
+      activeOcrJobId: jobId,
+      activeOcrDocId: doc.id,
+      activeOcrDocTitle: doc.title,
+      activeOcrCompleted: 0,
+      activeOcrTotal: doc.pageCount,
+      clearMessages: true,
+    );
+
+    try {
+      final String wsDir = await _ensureWorkspaceDir();
+      final String modelsDir = await _ensureModelsDir();
+      final DocIntelFfiService ffi = ref.read(docIntelFfiProvider);
+
+      final FfiOcrEngineStatus status =
+          await ffi.getOcrEngineStatus(modelsDir: modelsDir);
+      state = state.copyWith(
+        workspaceDirPath: wsDir,
+        modelsDirPath: modelsDir,
+        ocrEngineStatus: status,
+      );
+      if (!status.ready) {
+        state = state.copyWith(
+          isBusy: false,
+          clearActiveOcrJob: true,
+          errorMessage: status.diagnosticMessage ??
+              'No verified OCR model bundle installed. Import an OCR bundle in Models or install Tesseract.',
+        );
+        return;
+      }
+
+      final Completer<void> done = Completer<void>();
+      FfiOcrDocumentSummary? terminalSummary;
+      Object? streamErr;
+
+      await _ocrSub?.cancel();
+      _ocrSub = ffi
+          .streamOcrLibraryDocument(
+            jobId: jobId,
+            workspaceDir: wsDir,
+            modelsDir: modelsDir,
+            docId: doc.id,
+            skipPagesWithEmbeddedText: skipPagesWithEmbeddedText,
+          )
+          .listen(
+            (FfiOcrStreamEvent event) {
+              if (_disposed) {
+                return;
+              }
+              switch (event) {
+                case FfiOcrStreamEvent_Started(:final int totalPages, :final String engineId):
+                  state = state.copyWith(
+                    activeOcrTotal: totalPages,
+                    activeOcrEngineId: engineId,
+                  );
+                case FfiOcrStreamEvent_PageCompleted(:final int completed, :final int totalPages):
+                  state = state.copyWith(
+                    activeOcrCompleted: completed,
+                    activeOcrTotal: totalPages,
+                  );
+                case FfiOcrStreamEvent_Paused():
+                  state = state.copyWith(
+                    statusMessage: 'OCR paused (${state.activeOcrCompleted}/${state.activeOcrTotal})...',
+                  );
+                case FfiOcrStreamEvent_Resumed():
+                  state = state.copyWith(
+                    statusMessage: 'Resumed OCR for "${doc.title}"...',
+                  );
+                case FfiOcrStreamEvent_Finished(:final FfiOcrDocumentSummary summary):
+                  terminalSummary = summary;
+              }
+            },
+            onError: (Object err) {
+              _ocrSub = null;
+              streamErr = err;
+              if (!done.isCompleted) {
+                done.complete();
+              }
+            },
+            onDone: () {
+              _ocrSub = null;
+              if (!done.isCompleted) {
+                done.complete();
+              }
+            },
+          );
+
+      await done.future;
+      if (_disposed) {
+        return;
+      }
+      if (streamErr != null) {
+        state = state.copyWith(
+          isBusy: false,
+          clearActiveOcrJob: true,
+          errorMessage: 'OCR failed: $streamErr',
+        );
+        return;
+      }
+
+      final FfiLibraryWorkspaceOverview overview = await ffi.getLibraryWorkspace(
+        workspaceDir: wsDir,
+        tagFilter: state.selectedTagFilter,
+      );
+      final FfiOcrDocumentSummary? s = terminalSummary;
+      final String msg = s == null
+          ? 'Finished OCR pass for "${doc.title}".'
+          : (s.cancelled
+              ? 'OCR cancelled cleanly after ${s.processedPages} OCR page(s); ${s.indexedPageCount} total indexed pages stored.'
+              : 'OCR completed for "${doc.title}": ${s.processedPages} OCR’d, ${s.skippedPages} preserved, ${s.totalChars} chars indexed (${s.indexedPageCount} total indexed pages).');
+      state = state.copyWith(
+        workspaceDirPath: wsDir,
+        modelsDirPath: modelsDir,
+        documents: overview.documents,
+        availableTags: overview.availableTags,
+        indexedPageCount: overview.indexedPageCount,
+        isBusy: false,
+        clearActiveOcrJob: true,
+        statusMessage: msg,
+      );
+    } catch (err) {
+      if (!_disposed) {
+        state = state.copyWith(
+          isBusy: false,
+          clearActiveOcrJob: true,
+          errorMessage: 'OCR failed: $err',
+        );
+      }
+    }
+  }
+
+  /// Requests cooperative cancellation of the currently running streaming OCR job.
+  Future<void> cancelActiveOcr() async {
+    final String? jobId = state.activeOcrJobId;
+    if (jobId == null || jobId.isEmpty) {
+      return;
+    }
+    try {
+      await ref.read(docIntelFfiProvider).cancelJob(jobId);
+    } catch (_) {
+      // Cooperative cancel best-effort if job just terminated.
+    }
+  }
+
+  /// Exports [doc] as a searchable PDF with aligned hidden `3 Tr` OCR text layers atomically.
+  Future<FfiSearchablePdfExportResult?> exportDocumentAsSearchablePdf(
+    FfiLibraryDocument doc, {
+    required String dstPath,
+  }) async {
+    state = state.copyWith(isBusy: true, clearMessages: true);
+    try {
+      final String modelsDir = await _ensureModelsDir();
+      final DocIntelFfiService ffi = ref.read(docIntelFfiProvider);
+      final FfiSearchablePdfExportResult res = await ffi.exportSearchablePdf(
+        srcPath: doc.absoluteBlobPath,
+        dstPath: dstPath,
+        modelsDir: modelsDir,
+      );
+      if (!_disposed) {
+        state = state.copyWith(
+          modelsDirPath: modelsDir,
+          isBusy: false,
+          statusMessage:
+              'Exported Searchable PDF (${res.ocrPagesApplied}/${res.pageCount} OCR pages, ${(res.outputBytes.toInt() / 1024).ceil()} KB).',
+        );
+      }
+      return res;
+    } catch (err) {
+      if (!_disposed) {
+        state = state.copyWith(
+          isBusy: false,
+          errorMessage: 'Searchable PDF export failed: $err',
+        );
+      }
+      return null;
     }
   }
 }

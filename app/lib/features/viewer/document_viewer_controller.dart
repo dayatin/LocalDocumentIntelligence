@@ -113,6 +113,36 @@ abstract class PdfViewerBackend {
     required String path,
     required int pageIndex,
   });
+  Future<FfiOcrEngineStatus> getOcrEngineStatus({
+    required String modelsDir,
+  });
+  Future<FfiOcrPageResult> ocrPdfPage({
+    required String path,
+    String? workspaceDir,
+    String? docId,
+    required String modelsDir,
+    required int pageIndex,
+    List<String> languages,
+    int dpi,
+  });
+  Stream<FfiOcrStreamEvent> streamOcrDocument({
+    required String jobId,
+    required String workspaceDir,
+    required String modelsDir,
+    required String docId,
+    List<String> languages,
+    int dpi,
+    bool skipPagesWithEmbeddedText,
+  });
+  Future<bool> cancelJob(String jobId);
+  Future<FfiSearchablePdfExportResult> exportSearchablePdf({
+    required String srcPath,
+    required String dstPath,
+    required String modelsDir,
+    List<String> languages,
+    int dpi,
+    List<int>? pageIndices,
+  });
 }
 
 /// Production FFI backend wired to [DocIntelFfiService] + PDFium.
@@ -288,6 +318,73 @@ class FfiPdfViewerBackend implements PdfViewerBackend {
         path: path,
         pageIndex: pageIndex,
       );
+
+  @override
+  Future<FfiOcrEngineStatus> getOcrEngineStatus({
+    required String modelsDir,
+  }) =>
+      _ffi.getOcrEngineStatus(modelsDir: modelsDir);
+
+  @override
+  Future<FfiOcrPageResult> ocrPdfPage({
+    required String path,
+    String? workspaceDir,
+    String? docId,
+    required String modelsDir,
+    required int pageIndex,
+    List<String> languages = const <String>['en'],
+    int dpi = 150,
+  }) =>
+      _ffi.ocrPdfPage(
+        path: path,
+        workspaceDir: workspaceDir,
+        docId: docId,
+        modelsDir: modelsDir,
+        pageIndex: pageIndex,
+        languages: languages,
+        dpi: dpi,
+      );
+
+  @override
+  Stream<FfiOcrStreamEvent> streamOcrDocument({
+    required String jobId,
+    required String workspaceDir,
+    required String modelsDir,
+    required String docId,
+    List<String> languages = const <String>['en'],
+    int dpi = 150,
+    bool skipPagesWithEmbeddedText = true,
+  }) =>
+      _ffi.streamOcrLibraryDocument(
+        jobId: jobId,
+        workspaceDir: workspaceDir,
+        modelsDir: modelsDir,
+        docId: docId,
+        languages: languages,
+        dpi: dpi,
+        skipPagesWithEmbeddedText: skipPagesWithEmbeddedText,
+      );
+
+  @override
+  Future<bool> cancelJob(String jobId) => _ffi.cancelJob(jobId);
+
+  @override
+  Future<FfiSearchablePdfExportResult> exportSearchablePdf({
+    required String srcPath,
+    required String dstPath,
+    required String modelsDir,
+    List<String> languages = const <String>['en'],
+    int dpi = 150,
+    List<int>? pageIndices,
+  }) =>
+      _ffi.exportSearchablePdf(
+        srcPath: srcPath,
+        dstPath: dstPath,
+        modelsDir: modelsDir,
+        languages: languages,
+        dpi: dpi,
+        pageIndices: pageIndices,
+      );
 }
 
 final Provider<PdfViewerBackend> pdfViewerBackendProvider =
@@ -304,6 +401,8 @@ class DocumentViewerState {
   const DocumentViewerState({
     this.filePath,
     this.displayName = 'Document Viewer',
+    this.workspaceDocId,
+    this.workspaceDirPath,
     this.isLoading = false,
     this.isRenderingPage = false,
     this.isSavingAnnotation = false,
@@ -318,6 +417,13 @@ class DocumentViewerState {
     this.showAnnotationsPanel = false,
     this.showInspector = false,
     this.isInspectingPage = false,
+    this.isRunningOcr = false,
+    this.activeOcrJobId,
+    this.ocrCompletedPages = 0,
+    this.ocrTotalPages = 0,
+    this.lastOcrPageResult,
+    this.ocrEngineStatus,
+    this.ocrStatusMessage,
     this.showReadingOrderOverlay = true,
     this.showUncertaintyOnly = false,
     this.highlightedBlockOrder,
@@ -333,6 +439,8 @@ class DocumentViewerState {
 
   final String? filePath;
   final String displayName;
+  final String? workspaceDocId;
+  final String? workspaceDirPath;
   final bool isLoading;
   final bool isRenderingPage;
   final bool isSavingAnnotation;
@@ -347,6 +455,13 @@ class DocumentViewerState {
   final bool showAnnotationsPanel;
   final bool showInspector;
   final bool isInspectingPage;
+  final bool isRunningOcr;
+  final String? activeOcrJobId;
+  final int ocrCompletedPages;
+  final int ocrTotalPages;
+  final FfiOcrPageResult? lastOcrPageResult;
+  final FfiOcrEngineStatus? ocrEngineStatus;
+  final String? ocrStatusMessage;
   final bool showReadingOrderOverlay;
   final bool showUncertaintyOnly;
   final int? highlightedBlockOrder;
@@ -386,6 +501,8 @@ class DocumentViewerState {
   DocumentViewerState copyWith({
     String? filePath,
     String? displayName,
+    String? workspaceDocId,
+    String? workspaceDirPath,
     bool? isLoading,
     bool? isRenderingPage,
     bool? isSavingAnnotation,
@@ -403,6 +520,16 @@ class DocumentViewerState {
     bool? showAnnotationsPanel,
     bool? showInspector,
     bool? isInspectingPage,
+    bool? isRunningOcr,
+    String? activeOcrJobId,
+    bool clearActiveOcrJob = false,
+    int? ocrCompletedPages,
+    int? ocrTotalPages,
+    FfiOcrPageResult? lastOcrPageResult,
+    bool clearLastOcrPageResult = false,
+    FfiOcrEngineStatus? ocrEngineStatus,
+    String? ocrStatusMessage,
+    bool clearOcrStatusMessage = false,
     bool? showReadingOrderOverlay,
     bool? showUncertaintyOnly,
     int? highlightedBlockOrder,
@@ -422,6 +549,8 @@ class DocumentViewerState {
     return DocumentViewerState(
       filePath: filePath ?? this.filePath,
       displayName: displayName ?? this.displayName,
+      workspaceDocId: workspaceDocId ?? this.workspaceDocId,
+      workspaceDirPath: workspaceDirPath ?? this.workspaceDirPath,
       isLoading: isLoading ?? this.isLoading,
       isRenderingPage: isRenderingPage ?? this.isRenderingPage,
       isSavingAnnotation: isSavingAnnotation ?? this.isSavingAnnotation,
@@ -438,6 +567,20 @@ class DocumentViewerState {
       showAnnotationsPanel: showAnnotationsPanel ?? this.showAnnotationsPanel,
       showInspector: showInspector ?? this.showInspector,
       isInspectingPage: isInspectingPage ?? this.isInspectingPage,
+      isRunningOcr: isRunningOcr ?? this.isRunningOcr,
+      activeOcrJobId:
+          clearActiveOcrJob ? null : (activeOcrJobId ?? this.activeOcrJobId),
+      ocrCompletedPages:
+          clearActiveOcrJob ? 0 : (ocrCompletedPages ?? this.ocrCompletedPages),
+      ocrTotalPages:
+          clearActiveOcrJob ? 0 : (ocrTotalPages ?? this.ocrTotalPages),
+      lastOcrPageResult: clearLastOcrPageResult
+          ? null
+          : (lastOcrPageResult ?? this.lastOcrPageResult),
+      ocrEngineStatus: ocrEngineStatus ?? this.ocrEngineStatus,
+      ocrStatusMessage: clearOcrStatusMessage
+          ? null
+          : (ocrStatusMessage ?? this.ocrStatusMessage),
       showReadingOrderOverlay:
           showReadingOrderOverlay ?? this.showReadingOrderOverlay,
       showUncertaintyOnly: showUncertaintyOnly ?? this.showUncertaintyOnly,
@@ -467,6 +610,7 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
   late RgbaImageDecoder _decodeImage;
   late EncodedImageFileDecoder _decodeEncodedImage;
   String? _openDocId;
+  StreamSubscription<FfiOcrStreamEvent>? _ocrSub;
   final Set<ui.Image> _liveImages = <ui.Image>{};
 
   @override
@@ -478,7 +622,11 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
     _backend = backend;
     _decodeImage = decoder;
     _decodeEncodedImage = encodedDecoder;
-    ref.onDispose(() => _disposeAllOwned(backend));
+    ref.onDispose(() {
+      unawaited(_ocrSub?.cancel());
+      _ocrSub = null;
+      _disposeAllOwned(backend);
+    });
     return const DocumentViewerState();
   }
 
@@ -607,10 +755,14 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
     required String displayName,
     int initialPageIndex = 0,
     String? mimeType,
+    String? docId,
+    String? workspaceDirPath,
   }) async {
     final int epoch = ++_renderEpoch;
     final String? previousDocId = _openDocId;
     _openDocId = null;
+    await _ocrSub?.cancel();
+    _ocrSub = null;
     for (final ui.Image img in _liveImages) {
       img.dispose();
     }
@@ -619,6 +771,8 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
     state = DocumentViewerState(
       filePath: path,
       displayName: displayName,
+      workspaceDocId: docId,
+      workspaceDirPath: workspaceDirPath,
       isLoading: true,
       showThumbnails: state.showThumbnails,
       showOutline: state.showOutline,
@@ -852,6 +1006,250 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
         isInspectingPage: false,
         errorMessage: 'Processing inspection failed: $err',
       );
+    }
+  }
+
+  /// Runs local offline OCR on the active page (PDF or raster image), updating FTS5 when open
+  /// from a persisted workspace document and surfacing recovered text + confidence in the Inspector.
+  Future<FfiOcrPageResult?> runOcrCurrentPage({
+    required String modelsDir,
+    List<String> languages = const <String>['en'],
+  }) async {
+    final String? path = state.filePath;
+    if (path == null || (state.document == null && !state.isImageDocument)) {
+      return null;
+    }
+    if (state.isRunningOcr) {
+      return null;
+    }
+    final int targetPage = state.currentPageIndex;
+    state = state.copyWith(
+      isRunningOcr: true,
+      showInspector: true,
+      showOutline: false,
+      showAnnotationsPanel: false,
+      clearError: true,
+      clearOcrStatusMessage: true,
+    );
+
+    try {
+      final FfiOcrEngineStatus status =
+          await _backend.getOcrEngineStatus(modelsDir: modelsDir);
+      state = state.copyWith(ocrEngineStatus: status);
+      if (!status.ready) {
+        state = state.copyWith(
+          isRunningOcr: false,
+          ocrStatusMessage: status.diagnosticMessage ??
+              'No verified OCR model bundle installed. Import an OCR bundle in Models or install Tesseract.',
+        );
+        return null;
+      }
+
+      final FfiOcrPageResult res = await _backend.ocrPdfPage(
+        path: path,
+        workspaceDir: state.workspaceDirPath,
+        docId: state.workspaceDocId,
+        modelsDir: modelsDir,
+        pageIndex: targetPage,
+        languages: languages,
+      );
+      if (state.filePath != path || state.currentPageIndex != targetPage) {
+        return null;
+      }
+      final int chars = res.fullText.trim().length;
+      state = state.copyWith(
+        isRunningOcr: false,
+        lastOcrPageResult: res,
+        ocrStatusMessage: chars > 0
+            ? 'OCR recovered $chars char(s) (${res.engineId})${res.indexedInFts ? ' · indexed in FTS5' : ''}.'
+            : 'OCR completed with 0 text blocks (${res.engineId}).',
+      );
+      return res;
+    } catch (err) {
+      if (state.filePath == path) {
+        state = state.copyWith(
+          isRunningOcr: false,
+          ocrStatusMessage: 'OCR failed: $err',
+        );
+      }
+      return null;
+    }
+  }
+
+  /// Streams full-document local OCR with incremental per-page FTS5 indexing and cancellation.
+  Future<FfiOcrDocumentSummary?> runOcrFullDocument({
+    required String modelsDir,
+    List<String> languages = const <String>['en'],
+    bool skipPagesWithEmbeddedText = true,
+  }) async {
+    final String? wsDir = state.workspaceDirPath;
+    final String? docId = state.workspaceDocId;
+    if (wsDir == null ||
+        wsDir.trim().isEmpty ||
+        docId == null ||
+        docId.trim().isEmpty) {
+      state = state.copyWith(
+        ocrStatusMessage:
+            'Import this document into the Library workspace to run full-document FTS5 OCR.',
+      );
+      return null;
+    }
+    if (state.isRunningOcr) {
+      return null;
+    }
+
+    final String jobId = 'viewer-ocr-$docId-${DateTime.now().microsecondsSinceEpoch}';
+    state = state.copyWith(
+      isRunningOcr: true,
+      activeOcrJobId: jobId,
+      ocrCompletedPages: 0,
+      ocrTotalPages: state.pageCount,
+      showInspector: true,
+      showOutline: false,
+      showAnnotationsPanel: false,
+      clearError: true,
+      clearOcrStatusMessage: true,
+    );
+
+    try {
+      final FfiOcrEngineStatus status =
+          await _backend.getOcrEngineStatus(modelsDir: modelsDir);
+      state = state.copyWith(ocrEngineStatus: status);
+      if (!status.ready) {
+        state = state.copyWith(
+          isRunningOcr: false,
+          clearActiveOcrJob: true,
+          ocrStatusMessage: status.diagnosticMessage ??
+              'No verified OCR model bundle installed. Import an OCR bundle in Models or install Tesseract.',
+        );
+        return null;
+      }
+
+      final Completer<void> done = Completer<void>();
+      FfiOcrDocumentSummary? terminal;
+      Object? streamErr;
+      await _ocrSub?.cancel();
+      _ocrSub = _backend
+          .streamOcrDocument(
+            jobId: jobId,
+            workspaceDir: wsDir,
+            modelsDir: modelsDir,
+            docId: docId,
+            languages: languages,
+            skipPagesWithEmbeddedText: skipPagesWithEmbeddedText,
+          )
+          .listen(
+            (FfiOcrStreamEvent ev) {
+              switch (ev) {
+                case FfiOcrStreamEvent_Started(:final int totalPages):
+                  state = state.copyWith(ocrTotalPages: totalPages);
+                case FfiOcrStreamEvent_PageCompleted(:final int completed, :final int totalPages):
+                  state = state.copyWith(
+                    ocrCompletedPages: completed,
+                    ocrTotalPages: totalPages,
+                  );
+                case FfiOcrStreamEvent_Paused():
+                  state = state.copyWith(
+                    ocrStatusMessage:
+                        'OCR paused (${state.ocrCompletedPages}/${state.ocrTotalPages})...',
+                  );
+                case FfiOcrStreamEvent_Resumed():
+                  state = state.copyWith(ocrStatusMessage: 'Resumed document OCR...');
+                case FfiOcrStreamEvent_Finished(:final FfiOcrDocumentSummary summary):
+                  terminal = summary;
+              }
+            },
+            onError: (Object err) {
+              _ocrSub = null;
+              streamErr = err;
+              if (!done.isCompleted) {
+                done.complete();
+              }
+            },
+            onDone: () {
+              _ocrSub = null;
+              if (!done.isCompleted) {
+                done.complete();
+              }
+            },
+          );
+      await done.future;
+      if (streamErr != null) {
+        state = state.copyWith(
+          isRunningOcr: false,
+          clearActiveOcrJob: true,
+          ocrStatusMessage: 'Full-document OCR failed: $streamErr',
+        );
+        return null;
+      }
+      final FfiOcrDocumentSummary? s = terminal;
+      state = state.copyWith(
+        isRunningOcr: false,
+        clearActiveOcrJob: true,
+        ocrStatusMessage: s == null
+            ? 'Document OCR completed.'
+            : (s.cancelled
+                ? 'OCR cancelled after ${s.processedPages} OCR’d page(s) (${s.indexedPageCount} indexed).'
+                : 'OCR completed: ${s.processedPages} OCR’d, ${s.skippedPages} preserved (${s.indexedPageCount} total indexed pages).'),
+      );
+      return s;
+    } catch (err) {
+      state = state.copyWith(
+        isRunningOcr: false,
+        clearActiveOcrJob: true,
+        ocrStatusMessage: 'Full-document OCR failed: $err',
+      );
+      return null;
+    }
+  }
+
+  /// Requests cooperative cancellation of the viewer's active streaming OCR job.
+  Future<void> cancelOcrJob() async {
+    final String? jobId = state.activeOcrJobId;
+    if (jobId == null || jobId.isEmpty) {
+      return;
+    }
+    try {
+      await _backend.cancelJob(jobId);
+    } catch (_) {
+      // Cooperative cancel best-effort.
+    }
+  }
+
+  /// Exports the currently open PDF with aligned hidden `3 Tr` OCR text layers atomically.
+  Future<FfiSearchablePdfExportResult?> exportAsSearchablePdf({
+    required String dstPath,
+    required String modelsDir,
+    List<String> languages = const <String>['en'],
+  }) async {
+    final String? path = state.filePath;
+    if (path == null || state.isImageDocument || state.document == null) {
+      return null;
+    }
+    state = state.copyWith(
+      isRunningOcr: true,
+      clearError: true,
+      clearOcrStatusMessage: true,
+    );
+    try {
+      final FfiSearchablePdfExportResult res = await _backend.exportSearchablePdf(
+        srcPath: path,
+        dstPath: dstPath,
+        modelsDir: modelsDir,
+        languages: languages,
+      );
+      state = state.copyWith(
+        isRunningOcr: false,
+        ocrStatusMessage:
+            'Exported Searchable PDF (${res.ocrPagesApplied}/${res.pageCount} OCR pages, ${(res.outputBytes.toInt() / 1024).ceil()} KB).',
+      );
+      return res;
+    } catch (err) {
+      state = state.copyWith(
+        isRunningOcr: false,
+        ocrStatusMessage: 'Searchable PDF export failed: $err',
+      );
+      return null;
     }
   }
 

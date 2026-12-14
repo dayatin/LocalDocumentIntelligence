@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:docintel_app/core/ffi/docintel_ffi_service.dart';
@@ -12,17 +13,18 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 class _TestFileSelectorBackend implements FileSelectorBackend {
-  _TestFileSelectorBackend(this.pickedPath, this.pickedName);
+  _TestFileSelectorBackend(this.pickedPath, this.pickedName, {this.savePath});
 
   final String pickedPath;
   final String pickedName;
+  final String? savePath;
 
   @override
   Future<FileSaveLocation?> getSaveLocation({
     required List<XTypeGroup> acceptedTypeGroups,
     required String suggestedName,
   }) async =>
-      null;
+      savePath == null ? null : FileSaveLocation(savePath!);
 
   @override
   Future<List<XFile>> openFiles({
@@ -35,6 +37,14 @@ class _TestFileSelectorBackend implements FileSelectorBackend {
 class _FakeLibraryFfiService extends DocIntelFfiService {
   final List<FfiLibraryDocument> _docs = <FfiLibraryDocument>[];
   final Map<String, List<String>> _indexedLines = <String, List<String>>{};
+  int simulatedImportPageCount = 2;
+  int simulatedInitialIndexedPages = 2;
+  int streamCalls = 0;
+  bool ocrEngineReady = true;
+  bool hangOcrUntilCancel = false;
+  String? lastCancelledJobId;
+  String? lastSearchableDstPath;
+  final Set<String> _cancelledJobs = <String>{};
 
   @override
   Future<void> ensureInitialized({ExternalLibrary? externalLibrary}) async {}
@@ -83,17 +93,23 @@ class _FakeLibraryFfiService extends DocIntelFfiService {
       sourceHashSha256: 'abc123def4567890' * 4,
       blobPath: 'sha256/ab/sample.blob',
       absoluteBlobPath: srcPath,
-      pageCount: 2,
+      pageCount: simulatedImportPageCount,
       mimeType: 'application/pdf',
       createdAt: PlatformInt64Util.from(1700000000),
       updatedAt: PlatformInt64Util.from(1700000100),
       tags: List<String>.from(tags),
     );
     _docs.add(doc);
-    _indexedLines[doc.id] = <String>[
-      'Offline procurement ledger payment terms Net 30',
-      'Total amount due 2640.00 USD verified',
-    ];
+    if (simulatedInitialIndexedPages == 1) {
+      _indexedLines[doc.id] = <String>[
+        'Offline procurement ledger title only',
+      ];
+    } else {
+      _indexedLines[doc.id] = <String>[
+        'Offline procurement ledger payment terms Net 30',
+        'Total amount due 2640.00 USD verified',
+      ];
+    }
     return doc;
   }
 
@@ -169,6 +185,151 @@ class _FakeLibraryFfiService extends DocIntelFfiService {
     _indexedLines.remove(docId);
     return _docs.length < before;
   }
+
+  @override
+  Future<FfiOcrEngineStatus> getOcrEngineStatus({
+    required String modelsDir,
+  }) async =>
+      FfiOcrEngineStatus(
+        ready: ocrEngineReady,
+        ortAvailable: true,
+        tesseractAvailable: false,
+        readyPackIds: ocrEngineReady ? const <String>['ppocr-test'] : const <String>[],
+        supportedLanguages: ocrEngineReady ? const <String>['en'] : const <String>[],
+        activeBackend: ocrEngineReady ? 'paddle_ort_v1' : 'unavailable',
+        diagnosticMessage:
+            ocrEngineReady ? null : 'No verified OCR model bundle installed.',
+      );
+
+  @override
+  Future<bool> cancelJob(String jobId) async {
+    lastCancelledJobId = jobId;
+    _cancelledJobs.add(jobId);
+    return true;
+  }
+
+  @override
+  Stream<FfiOcrStreamEvent> streamOcrLibraryDocument({
+    required String jobId,
+    required String workspaceDir,
+    required String modelsDir,
+    required String docId,
+    List<String> languages = const <String>['en'],
+    int dpi = 150,
+    bool skipPagesWithEmbeddedText = true,
+    FfiDeviceTier? tier,
+  }) async* {
+    streamCalls += 1;
+    final FfiLibraryDocument? doc =
+        _docs.cast<FfiLibraryDocument?>().firstWhere(
+              (FfiLibraryDocument? d) => d?.id == docId,
+              orElse: () => null,
+            );
+    final int total = doc?.pageCount ?? 1;
+    yield FfiOcrStreamEvent.started(
+      jobId: jobId,
+      docId: docId,
+      totalPages: total,
+      engineId: 'paddle_ort_v1',
+    );
+    if (hangOcrUntilCancel) {
+      yield FfiOcrStreamEvent.pageCompleted(
+        jobId: jobId,
+        completed: 1,
+        totalPages: total,
+        page: const FfiOcrPageProgress(
+          pageIndex: 0,
+          succeeded: true,
+          skipped: false,
+          charCount: 42,
+          meanConfidence: 0.91,
+          uncertainWordCount: 0,
+          handwrittenWordCount: 0,
+          elapsedMs: 12.0,
+        ),
+      );
+      while (!_cancelledJobs.contains(jobId)) {
+        await Future<void>.delayed(const Duration(milliseconds: 15));
+      }
+      _indexedLines[docId] = List<String>.filled(2, 'Partial cancelled OCR');
+      yield FfiOcrStreamEvent.finished(
+        summary: FfiOcrDocumentSummary(
+          jobId: jobId,
+          docId: docId,
+          totalPages: total,
+          processedPages: 1,
+          skippedPages: 0,
+          failedPages: 0,
+          cancelled: true,
+          totalChars: 42,
+          meanConfidence: 0.91,
+          indexedPageCount: 2,
+          totalElapsedMs: 25.0,
+        ),
+      );
+      return;
+    }
+
+    _indexedLines[docId] = List<String>.generate(
+      total,
+      (int i) => 'Scanned page ${i + 1} recovered invoice text',
+    );
+    final List<int> checkpoints = <int>{1, (total + 1) ~/ 2, total}.toList()
+      ..sort();
+    for (final int doneCount in checkpoints) {
+      yield FfiOcrStreamEvent.pageCompleted(
+        jobId: jobId,
+        completed: doneCount,
+        totalPages: total,
+        page: FfiOcrPageProgress(
+          pageIndex: doneCount - 1,
+          succeeded: true,
+          skipped: false,
+          charCount: 36,
+          meanConfidence: 0.94,
+          uncertainWordCount: 0,
+          handwrittenWordCount: 0,
+          elapsedMs: 5.0,
+        ),
+      );
+    }
+    yield FfiOcrStreamEvent.finished(
+      summary: FfiOcrDocumentSummary(
+        jobId: jobId,
+        docId: docId,
+        totalPages: total,
+        processedPages: total,
+        skippedPages: 0,
+        failedPages: 0,
+        cancelled: false,
+        totalChars: total * 36,
+        meanConfidence: 0.94,
+        indexedPageCount: total,
+        totalElapsedMs: 20.0,
+      ),
+    );
+  }
+
+  @override
+  Future<FfiSearchablePdfExportResult> exportSearchablePdf({
+    required String srcPath,
+    required String dstPath,
+    required String modelsDir,
+    List<String> languages = const <String>['en'],
+    int dpi = 150,
+    List<int>? pageIndices,
+    FfiDeviceTier? tier,
+  }) async {
+    lastSearchableDstPath = dstPath;
+    return FfiSearchablePdfExportResult(
+      outputPath: dstPath,
+      pageCount: simulatedImportPageCount,
+      ocrPagesApplied: simulatedImportPageCount,
+      outputBytes: BigInt.from(4096),
+      engineId: 'paddle_ort_v1',
+      elapsedMs: 18.0,
+    );
+  }
 }
 
 void main() {
@@ -220,7 +381,7 @@ void main() {
 
     expect(find.byKey(const Key('library-doc-card-doc-lib-1')), findsOneWidget);
     expect(find.byKey(const Key('library-selected-files-card')), findsNothing);
-    expect(find.text('1 docs · 2 indexed pages'), findsOneWidget);
+    expect(find.text('1 docs · 2 / 2 indexed'), findsOneWidget);
 
     // 2. Edit tags interactively
     await tester.tap(find.byKey(const Key('edit-tags-doc-lib-1')));
@@ -277,5 +438,121 @@ void main() {
 
     expect(find.byKey(const Key('library-doc-card-doc-lib-1')), findsNothing);
     expect(find.text('0 docs · 0 indexed pages'), findsOneWidget);
+  });
+
+  testWidgets(
+      'LibraryScreen shows X / N pending OCR badge, runs streaming OCR with cancel, and exports Searchable PDF (v2-2.2.1)',
+      (WidgetTester tester) async {
+    final Directory tempDir =
+        Directory.systemTemp.createTempSync('docintel_library_ocr_ui_test_');
+    addTearDown(() {
+      if (tempDir.existsSync()) {
+        tempDir.deleteSync(recursive: true);
+      }
+    });
+    final File scannedPdf =
+        File('${tempDir.path}${Platform.pathSeparator}scanned_351.pdf');
+    scannedPdf.writeAsBytesSync(List<int>.filled(128, 0x25));
+
+    final String searchableOut =
+        '${tempDir.path}${Platform.pathSeparator}scanned_searchable.pdf';
+    final _FakeLibraryFfiService fakeFfi = _FakeLibraryFfiService()
+      ..simulatedImportPageCount = 351
+      ..simulatedInitialIndexedPages = 1;
+    final _TestFileSelectorBackend pickerBackend = _TestFileSelectorBackend(
+      scannedPdf.path,
+      'scanned_351.pdf',
+      savePath: searchableOut,
+    );
+
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          docIntelFfiProvider.overrideWithValue(fakeFfi),
+          fileSelectorBackendProvider.overrideWithValue(pickerBackend),
+          libraryWorkspaceDirOverrideProvider.overrideWithValue(tempDir.path),
+          modelsDirOverrideProvider.overrideWithValue(tempDir.path),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          darkTheme: AppTheme.dark(),
+          themeMode: ThemeMode.dark,
+          home: const Scaffold(body: LibraryScreen()),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('library-select-document-button')));
+    await tester.pumpAndSettle();
+
+    // 1. Accurate pending OCR badge: 1 / 351 indexed · 350 pending OCR.
+    expect(
+      find.text('1 docs · 1 / 351 indexed · 350 pending OCR'),
+      findsOneWidget,
+    );
+
+    // 2. Cooperative cancellation during streaming OCR job.
+    fakeFfi.hangOcrUntilCancel = true;
+    final Finder runOcrBtn = find.byKey(const Key('run-ocr-doc-lib-1'));
+    await tester.ensureVisible(runOcrBtn);
+    await tester.tap(runOcrBtn);
+    await tester.pump(const Duration(milliseconds: 50));
+
+    expect(find.byKey(const Key('library-ocr-progress-card')), findsOneWidget);
+    expect(find.byKey(const Key('library-ocr-cancel-button')), findsOneWidget);
+
+    await tester.ensureVisible(find.byKey(const Key('library-ocr-cancel-button')));
+    await tester.tap(find.byKey(const Key('library-ocr-cancel-button')));
+    await tester.pumpAndSettle();
+
+    expect(fakeFfi.lastCancelledJobId, isNotNull);
+    expect(find.byKey(const Key('library-ocr-progress-card')), findsNothing);
+
+    // 3. Complete full streaming OCR across all 351 pages -> 351 / 351 indexed!
+    fakeFfi.hangOcrUntilCancel = false;
+    final LibraryState beforeStep3 = ProviderScope.containerOf(
+      tester.element(find.byType(LibraryScreen)),
+    ).read(libraryControllerProvider);
+    expect(
+      beforeStep3.activeOcrJobId,
+      isNull,
+      reason: 'beforeStep3 activeOcrJobId=${beforeStep3.activeOcrJobId} isBusy=${beforeStep3.isBusy} err=${beforeStep3.errorMessage}',
+    );
+    await tester.ensureVisible(runOcrBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(runOcrBtn, warnIfMissed: true);
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.pumpAndSettle();
+    final LibraryState afterStep3 = ProviderScope.containerOf(
+      tester.element(find.byType(LibraryScreen)),
+    ).read(libraryControllerProvider);
+    expect(
+      fakeFfi.streamCalls,
+      2,
+      reason: 'afterStep3 activeJob=${afterStep3.activeOcrJobId} isBusy=${afterStep3.isBusy} err=${afterStep3.errorMessage} status=${afterStep3.statusMessage}',
+    );
+
+    await tester.ensureVisible(find.byKey(const Key('library-index-summary-chip')));
+    await tester.pumpAndSettle();
+    final Chip summaryChip = tester.widget<Chip>(
+      find.byKey(const Key('library-index-summary-chip')),
+    );
+    expect((summaryChip.label as Text).data, '1 docs · 351 / 351 indexed');
+
+    // 4. Searchable PDF export from Library card picks destination path cleanly.
+    final Finder exportSearchableBtn =
+        find.byKey(const Key('export-searchable-doc-lib-1'));
+    await tester.ensureVisible(exportSearchableBtn);
+    await tester.tap(exportSearchableBtn);
+    await tester.pumpAndSettle();
+
+    expect(fakeFfi.lastSearchableDstPath, searchableOut);
+    expect(tester.takeException(), isNull);
   });
 }

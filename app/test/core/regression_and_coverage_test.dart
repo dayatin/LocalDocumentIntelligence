@@ -647,6 +647,61 @@ class _FailingViewerBackend implements PdfViewerBackend {
       ),
     );
   }
+
+  @override
+  Future<FfiOcrEngineStatus> getOcrEngineStatus({
+    required String modelsDir,
+  }) async {
+    if (shouldFailMutation) throw StateError('ocrStatus boom');
+    return const FfiOcrEngineStatus(
+      ready: false,
+      ortAvailable: false,
+      tesseractAvailable: false,
+      readyPackIds: <String>[],
+      supportedLanguages: <String>[],
+      activeBackend: 'unavailable',
+    );
+  }
+
+  @override
+  Future<FfiOcrPageResult> ocrPdfPage({
+    required String path,
+    String? workspaceDir,
+    String? docId,
+    required String modelsDir,
+    required int pageIndex,
+    List<String> languages = const <String>['en'],
+    int dpi = 150,
+  }) async {
+    throw StateError('ocrPdfPage boom');
+  }
+
+  @override
+  Stream<FfiOcrStreamEvent> streamOcrDocument({
+    required String jobId,
+    required String workspaceDir,
+    required String modelsDir,
+    required String docId,
+    List<String> languages = const <String>['en'],
+    int dpi = 150,
+    bool skipPagesWithEmbeddedText = true,
+  }) =>
+      const Stream<FfiOcrStreamEvent>.empty();
+
+  @override
+  Future<bool> cancelJob(String jobId) async => false;
+
+  @override
+  Future<FfiSearchablePdfExportResult> exportSearchablePdf({
+    required String srcPath,
+    required String dstPath,
+    required String modelsDir,
+    List<String> languages = const <String>['en'],
+    int dpi = 150,
+    List<int>? pageIndices,
+  }) async {
+    throw StateError('exportSearchablePdf boom');
+  }
 }
 
 void main() {

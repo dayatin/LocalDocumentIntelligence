@@ -18,12 +18,16 @@ class ViewerLaunchArgs {
     required this.displayName,
     this.initialPageIndex = 0,
     this.mimeType,
+    this.docId,
+    this.workspaceDirPath,
   });
 
   final String filePath;
   final String displayName;
   final int initialPageIndex;
   final String? mimeType;
+  final String? docId;
+  final String? workspaceDirPath;
 }
 
 /// Root declarative router with stateful multi-branch adaptive shell.
@@ -62,6 +66,8 @@ final Provider<GoRouter> appRouterProvider = Provider<GoRouter>((Ref ref) {
                           displayName: extra.displayName,
                           initialPageIndex: extra.initialPageIndex,
                           mimeType: extra.mimeType,
+                          docId: extra.docId,
+                          workspaceDirPath: extra.workspaceDirPath,
                         );
                       }
                       if (extra is SelectedDocumentFile) {

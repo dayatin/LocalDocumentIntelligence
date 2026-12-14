@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 import 'package:docintel_app/app.dart';
 import 'package:docintel_app/core/ffi/docintel_ffi_service.dart';
 import 'package:docintel_app/core/platform/file_picker_service.dart';
+import 'package:docintel_app/features/library/library_controller.dart';
 import 'package:docintel_app/features/viewer/document_viewer_controller.dart';
 import 'package:docintel_app/features/viewer/document_viewer_screen.dart';
 import 'package:docintel_app/features/viewer/rgba_image_decoder.dart';
@@ -31,6 +32,11 @@ Future<ui.Image> _testSyncImageDecoder(
 
 class _TestPdfViewerBackend implements PdfViewerBackend {
   final List<int> renderedDpis = <int>[];
+  bool ocrEngineReady = true;
+  bool ocrIndexedInFts = true;
+  String? lastSearchableDstPath;
+  String? lastCancelledOcrJobId;
+  int ocrPageCallCount = 0;
   String? lastClosedDocId;
   int _nextAnnotNum = 1;
   final List<FfiPdfAnnotation> _storedAnnots = <FfiPdfAnnotation>[];
@@ -383,6 +389,137 @@ class _TestPdfViewerBackend implements PdfViewerBackend {
           ),
         ],
       ),
+    );
+  }
+
+  @override
+  Future<FfiOcrEngineStatus> getOcrEngineStatus({
+    required String modelsDir,
+  }) async =>
+      FfiOcrEngineStatus(
+        ready: ocrEngineReady,
+        ortAvailable: true,
+        tesseractAvailable: false,
+        readyPackIds:
+            ocrEngineReady ? const <String>['ppocr-viewer'] : const <String>[],
+        supportedLanguages:
+            ocrEngineReady ? const <String>['en'] : const <String>[],
+        activeBackend: ocrEngineReady ? 'paddle_ort_v1' : 'unavailable',
+        diagnosticMessage: ocrEngineReady
+            ? null
+            : 'No verified OCR model bundle installed in Models.',
+      );
+
+  @override
+  Future<FfiOcrPageResult> ocrPdfPage({
+    required String path,
+    String? workspaceDir,
+    String? docId,
+    required String modelsDir,
+    required int pageIndex,
+    List<String> languages = const <String>['en'],
+    int dpi = 150,
+  }) async {
+    ocrPageCallCount += 1;
+    return FfiOcrPageResult(
+      pageIndex: pageIndex,
+      engineId: 'paddle_ort_v1',
+      languagesApplied: languages,
+      fullText: 'Recovered Invoice Total USD 420.00',
+      blocks: const <FfiOcrBlock>[],
+      meanConfidence: 0.93,
+      uncertainWordCount: 0,
+      handwrittenWordCount: 0,
+      tableCount: 0,
+      formulaCount: 0,
+      uncertaintyReport: const FfiUncertaintyReport(
+        totalWords: 5,
+        uncertainWordCount: 0,
+        handwrittenWordCount: 0,
+        abstainedLineCount: 0,
+        handwritingSuspected: false,
+        indicators: <FfiUncertaintyIndicator>[],
+      ),
+      elapsedMs: 22.0,
+      indexedInFts: ocrIndexedInFts && workspaceDir != null && docId != null,
+    );
+  }
+
+  @override
+  Stream<FfiOcrStreamEvent> streamOcrDocument({
+    required String jobId,
+    required String workspaceDir,
+    required String modelsDir,
+    required String docId,
+    List<String> languages = const <String>['en'],
+    int dpi = 150,
+    bool skipPagesWithEmbeddedText = true,
+  }) async* {
+    final int pages = _pageSizes.length;
+    yield FfiOcrStreamEvent.started(
+      jobId: jobId,
+      docId: docId,
+      totalPages: pages,
+      engineId: 'paddle_ort_v1',
+    );
+    for (int i = 0; i < pages; i++) {
+      yield FfiOcrStreamEvent.pageCompleted(
+        jobId: jobId,
+        completed: i + 1,
+        totalPages: pages,
+        page: FfiOcrPageProgress(
+          pageIndex: i,
+          succeeded: true,
+          skipped: false,
+          charCount: 32,
+          meanConfidence: 0.93,
+          uncertainWordCount: 0,
+          handwrittenWordCount: 0,
+          elapsedMs: 10.0,
+        ),
+      );
+    }
+    yield FfiOcrStreamEvent.finished(
+      summary: FfiOcrDocumentSummary(
+        jobId: jobId,
+        docId: docId,
+        totalPages: pages,
+        processedPages: pages,
+        skippedPages: 0,
+        failedPages: 0,
+        cancelled: false,
+        totalChars: pages * 32,
+        meanConfidence: 0.93,
+        indexedPageCount: pages,
+        totalElapsedMs: 30.0,
+      ),
+    );
+  }
+
+  @override
+  Future<bool> cancelJob(String jobId) async {
+    lastCancelledOcrJobId = jobId;
+    return true;
+  }
+
+  @override
+  Future<FfiSearchablePdfExportResult> exportSearchablePdf({
+    required String srcPath,
+    required String dstPath,
+    required String modelsDir,
+    List<String> languages = const <String>['en'],
+    int dpi = 150,
+    List<int>? pageIndices,
+  }) async {
+    lastSearchableDstPath = dstPath;
+    final int pages = _pageSizes.length;
+    return FfiSearchablePdfExportResult(
+      outputPath: dstPath,
+      pageCount: pages,
+      ocrPagesApplied: pages,
+      outputBytes: BigInt.from(8192),
+      engineId: 'paddle_ort_v1',
+      elapsedMs: 25.0,
     );
   }
 }
@@ -1076,6 +1213,90 @@ void main() {
     await tester.tap(find.byKey(const Key('viewer-extract-confirm-button')));
     await tester.pumpAndSettle();
     expect(backend.lastExtractCall, isNull);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'DocumentViewerScreen OCR Page recovers text + FTS5 status, surfaces missing-model warning, and exports Searchable PDF (v2-2.2.1)',
+      (WidgetTester tester) async {
+    final _TestPdfViewerBackend backend = _TestPdfViewerBackend()
+      ..ocrEngineReady = true
+      ..simulateScannedPendingOcr = true;
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        key: const ValueKey<String>('viewer-ocr-scope'),
+        overrides: [
+          pdfViewerBackendProvider.overrideWithValue(backend),
+          rgbaImageDecoderProvider.overrideWithValue(_testSyncImageDecoder),
+          libraryWorkspaceDirOverrideProvider.overrideWithValue('C:/tmp/ws'),
+          modelsDirOverrideProvider.overrideWithValue('C:/tmp/models'),
+          filePickerServiceProvider.overrideWithValue(
+            const _FakeFilePickerService(
+              <SelectedDocumentFile>[],
+              savePath: 'C:/tmp/out_searchable.pdf',
+            ),
+          ),
+        ],
+        child: const MaterialApp(
+          home: Scaffold(
+            body: DocumentViewerScreen(
+              filePath: 'C:/docs/scanned_book.pdf',
+              displayName: 'scanned_book.pdf',
+              docId: 'doc-scanned-1',
+              workspaceDirPath: 'C:/tmp/ws',
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Open Processing Inspector -> see scanned pending banner + OCR Page button.
+    await tester.tap(find.byKey(const Key('viewer-toggle-inspector-button')));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const Key('inspector-scanned-pending-ocr-banner')),
+      findsOneWidget,
+    );
+
+    final Finder ocrPageBtn =
+        find.byKey(const Key('inspector-ocr-page-button'));
+    await tester.ensureVisible(ocrPageBtn);
+    await tester.tap(ocrPageBtn);
+    await tester.pumpAndSettle();
+
+    expect(backend.ocrPageCallCount, 1);
+    expect(find.byKey(const Key('inspector-ocr-result-card')), findsOneWidget);
+    expect(
+      find.textContaining('Recovered Invoice Total USD 420.00'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('FTS5'), findsWidgets);
+
+    // Searchable PDF export from Inspector calls save-path picker + backend export.
+    final Finder exportSearchableBtn =
+        find.byKey(const Key('inspector-export-searchable-button'));
+    await tester.ensureVisible(exportSearchableBtn);
+    await tester.tap(exportSearchableBtn);
+    await tester.pumpAndSettle();
+    expect(backend.lastSearchableDstPath, 'C:/tmp/out_searchable.pdf');
+
+    // Missing OCR model diagnostic surfaces cleanly when engine not ready.
+    backend.ocrEngineReady = false;
+    await tester.tap(ocrPageBtn);
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const Key('inspector-ocr-status-banner')),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining('No verified OCR model bundle installed in Models.'),
+      findsOneWidget,
+    );
     expect(tester.takeException(), isNull);
   });
 }
