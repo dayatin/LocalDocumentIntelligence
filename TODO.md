@@ -122,3 +122,8 @@
 - [ ] `[V1.1-7]` Consolidate Viewer right-pane panels into a unified icon-rail drawer (`Inspector`, `OCR`, `Reconstruct & Diff`, `Local AI & Split`) + interactive **Split-Screen Side-by-Side Diff Canvas** reusing `SynchronizedComparisonView` (`v1.1-3.2.1`).
 - [ ] `[V1.1-8]` Add SQLite-persisted Theme Accent Palettes (`Slate Indigo`, `Emerald Privacy`, `Warm Paper Sepia` Reader Mode) across `AppTheme`, `AppSettingsController`, `SettingsScreen`, and `DocumentViewerScreen` (`v1.1-3.3.1`).
 - [ ] `[V1.1-9]` Complete `v1.1` Independent Architecture & WCAG Review, benchmarks, `1.1.0` manifest/SBOM alignment, and release sign-off (`v1.1-4.1.1`).
+
+
+## 2026-12-14 — Subphase `v1.1-1.1.1`
+
+- [x] `[V1.1-1]` Resolved in Subphase `v1.1-1.1.1` (completing Phase `v1.1-1.1`): implemented native OS file drag-and-drop platform senders on Windows (`WM_DROPFILES`, `ChildDropWindowProc`, `"shell32.lib"`), Linux (GTK `gtk_drag_dest_set`, `on_drag_data_received`), and macOS (`NSDraggingDestination` `[.fileURL]`, `performDragOperation`) calling `MethodChannel('dev.docintel/file_drop')` `dropFiles`; hardened `DesktopFileDropBridge` in `app/lib/core/widgets/adaptive_drop_zone.dart` (`file://` URI decoding with UNC host rejection, Windows separator normalization + dedup, directory filtering); verified via `MethodChannel` test in `app/test/core/adaptive_ux_test.dart` (`88/88` Flutter) and `scripts/verify_platform_matrix.py` (`5/5`).

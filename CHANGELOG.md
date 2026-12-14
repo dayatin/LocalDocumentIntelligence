@@ -811,3 +811,15 @@
 - **Changes:**
   - `ROADMAP.md` §15, `PROJECT_STATUS.md`, `TODO.md`, `CHANGELOG.md`: Established `Stages v1.1-0`..`v1.1-4` (`10` subphases, `[V1.1-0]`..`[V1.1-9]`) covering OS drag-and-drop, file associations/deep-links, permanent PDF PII redaction, table CSV/TSV/XLSX + Batch OCR Queue, live EP micro-benchmark, poster Library cards & quickstart, unified Viewer icon-rail + Split Diff Canvas, accent palettes/Sepia reader mode, and `v1.1.0` GA sign-off.
   - `app/lib/features/batch/batch_restoration_controller.dart` & `app/test/features/batch_screen_test.dart`: Updated `removeFileAt` to immediately clear & dispose `_liveBefore`/`_liveAfter` when the removed item equals `state.selectedPath`, with dedicated `debugDisposed` unit test coverage.
+
+
+## [Subphase v1.1-1.1.1] - Native OS Drag-and-Drop Across Windows, Linux & macOS (`VERIFIED` — Completes Phase `v1.1-1.1`)
+- **Subphase `v1.1-0.1.1` Status Updated:** Marked `APPROVED` (commit `aa36008`) upon explicit user `proceed` approval.
+- **Objective:** Implement native OS file drag-and-drop senders on Windows, Linux, and macOS forwarding dropped local files to `DesktopFileDropBridge` (`MethodChannel('dev.docintel/file_drop')`), harden `DesktopFileDropBridge` path/URI normalization, and add channel codec + static platform matrix checks.
+- **Changes:**
+  - `app/windows/runner/{CMakeLists.txt,flutter_window.h,flutter_window.cpp}`: Linked `"shell32.lib"`, added `file_drop_channel_` (`dev.docintel/file_drop`), `DispatchDroppedFiles(HDROP)`, `WM_DROPFILES` handling, and `ChildDropWindowProc` subclassing on the child `FlutterView` HWND with clean `OnDestroy`/`WM_NCDESTROY` cleanup.
+  - `app/linux/runner/my_application.cc`: Added `FlMethodChannel* file_drop_channel` lifecycle (`g_clear_object` on dispose), GTK `gtk_drag_dest_set` (`"text/uri-list"`, `GDK_ACTION_COPY`), and `on_drag_data_received` decoding dropped URIs via `g_filename_from_uri`.
+  - `app/macos/Runner/MainFlutterWindow.swift`: Adopted `NSDraggingDestination`, registered `[.fileURL]` drags, and forwarded dropped local file URLs via `fileDropChannel.invokeMethod("dropFiles", arguments: paths)`.
+  - `app/lib/core/widgets/adaptive_drop_zone.dart` & `app/test/core/adaptive_ux_test.dart`: Added `DesktopFileDropBridge._normalizeDroppedPath` (`file://` URI decoding, UNC host rejection, Windows path separator canonicalization & deduplication, directory filtering) and verified end-to-end `StandardMethodCodec` dispatch in `adaptive_ux_test.dart`.
+  - `scripts/verify_platform_matrix.py`: Added static runner assertions for Windows, Linux, and macOS native file-drop senders.
+- **Verification:** `flutter analyze` (`0`), `flutter test --timeout 30s` (`88/88`), `cargo test --workspace --locked` (`205/205` across `27` runners), `python scripts/verify_platform_matrix.py` (`5/5`), and `python scripts/verify_requirements_traceability.py` (`87/87` `APPROVED`). (Native C++/GTK/Swift compilation on host/target runners `CI_REQUIRED`.)

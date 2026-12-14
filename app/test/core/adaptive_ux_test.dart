@@ -269,4 +269,72 @@ void main() {
     expect(received, hasLength(1));
     expect(received.first.name, 'scanned_page.tiff');
   });
+
+  testWidgets(
+      'DesktopFileDropBridge normalizes file:// URIs, filters directories/extensions, and deduplicates over MethodChannel',
+      (WidgetTester tester) async {
+    final Directory tempDir = Directory.systemTemp.createTempSync('docintel_drop_bridge_');
+    addTearDown(() {
+      if (tempDir.existsSync()) {
+        tempDir.deleteSync(recursive: true);
+      }
+    });
+
+    final File pdfFile = File('${tempDir.path}/contract.pdf')
+      ..writeAsBytesSync(const <int>[0x25, 0x50, 0x44, 0x46, 0x2D]); // 5 bytes
+    final File pngFile = File('${tempDir.path}/scan.png')
+      ..writeAsBytesSync(const <int>[1, 2, 3, 4, 5, 6, 7]); // 7 bytes
+    final File txtFile = File('${tempDir.path}/notes.txt')
+      ..writeAsStringSync('ignore');
+
+    final List<SelectedDocumentFile> accepted = <SelectedDocumentFile>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: AdaptiveDocumentDropZone(
+            key: const Key('bridge-drop-zone'),
+            title: 'Desktop Drop Target',
+            subtitle: 'PDF / PNG',
+            allowedExtensions: const <String>{'pdf', 'png'},
+            onFilesDropped: accepted.addAll,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    int? channelReply;
+    final ByteData encoded = const StandardMethodCodec().encodeMethodCall(
+      MethodCall('dropFiles', <String>[
+        '   ',
+        tempDir.path,
+        Uri.directory(tempDir.path).toString(),
+        'file://untrusted-unc-host/share/secret.pdf',
+        Uri.file(pdfFile.path).toString(),
+        pdfFile.path, // duplicate after URI normalization
+        '  ${pngFile.path}  ',
+        txtFile.path, // disallowed extension
+      ]),
+    );
+    await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+      DesktopFileDropBridge.channel.name,
+      encoded,
+      (ByteData? reply) {
+        if (reply != null) {
+          channelReply = const StandardMethodCodec().decodeEnvelope(reply) as int?;
+        }
+      },
+    );
+    await tester.pumpAndSettle();
+
+    expect(channelReply, 2);
+    expect(accepted, hasLength(2));
+    expect(accepted.map((SelectedDocumentFile f) => f.name), <String>[
+      'contract.pdf',
+      'scan.png',
+    ]);
+    expect(accepted[0].sizeBytes, 5);
+    expect(accepted[1].sizeBytes, 7);
+    expect(accepted[0].path, File(Uri.file(pdfFile.path).toFilePath()).path);
+  });
 }

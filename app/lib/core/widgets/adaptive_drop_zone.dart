@@ -38,15 +38,35 @@ class DesktopFileDropBridge {
     if (rawPaths.isEmpty) {
       return 0;
     }
+    final List<String> normalizedPaths = <String>[];
+    final Set<String> seen = <String>{};
+    for (final String raw in rawPaths) {
+      final String? cleanPath = _normalizeDroppedPath(raw);
+      if (cleanPath == null) {
+        continue;
+      }
+      final String canonical = Platform.isWindows
+          ? cleanPath.replaceAll('/', '\\')
+          : cleanPath;
+      final String dedupKey =
+          Platform.isWindows ? canonical.toLowerCase() : canonical;
+      if (!seen.add(dedupKey)) {
+        continue;
+      }
+      if (Directory(canonical).existsSync()) {
+        continue;
+      }
+      normalizedPaths.add(canonical);
+    }
+    if (normalizedPaths.isEmpty) {
+      return 0;
+    }
     for (final _DropRegistration reg in _registrations.reversed) {
       if (!reg.isActive()) {
         continue;
       }
       final List<SelectedDocumentFile> matched = <SelectedDocumentFile>[];
-      for (final String path in rawPaths) {
-        if (path.trim().isEmpty) {
-          continue;
-        }
+      for (final String path in normalizedPaths) {
         final String name = path.split(RegExp(r'[/\\]')).last;
         final int dot = name.lastIndexOf('.');
         final String ext = dot > 0 ? name.substring(dot + 1).toLowerCase() : '';
@@ -70,6 +90,28 @@ class DesktopFileDropBridge {
       }
     }
     return 0;
+  }
+
+  static String? _normalizeDroppedPath(String raw) {
+    final String trimmed = raw.trim();
+    if (trimmed.isEmpty) {
+      return null;
+    }
+    if (trimmed.toLowerCase().startsWith('file://')) {
+      final Uri? uri = Uri.tryParse(trimmed);
+      if (uri == null ||
+          uri.scheme.toLowerCase() != 'file' ||
+          uri.host.isNotEmpty) {
+        return null;
+      }
+      try {
+        final String decoded = uri.toFilePath();
+        return decoded.trim().isEmpty ? null : decoded;
+      } on UnsupportedError {
+        return null;
+      }
+    }
+    return trimmed;
   }
 
   static void _register(_DropRegistration reg) {

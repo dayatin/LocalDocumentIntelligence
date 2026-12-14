@@ -56,20 +56,37 @@ def main() -> int:
 
     # 3. Windows (REQ-PLAT-003)
     win_cmake = read_text("app/windows/CMakeLists.txt")
+    win_runner_cmake = read_text("app/windows/runner/CMakeLists.txt")
+    win_cpp = read_text("app/windows/runner/flutter_window.cpp")
     check('set(BINARY_NAME "docintel_app")' in win_cmake, "Windows BINARY_NAME mismatch")
     check("docintel_ffi.dll" in win_cmake and "pdfium.dll" in win_cmake, "Windows CMake missing FFI/PDFium install rules")
+    check("shell32.lib" in win_runner_cmake, "Windows runner CMake missing shell32.lib for WM_DROPFILES")
+    check(
+        '"dev.docintel/file_drop"' in win_cpp
+        and "WM_DROPFILES" in win_cpp
+        and "ChildDropWindowProc" in win_cpp,
+        "Windows runner missing native OS file drop sender",
+    )
 
     # 4. Linux (REQ-PLAT-004)
     lin_cmake = read_text("app/linux/CMakeLists.txt")
+    lin_app = read_text("app/linux/runner/my_application.cc")
     check('set(BINARY_NAME "docintel_app")' in lin_cmake, "Linux BINARY_NAME mismatch")
     check('$ORIGIN/lib' in lin_cmake, "Linux CMake missing $ORIGIN/lib RPATH")
     check("libdocintel_ffi.so" in lin_cmake and "libpdfium.so" in lin_cmake, "Linux CMake missing FFI/PDFium install rules")
+    check(
+        '"dev.docintel/file_drop"' in lin_app
+        and "gtk_drag_dest_set" in lin_app
+        and "on_drag_data_received" in lin_app,
+        "Linux runner missing GTK native OS file drop sender",
+    )
 
     # 5. macOS (REQ-PLAT-005)
     mac_rel_ent = read_text("app/macos/Runner/Release.entitlements")
     mac_dbg_ent = read_text("app/macos/Runner/DebugProfile.entitlements")
     mac_info = read_text("app/macos/Runner/Configs/AppInfo.xcconfig")
     mac_pbx = read_text("app/macos/Runner.xcodeproj/project.pbxproj")
+    mac_win = read_text("app/macos/Runner/MainFlutterWindow.swift")
     stage_sh = read_text("scripts/stage_apple_frameworks.sh")
     check("com.apple.security.app-sandbox" in mac_rel_ent, "macOS Release missing App Sandbox")
     check("com.apple.security.files.user-selected.read-write" in mac_rel_ent, "macOS Release missing user-selected file rw")
@@ -78,6 +95,12 @@ def main() -> int:
     check("PRODUCT_NAME = docintel_app" in mac_info, "macOS PRODUCT_NAME mismatch")
     check("stage_apple_frameworks.sh" in mac_pbx, "macOS project.pbxproj missing Stage Apple Native Frameworks build phase")
     check("Contents/Frameworks" in stage_sh and "pdfium.framework" in stage_sh, "stage_apple_frameworks.sh missing macOS/iOS Frameworks bundling")
+    check(
+        '"dev.docintel/file_drop"' in mac_win
+        and "NSDraggingDestination" in mac_win
+        and "performDragOperation" in mac_win,
+        "macOS runner missing NSDraggingDestination file drop sender",
+    )
 
     # 6. Native deps lockfile & Rust path discovery
     lock = json.loads(read_text("native_deps.lock.json"))

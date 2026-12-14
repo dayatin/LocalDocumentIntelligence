@@ -10,9 +10,46 @@
 struct _MyApplication {
   GtkApplication parent_instance;
   char** dart_entrypoint_arguments;
+  FlMethodChannel* file_drop_channel;
 };
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
+
+// Forwards native GTK file URI drops onto `dev.docintel/file_drop` (`v1.1-1.1.1`).
+static void on_drag_data_received(GtkWidget* widget, GdkDragContext* context,
+                                  gint x, gint y,
+                                  GtkSelectionData* selection_data, guint info,
+                                  guint time_, gpointer user_data) {
+  (void)widget;
+  (void)x;
+  (void)y;
+  (void)info;
+  MyApplication* self = MY_APPLICATION(user_data);
+  gboolean success = FALSE;
+
+  if (self != nullptr && self->file_drop_channel != nullptr &&
+      selection_data != nullptr) {
+    gchar** uris = gtk_selection_data_get_uris(selection_data);
+    if (uris != nullptr) {
+      g_autoptr(FlValue) path_list = fl_value_new_list();
+      for (gint i = 0; uris[i] != nullptr; ++i) {
+        g_autofree gchar* local_path =
+            g_filename_from_uri(uris[i], nullptr, nullptr);
+        if (local_path != nullptr && local_path[0] != '\0') {
+          fl_value_append_take(path_list, fl_value_new_string(local_path));
+        }
+      }
+      g_strfreev(uris);
+      if (fl_value_get_length(path_list) > 0) {
+        fl_method_channel_invoke_method(self->file_drop_channel, "dropFiles",
+                                        path_list, nullptr, nullptr, nullptr);
+        success = TRUE;
+      }
+    }
+  }
+
+  gtk_drag_finish(context, success, FALSE, time_);
+}
 
 // Called when first Flutter frame received.
 static void first_frame_cb(MyApplication* self, FlView* view) {
@@ -75,6 +112,24 @@ static void my_application_activate(GApplication* application) {
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
 
+  g_autoptr(FlStandardMethodCodec) drop_codec = fl_standard_method_codec_new();
+  g_clear_object(&self->file_drop_channel);
+  self->file_drop_channel = fl_method_channel_new(
+      fl_engine_get_binary_messenger(fl_view_get_engine(view)),
+      "dev.docintel/file_drop", FL_METHOD_CODEC(drop_codec));
+
+  static const GtkTargetEntry drop_targets[] = {
+      {const_cast<gchar*>("text/uri-list"), 0, 0},
+  };
+  gtk_drag_dest_set(GTK_WIDGET(view), GTK_DEST_DEFAULT_ALL, drop_targets,
+                    G_N_ELEMENTS(drop_targets), GDK_ACTION_COPY);
+  g_signal_connect(GTK_WIDGET(view), "drag-data-received",
+                   G_CALLBACK(on_drag_data_received), self);
+  gtk_drag_dest_set(GTK_WIDGET(window), GTK_DEST_DEFAULT_ALL, drop_targets,
+                    G_N_ELEMENTS(drop_targets), GDK_ACTION_COPY);
+  g_signal_connect(GTK_WIDGET(window), "drag-data-received",
+                   G_CALLBACK(on_drag_data_received), self);
+
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }
 
@@ -120,6 +175,7 @@ static void my_application_shutdown(GApplication* application) {
 // Implements GObject::dispose.
 static void my_application_dispose(GObject* object) {
   MyApplication* self = MY_APPLICATION(object);
+  g_clear_object(&self->file_drop_channel);
   g_clear_pointer(&self->dart_entrypoint_arguments, g_strfreev);
   G_OBJECT_CLASS(my_application_parent_class)->dispose(object);
 }
