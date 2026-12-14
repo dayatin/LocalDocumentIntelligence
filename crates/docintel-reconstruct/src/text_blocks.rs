@@ -1,0 +1,2091 @@
+//! Semantic text block, paragraph, heading hierarchy, header/footer, and list reconstruction (`REQ-REC-002`).
+//!
+//! Refines raw [`DocumentIr`] blocks from [`crate::ir_builder`] into coherent semantic text structures
+//! while preserving atomic span provenance (`RecoveredDirect` / `RecoveredOcr`) and stamping structural
+//! groupings with [`Provenance::InferredLayout`].
+
+use std::collections::HashMap;
+
+use docintel_types::ir::{BlockIr, BlockKind, DocumentIr, PageIr, TextSpan};
+use docintel_types::{
+    CancelToken, Confidence, DocIntelError, DocIntelResult, PageIndex, Provenance, ResourceLimits,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::ir_builder::{union_text_span_boxes, validate_document_ir};
+
+/// Configuration parameters for semantic text reconstruction (`REQ-REC-002`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ReconstructTextConfig {
+    /// Maximum vertical gap as a multiple of line height to merge adjacent paragraph blocks (`default 1.35`).
+    pub max_paragraph_gap_factor: f32,
+    /// Minimum ratio over document median body line height to treat an isolated short block as a heading (`default 1.18`).
+    pub min_heading_height_ratio: f32,
+    /// Normalized bottom boundary of the running header zone (`0.0..=0.25`, `default 0.08`).
+    pub header_band_max_y: f32,
+    /// Normalized top boundary of the running footer zone (`0.75..=1.0`, `default 0.91`).
+    pub footer_band_min_y: f32,
+    /// Maximum number of lines allowed for an inferred heading block (`default 3`).
+    pub max_heading_lines: usize,
+    /// Maximum character count allowed for an inferred heading block (`default 140`).
+    pub max_heading_chars: usize,
+    /// Enable dehyphenation across wrapped lines and merged paragraph boundaries (`default true`).
+    pub enable_dehyphenation: bool,
+    /// Enable header/footer margin detection (`default true`).
+    pub detect_headers_footers: bool,
+    /// Mark structurally modified/merged/promoted blocks as [`Provenance::InferredLayout`] (`default true`).
+    pub mark_inferred_layout_blocks: bool,
+    /// Prevent heading outline depth jumps greater than 1 level without dotted prefix (`default true`).
+    pub smooth_heading_hierarchy: bool,
+}
+
+impl Default for ReconstructTextConfig {
+    fn default() -> Self {
+        Self {
+            max_paragraph_gap_factor: 1.35,
+            min_heading_height_ratio: 1.18,
+            header_band_max_y: 0.08,
+            footer_band_min_y: 0.91,
+            max_heading_lines: 3,
+            max_heading_chars: 140,
+            enable_dehyphenation: true,
+            detect_headers_footers: true,
+            mark_inferred_layout_blocks: true,
+            smooth_heading_hierarchy: true,
+        }
+    }
+}
+
+impl ReconstructTextConfig {
+    /// Validates reconstruction thresholds before running.
+    pub fn validate(&self) -> DocIntelResult<()> {
+        if !self.max_paragraph_gap_factor.is_finite()
+            || !(0.2..=4.0).contains(&self.max_paragraph_gap_factor)
+        {
+            return Err(DocIntelError::invalid_input(
+                "INVALID_PARAGRAPH_GAP_FACTOR",
+                "max_paragraph_gap_factor must be within 0.2..=4.0",
+            ));
+        }
+        if !self.min_heading_height_ratio.is_finite()
+            || !(1.02..=3.0).contains(&self.min_heading_height_ratio)
+        {
+            return Err(DocIntelError::invalid_input(
+                "INVALID_HEADING_HEIGHT_RATIO",
+                "min_heading_height_ratio must be within 1.02..=3.0",
+            ));
+        }
+        if !self.header_band_max_y.is_finite() || !(0.01..=0.25).contains(&self.header_band_max_y) {
+            return Err(DocIntelError::invalid_input(
+                "INVALID_HEADER_BAND",
+                "header_band_max_y must be within 0.01..=0.25",
+            ));
+        }
+        if !self.footer_band_min_y.is_finite() || !(0.75..=0.99).contains(&self.footer_band_min_y) {
+            return Err(DocIntelError::invalid_input(
+                "INVALID_FOOTER_BAND",
+                "footer_band_min_y must be within 0.75..=0.99",
+            ));
+        }
+        if self.max_heading_lines == 0 || self.max_heading_chars < 16 {
+            return Err(DocIntelError::invalid_input(
+                "INVALID_HEADING_LIMITS",
+                "max_heading_lines must be >= 1 and max_heading_chars >= 16",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Parsed ordered or unordered list marker prefix from a reconstructed text line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParsedListMarker {
+    /// `true` for numbered/alpha/roman lists (`1.`, `a)`, `i.`), `false` for bullet markers (`•`, `- `, `* `).
+    pub ordered: bool,
+    /// Synthesized list nesting depth (`0` for top level).
+    pub depth: u8,
+    /// Exact recognized marker token (e.g. `"•"`, `"1."`, `"a)"`).
+    pub marker: String,
+    /// Remaining list-item body text after the marker.
+    pub content_text: String,
+}
+
+/// Extracted heading entry forming the hierarchical document outline / table of contents.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeadingOutlineEntry {
+    /// Heading hierarchy level (`1..=6`).
+    pub level: u8,
+    /// Clean single-line heading text.
+    pub title: String,
+    /// Zero-based page index where this heading appears.
+    pub page_index: PageIndex,
+    /// Block reading order within `page_index`.
+    pub reading_order: u32,
+    /// Provenance of the heading block.
+    pub provenance: Provenance,
+}
+
+/// Quantitative counters reported by [`reconstruct_semantic_text`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SemanticTextStats {
+    /// Number of pages processed.
+    pub pages_processed: u32,
+    /// Total headings emitted grouped by `[H1, H2, H3, H4, H5, H6]`.
+    pub headings_by_level: [u32; 6],
+    /// Number of adjacent paragraph merges executed across pages.
+    pub paragraphs_merged: u32,
+    /// Number of wrapped line hyphenations stripped and joined.
+    pub words_dehyphenated: u32,
+    /// Number of [`BlockKind::ListItem`] blocks reconstructed.
+    pub list_items_reconstructed: u32,
+    /// Number of running header/footer margin blocks tagged.
+    pub headers_footers_tagged: u32,
+}
+
+/// Completed semantic text reconstruction result.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReconstructedTextResult {
+    /// Refined and validated canonical [`DocumentIr`].
+    pub document: DocumentIr,
+    /// Extracted hierarchical heading outline in reading order.
+    pub outline: Vec<HeadingOutlineEntry>,
+    /// Telemetry counters for reconstruction operations performed.
+    pub stats: SemanticTextStats,
+}
+
+/// Parses a leading ordered or unordered list marker at the start of `line`.
+///
+/// Multi-level section numbering such as `"1.2 Overview"` intentionally returns `None`
+/// so subsections are preserved for hierarchical heading reconstruction rather than list splitting.
+pub fn parse_list_marker(line: &str) -> Option<ParsedListMarker> {
+    let leading_ws = line.len() - line.trim_start().len();
+    let trimmed = line.trim_start();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let depth = u8::try_from(leading_ws / 2).unwrap_or(u8::MAX).min(4);
+
+    // 1. Explicit Unicode bullet symbols.
+    const BULLET_CHARS: [char; 7] = ['•', '◦', '▪', '▫', '‣', '⁃', '●'];
+    if let Some(first) = trimmed.chars().next() {
+        if BULLET_CHARS.contains(&first) {
+            let rest = trimmed[first.len_utf8()..].trim_start();
+            if !rest.is_empty() {
+                return Some(ParsedListMarker {
+                    ordered: false,
+                    depth,
+                    marker: first.to_string(),
+                    content_text: rest.to_string(),
+                });
+            }
+        }
+        // ASCII/en-dash bullets require separating whitespace so `-5` or `--flag` stays prose.
+        if matches!(first, '-' | '*' | '–' | '—') {
+            let after = &trimmed[first.len_utf8()..];
+            if after.starts_with(char::is_whitespace) {
+                let rest = after.trim_start();
+                if !rest.is_empty() && !rest.starts_with('-') {
+                    return Some(ParsedListMarker {
+                        ordered: false,
+                        depth,
+                        marker: first.to_string(),
+                        content_text: rest.to_string(),
+                    });
+                }
+            }
+        }
+    }
+
+    // 2. Parenthesized numbers or single lowercase letters: `(1) Item`, `(a) Item`.
+    if let Some(after_open) = trimmed.strip_prefix('(') {
+        if let Some(close_idx) = after_open.find(')') {
+            let inner = &after_open[..close_idx];
+            let after = &after_open[close_idx + 1..];
+            let valid_num =
+                !inner.is_empty() && inner.len() <= 3 && inner.chars().all(|c| c.is_ascii_digit());
+            let valid_alpha =
+                inner.len() == 1 && inner.chars().next().is_some_and(|c| c.is_ascii_lowercase());
+            if (valid_num || valid_alpha) && after.starts_with(char::is_whitespace) {
+                let rest = after.trim_start();
+                if !rest.is_empty() {
+                    return Some(ParsedListMarker {
+                        ordered: true,
+                        depth,
+                        marker: format!("({inner})"),
+                        content_text: rest.to_string(),
+                    });
+                }
+            }
+        }
+    }
+
+    // 3. Delimited decimal (`1.`, `1)`), single alpha (`a)` / `a.`), or short Roman (`i.`, `ii.`, `iv.`).
+    let split_pos = trimmed
+        .char_indices()
+        .take(8)
+        .find(|&(_, ch)| ch == '.' || ch == ')');
+
+    if let Some((delim_idx, delim)) = split_pos {
+        if delim_idx > 0 {
+            let token = &trimmed[..delim_idx];
+            let after = &trimmed[delim_idx + delim.len_utf8()..];
+            if after.starts_with(char::is_whitespace) {
+                let rest = after.trim_start();
+                if !rest.is_empty() {
+                    let is_digits = token.len() <= 3 && token.chars().all(|c| c.is_ascii_digit());
+                    let is_single_alpha = token.len() == 1
+                        && token.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+                        && (delim == ')' || rest.len() >= 2);
+                    let is_roman = (2..=4).contains(&token.len())
+                        && token.chars().all(|c| matches!(c, 'i' | 'v' | 'x'));
+                    if is_digits || is_single_alpha || is_roman {
+                        return Some(ParsedListMarker {
+                            ordered: true,
+                            depth,
+                            marker: format!("{token}{delim}"),
+                            content_text: rest.to_string(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    None
+}
+
+/// Joins normalized [`TextSpan`] tokens inside a block into clean UTF-8 plain text.
+pub fn extract_block_plain_text(kind: &BlockKind) -> String {
+    match kind {
+        BlockKind::Heading { spans, .. }
+        | BlockKind::Paragraph { spans }
+        | BlockKind::ListItem { spans, .. }
+        | BlockKind::HeaderFooter { spans, .. } => {
+            let lines = group_spans_into_lines(spans);
+            join_lines_plain_text(&lines)
+        }
+        BlockKind::Table { cells, .. } => cells
+            .iter()
+            .map(|c| {
+                let lines = group_spans_into_lines(&c.spans);
+                join_lines_plain_text(&lines)
+            })
+            .collect::<Vec<_>>()
+            .join(" | "),
+        BlockKind::Formula { latex } => latex.clone(),
+        BlockKind::Figure { blob_ref } => format!("[Figure:{blob_ref}]"),
+    }
+}
+
+/// Extracts the sequential heading outline (`H1`..`H6`) from an existing [`DocumentIr`].
+pub fn extract_document_outline(doc: &DocumentIr) -> Vec<HeadingOutlineEntry> {
+    let mut outline = Vec::new();
+    for page in &doc.pages {
+        for blk in &page.blocks {
+            if let BlockKind::Heading { level, .. } = &blk.kind {
+                let title = extract_block_plain_text(&blk.kind);
+                if !title.is_empty() {
+                    outline.push(HeadingOutlineEntry {
+                        level: *level,
+                        title,
+                        page_index: page.index,
+                        reading_order: blk.reading_order,
+                        provenance: blk.provenance,
+                    });
+                }
+            }
+        }
+    }
+    outline
+}
+
+/// Refines a validated [`DocumentIr`] with semantic heading hierarchy (`H1`–`H6`), list splitting
+/// and promotion, cross-line/cross-block paragraph merging, dehyphenation, and header/footer tagging.
+pub fn reconstruct_semantic_text(
+    doc: &DocumentIr,
+    config: &ReconstructTextConfig,
+    limits: &ResourceLimits,
+    cancel: &CancelToken,
+) -> DocIntelResult<ReconstructedTextResult> {
+    config.validate()?;
+    validate_document_ir(doc, limits)?;
+    cancel.check("semantic_text_start")?;
+
+    let mut out_doc = doc.clone();
+    let mut stats = SemanticTextStats {
+        pages_processed: u32::try_from(out_doc.pages.len()).unwrap_or(u32::MAX),
+        ..SemanticTextStats::default()
+    };
+
+    let body_height_pt = estimate_document_body_height_pt(&out_doc);
+    let margin_freqs = if config.detect_headers_footers {
+        collect_margin_text_frequencies(&out_doc, config)
+    } else {
+        HashMap::new()
+    };
+
+    // Pass 1: per-page header/footer detection, list splitting/promotion, paragraph merging, dehyphenation.
+    for page in &mut out_doc.pages {
+        cancel.check("semantic_text_page")?;
+        reconstruct_page_blocks(page, body_height_pt, config, &margin_freqs, &mut stats)?;
+    }
+
+    // Pass 2: document-wide heading classification and H1..H6 hierarchy leveling.
+    cancel.check("semantic_text_headings")?;
+    classify_document_headings(&mut out_doc, body_height_pt, config, &mut stats);
+
+    // Final sequential reading_order normalization and strict schema validation.
+    for page in &mut out_doc.pages {
+        reindex_reading_order(&mut page.blocks);
+    }
+    validate_document_ir(&out_doc, limits)?;
+
+    let outline = extract_document_outline(&out_doc);
+    Ok(ReconstructedTextResult {
+        document: out_doc,
+        outline,
+        stats,
+    })
+}
+
+fn reconstruct_page_blocks(
+    page: &mut PageIr,
+    body_height_pt: f32,
+    config: &ReconstructTextConfig,
+    margin_freqs: &HashMap<String, usize>,
+    stats: &mut SemanticTextStats,
+) -> DocIntelResult<()> {
+    let mut blocks = std::mem::take(&mut page.blocks);
+    blocks.sort_by_key(|b| b.reading_order);
+
+    // 1. Header/Footer margin classification.
+    if config.detect_headers_footers {
+        for blk in &mut blocks {
+            if let Some(is_header) = detect_header_footer_candidate(
+                blk,
+                page.height_pt,
+                body_height_pt,
+                config,
+                margin_freqs,
+            ) {
+                if let BlockKind::Paragraph { spans } | BlockKind::Heading { spans, .. } = &blk.kind
+                {
+                    let cloned = spans.clone();
+                    blk.kind = BlockKind::HeaderFooter {
+                        is_header,
+                        spans: cloned,
+                    };
+                    if config.mark_inferred_layout_blocks {
+                        blk.provenance = Provenance::InferredLayout;
+                    }
+                    stats.headers_footers_tagged = stats.headers_footers_tagged.saturating_add(1);
+                }
+            }
+        }
+    }
+
+    // 2. List splitting and promotion inside Paragraphs.
+    let mut after_lists = Vec::with_capacity(blocks.len());
+    for blk in blocks {
+        match &blk.kind {
+            BlockKind::Paragraph { spans } => {
+                let mut split = split_paragraph_lists(&blk, spans, config)?;
+                for sb in &split {
+                    if matches!(sb.kind, BlockKind::ListItem { .. }) {
+                        stats.list_items_reconstructed =
+                            stats.list_items_reconstructed.saturating_add(1);
+                    }
+                }
+                after_lists.append(&mut split);
+            }
+            BlockKind::ListItem { .. } => {
+                stats.list_items_reconstructed = stats.list_items_reconstructed.saturating_add(1);
+                after_lists.push(blk);
+            }
+            _ => after_lists.push(blk),
+        }
+    }
+
+    // Preserve standalone elevated decimal headings (e.g. `"1. Introduction"` followed by prose)
+    // instead of trapping them as a single-item ordered list.
+    let list_len = after_lists.len();
+    let revert_to_heading_candidate: Vec<bool> = (0..list_len)
+        .map(|idx| {
+            let BlockKind::ListItem {
+                ordered: true,
+                spans,
+            } = &after_lists[idx].kind
+            else {
+                return false;
+            };
+            let prev_is_list =
+                idx > 0 && matches!(after_lists[idx - 1].kind, BlockKind::ListItem { .. });
+            let next_is_list = idx + 1 < list_len
+                && matches!(after_lists[idx + 1].kind, BlockKind::ListItem { .. });
+            if prev_is_list || next_is_list {
+                return false;
+            }
+            let lines = group_spans_into_lines(spans);
+            if lines.len() != 1 {
+                return false;
+            }
+            let txt = join_lines_plain_text(&lines);
+            let h_pt = representative_span_height_pt(spans, page.height_pt);
+            dotted_section_depth(&txt).is_some()
+                && !ends_with_sentence_terminal(&txt)
+                && h_pt >= body_height_pt * 1.12
+        })
+        .collect();
+    for (idx, revert) in revert_to_heading_candidate.into_iter().enumerate() {
+        if revert {
+            if let BlockKind::ListItem { spans, .. } = &after_lists[idx].kind {
+                let cloned = spans.clone();
+                after_lists[idx].kind = BlockKind::Paragraph { spans: cloned };
+                stats.list_items_reconstructed = stats.list_items_reconstructed.saturating_sub(1);
+            }
+        }
+    }
+
+    // 3. Adjacent Paragraph flow merging (handles wrapped prose & hyphen breaks across blocks).
+    let mut merged = Vec::with_capacity(after_lists.len());
+    for blk in after_lists {
+        if let Some(prev) = merged.last_mut() {
+            if should_merge_paragraphs(prev, &blk, page.height_pt, config) {
+                merge_second_paragraph_into_first(prev, blk, config)?;
+                stats.paragraphs_merged = stats.paragraphs_merged.saturating_add(1);
+                continue;
+            }
+        }
+        merged.push(blk);
+    }
+
+    // 4. Dehyphenation inside Paragraph and ListItem blocks.
+    if config.enable_dehyphenation {
+        for blk in &mut merged {
+            dehyphenate_block_spans(blk, stats)?;
+        }
+    }
+
+    reindex_reading_order(&mut merged);
+    page.blocks = merged;
+    Ok(())
+}
+
+fn detect_header_footer_candidate(
+    blk: &BlockIr,
+    page_height_pt: f32,
+    body_height_pt: f32,
+    config: &ReconstructTextConfig,
+    margin_freqs: &HashMap<String, usize>,
+) -> Option<bool> {
+    let spans = match &blk.kind {
+        BlockKind::Paragraph { spans } => spans,
+        BlockKind::Heading { spans, .. } => spans,
+        BlockKind::HeaderFooter { is_header, .. } => return Some(*is_header),
+        _ => return None,
+    };
+    if spans.is_empty() {
+        return None;
+    }
+
+    let lines = group_spans_into_lines(spans);
+    if lines.len() > 2 {
+        return None;
+    }
+    let text = join_lines_plain_text(&lines);
+    let word_cnt = text.split_whitespace().count();
+    if word_cnt == 0 || word_cnt > 12 {
+        return None;
+    }
+
+    let blk_h_pt = representative_span_height_pt(spans, page_height_pt);
+    let is_compact_font = blk_h_pt <= body_height_pt * 1.15;
+    if !is_compact_font {
+        return None;
+    }
+
+    let repeats = margin_freqs
+        .get(&normalize_margin_key(&text))
+        .copied()
+        .unwrap_or(0)
+        >= 2;
+    let is_page_num = looks_like_page_number(&text);
+
+    if blk.bbox.y1 <= config.header_band_max_y
+        && (repeats || is_page_num || blk.bbox.y1 <= config.header_band_max_y * 0.6)
+    {
+        return Some(true);
+    }
+    if blk.bbox.y0 >= config.footer_band_min_y && (repeats || is_page_num || blk.bbox.y0 >= 0.945) {
+        return Some(false);
+    }
+    None
+}
+
+fn collect_margin_text_frequencies(
+    doc: &DocumentIr,
+    config: &ReconstructTextConfig,
+) -> HashMap<String, usize> {
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for page in &doc.pages {
+        for blk in &page.blocks {
+            let in_margin =
+                blk.bbox.y1 <= config.header_band_max_y || blk.bbox.y0 >= config.footer_band_min_y;
+            if !in_margin {
+                continue;
+            }
+            if matches!(
+                blk.kind,
+                BlockKind::Paragraph { .. }
+                    | BlockKind::Heading { .. }
+                    | BlockKind::HeaderFooter { .. }
+            ) {
+                let text = extract_block_plain_text(&blk.kind);
+                let key = normalize_margin_key(&text);
+                if !key.is_empty() && text.split_whitespace().count() <= 12 {
+                    *counts.entry(key).or_insert(0) += 1;
+                }
+            }
+        }
+    }
+    counts
+}
+
+fn normalize_margin_key(text: &str) -> String {
+    text.split_whitespace()
+        .map(|w| {
+            if w.chars().all(|c| c.is_ascii_digit()) {
+                "#"
+            } else {
+                w
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+fn looks_like_page_number(text: &str) -> bool {
+    let t = text.trim();
+    if t.is_empty() || t.len() > 24 {
+        return false;
+    }
+    if t.chars().all(|c| c.is_ascii_digit()) {
+        return true;
+    }
+    let lower = t.to_lowercase();
+    if lower.starts_with("page ") || lower.starts_with("p. ") || lower.starts_with("pg. ") {
+        return lower.chars().any(|c| c.is_ascii_digit());
+    }
+    // Patterns like "1 / 5", "- 2 -", "| 4 |".
+    let digits_only: String = t.chars().filter(|c| c.is_ascii_digit()).collect();
+    let letters_only: String = t.chars().filter(|c| c.is_alphabetic()).collect();
+    !digits_only.is_empty() && letters_only.is_empty() && t.len() <= 12
+}
+
+fn split_paragraph_lists(
+    orig: &BlockIr,
+    spans: &[TextSpan],
+    config: &ReconstructTextConfig,
+) -> DocIntelResult<Vec<BlockIr>> {
+    let lines = group_spans_into_lines(spans);
+    if lines.is_empty() {
+        return Ok(vec![orig.clone()]);
+    }
+
+    let marker_flags: Vec<Option<ParsedListMarker>> = lines
+        .iter()
+        .map(|ln| parse_list_marker(&join_spans_line_text(ln)))
+        .collect();
+
+    if marker_flags.iter().all(Option::is_none) {
+        return Ok(vec![orig.clone()]);
+    }
+
+    enum PendingGroup {
+        Paragraph(Vec<Vec<TextSpan>>),
+        List {
+            ordered: bool,
+            marker_x0: f32,
+            lines: Vec<Vec<TextSpan>>,
+        },
+    }
+
+    let mut groups: Vec<PendingGroup> = Vec::new();
+    for (idx, line) in lines.into_iter().enumerate() {
+        let marker = &marker_flags[idx];
+        let line_x0 = line.first().map(|s| s.bbox.x0).unwrap_or(0.0);
+        let line_h = line_height_norm(&line);
+
+        if let Some(m) = marker {
+            groups.push(PendingGroup::List {
+                ordered: m.ordered,
+                marker_x0: line_x0,
+                lines: vec![line],
+            });
+            continue;
+        }
+
+        // Check whether an un-markered line continues an open list item (hanging indent or wrapped text).
+        let mut appended_to_list = false;
+        if let Some(PendingGroup::List {
+            marker_x0,
+            lines: item_lines,
+            ..
+        }) = groups.last_mut()
+        {
+            let prev_y1 = item_lines
+                .last()
+                .and_then(|l| l.iter().map(|s| s.bbox.y1).reduce(f32::max))
+                .unwrap_or(0.0);
+            let cur_y0 = line
+                .iter()
+                .map(|s| s.bbox.y0)
+                .reduce(f32::min)
+                .unwrap_or(0.0);
+            let gap = cur_y0 - prev_y1;
+            if gap <= line_h.max(0.01) * 1.45 && line_x0 >= *marker_x0 - 0.008 {
+                item_lines.push(line.clone());
+                appended_to_list = true;
+            }
+        }
+        if appended_to_list {
+            continue;
+        }
+
+        if let Some(PendingGroup::Paragraph(p_lines)) = groups.last_mut() {
+            p_lines.push(line);
+        } else {
+            groups.push(PendingGroup::Paragraph(vec![line]));
+        }
+    }
+
+    let split_occurred = groups.len() > 1;
+    let mut out = Vec::with_capacity(groups.len());
+    for g in groups {
+        match g {
+            PendingGroup::Paragraph(p_lines) => {
+                let flat: Vec<TextSpan> = p_lines.into_iter().flatten().collect();
+                let bbox = union_text_span_boxes(&flat)?;
+                let conf = mean_span_confidence(&flat, orig.confidence)?;
+                out.push(BlockIr {
+                    reading_order: orig.reading_order,
+                    bbox,
+                    confidence: conf,
+                    provenance: if split_occurred && config.mark_inferred_layout_blocks {
+                        Provenance::InferredLayout
+                    } else {
+                        orig.provenance
+                    },
+                    kind: BlockKind::Paragraph { spans: flat },
+                });
+            }
+            PendingGroup::List { ordered, lines, .. } => {
+                let flat: Vec<TextSpan> = lines.into_iter().flatten().collect();
+                let bbox = union_text_span_boxes(&flat)?;
+                let conf = mean_span_confidence(&flat, orig.confidence)?;
+                out.push(BlockIr {
+                    reading_order: orig.reading_order,
+                    bbox,
+                    confidence: conf,
+                    provenance: if config.mark_inferred_layout_blocks {
+                        Provenance::InferredLayout
+                    } else {
+                        orig.provenance
+                    },
+                    kind: BlockKind::ListItem {
+                        ordered,
+                        spans: flat,
+                    },
+                });
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn should_merge_paragraphs(
+    prev: &BlockIr,
+    next: &BlockIr,
+    page_height_pt: f32,
+    config: &ReconstructTextConfig,
+) -> bool {
+    let (BlockKind::Paragraph { spans: prev_spans }, BlockKind::Paragraph { spans: next_spans }) =
+        (&prev.kind, &next.kind)
+    else {
+        return false;
+    };
+    if prev_spans.is_empty() || next_spans.is_empty() {
+        return false;
+    }
+
+    // Must share the same horizontal column corridor.
+    let min_w = prev.bbox.width().min(next.bbox.width()).max(1e-4);
+    let overlap_x = (prev.bbox.x1.min(next.bbox.x1) - prev.bbox.x0.max(next.bbox.x0)).max(0.0);
+    if overlap_x / min_w < 0.45 {
+        return false;
+    }
+
+    // Font sizes must be visually compatible.
+    let prev_h = representative_span_height_pt(prev_spans, page_height_pt).max(1.0);
+    let next_h = representative_span_height_pt(next_spans, page_height_pt).max(1.0);
+    if prev_h.max(next_h) / prev_h.min(next_h) > 1.25 {
+        return false;
+    }
+
+    // Check vertical flow distance relative to average line height.
+    let line_h_norm = ((prev_h + next_h) * 0.5 / page_height_pt.max(1.0)).max(0.008);
+    let gap = next.bbox.y0 - prev.bbox.y1;
+    if gap < -line_h_norm * 0.30 || gap > line_h_norm * config.max_paragraph_gap_factor {
+        return false;
+    }
+
+    // Always merge when previous block ends with a hyphen break and next starts lowercase.
+    let prev_lines = group_spans_into_lines(prev_spans);
+    let next_lines = group_spans_into_lines(next_spans);
+    let prev_text = join_lines_plain_text(&prev_lines);
+    let next_text = join_lines_plain_text(&next_lines);
+
+    if ends_with_breakable_hyphen(&prev_text) && starts_with_lowercase_alpha(&next_text) {
+        return true;
+    }
+
+    // Avoid collapsing two intentionally distinct paragraphs:
+    // if `next` has a strong first-line indent OR `prev` ended a full sentence well short of right edge.
+    let next_first_x0 = next_lines
+        .first()
+        .and_then(|l| l.first())
+        .map(|s| s.bbox.x0)
+        .unwrap_or(next.bbox.x0);
+    let prev_body_x0 = prev.bbox.x0;
+    let next_indented = next_first_x0 - prev_body_x0 >= 0.015;
+
+    let prev_last_x1 = prev_lines
+        .last()
+        .and_then(|l| l.last())
+        .map(|s| s.bbox.x1)
+        .unwrap_or(prev.bbox.x1);
+    let ended_short = prev.bbox.width() > 0.18
+        && (prev.bbox.x1 - prev_last_x1) >= 0.14 * prev.bbox.width()
+        && ends_with_sentence_terminal(&prev_text);
+
+    !(next_indented || ended_short)
+}
+
+fn merge_second_paragraph_into_first(
+    first: &mut BlockIr,
+    second: BlockIr,
+    config: &ReconstructTextConfig,
+) -> DocIntelResult<()> {
+    let BlockKind::Paragraph {
+        spans: mut second_spans,
+    } = second.kind
+    else {
+        return Ok(());
+    };
+    let BlockKind::Paragraph { spans: first_spans } = &mut first.kind else {
+        return Ok(());
+    };
+    first_spans.append(&mut second_spans);
+    first.bbox = union_text_span_boxes(first_spans)?;
+    first.confidence = mean_span_confidence(first_spans, first.confidence)?;
+    if config.mark_inferred_layout_blocks {
+        first.provenance = Provenance::InferredLayout;
+    }
+    Ok(())
+}
+
+fn dehyphenate_block_spans(blk: &mut BlockIr, stats: &mut SemanticTextStats) -> DocIntelResult<()> {
+    let spans = match &mut blk.kind {
+        BlockKind::Paragraph { spans } | BlockKind::ListItem { spans, .. } => spans,
+        _ => return Ok(()),
+    };
+    if spans.len() < 2 {
+        return Ok(());
+    }
+
+    let mut lines = group_spans_into_lines(spans);
+    if lines.len() < 2 {
+        return Ok(());
+    }
+
+    let mut removed_head_boxes = Vec::new();
+    let mut i = 0;
+    while i + 1 < lines.len() {
+        let should_join = {
+            let tail_txt = lines[i].last().map(|s| s.text.as_str()).unwrap_or_default();
+            let head_txt = lines[i + 1]
+                .first()
+                .map(|s| s.text.as_str())
+                .unwrap_or_default();
+            ends_with_breakable_hyphen(tail_txt) && starts_with_lowercase_alpha(head_txt)
+        };
+
+        if should_join {
+            let mut next_line = lines.remove(i + 1);
+            let head = next_line.remove(0);
+            removed_head_boxes.push(head.bbox);
+            if let Some(tail) = lines[i].last_mut() {
+                let trimmed_tail = tail.text.trim_end();
+                let stripped_len = trimmed_tail
+                    .chars()
+                    .last()
+                    .map(|c| trimmed_tail.len() - c.len_utf8())
+                    .unwrap_or(trimmed_tail.len());
+                let prefix = &trimmed_tail[..stripped_len];
+                let suffix = head.text.trim_start();
+                tail.text = format!("{prefix}{suffix}");
+                // Keep `tail.bbox` anchored at the line-end word so line-band height and x-order stay valid.
+                tail.confidence =
+                    Confidence::new(tail.confidence.value().min(head.confidence.value()))?;
+                tail.is_handwritten = tail.is_handwritten || head.is_handwritten;
+                stats.words_dehyphenated = stats.words_dehyphenated.saturating_add(1);
+            }
+            if !next_line.is_empty() {
+                lines.insert(i + 1, next_line);
+            }
+        } else {
+            i += 1;
+        }
+    }
+
+    let updated: Vec<TextSpan> = lines.into_iter().flatten().collect();
+    if !updated.is_empty() {
+        let mut bbox = union_text_span_boxes(&updated)?;
+        for hb in removed_head_boxes {
+            bbox = docintel_types::NormalizedBBox::new(
+                bbox.x0.min(hb.x0),
+                bbox.y0.min(hb.y0),
+                bbox.x1.max(hb.x1),
+                bbox.y1.max(hb.y1),
+            )?;
+        }
+        blk.bbox = bbox;
+        blk.confidence = mean_span_confidence(&updated, blk.confidence)?;
+        *spans = updated;
+    }
+    Ok(())
+}
+
+fn classify_document_headings(
+    doc: &mut DocumentIr,
+    body_height_pt: f32,
+    config: &ReconstructTextConfig,
+    stats: &mut SemanticTextStats,
+) {
+    // First pass: collect candidate blocks (both existing Headings and short Paragraph promotions),
+    // alongside whether numbered neighbors indicate an ordered list rather than headings.
+    let mut candidate_heights: Vec<f32> = Vec::new();
+    let total_pages = doc.pages.len();
+
+    for page in &doc.pages {
+        let n_blocks = page.blocks.len();
+        for idx in 0..n_blocks {
+            let prev_is_list =
+                idx > 0 && matches!(page.blocks[idx - 1].kind, BlockKind::ListItem { .. });
+            let next_is_list = idx + 1 < n_blocks
+                && matches!(page.blocks[idx + 1].kind, BlockKind::ListItem { .. });
+
+            let blk = &page.blocks[idx];
+            let (is_existing_heading, spans) = match &blk.kind {
+                BlockKind::Heading { spans, .. } => (true, spans),
+                BlockKind::Paragraph { spans } => (false, spans),
+                _ => continue,
+            };
+
+            let lines = group_spans_into_lines(spans);
+            let text = join_lines_plain_text(&lines);
+            let h_pt = representative_span_height_pt(spans, page.height_pt);
+
+            let promote = if is_existing_heading {
+                true
+            } else {
+                is_heading_candidate(
+                    &text,
+                    lines.len(),
+                    h_pt,
+                    body_height_pt,
+                    prev_is_list || next_is_list,
+                    config,
+                )
+            };
+
+            if promote {
+                candidate_heights.push(h_pt);
+            }
+        }
+    }
+
+    // Build distinct descending size tiers (clustered within 8% tolerance).
+    candidate_heights.sort_by(|a, b| b.total_cmp(a));
+    let mut size_tiers: Vec<f32> = Vec::new();
+    for h in candidate_heights {
+        if size_tiers
+            .last()
+            .is_none_or(|&prev| (prev - h) / prev.max(1.0) > 0.08)
+        {
+            size_tiers.push(h);
+        }
+    }
+
+    let mut prev_level = 1u8;
+    for (p_idx, page) in doc.pages.iter_mut().enumerate() {
+        let n_blocks = page.blocks.len();
+        // Snapshot neighbor list flags before mutating blocks on this page.
+        let list_neighbor: Vec<bool> = (0..n_blocks)
+            .map(|i| {
+                (i > 0 && matches!(page.blocks[i - 1].kind, BlockKind::ListItem { .. }))
+                    || (i + 1 < n_blocks
+                        && matches!(page.blocks[i + 1].kind, BlockKind::ListItem { .. }))
+            })
+            .collect();
+
+        for (b_idx, blk) in page.blocks.iter_mut().enumerate() {
+            let (is_existing_heading, spans_ref) = match &blk.kind {
+                BlockKind::Heading { spans, .. } => (true, spans.clone()),
+                BlockKind::Paragraph { spans } => (false, spans.clone()),
+                _ => continue,
+            };
+
+            let lines = group_spans_into_lines(&spans_ref);
+            let text = join_lines_plain_text(&lines);
+            let h_pt = representative_span_height_pt(&spans_ref, page.height_pt);
+            let promote = is_existing_heading
+                || is_heading_candidate(
+                    &text,
+                    lines.len(),
+                    h_pt,
+                    body_height_pt,
+                    list_neighbor[b_idx],
+                    config,
+                );
+
+            if !promote {
+                continue;
+            }
+
+            let mut level = infer_heading_level(
+                &text,
+                h_pt,
+                body_height_pt,
+                &size_tiers,
+                p_idx == 0 && b_idx == 0 && total_pages >= 1,
+            );
+            if config.smooth_heading_hierarchy
+                && dotted_section_depth(&text).is_none()
+                && level > prev_level.saturating_add(1)
+            {
+                level = prev_level.saturating_add(1).min(6);
+            }
+            prev_level = level;
+
+            blk.kind = BlockKind::Heading {
+                level,
+                spans: spans_ref,
+            };
+            if !is_existing_heading && config.mark_inferred_layout_blocks {
+                blk.provenance = Provenance::InferredLayout;
+            }
+            let bucket = usize::from(level.saturating_sub(1)).min(5);
+            stats.headings_by_level[bucket] = stats.headings_by_level[bucket].saturating_add(1);
+        }
+    }
+}
+
+fn is_heading_candidate(
+    text: &str,
+    line_count: usize,
+    h_pt: f32,
+    body_height_pt: f32,
+    has_list_neighbor: bool,
+    config: &ReconstructTextConfig,
+) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty()
+        || line_count > config.max_heading_lines
+        || trimmed.chars().count() > config.max_heading_chars
+    {
+        return false;
+    }
+
+    let words: Vec<&str> = trimmed.split_whitespace().collect();
+    if words.is_empty() || words.len() > 16 {
+        return false;
+    }
+
+    let ratio = h_pt / body_height_pt.max(1.0);
+    let dotted = dotted_section_depth(trimmed);
+    let all_caps = is_short_all_caps_heading(trimmed, words.len());
+
+    // Sentences ending in period/question/exclamation (unless dotted section header) are prose.
+    if ends_with_sentence_terminal(trimmed) && dotted.is_none() && ratio < 1.35 {
+        return false;
+    }
+
+    // Dotted multi-level section headings (`1.1 Methods`, `2.3.1 Budget`) work even near body font size.
+    if let Some(depth) = dotted {
+        if depth >= 2 && ratio >= 0.95 && !trimmed.ends_with('.') && !trimmed.contains(';') {
+            return true;
+        }
+        if !has_list_neighbor && ratio >= 1.10 && words.len() <= 10 && !trimmed.ends_with('.') {
+            return true;
+        }
+        return false;
+    }
+
+    if ratio >= config.min_heading_height_ratio {
+        return true;
+    }
+
+    if all_caps && !has_list_neighbor && ratio >= 0.98 && words.len() <= 10 {
+        return true;
+    }
+
+    false
+}
+
+fn infer_heading_level(
+    text: &str,
+    h_pt: f32,
+    body_height_pt: f32,
+    size_tiers: &[f32],
+    is_doc_top: bool,
+) -> u8 {
+    let ratio = h_pt / body_height_pt.max(1.0);
+    if is_doc_top && ratio >= 1.50 && dotted_section_depth(text).is_none() {
+        return 1;
+    }
+    if let Some(depth) = dotted_section_depth(text) {
+        // E.g. "1. Intro" -> H2, "1.1 Detail" -> H3, "1.1.1 Sub" -> H4.
+        return u8::try_from(depth.saturating_add(1))
+            .unwrap_or(6)
+            .clamp(2, 6);
+    }
+
+    if ratio >= 1.65 {
+        return 1;
+    }
+
+    if let Some((tier_idx, _)) = size_tiers
+        .iter()
+        .enumerate()
+        .find(|(_, &t)| (t - h_pt).abs() / t.max(1.0) <= 0.08)
+    {
+        // Map largest tier to H1 only if prominently above body or top title, else start at H2.
+        let base = if size_tiers
+            .first()
+            .is_some_and(|&top| top / body_height_pt.max(1.0) >= 1.48)
+        {
+            1u8
+        } else {
+            2u8
+        };
+        return base
+            .saturating_add(u8::try_from(tier_idx).unwrap_or(5))
+            .min(6);
+    }
+
+    if ratio >= 1.38 {
+        2
+    } else if ratio >= 1.20 {
+        3
+    } else {
+        4
+    }
+}
+
+/// Parses numeric section numbering prefix depth (`"1. Intro"` -> `1`, `"1.2 Methods"` -> `2`, `"2.1.3 Scope"` -> `3`).
+fn dotted_section_depth(text: &str) -> Option<usize> {
+    let mut parts = text.split_whitespace();
+    let first = parts.next()?;
+    let second = parts.next()?;
+    if second.is_empty() || !second.chars().next().is_some_and(|c| c.is_alphabetic()) {
+        return None;
+    }
+
+    let cleaned = first.trim_end_matches('.');
+    if cleaned.is_empty() {
+        return None;
+    }
+    let segments: Vec<&str> = cleaned.split('.').collect();
+    if segments.is_empty() || segments.len() > 5 {
+        return None;
+    }
+    if segments
+        .iter()
+        .all(|seg| !seg.is_empty() && seg.len() <= 3 && seg.chars().all(|c| c.is_ascii_digit()))
+    {
+        Some(segments.len())
+    } else {
+        None
+    }
+}
+
+fn is_short_all_caps_heading(text: &str, word_count: usize) -> bool {
+    if word_count == 0 || word_count > 10 {
+        return false;
+    }
+    let mut alpha = 0usize;
+    for ch in text.chars() {
+        if ch.is_alphabetic() {
+            if !ch.is_uppercase() {
+                return false;
+            }
+            alpha += 1;
+        }
+    }
+    alpha >= 3
+}
+
+fn estimate_document_body_height_pt(doc: &DocumentIr) -> f32 {
+    let mut samples: Vec<f32> = Vec::new();
+    for page in &doc.pages {
+        for blk in &page.blocks {
+            if let BlockKind::Paragraph { spans } = &blk.kind {
+                for s in spans {
+                    if !s.text.trim().is_empty() {
+                        let h_pt = (s.bbox.height() * page.height_pt).max(1.0);
+                        samples.push(h_pt);
+                    }
+                }
+            }
+        }
+    }
+    if samples.is_empty() {
+        // Fallback across any text spans when document contains only headings/lists.
+        for page in &doc.pages {
+            for blk in &page.blocks {
+                let spans: &[TextSpan] = match &blk.kind {
+                    BlockKind::Heading { spans, .. }
+                    | BlockKind::ListItem { spans, .. }
+                    | BlockKind::HeaderFooter { spans, .. } => spans,
+                    _ => continue,
+                };
+                for s in spans {
+                    samples.push((s.bbox.height() * page.height_pt).max(1.0));
+                }
+            }
+        }
+    }
+    if samples.is_empty() {
+        return 11.0;
+    }
+    samples.sort_by(f32::total_cmp);
+    samples[(samples.len() - 1) / 2]
+}
+
+fn representative_span_height_pt(spans: &[TextSpan], page_height_pt: f32) -> f32 {
+    if spans.is_empty() {
+        return 11.0;
+    }
+    let mut heights: Vec<f32> = spans
+        .iter()
+        .map(|s| (s.bbox.height() * page_height_pt).max(1.0))
+        .collect();
+    heights.sort_by(f32::total_cmp);
+    heights[(heights.len() - 1) / 2]
+}
+
+fn line_height_norm(line: &[TextSpan]) -> f32 {
+    if line.is_empty() {
+        return 0.012;
+    }
+    let sum: f32 = line.iter().map(|s| s.bbox.height()).sum();
+    (sum / line.len() as f32).max(0.006)
+}
+
+fn group_spans_into_lines(spans: &[TextSpan]) -> Vec<Vec<TextSpan>> {
+    let mut remaining: Vec<TextSpan> = spans
+        .iter()
+        .filter(|s| !s.text.trim().is_empty())
+        .cloned()
+        .collect();
+    if remaining.is_empty() {
+        return Vec::new();
+    }
+
+    remaining.sort_by(|a, b| {
+        let ac = (a.bbox.y0 + a.bbox.y1) * 0.5;
+        let bc = (b.bbox.y0 + b.bbox.y1) * 0.5;
+        ac.total_cmp(&bc)
+            .then_with(|| a.bbox.x0.total_cmp(&b.bbox.x0))
+    });
+
+    let mut lines: Vec<Vec<TextSpan>> = Vec::new();
+    for sp in remaining {
+        if let Some(cur_line) = lines.last_mut() {
+            let line_y0 = cur_line
+                .iter()
+                .map(|s| s.bbox.y0)
+                .reduce(f32::min)
+                .unwrap_or(0.0);
+            let line_y1 = cur_line
+                .iter()
+                .map(|s| s.bbox.y1)
+                .reduce(f32::max)
+                .unwrap_or(0.0);
+            let min_h = (line_y1 - line_y0).min(sp.bbox.height()).max(1e-4);
+            let overlap = (line_y1.min(sp.bbox.y1) - line_y0.max(sp.bbox.y0)).max(0.0);
+            if overlap / min_h >= 0.35 {
+                cur_line.push(sp);
+                continue;
+            }
+        }
+        lines.push(vec![sp]);
+    }
+
+    for ln in &mut lines {
+        ln.sort_by(|a, b| a.bbox.x0.total_cmp(&b.bbox.x0));
+    }
+    lines.sort_by(|a, b| {
+        let ay = a.iter().map(|s| s.bbox.y0).reduce(f32::min).unwrap_or(0.0);
+        let by = b.iter().map(|s| s.bbox.y0).reduce(f32::min).unwrap_or(0.0);
+        ay.total_cmp(&by)
+    });
+    lines
+}
+
+fn join_spans_line_text(line: &[TextSpan]) -> String {
+    line.iter()
+        .map(|s| s.text.trim())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn join_lines_plain_text(lines: &[Vec<TextSpan>]) -> String {
+    lines
+        .iter()
+        .map(|l| join_spans_line_text(l))
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn ends_with_breakable_hyphen(text: &str) -> bool {
+    let t = text.trim_end();
+    if t.chars().count() < 3 {
+        return false;
+    }
+    let Some(last) = t.chars().last() else {
+        return false;
+    };
+    if !matches!(last, '-' | '\u{00AD}') {
+        return false;
+    }
+    let before = &t[..t.len() - last.len_utf8()];
+    before.chars().last().is_some_and(char::is_alphabetic)
+}
+
+fn starts_with_lowercase_alpha(text: &str) -> bool {
+    text.trim_start()
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_alphabetic() && c.is_lowercase())
+}
+
+fn ends_with_sentence_terminal(text: &str) -> bool {
+    let t = text.trim_end();
+    t.ends_with('.')
+        || t.ends_with('!')
+        || t.ends_with('?')
+        || t.ends_with(".\"")
+        || t.ends_with(".”")
+        || t.ends_with("!”")
+        || t.ends_with("?”")
+}
+
+fn mean_span_confidence(spans: &[TextSpan], fallback: Confidence) -> DocIntelResult<Confidence> {
+    if spans.is_empty() {
+        return Ok(fallback);
+    }
+    let sum: f32 = spans.iter().map(|s| s.confidence.value()).sum();
+    Confidence::new((sum / spans.len() as f32).clamp(0.0, 1.0))
+}
+
+fn reindex_reading_order(blocks: &mut [BlockIr]) {
+    for (idx, blk) in blocks.iter_mut().enumerate() {
+        blk.reading_order = u32::try_from(idx).unwrap_or(u32::MAX);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use docintel_types::ir::{DocumentMetadata, CURRENT_IR_SCHEMA_VERSION};
+    use docintel_types::{DocumentId, NormalizedBBox};
+
+    fn make_span(
+        text: &str,
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        conf: f32,
+        prov: Provenance,
+    ) -> DocIntelResult<TextSpan> {
+        Ok(TextSpan {
+            text: text.to_string(),
+            bbox: NormalizedBBox::new(x0, y0, x1, y1)?,
+            confidence: Confidence::new(conf)?,
+            provenance: prov,
+            is_handwritten: false,
+        })
+    }
+
+    fn make_para(reading_order: u32, spans: Vec<TextSpan>) -> DocIntelResult<BlockIr> {
+        let bbox = union_text_span_boxes(&spans)?;
+        Ok(BlockIr {
+            reading_order,
+            bbox,
+            confidence: Confidence::new(0.95)?,
+            provenance: Provenance::RecoveredDirect,
+            kind: BlockKind::Paragraph { spans },
+        })
+    }
+
+    #[test]
+    fn heading_hierarchy_and_dotted_subsections_build_valid_outline() -> DocIntelResult<()> {
+        let limits = ResourceLimits::default();
+        let cancel = CancelToken::new();
+        let config = ReconstructTextConfig::default();
+
+        // Standard page height = 1000 pt -> body span h = 0.012 (12pt), H1 = 0.024 (24pt), H2 = 0.017 (17pt).
+        let blocks = vec![
+            make_para(
+                0,
+                vec![make_span(
+                    "Local Document Platform",
+                    0.10,
+                    0.09,
+                    0.75,
+                    0.114,
+                    0.99,
+                    Provenance::RecoveredDirect,
+                )?],
+            )?,
+            make_para(
+                1,
+                vec![make_span(
+                    "1. Architecture Overview",
+                    0.10,
+                    0.14,
+                    0.52,
+                    0.157,
+                    0.98,
+                    Provenance::RecoveredDirect,
+                )?],
+            )?,
+            make_para(
+                2,
+                vec![make_span(
+                    "All document pipelines execute strictly offline on user devices.",
+                    0.10,
+                    0.17,
+                    0.88,
+                    0.182,
+                    0.99,
+                    Provenance::RecoveredDirect,
+                )?],
+            )?,
+            make_para(
+                3,
+                vec![make_span(
+                    "1.1 Local Execution",
+                    0.10,
+                    0.20,
+                    0.38,
+                    0.212,
+                    0.96,
+                    Provenance::RecoveredOcr,
+                )?],
+            )?,
+            make_para(
+                4,
+                vec![make_span(
+                    "1.1.1 Privacy Bounds",
+                    0.10,
+                    0.23,
+                    0.38,
+                    0.242,
+                    0.96,
+                    Provenance::RecoveredOcr,
+                )?],
+            )?,
+            make_para(
+                5,
+                vec![make_span(
+                    "APPENDIX NOTES",
+                    0.10,
+                    0.27,
+                    0.35,
+                    0.282,
+                    0.95,
+                    Provenance::RecoveredOcr,
+                )?],
+            )?,
+        ];
+
+        let doc = DocumentIr {
+            schema_version: CURRENT_IR_SCHEMA_VERSION,
+            doc_id: DocumentId("doc-521-headings".to_string()),
+            metadata: DocumentMetadata::default(),
+            pages: vec![PageIr {
+                index: PageIndex(0),
+                width_pt: 700.0,
+                height_pt: 1000.0,
+                rotation_deg: 0,
+                blocks,
+            }],
+        };
+
+        let result = reconstruct_semantic_text(&doc, &config, &limits, &cancel)?;
+        validate_document_ir(&result.document, &limits)?;
+
+        assert_eq!(result.outline.len(), 5);
+        assert_eq!(result.outline[0].level, 1);
+        assert_eq!(result.outline[0].title, "Local Document Platform");
+        assert_eq!(result.outline[1].level, 2);
+        assert_eq!(result.outline[1].title, "1. Architecture Overview");
+        assert_eq!(result.outline[2].level, 3);
+        assert_eq!(result.outline[2].title, "1.1 Local Execution");
+        assert_eq!(result.outline[3].level, 4);
+        assert_eq!(result.outline[3].title, "1.1.1 Privacy Bounds");
+        assert_eq!(result.outline[4].title, "APPENDIX NOTES");
+
+        // Paragraph remains a Paragraph and token provenance is preserved untouched.
+        assert!(matches!(
+            result.document.pages[0].blocks[2].kind,
+            BlockKind::Paragraph { .. }
+        ));
+        assert_eq!(result.stats.list_items_reconstructed, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn paragraphs_merge_and_dehyphenate_without_scrambling_columns_or_breaks() -> DocIntelResult<()>
+    {
+        let limits = ResourceLimits::default();
+        let cancel = CancelToken::new();
+        let config = ReconstructTextConfig::default();
+
+        // Block 0 wraps cleanly near right margin and hyphenates "reconstruc-" across onto Block 1 "tion".
+        let b0 = make_para(
+            0,
+            vec![
+                make_span(
+                    "This",
+                    0.10,
+                    0.20,
+                    0.15,
+                    0.212,
+                    0.96,
+                    Provenance::RecoveredOcr,
+                )?,
+                make_span(
+                    "is",
+                    0.16,
+                    0.20,
+                    0.19,
+                    0.212,
+                    0.96,
+                    Provenance::RecoveredOcr,
+                )?,
+                make_span(
+                    "reconstruc-",
+                    0.35,
+                    0.20,
+                    0.46,
+                    0.212,
+                    0.82,
+                    Provenance::RecoveredOcr,
+                )?,
+            ],
+        )?;
+        let b1 = make_para(
+            1,
+            vec![
+                make_span(
+                    "tion",
+                    0.10,
+                    0.216,
+                    0.15,
+                    0.228,
+                    0.74,
+                    Provenance::RecoveredOcr,
+                )?,
+                make_span(
+                    "engine",
+                    0.16,
+                    0.216,
+                    0.24,
+                    0.228,
+                    0.94,
+                    Provenance::RecoveredOcr,
+                )?,
+                make_span(
+                    "test.",
+                    0.25,
+                    0.216,
+                    0.30,
+                    0.228,
+                    0.95,
+                    Provenance::RecoveredOcr,
+                )?,
+            ],
+        )?;
+        // Block 2 starts clearly indented (separate semantic paragraph) -> must NOT merge into b0+b1.
+        let b2 = make_para(
+            2,
+            vec![make_span(
+                "Second indented paragraph starts cleanly.",
+                0.13,
+                0.232,
+                0.45,
+                0.244,
+                0.98,
+                Provenance::RecoveredDirect,
+            )?],
+        )?;
+        // Block 3 is in right column -> zero horizontal overlap, must NOT merge into left column.
+        let b3 = make_para(
+            3,
+            vec![make_span(
+                "Right column prose continues.",
+                0.56,
+                0.232,
+                0.90,
+                0.244,
+                0.98,
+                Provenance::RecoveredDirect,
+            )?],
+        )?;
+
+        let doc = DocumentIr {
+            schema_version: CURRENT_IR_SCHEMA_VERSION,
+            doc_id: DocumentId("doc-521-merge".to_string()),
+            metadata: DocumentMetadata::default(),
+            pages: vec![PageIr {
+                index: PageIndex(0),
+                width_pt: 612.0,
+                height_pt: 792.0,
+                rotation_deg: 0,
+                blocks: vec![b0, b1, b2, b3],
+            }],
+        };
+
+        let res = reconstruct_semantic_text(&doc, &config, &limits, &cancel)?;
+        let page = &res.document.pages[0];
+        assert_eq!(page.blocks.len(), 3);
+        assert_eq!(res.stats.paragraphs_merged, 1);
+        assert_eq!(res.stats.words_dehyphenated, 1);
+
+        // Merged + dehyphenated block preserves exact left-to-right word sequence!
+        let merged_text = extract_block_plain_text(&page.blocks[0].kind);
+        assert_eq!(merged_text, "This is reconstruction engine test.");
+        assert_eq!(page.blocks[0].provenance, Provenance::InferredLayout);
+        // Combined dehyphenated token adopts conservative min confidence (0.74).
+        if let BlockKind::Paragraph { spans } = &page.blocks[0].kind {
+            assert!((spans[2].confidence.value() - 0.74).abs() < 1e-4);
+            assert_eq!(spans[2].provenance, Provenance::RecoveredOcr);
+        } else {
+            return Err(DocIntelError::invalid_input("TEST", "expected Paragraph"));
+        }
+
+        // Indented second paragraph & right column stayed distinct and were not false-promoted.
+        assert_eq!(
+            extract_block_plain_text(&page.blocks[1].kind),
+            "Second indented paragraph starts cleanly."
+        );
+        assert_eq!(
+            extract_block_plain_text(&page.blocks[2].kind),
+            "Right column prose continues."
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn unordered_and_ordered_lists_split_and_preserve_continuations() -> DocIntelResult<()> {
+        assert!(parse_list_marker("• Bullet entry").is_some_and(|m| !m.ordered && m.marker == "•"));
+        assert!(parse_list_marker("- Dash entry").is_some_and(|m| !m.ordered && m.marker == "-"));
+        assert!(
+            parse_list_marker("(2) Parenthesized").is_some_and(|m| m.ordered && m.marker == "(2)")
+        );
+        assert!(parse_list_marker("a) Alpha").is_some_and(|m| m.ordered && m.marker == "a)"));
+        assert!(parse_list_marker("ii. Roman").is_some_and(|m| m.ordered && m.marker == "ii."));
+        assert!(parse_list_marker("-5 degrees").is_none());
+        assert!(parse_list_marker("1.2 Subsection").is_none());
+
+        let limits = ResourceLimits::default();
+        let cancel = CancelToken::new();
+        let config = ReconstructTextConfig::default();
+
+        // Single OCR block holding intro prose + two bullet items (one wrapped across 2 lines) + ordered item.
+        let mixed = BlockIr {
+            reading_order: 0,
+            bbox: NormalizedBBox::new(0.10, 0.20, 0.85, 0.34)?,
+            confidence: Confidence::new(0.90)?,
+            provenance: Provenance::RecoveredOcr,
+            kind: BlockKind::Paragraph {
+                spans: vec![
+                    make_span(
+                        "Key checklist items:",
+                        0.10,
+                        0.20,
+                        0.40,
+                        0.214,
+                        0.95,
+                        Provenance::RecoveredOcr,
+                    )?,
+                    make_span(
+                        "• Offline OCR inference",
+                        0.12,
+                        0.23,
+                        0.50,
+                        0.244,
+                        0.91,
+                        Provenance::RecoveredOcr,
+                    )?,
+                    make_span(
+                        "without network egress.",
+                        0.14,
+                        0.248,
+                        0.48,
+                        0.262,
+                        0.89,
+                        Provenance::RecoveredOcr,
+                    )?,
+                    make_span(
+                        "1. Verify Ed25519 manifest.",
+                        0.12,
+                        0.275,
+                        0.55,
+                        0.289,
+                        0.92,
+                        Provenance::RecoveredOcr,
+                    )?,
+                    make_span(
+                        "2. Seal local SQLite vault.",
+                        0.12,
+                        0.300,
+                        0.55,
+                        0.314,
+                        0.93,
+                        Provenance::RecoveredOcr,
+                    )?,
+                ],
+            },
+        };
+
+        let doc = DocumentIr {
+            schema_version: CURRENT_IR_SCHEMA_VERSION,
+            doc_id: DocumentId("doc-521-lists".to_string()),
+            metadata: DocumentMetadata::default(),
+            pages: vec![PageIr {
+                index: PageIndex(0),
+                width_pt: 595.0,
+                height_pt: 842.0,
+                rotation_deg: 0,
+                blocks: vec![mixed],
+            }],
+        };
+
+        let res = reconstruct_semantic_text(&doc, &config, &limits, &cancel)?;
+        let blocks = &res.document.pages[0].blocks;
+        assert_eq!(blocks.len(), 4);
+        assert!(matches!(blocks[0].kind, BlockKind::Paragraph { .. }));
+        assert!(matches!(
+            blocks[1].kind,
+            BlockKind::ListItem { ordered: false, .. }
+        ));
+        assert_eq!(
+            extract_block_plain_text(&blocks[1].kind),
+            "• Offline OCR inference without network egress."
+        );
+        assert!(matches!(
+            blocks[2].kind,
+            BlockKind::ListItem { ordered: true, .. }
+        ));
+        assert!(matches!(
+            blocks[3].kind,
+            BlockKind::ListItem { ordered: true, .. }
+        ));
+        assert_eq!(res.stats.list_items_reconstructed, 3);
+        Ok(())
+    }
+
+    #[test]
+    fn detects_running_headers_footers_and_enforces_config_and_cancel_guards() -> DocIntelResult<()>
+    {
+        let limits = ResourceLimits::default();
+        let bad_cfg = ReconstructTextConfig {
+            max_paragraph_gap_factor: 0.05,
+            ..ReconstructTextConfig::default()
+        };
+        assert!(bad_cfg.validate().is_err());
+
+        let doc = DocumentIr {
+            schema_version: CURRENT_IR_SCHEMA_VERSION,
+            doc_id: DocumentId("doc-521-hf".to_string()),
+            metadata: DocumentMetadata::default(),
+            pages: vec![
+                PageIr {
+                    index: PageIndex(0),
+                    width_pt: 595.0,
+                    height_pt: 842.0,
+                    rotation_deg: 0,
+                    blocks: vec![
+                        make_para(
+                            0,
+                            vec![make_span(
+                                "Confidential Local Spec",
+                                0.10,
+                                0.03,
+                                0.35,
+                                0.042,
+                                0.99,
+                                Provenance::RecoveredDirect,
+                            )?],
+                        )?,
+                        make_para(
+                            1,
+                            vec![make_span(
+                                "Body text on page one.",
+                                0.10,
+                                0.25,
+                                0.65,
+                                0.264,
+                                0.99,
+                                Provenance::RecoveredDirect,
+                            )?],
+                        )?,
+                        make_para(
+                            2,
+                            vec![make_span(
+                                "Page 1 of 2",
+                                0.45,
+                                0.95,
+                                0.55,
+                                0.962,
+                                0.99,
+                                Provenance::RecoveredDirect,
+                            )?],
+                        )?,
+                    ],
+                },
+                PageIr {
+                    index: PageIndex(1),
+                    width_pt: 595.0,
+                    height_pt: 842.0,
+                    rotation_deg: 0,
+                    blocks: vec![
+                        make_para(
+                            0,
+                            vec![make_span(
+                                "Confidential Local Spec",
+                                0.10,
+                                0.03,
+                                0.35,
+                                0.042,
+                                0.99,
+                                Provenance::RecoveredDirect,
+                            )?],
+                        )?,
+                        make_para(
+                            1,
+                            vec![make_span(
+                                "Body text on page two.",
+                                0.10,
+                                0.25,
+                                0.65,
+                                0.264,
+                                0.99,
+                                Provenance::RecoveredDirect,
+                            )?],
+                        )?,
+                        make_para(
+                            2,
+                            vec![make_span(
+                                "Page 2 of 2",
+                                0.45,
+                                0.95,
+                                0.55,
+                                0.962,
+                                0.99,
+                                Provenance::RecoveredDirect,
+                            )?],
+                        )?,
+                    ],
+                },
+            ],
+        };
+
+        let cancelled = CancelToken::new();
+        cancelled.cancel();
+        assert!(reconstruct_semantic_text(
+            &doc,
+            &ReconstructTextConfig::default(),
+            &limits,
+            &cancelled
+        )
+        .is_err());
+
+        let active = CancelToken::new();
+        let res =
+            reconstruct_semantic_text(&doc, &ReconstructTextConfig::default(), &limits, &active)?;
+        assert_eq!(res.stats.pages_processed, 2);
+        assert_eq!(res.stats.headers_footers_tagged, 4);
+        assert!(matches!(
+            res.document.pages[0].blocks[0].kind,
+            BlockKind::HeaderFooter {
+                is_header: true,
+                ..
+            }
+        ));
+        assert!(matches!(
+            res.document.pages[0].blocks[2].kind,
+            BlockKind::HeaderFooter {
+                is_header: false,
+                ..
+            }
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn ir_builder_feeds_semantic_text_reconstructor_preserving_non_text_blocks(
+    ) -> DocIntelResult<()> {
+        use crate::ir_builder::{
+            summarize_document_provenance, DocumentIrBuilder, IrBuildConfig, PageIrSource,
+        };
+        use docintel_ocr::math::{ExtractedFormula, FormulaKind};
+        use docintel_ocr::table::{ExtractedTable, ExtractedTableCell};
+        use docintel_ocr::{
+            OcrBlock, OcrBlockKind, OcrLine, OcrWord, PageOcrResult, UncertaintyReport,
+        };
+        use docintel_pdf::{ExtractedImageObject, ExtractedPageText, ExtractedTextSpan};
+        use std::collections::HashMap;
+
+        let limits = ResourceLimits::default();
+        let cancel = CancelToken::new();
+
+        let rect = docintel_pdf::PdfRectPt {
+            left: 72.0,
+            bottom: 120.0,
+            right: 270.0,
+            top: 260.0,
+        };
+        let native_text = ExtractedPageText {
+            page_index: PageIndex(0),
+            full_text: "Quarterly Audit\n2.1 Scope".to_string(),
+            spans: vec![
+                ExtractedTextSpan {
+                    text: "Quarterly Audit".to_string(),
+                    bbox: NormalizedBBox::new(0.10, 0.09, 0.55, 0.114)?,
+                    bounds_pt: rect,
+                    font_size_pt: Some(22.0),
+                    font_name: Some("Helvetica-Bold".to_string()),
+                    is_bold: true,
+                    is_italic: false,
+                },
+                ExtractedTextSpan {
+                    text: "2.1 Scope".to_string(),
+                    bbox: NormalizedBBox::new(0.10, 0.15, 0.32, 0.164)?,
+                    bounds_pt: rect,
+                    font_size_pt: Some(13.0),
+                    font_name: Some("Helvetica-Bold".to_string()),
+                    is_bold: true,
+                    is_italic: false,
+                },
+            ],
+            total_chars: 25,
+        };
+
+        let images = vec![ExtractedImageObject {
+            page_index: PageIndex(0),
+            object_index: 0,
+            width_px: 320,
+            height_px: 180,
+            bbox: NormalizedBBox::new(0.10, 0.65, 0.45, 0.85)?,
+            bounds_pt: rect,
+            pixels_rgba: vec![0; 4],
+        }];
+        let mut blob_refs = HashMap::new();
+        blob_refs.insert(0usize, "sha256:diagram-521".to_string());
+
+        let ocr_block = |reading_order: u32,
+                         x0: f32,
+                         y0: f32,
+                         x1: f32,
+                         y1: f32,
+                         txt: &str,
+                         kind: OcrBlockKind|
+         -> DocIntelResult<OcrBlock> {
+            let bbox = NormalizedBBox::new(x0, y0, x1, y1)?;
+            let conf = Confidence::new(0.91)?;
+            Ok(OcrBlock {
+                block_id: format!("blk_{reading_order}"),
+                reading_order,
+                column_index: 0,
+                kind,
+                bbox,
+                confidence: conf,
+                lines: vec![OcrLine {
+                    text: txt.to_string(),
+                    bbox,
+                    confidence: conf,
+                    reading_order,
+                    uncertain: false,
+                    words: vec![OcrWord {
+                        text: txt.to_string(),
+                        bbox,
+                        confidence: conf,
+                        uncertain: false,
+                        handwriting_suspected: false,
+                        provenance: Provenance::RecoveredOcr,
+                    }],
+                }],
+            })
+        };
+
+        let ocr = PageOcrResult {
+            page_index: PageIndex(0),
+            engine_id: "paddle_ort_v1".to_string(),
+            languages_applied: vec!["en".to_string()],
+            blocks: vec![
+                ocr_block(
+                    0,
+                    0.10,
+                    0.20,
+                    0.85,
+                    0.212,
+                    "Scanned archi-",
+                    OcrBlockKind::Text,
+                )?,
+                ocr_block(
+                    1,
+                    0.10,
+                    0.216,
+                    0.65,
+                    0.228,
+                    "tectural narrative continues cleanly.",
+                    OcrBlockKind::Text,
+                )?,
+                ocr_block(
+                    2,
+                    0.12,
+                    0.26,
+                    0.50,
+                    0.272,
+                    "- Isolate local pipeline",
+                    OcrBlockKind::Text,
+                )?,
+            ],
+            tables: vec![ExtractedTable {
+                table_id: "tbl_0".to_string(),
+                bbox: NormalizedBBox::new(0.10, 0.35, 0.85, 0.50)?,
+                rows: 1,
+                cols: 2,
+                has_borders: true,
+                has_header_row: true,
+                confidence: Confidence::new(0.94)?,
+                provenance: Provenance::RecoveredOcr,
+                cells: vec![
+                    ExtractedTableCell {
+                        row: 0,
+                        col: 0,
+                        row_span: 1,
+                        col_span: 1,
+                        is_header: true,
+                        bbox: NormalizedBBox::new(0.10, 0.35, 0.45, 0.50)?,
+                        text: "Metric".to_string(),
+                        words: Vec::new(),
+                        confidence: Confidence::new(0.95)?,
+                        uncertain: false,
+                    },
+                    ExtractedTableCell {
+                        row: 0,
+                        col: 1,
+                        row_span: 1,
+                        col_span: 1,
+                        is_header: true,
+                        bbox: NormalizedBBox::new(0.45, 0.35, 0.85, 0.50)?,
+                        text: "Local".to_string(),
+                        words: Vec::new(),
+                        confidence: Confidence::new(0.93)?,
+                        uncertain: false,
+                    },
+                ],
+            }],
+            formulas: vec![ExtractedFormula {
+                formula_id: "eq_0".to_string(),
+                kind: FormulaKind::Display,
+                bbox: NormalizedBBox::new(0.20, 0.53, 0.55, 0.60)?,
+                latex: "E = mc^2".to_string(),
+                raw_text: "E = mc^2".to_string(),
+                confidence: Confidence::new(0.92)?,
+                uncertain: false,
+                provenance: Provenance::RecoveredOcr,
+            }],
+            uncertain_word_count: 0,
+            handwritten_word_count: 0,
+            uncertainty_report: UncertaintyReport::default(),
+            full_text: String::new(),
+            mean_confidence: Confidence::new(0.92)?,
+            elapsed_ms: 4.0,
+            provenance: Provenance::RecoveredOcr,
+        };
+
+        let mut builder = DocumentIrBuilder::new(
+            DocumentId("doc-521-e2e".to_string()),
+            DocumentMetadata::default(),
+            IrBuildConfig::default(),
+            limits,
+        )?;
+        builder.add_page(PageIrSource::HybridPdfAndOcr {
+            page_index: PageIndex(0),
+            width_pt: 612.0,
+            height_pt: 792.0,
+            rotation_deg: 0,
+            native_text,
+            images,
+            figure_blob_refs: blob_refs,
+            ocr,
+        })?;
+        let built = builder.build(&cancel)?;
+        let res =
+            reconstruct_semantic_text(&built, &ReconstructTextConfig::default(), &limits, &cancel)?;
+        validate_document_ir(&res.document, &limits)?;
+        let prov = summarize_document_provenance(&res.document, 0.72);
+        assert!(prov.recovered_direct_blocks >= 1);
+        assert!(prov.inferred_layout_blocks >= 2);
+
+        assert_eq!(res.outline.len(), 2);
+        assert_eq!(res.outline[0].level, 1);
+        assert_eq!(res.outline[0].title, "Quarterly Audit");
+        assert_eq!(res.outline[1].level, 3);
+        assert_eq!(res.outline[1].title, "2.1 Scope");
+        assert_eq!(res.stats.words_dehyphenated, 1);
+        assert_eq!(res.stats.list_items_reconstructed, 1);
+
+        let page = &res.document.pages[0];
+        assert!(page
+            .blocks
+            .iter()
+            .any(|b| matches!(b.kind, BlockKind::Table { .. })));
+        assert!(page
+            .blocks
+            .iter()
+            .any(|b| matches!(b.kind, BlockKind::Formula { .. })));
+        assert!(page.blocks.iter().any(|b| matches!(
+            &b.kind,
+            BlockKind::Figure { blob_ref } if blob_ref == "sha256:diagram-521"
+        )));
+        assert!(page.blocks.iter().any(|b| {
+            matches!(&b.kind, BlockKind::Paragraph { .. })
+                && extract_block_plain_text(&b.kind)
+                    == "Scanned architectural narrative continues cleanly."
+        }));
+        Ok(())
+    }
+}

@@ -534,7 +534,7 @@ fn build_hybrid_page(
     })
 }
 
-fn sort_and_index_blocks(blocks: &mut [BlockIr]) {
+pub(crate) fn sort_and_index_blocks(blocks: &mut [BlockIr]) {
     blocks.sort_by(|a, b| {
         a.bbox
             .y0
@@ -546,7 +546,7 @@ fn sort_and_index_blocks(blocks: &mut [BlockIr]) {
     }
 }
 
-fn union_text_span_boxes(spans: &[TextSpan]) -> DocIntelResult<NormalizedBBox> {
+pub(crate) fn union_text_span_boxes(spans: &[TextSpan]) -> DocIntelResult<NormalizedBBox> {
     let mut x0 = 1.0f32;
     let mut y0 = 1.0f32;
     let mut x1 = 0.0f32;
