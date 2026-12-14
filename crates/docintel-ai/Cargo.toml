@@ -11,3 +11,8 @@ workspace = true
 
 [dependencies]
 docintel-types.workspace = true
+ort.workspace = true
+ndarray.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

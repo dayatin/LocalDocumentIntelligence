@@ -1,6 +1,16 @@
 //! Local ONNX Runtime (`ort`) wrapper, hardware capability probing, and dynamic EP routing (`ADR-006`).
 //!
-//! Zero network dependencies permitted. Full implementation scheduled in Stage `6`.
+//! Zero network dependencies permitted (`REQ-AI-001`, `REQ-SEC-001`).
+
+pub mod runtime;
+pub mod types;
+
+pub use runtime::{InferenceRuntime, OrtRuntime};
+pub use types::{
+    ExecutionProviderKind, ExecutionProviderPref, HardwareProfile, ModelTierPref,
+    OrtSessionOptions, SessionDescriptor, SessionId, TensorDataType, TensorMap, TensorSpec,
+    TensorValue, VerifiedModelRef,
+};
 
 use docintel_types::SubsystemInfo;
 

@@ -47,13 +47,18 @@
     "onnxruntime": {
       "license": "MIT",
       "integration_subphase": "6.1.1",
-      "version": "PIN_IN_6_1_1",
+      "version": "1.23.2",
       "targets": {
-        "android-arm64-v8a": { "filename": "libonnxruntime.so", "url": null, "sha256": null, "status": "PENDING_STAGE_6_1_1" },
-        "ios-arm64": { "filename": "onnxruntime.xcframework.zip", "url": null, "sha256": null, "status": "PENDING_STAGE_6_1_1" },
-        "windows-x86_64": { "filename": "onnxruntime.dll", "url": null, "sha256": null, "status": "PENDING_STAGE_6_1_1" },
-        "linux-x86_64": { "filename": "libonnxruntime.so", "url": null, "sha256": null, "status": "PENDING_STAGE_6_1_1" },
-        "macos-universal": { "filename": "libonnxruntime.dylib", "url": null, "sha256": null, "status": "PENDING_STAGE_6_1_1" }
+        "android-arm64-v8a": { "filename": "libonnxruntime.so", "url": null, "sha256": null, "status": "PENDING_STAGE_9_2" },
+        "ios-arm64": { "filename": "onnxruntime.xcframework.zip", "url": null, "sha256": null, "status": "PENDING_STAGE_9_2" },
+        "windows-x86_64": {
+          "filename": "onnxruntime.dll",
+          "source": "pypi:onnxruntime==1.23.2",
+          "sha256": "93457c4f17904d0ab98f3e9ac27ed153993f4b5b769337cbfd6f4c528fb0a509",
+          "status": "LOCAL_PINNED_VERIFIED"
+        },
+        "linux-x86_64": { "filename": "libonnxruntime.so", "url": null, "sha256": null, "status": "PENDING_STAGE_9_2" },
+        "macos-universal": { "filename": "libonnxruntime.dylib", "url": null, "sha256": null, "status": "PENDING_STAGE_9_2" }
       }
     }
   }

@@ -1,0 +1,226 @@
+//! Core data contracts for local ONNX Runtime (`ort`) sessions, execution providers,
+//! and typed multi-dimensional inference tensors (`REQ-AI-001`, `ADR-006`).
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use docintel_types::{DeviceTier, DocIntelError, DocIntelResult};
+use ndarray::{ArrayD, IxDyn};
+
+/// Opaque session identifier issued by [`crate::InferenceRuntime`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SessionId(pub u64);
+
+/// Preferred hardware execution provider order passed when loading an ONNX session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExecutionProviderPref {
+    /// Automatically choose the best available hardware provider, falling back cleanly to CPU.
+    Auto,
+    /// Force deterministic CPU execution.
+    CpuOnly,
+    /// Request Windows DirectML GPU/NPU acceleration with automatic CPU fallback.
+    DirectML,
+    /// Request Apple CoreML ANE/GPU acceleration with automatic CPU fallback.
+    CoreML,
+    /// Request mobile ARM/x86 XNNPACK acceleration with automatic CPU fallback.
+    Xnnpack,
+}
+
+/// Concrete execution provider active for a loaded session or detected by the probe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExecutionProviderKind {
+    /// Deterministic ONNX Runtime CPU execution provider.
+    Cpu,
+    /// Windows DirectML execution provider.
+    DirectML,
+    /// Apple CoreML execution provider.
+    CoreML,
+    /// XNNPACK SIMD execution provider.
+    Xnnpack,
+}
+
+/// Hardware profile detected at runtime (`0.2.3`, `6.2.1` extends OS RAM/NPU probes).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HardwareProfile {
+    /// Classified device capability tier.
+    pub device_tier: DeviceTier,
+    /// Detected logical CPU threads.
+    pub logical_cores: u32,
+    /// Execution providers active/compiled into this runtime build.
+    pub available_providers: Vec<ExecutionProviderKind>,
+}
+
+/// Adaptive model quality tier requested by the runtime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelTierPref {
+    /// Small quantized INT8 weights suited for Tier A memory limits.
+    Tiny,
+    /// Balanced speed/accuracy weights for Tier B devices.
+    Standard,
+    /// High-accuracy weights for Tier C workstations.
+    Accurate,
+}
+
+/// Reference to a verified local `.onnx` model file ready for session loading.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedModelRef {
+    /// Stable logical model identifier (e.g., `"paddleocr-det-v4"`).
+    pub model_id: String,
+    /// Semantic version string (`"1.0.0"`).
+    pub version: String,
+    /// Local filesystem path to the `.onnx` graph file.
+    pub model_path: PathBuf,
+    /// Optional hex-encoded SHA-256 digest asserted by `docintel-models`.
+    pub expected_sha256: Option<String>,
+    /// Target model footprint tier.
+    pub model_tier: Option<ModelTierPref>,
+}
+
+/// Element scalar type supported across our ONNX tensor boundaries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TensorDataType {
+    /// 32-bit IEEE floating point (`float32`).
+    Float32,
+    /// 64-bit signed integer (`int64`).
+    Int64,
+    /// 8-bit unsigned integer (`uint8`).
+    Uint8,
+}
+
+/// Metadata descriptor for a single ONNX session input or output tensor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TensorSpec {
+    /// Graph tensor name.
+    pub name: String,
+    /// Scalar element type (`None` for non-numeric or unsupported ONNX types).
+    pub element_type: Option<TensorDataType>,
+    /// Dimension extents (`None` marks symbolic/dynamic axes such as batch size `N`).
+    pub shape_dims: Vec<Option<usize>>,
+}
+
+/// Active loaded ONNX session inspection summary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionDescriptor {
+    /// Assigned runtime session ID.
+    pub session_id: SessionId,
+    /// Model identifier.
+    pub model_id: String,
+    /// Concrete execution provider selected for this session.
+    pub active_provider: ExecutionProviderKind,
+    /// Graph input tensor descriptors.
+    pub inputs: Vec<TensorSpec>,
+    /// Graph output tensor descriptors.
+    pub outputs: Vec<TensorSpec>,
+}
+
+/// Typed CPU tensor container passed into and returned from [`crate::InferenceRuntime::run`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum TensorValue {
+    /// Contiguous or strided `f32` multi-dimensional array.
+    Float32(ArrayD<f32>),
+    /// Contiguous or strided `i64` multi-dimensional array.
+    Int64(ArrayD<i64>),
+    /// Contiguous or strided `u8` multi-dimensional array.
+    Uint8(ArrayD<u8>),
+}
+
+impl TensorValue {
+    /// Builds a [`TensorValue::Float32`] from shape dims and flat row-major data.
+    pub fn from_f32(shape: &[usize], data: Vec<f32>) -> DocIntelResult<Self> {
+        ArrayD::from_shape_vec(IxDyn(shape), data)
+            .map(Self::Float32)
+            .map_err(|err| {
+                DocIntelError::invalid_input(
+                    "INVALID_TENSOR_SHAPE",
+                    format!("f32 tensor shape mismatch: {err}"),
+                )
+            })
+    }
+
+    /// Builds a [`TensorValue::Int64`] from shape dims and flat row-major data.
+    pub fn from_i64(shape: &[usize], data: Vec<i64>) -> DocIntelResult<Self> {
+        ArrayD::from_shape_vec(IxDyn(shape), data)
+            .map(Self::Int64)
+            .map_err(|err| {
+                DocIntelError::invalid_input(
+                    "INVALID_TENSOR_SHAPE",
+                    format!("i64 tensor shape mismatch: {err}"),
+                )
+            })
+    }
+
+    /// Builds a [`TensorValue::Uint8`] from shape dims and flat row-major data.
+    pub fn from_u8(shape: &[usize], data: Vec<u8>) -> DocIntelResult<Self> {
+        ArrayD::from_shape_vec(IxDyn(shape), data)
+            .map(Self::Uint8)
+            .map_err(|err| {
+                DocIntelError::invalid_input(
+                    "INVALID_TENSOR_SHAPE",
+                    format!("u8 tensor shape mismatch: {err}"),
+                )
+            })
+    }
+
+    /// Returns the tensor dimension extents.
+    pub fn shape(&self) -> &[usize] {
+        match self {
+            Self::Float32(a) => a.shape(),
+            Self::Int64(a) => a.shape(),
+            Self::Uint8(a) => a.shape(),
+        }
+    }
+
+    /// Returns a slice view if this tensor stores `f32` elements and is standard-layout contiguous.
+    pub fn as_f32(&self) -> Option<&ArrayD<f32>> {
+        match self {
+            Self::Float32(a) => Some(a),
+            _ => None,
+        }
+    }
+
+    /// Returns a view if this tensor stores `i64` elements.
+    pub fn as_i64(&self) -> Option<&ArrayD<i64>> {
+        match self {
+            Self::Int64(a) => Some(a),
+            _ => None,
+        }
+    }
+
+    /// Returns a view if this tensor stores `u8` elements.
+    pub fn as_u8(&self) -> Option<&ArrayD<u8>> {
+        match self {
+            Self::Uint8(a) => Some(a),
+            _ => None,
+        }
+    }
+}
+
+/// Deterministic ordered map of tensor names to typed tensor payloads.
+pub type TensorMap = BTreeMap<String, TensorValue>;
+
+/// Session creation & safety options for [`crate::OrtRuntime`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OrtSessionOptions {
+    /// Number of intra-op execution threads (`0` = derived from `DeviceTier`).
+    pub intra_threads: usize,
+    /// Number of inter-op parallel operator threads (`1` default sequential).
+    pub inter_threads: usize,
+    /// Hard upper bound on `.onnx` graph file size in bytes before reading/loading (`default 512 MB`).
+    pub max_model_bytes: u64,
+    /// Enable ONNX Runtime graph optimizations (`true` default).
+    pub enable_graph_optimizations: bool,
+    /// Maximum simultaneous loaded sessions before rejecting additional loads (`0` = tier default).
+    pub max_loaded_sessions: usize,
+}
+
+impl Default for OrtSessionOptions {
+    fn default() -> Self {
+        Self {
+            intra_threads: 0,
+            inter_threads: 1,
+            max_model_bytes: 512 * 1024 * 1024,
+            enable_graph_optimizations: true,
+            max_loaded_sessions: 0,
+        }
+    }
+}
