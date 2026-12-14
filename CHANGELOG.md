@@ -556,3 +556,16 @@
   - Verified runtime zero-egress (`scripts/verify_offline_isolation.ps1`: `0` TCP/UDP PID sockets under poisoned `HTTP_PROXY`/`HTTPS_PROXY`), cryptographic model signing & Offline Lock (`docintel-models`: `Ed25519` + `SHA-256` + atomic rollback), AEAD vault encryption & redacted error/log hygiene (`security_threat_audit`: `3/3`), SBOM policy & notices (`generate_sbom.py --check-policy --check-notices`: `0` violations across `371` components), and ephemeral signing secret hygiene (`verify_signing_workflow.py`).
 - **Verification:**
   - `cargo deny check` ok, `verify_offline_isolation.ps1` (`2/2`), `security_threat_audit` (`3/3`), `docintel-models` (`2` suites: `6/6` passed), `generate_sbom.py --check-policy --check-notices` ok, `verify_signing_workflow.py` ok, `cargo fmt --all -- --check` ok, `cargo clippy --workspace --all-targets -- -D warnings` ok, `cargo test --workspace` (`190/190` passed across `27` suites), `cargo build -p docintel-ffi` ok, `flutter analyze` (`0` issues), and `flutter test --timeout 30s` (`65/65` passed).
+
+
+## [Subphase 10.6.1] - Performance & Reliability Acceptance Sign-Off (VERIFIED — Completes Phase 10.6)
+- **Objective:** Verify all Tier A/B/C latency, memory (RSS), ONNX Runtime EP acceleration, 100+ page sustained throughput, and SQLite crash-recovery budgets (`REQ-PERF-001`..`006`) against the current Stage 10 release build and record results in `PERFORMANCE.md`.
+- **Changes:**
+  - `PERFORMANCE.md`: Appended live Stage 10 (`10.6.1`) release-mode empirical benchmark row on Windows 11 (`x86_64`, `onnxruntime.dll 1.23.2`) covering `stage8_profile`, `stage8_ep_bench`, `stage8_stress_bench` (`120` pages), and `crash_recovery_audit` (`2/2`).
+  - `PROJECT_STATUS.md`: Promoted `10.5.1` (`e38e3a2`) to `APPROVED` and recorded `10.6.1` (`VERIFIED`, Phase 10.6 complete).
+- **Verification:**
+  - `cargo run --release -p docintel-bench --example stage8_profile` ok (`3.54 MB` baseline RSS, `51.86 MB` peak RSS = `11.5%` of Tier A `450.0 MB` cap; `13.22 ms` / `46.37 ms` PDF 150/300 DPI render; `312.38 ms` illumination / `199.81 ms` tone_color / `332.02 ms` sauvola / `117.05 ms` sharpen / `192.48 ms` lanczos3 at `12.0 MP`; `0.75 ms` PDF / `1.85 ms` DOCX 20-page emit).
+  - `cargo run --release -p docintel-bench --example stage8_ep_bench` ok (`0.781 ms` Level3 CPU `2.97x` speedup vs `2.322 ms` Level0, `Auto EP median: 0.951 ms`, `94.5%` ORT ops pruned `12/219`, `28.27 MB` RSS).
+  - `cargo run --release -p docintel-bench --example stage8_stress_bench` ok (`120/120` SQLite-checkpointed pages in `14,768.92 ms`, `6.59 ms` PDF+DOCX emit, `1,420.01 ms` PDFium 150 DPI tiled render with `1,523,648 B` TileCache peak / `1,436` LRU evictions, `15.49 MB` peak RSS).
+  - `cargo test -p docintel-core --test crash_recovery_audit` ok (`2/2` passed).
+  - `cargo fmt --all -- --check` ok, `cargo clippy --workspace --all-targets -- -D warnings` ok, `cargo deny --offline check --hide-inclusion-graph` ok, `cargo test --workspace` (`190/190` passed across `27` suites), `cargo build -p docintel-ffi` ok, `flutter analyze` (`0` issues), and `flutter test --timeout 30s` (`65/65` passed).
