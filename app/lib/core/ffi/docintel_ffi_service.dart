@@ -16,11 +16,15 @@ export 'generated/api.dart'
         FfiDeviceTier,
         FfiExportedFile,
         FfiImageComparisonResult,
+        FfiInstalledModelRecord,
         FfiJobEvent,
         FfiJobEvent_Cancelled,
         FfiJobEvent_Completed,
         FfiJobEvent_Progress,
         FfiJobEvent_Started,
+        FfiModelInstallSource,
+        FfiModelPackageKind,
+        FfiModelPackageTier,
         FfiNewPdfAnnotation,
         FfiNormalizedBox,
         FfiNormalizedPoint,
@@ -329,6 +333,84 @@ class DocIntelFfiService {
       imagePath: imagePath,
       regions: regions,
       tier: tier,
+    );
+  }
+
+  Future<List<ffi_api.FfiInstalledModelRecord>> listInstalledModels({
+    required String modelsDir,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.listInstalledModels(modelsDir: modelsDir);
+  }
+
+  Future<ffi_api.FfiInstalledModelRecord> importOfflineModelBundle({
+    required String modelsDir,
+    required String bundleDir,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.importOfflineModelBundle(
+      modelsDir: modelsDir,
+      bundleDir: bundleDir,
+    );
+  }
+
+  Future<ffi_api.FfiInstalledModelRecord> importOfflineModelFile({
+    required String modelsDir,
+    required String packageId,
+    required String version,
+    required String license,
+    required ffi_api.FfiModelPackageKind kind,
+    required ffi_api.FfiModelPackageTier tier,
+    required String onnxPath,
+    required String expectedSha256,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.importOfflineModelFile(
+      modelsDir: modelsDir,
+      packageId: packageId,
+      version: version,
+      license: license,
+      kind: kind,
+      tier: tier,
+      onnxPath: onnxPath,
+      expectedSha256: expectedSha256,
+    );
+  }
+
+  Future<ffi_api.FfiInstalledModelRecord> verifyInstalledModel({
+    required String modelsDir,
+    required String packageId,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.verifyInstalledModel(
+      modelsDir: modelsDir,
+      packageId: packageId,
+    );
+  }
+
+  Future<void> removeInstalledModel({
+    required String modelsDir,
+    required String packageId,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.removeInstalledModel(
+      modelsDir: modelsDir,
+      packageId: packageId,
+    );
+  }
+
+  Future<ffi_api.FfiInstalledModelRecord> downloadVerifiedModelBundle({
+    required String modelsDir,
+    required String manifestUrl,
+    required bool offlineLockEnabled,
+    required bool userOptInConfirmed,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.downloadVerifiedModelBundle(
+      modelsDir: modelsDir,
+      manifestUrl: manifestUrl,
+      offlineLockEnabled: offlineLockEnabled,
+      userOptInConfirmed: userOptInConfirmed,
     );
   }
 }

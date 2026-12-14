@@ -446,4 +446,77 @@ void main() {
     expect(hwReport.abstainedLineCount, 0);
     expect(hwReport.handwritingSuspected, isFalse);
   });
+
+  test(
+      'docintel-models offline import, verification, removal & Offline Lock work via FFI',
+      () async {
+    final Directory tmpDir =
+        await Directory.systemTemp.createTemp('docintel_dart_models_');
+    addTearDown(() async {
+      if (tmpDir.existsSync()) {
+        await tmpDir.delete(recursive: true);
+      }
+    });
+
+    final String sep = Platform.pathSeparator;
+    final Directory modelsRoot = Directory('${tmpDir.path}${sep}models_root');
+    final Directory bundleSrc = Directory('${tmpDir.path}${sep}offline_pack');
+    await bundleSrc.create(recursive: true);
+
+    const String payload = 'docintel-offline-ffi-test';
+    const String expectedSha =
+        '7791493b4f37a1ff36382d03d8df1372c6c85deae28197fb97a7fc83eb286f43';
+    final File modelFile = File('${bundleSrc.path}${sep}det.onnx');
+    await modelFile.writeAsString(payload, flush: true);
+
+    final File manifestFile = File('${bundleSrc.path}${sep}manifest.json');
+    await manifestFile.writeAsString(
+      '{"schema_version":1,"package_id":"ppocr-v4-ffi-tiny","version":"1.0.0",'
+      '"kind":"ocr_bundle","tier":"tiny","license":"Apache-2.0","languages":["en"],'
+      '"files":[{"relative_path":"det.onnx","sha256":"$expectedSha","size_bytes":${payload.length},"download_url":null}],'
+      '"signature_hex":null}',
+      flush: true,
+    );
+
+    final FfiInstalledModelRecord imported =
+        await service.importOfflineModelBundle(
+      modelsDir: modelsRoot.path,
+      bundleDir: bundleSrc.path,
+    );
+    expect(imported.packageId, 'ppocr-v4-ffi-tiny');
+    expect(imported.tier, FfiModelPackageTier.tiny);
+    expect(imported.source, FfiModelInstallSource.offlineLocalFile);
+    expect(imported.verifiedSha256.length, 64);
+
+    final List<FfiInstalledModelRecord> listed =
+        await service.listInstalledModels(modelsDir: modelsRoot.path);
+    expect(listed.length, 1);
+    expect(listed.first.packageId, 'ppocr-v4-ffi-tiny');
+
+    final FfiInstalledModelRecord verified =
+        await service.verifyInstalledModel(
+      modelsDir: modelsRoot.path,
+      packageId: 'ppocr-v4-ffi-tiny',
+    );
+    expect(verified.packageId, 'ppocr-v4-ffi-tiny');
+
+    // Offline Lock strictly blocks remote HTTPS download at FFI boundary.
+    await expectLater(
+      () => service.downloadVerifiedModelBundle(
+        modelsDir: modelsRoot.path,
+        manifestUrl: 'https://models.example.invalid/pack/manifest.json',
+        offlineLockEnabled: true,
+        userOptInConfirmed: true,
+      ),
+      throwsA(anything),
+    );
+
+    await service.removeInstalledModel(
+      modelsDir: modelsRoot.path,
+      packageId: 'ppocr-v4-ffi-tiny',
+    );
+    final List<FfiInstalledModelRecord> afterRemove =
+        await service.listInstalledModels(modelsDir: modelsRoot.path);
+    expect(afterRemove, isEmpty);
+  });
 }

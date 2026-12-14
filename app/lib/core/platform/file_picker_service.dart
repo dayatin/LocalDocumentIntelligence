@@ -77,6 +77,32 @@ class FilePickerService {
     extensions: <String>['pdf', 'png', 'jpg', 'jpeg', 'tif', 'tiff', 'webp'],
   );
 
+  static const XTypeGroup supportedModelPackagesGroup = XTypeGroup(
+    label: 'Model Manifests & Weights',
+    extensions: <String>['json', 'onnx'],
+  );
+
+  /// Prompts the user to select a local model bundle `manifest.json` or `.onnx` weight file.
+  Future<SelectedDocumentFile?> pickModelPackageFile() async {
+    final List<XFile> picked = await _backend.openFiles(
+      acceptedTypeGroups: const <XTypeGroup>[supportedModelPackagesGroup],
+    );
+    for (final XFile file in picked) {
+      if (file.path.isEmpty) {
+        continue;
+      }
+      final File ioFile = File(file.path);
+      final int sizeBytes =
+          ioFile.existsSync() ? ioFile.lengthSync() : await file.length();
+      return SelectedDocumentFile(
+        name: file.name,
+        path: file.path,
+        sizeBytes: sizeBytes,
+      );
+    }
+    return null;
+  }
+
   /// Prompts the user to select one or more local PDF or image documents.
   Future<List<SelectedDocumentFile>> pickDocuments() async {
     final List<XFile> picked = await _backend.openFiles(

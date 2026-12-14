@@ -34,7 +34,7 @@ native_libs/
 *.xcframework/
 
 # Downloaded AI / OCR models & language packs (never commit large weights)
-models/
+/models/
 *.onnx
 *.onnx.data
 *.traineddata

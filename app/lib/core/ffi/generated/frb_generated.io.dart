@@ -89,10 +89,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FfiImageComparisonResult dco_decode_ffi_image_comparison_result(dynamic raw);
 
   @protected
+  FfiInstalledModelRecord dco_decode_ffi_installed_model_record(dynamic raw);
+
+  @protected
   FfiJobEvent dco_decode_ffi_job_event(dynamic raw);
 
   @protected
   FfiMetadataFieldPatch dco_decode_ffi_metadata_field_patch(dynamic raw);
+
+  @protected
+  FfiModelInstallSource dco_decode_ffi_model_install_source(dynamic raw);
+
+  @protected
+  FfiModelPackageKind dco_decode_ffi_model_package_kind(dynamic raw);
+
+  @protected
+  FfiModelPackageTier dco_decode_ffi_model_package_tier(dynamic raw);
 
   @protected
   FfiNewPdfAnnotation dco_decode_ffi_new_pdf_annotation(dynamic raw);
@@ -179,6 +191,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int dco_decode_i_32(dynamic raw);
 
   @protected
+  List<String> dco_decode_list_String(dynamic raw);
+
+  @protected
   List<FfiBatchImageOutcome> dco_decode_list_ffi_batch_image_outcome(
     dynamic raw,
   );
@@ -188,6 +203,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<FfiExportedFile> dco_decode_list_ffi_exported_file(dynamic raw);
+
+  @protected
+  List<FfiInstalledModelRecord> dco_decode_list_ffi_installed_model_record(
+    dynamic raw,
+  );
 
   @protected
   List<FfiNewPdfAnnotation> dco_decode_list_ffi_new_pdf_annotation(dynamic raw);
@@ -337,10 +357,30 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  FfiInstalledModelRecord sse_decode_ffi_installed_model_record(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   FfiJobEvent sse_decode_ffi_job_event(SseDeserializer deserializer);
 
   @protected
   FfiMetadataFieldPatch sse_decode_ffi_metadata_field_patch(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiModelInstallSource sse_decode_ffi_model_install_source(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiModelPackageKind sse_decode_ffi_model_package_kind(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiModelPackageTier sse_decode_ffi_model_package_tier(
     SseDeserializer deserializer,
   );
 
@@ -469,6 +509,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int sse_decode_i_32(SseDeserializer deserializer);
 
   @protected
+  List<String> sse_decode_list_String(SseDeserializer deserializer);
+
+  @protected
   List<FfiBatchImageOutcome> sse_decode_list_ffi_batch_image_outcome(
     SseDeserializer deserializer,
   );
@@ -480,6 +523,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<FfiExportedFile> sse_decode_list_ffi_exported_file(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<FfiInstalledModelRecord> sse_decode_list_ffi_installed_model_record(
     SseDeserializer deserializer,
   );
 
@@ -668,11 +716,35 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_ffi_installed_model_record(
+    FfiInstalledModelRecord self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_ffi_job_event(FfiJobEvent self, SseSerializer serializer);
 
   @protected
   void sse_encode_ffi_metadata_field_patch(
     FfiMetadataFieldPatch self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_model_install_source(
+    FfiModelInstallSource self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_model_package_kind(
+    FfiModelPackageKind self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_model_package_tier(
+    FfiModelPackageTier self,
     SseSerializer serializer,
   );
 
@@ -842,6 +914,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_i_32(int self, SseSerializer serializer);
 
   @protected
+  void sse_encode_list_String(List<String> self, SseSerializer serializer);
+
+  @protected
   void sse_encode_list_ffi_batch_image_outcome(
     List<FfiBatchImageOutcome> self,
     SseSerializer serializer,
@@ -856,6 +931,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_ffi_exported_file(
     List<FfiExportedFile> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_ffi_installed_model_record(
+    List<FfiInstalledModelRecord> self,
     SseSerializer serializer,
   );
 

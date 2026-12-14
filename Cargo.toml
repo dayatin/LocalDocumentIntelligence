@@ -51,6 +51,7 @@ hex = "0.4"
 flate2 = "1.1"
 crc32fast = "1.5"
 tempfile = "3.27"
+ureq = { version = "3.6", default-features = false, features = ["native-tls-no-default", "gzip"] }
 aes-gcm = "0.10"
 zeroize = { version = "1.8", features = ["derive"] }
 tracing = { version = "0.1", default-features = false, features = ["std"] }

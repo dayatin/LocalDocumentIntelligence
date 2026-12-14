@@ -10,7 +10,7 @@ part 'api.freezed.dart';
 
 // These functions are ignored because they are not marked as `pub`: `clone_pdf_session`, `emit_event`, `fnv1a_hash`, `register`, `with_pdf_runtime`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `JobRegistrationGuard`, `PdfSessionRuntime`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`
 
 /// Returns workspace runtime topology confirming offline isolation outside `docintel-models`.
 Future<List<FfiSubsystemInfo>> getRuntimeTopology() =>
@@ -223,6 +223,75 @@ Future<FfiUncertaintyReport> inspectImageHandwritingUncertainty({
   imagePath: imagePath,
   regions: regions,
   tier: tier,
+);
+
+/// Lists all locally installed verified model packages in `models_dir` offline.
+Future<List<FfiInstalledModelRecord>> listInstalledModels({
+  required String modelsDir,
+}) => RustLib.instance.api.crateApiListInstalledModels(modelsDir: modelsDir);
+
+/// Imports an offline bundle directory (`manifest.json` + artifacts) into `models_dir` with 0 network calls.
+Future<FfiInstalledModelRecord> importOfflineModelBundle({
+  required String modelsDir,
+  required String bundleDir,
+}) => RustLib.instance.api.crateApiImportOfflineModelBundle(
+  modelsDir: modelsDir,
+  bundleDir: bundleDir,
+);
+
+/// Imports a standalone local `.onnx` file into `models_dir` offline with license and SHA-256 verification.
+Future<FfiInstalledModelRecord> importOfflineModelFile({
+  required String modelsDir,
+  required String packageId,
+  required String version,
+  required String license,
+  required FfiModelPackageKind kind,
+  required FfiModelPackageTier tier,
+  required String onnxPath,
+  required String expectedSha256,
+}) => RustLib.instance.api.crateApiImportOfflineModelFile(
+  modelsDir: modelsDir,
+  packageId: packageId,
+  version: version,
+  license: license,
+  kind: kind,
+  tier: tier,
+  onnxPath: onnxPath,
+  expectedSha256: expectedSha256,
+);
+
+/// Re-verifies every installed artifact for `package_id` against its expected SHA-256 checksum.
+Future<FfiInstalledModelRecord> verifyInstalledModel({
+  required String modelsDir,
+  required String packageId,
+}) => RustLib.instance.api.crateApiVerifyInstalledModel(
+  modelsDir: modelsDir,
+  packageId: packageId,
+);
+
+/// Removes an installed local model package from `models_dir`.
+Future<void> removeInstalledModel({
+  required String modelsDir,
+  required String packageId,
+}) => RustLib.instance.api.crateApiRemoveInstalledModel(
+  modelsDir: modelsDir,
+  packageId: packageId,
+);
+
+/// Performs an opt-in, resumable HTTPS manifest + package download into `models_dir`.
+///
+/// Strictly blocked before opening any socket when `offline_lock_enabled == true` or
+/// `user_opt_in_confirmed == false`.
+Future<FfiInstalledModelRecord> downloadVerifiedModelBundle({
+  required String modelsDir,
+  required String manifestUrl,
+  required bool offlineLockEnabled,
+  required bool userOptInConfirmed,
+}) => RustLib.instance.api.crateApiDownloadVerifiedModelBundle(
+  modelsDir: modelsDir,
+  manifestUrl: manifestUrl,
+  offlineLockEnabled: offlineLockEnabled,
+  userOptInConfirmed: userOptInConfirmed,
 );
 
 /// Per-item outcome returned from [`run_image_batch_restoration`].
@@ -618,6 +687,87 @@ class FfiImageComparisonResult {
           savedOutputBytes == other.savedOutputBytes;
 }
 
+/// FFI-safe installed local model package summary (`REQ-AI-005`).
+class FfiInstalledModelRecord {
+  /// Unique package identifier.
+  final String packageId;
+
+  /// Installed semantic version string.
+  final String version;
+
+  /// Package functional category.
+  final FfiModelPackageKind kind;
+
+  /// Footprint tier (`Tiny`, `Standard`, `Accurate`).
+  final FfiModelPackageTier tier;
+
+  /// Permissive SPDX license expression.
+  final String license;
+
+  /// Supported BCP-47 languages or script tags.
+  final List<String> languages;
+
+  /// Local app-private installation directory.
+  final String installDir;
+
+  /// Installation provenance (`OfflineLocalFile` vs `OptInHttpsDownload`).
+  final FfiModelInstallSource source;
+
+  /// Cumulative verified byte size on disk.
+  final BigInt totalBytes;
+
+  /// Package-level verified SHA-256 summary hex digest.
+  final String verifiedSha256;
+
+  /// Unix epoch installation timestamp in seconds.
+  final BigInt installedAtEpochSecs;
+
+  const FfiInstalledModelRecord({
+    required this.packageId,
+    required this.version,
+    required this.kind,
+    required this.tier,
+    required this.license,
+    required this.languages,
+    required this.installDir,
+    required this.source,
+    required this.totalBytes,
+    required this.verifiedSha256,
+    required this.installedAtEpochSecs,
+  });
+
+  @override
+  int get hashCode =>
+      packageId.hashCode ^
+      version.hashCode ^
+      kind.hashCode ^
+      tier.hashCode ^
+      license.hashCode ^
+      languages.hashCode ^
+      installDir.hashCode ^
+      source.hashCode ^
+      totalBytes.hashCode ^
+      verifiedSha256.hashCode ^
+      installedAtEpochSecs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiInstalledModelRecord &&
+          runtimeType == other.runtimeType &&
+          packageId == other.packageId &&
+          version == other.version &&
+          kind == other.kind &&
+          tier == other.tier &&
+          license == other.license &&
+          languages == other.languages &&
+          installDir == other.installDir &&
+          source == other.source &&
+          totalBytes == other.totalBytes &&
+          verifiedSha256 == other.verifiedSha256 &&
+          installedAtEpochSecs == other.installedAtEpochSecs;
+}
+
 @freezed
 sealed class FfiJobEvent with _$FfiJobEvent {
   const FfiJobEvent._();
@@ -676,6 +826,45 @@ sealed class FfiMetadataFieldPatch with _$FfiMetadataFieldPatch {
 
   /// Remove the property completely.
   const factory FfiMetadataFieldPatch.clear() = FfiMetadataFieldPatch_Clear;
+}
+
+/// FFI-safe provenance source for an installed model package.
+enum FfiModelInstallSource {
+  /// Imported 100% offline from a user-selected local directory or file.
+  offlineLocalFile,
+
+  /// Downloaded via explicit user opt-in HTTPS transfer.
+  optInHttpsDownload,
+}
+
+/// FFI-safe model package functional category (`REQ-AI-005`).
+enum FfiModelPackageKind {
+  /// PaddleOCR ONNX detector + recognizer bundle.
+  ocrBundle,
+
+  /// Script-specific OCR dictionary / recognition language pack.
+  languagePack,
+
+  /// Document layout or table structure ONNX model.
+  layoutOrTable,
+
+  /// Local summarization, classification, or extraction model.
+  summarization,
+
+  /// Offline-verified signed application update payload.
+  appUpdate,
+}
+
+/// FFI-safe model footprint tier (`REQ-AI-004`, `REQ-AI-005`).
+enum FfiModelPackageTier {
+  /// Compact Tier A quantized weights.
+  tiny,
+
+  /// Balanced Tier B weights.
+  standard,
+
+  /// High-accuracy Tier C weights.
+  accurate,
 }
 
 /// Request payload for persisting a new PDF annotation.

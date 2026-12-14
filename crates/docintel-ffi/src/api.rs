@@ -22,6 +22,10 @@ use docintel_core::pdf::{
     PdfMetadata, PdfMetadataPatch, PdfNormalizedPoint, PdfiumEngine, RenderRequest, TileCache,
     TileCacheStats, TiledPdfRenderer,
 };
+use docintel_models::{
+    DownloadPolicy, InstallSource, InstalledModelRecord, LocalModelCatalog, ModelPackageKind,
+    ModelPackageTier, OfflineSingleFileSpec, OptInHttpsDownloader,
+};
 use docintel_types::{
     CancelToken, DeviceTier, DocIntelError, NormalizedBBox, PageIndex, ResourceLimits,
 };
@@ -1742,6 +1746,248 @@ pub fn inspect_image_handwriting_uncertainty(
     })
 }
 
+/// FFI-safe model package functional category (`REQ-AI-005`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FfiModelPackageKind {
+    /// PaddleOCR ONNX detector + recognizer bundle.
+    OcrBundle,
+    /// Script-specific OCR dictionary / recognition language pack.
+    LanguagePack,
+    /// Document layout or table structure ONNX model.
+    LayoutOrTable,
+    /// Local summarization, classification, or extraction model.
+    Summarization,
+    /// Offline-verified signed application update payload.
+    AppUpdate,
+}
+
+impl From<FfiModelPackageKind> for ModelPackageKind {
+    fn from(value: FfiModelPackageKind) -> Self {
+        match value {
+            FfiModelPackageKind::OcrBundle => Self::OcrBundle,
+            FfiModelPackageKind::LanguagePack => Self::LanguagePack,
+            FfiModelPackageKind::LayoutOrTable => Self::LayoutOrTable,
+            FfiModelPackageKind::Summarization => Self::Summarization,
+            FfiModelPackageKind::AppUpdate => Self::AppUpdate,
+        }
+    }
+}
+
+impl From<ModelPackageKind> for FfiModelPackageKind {
+    fn from(value: ModelPackageKind) -> Self {
+        match value {
+            ModelPackageKind::OcrBundle => Self::OcrBundle,
+            ModelPackageKind::LanguagePack => Self::LanguagePack,
+            ModelPackageKind::LayoutOrTable => Self::LayoutOrTable,
+            ModelPackageKind::Summarization => Self::Summarization,
+            ModelPackageKind::AppUpdate => Self::AppUpdate,
+        }
+    }
+}
+
+/// FFI-safe model footprint tier (`REQ-AI-004`, `REQ-AI-005`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FfiModelPackageTier {
+    /// Compact Tier A quantized weights.
+    Tiny,
+    /// Balanced Tier B weights.
+    Standard,
+    /// High-accuracy Tier C weights.
+    Accurate,
+}
+
+impl From<FfiModelPackageTier> for ModelPackageTier {
+    fn from(value: FfiModelPackageTier) -> Self {
+        match value {
+            FfiModelPackageTier::Tiny => Self::Tiny,
+            FfiModelPackageTier::Standard => Self::Standard,
+            FfiModelPackageTier::Accurate => Self::Accurate,
+        }
+    }
+}
+
+impl From<ModelPackageTier> for FfiModelPackageTier {
+    fn from(value: ModelPackageTier) -> Self {
+        match value {
+            ModelPackageTier::Tiny => Self::Tiny,
+            ModelPackageTier::Standard => Self::Standard,
+            ModelPackageTier::Accurate => Self::Accurate,
+        }
+    }
+}
+
+/// FFI-safe provenance source for an installed model package.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FfiModelInstallSource {
+    /// Imported 100% offline from a user-selected local directory or file.
+    OfflineLocalFile,
+    /// Downloaded via explicit user opt-in HTTPS transfer.
+    OptInHttpsDownload,
+}
+
+impl From<InstallSource> for FfiModelInstallSource {
+    fn from(value: InstallSource) -> Self {
+        match value {
+            InstallSource::OfflineLocalFile => Self::OfflineLocalFile,
+            InstallSource::OptInHttpsDownload => Self::OptInHttpsDownload,
+        }
+    }
+}
+
+/// FFI-safe installed local model package summary (`REQ-AI-005`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FfiInstalledModelRecord {
+    /// Unique package identifier.
+    pub package_id: String,
+    /// Installed semantic version string.
+    pub version: String,
+    /// Package functional category.
+    pub kind: FfiModelPackageKind,
+    /// Footprint tier (`Tiny`, `Standard`, `Accurate`).
+    pub tier: FfiModelPackageTier,
+    /// Permissive SPDX license expression.
+    pub license: String,
+    /// Supported BCP-47 languages or script tags.
+    pub languages: Vec<String>,
+    /// Local app-private installation directory.
+    pub install_dir: String,
+    /// Installation provenance (`OfflineLocalFile` vs `OptInHttpsDownload`).
+    pub source: FfiModelInstallSource,
+    /// Cumulative verified byte size on disk.
+    pub total_bytes: u64,
+    /// Package-level verified SHA-256 summary hex digest.
+    pub verified_sha256: String,
+    /// Unix epoch installation timestamp in seconds.
+    pub installed_at_epoch_secs: u64,
+}
+
+impl From<InstalledModelRecord> for FfiInstalledModelRecord {
+    fn from(rec: InstalledModelRecord) -> Self {
+        Self {
+            package_id: rec.package_id,
+            version: rec.version,
+            kind: rec.kind.into(),
+            tier: rec.tier.into(),
+            license: rec.license,
+            languages: rec.languages,
+            install_dir: rec.install_dir.to_string_lossy().to_string(),
+            source: rec.source.into(),
+            total_bytes: rec.total_bytes,
+            verified_sha256: rec.verified_sha256,
+            installed_at_epoch_secs: rec.installed_at_epoch_secs,
+        }
+    }
+}
+
+/// Lists all locally installed verified model packages in `models_dir` offline.
+pub fn list_installed_models(models_dir: String) -> Result<Vec<FfiInstalledModelRecord>, String> {
+    ffi_boundary("models", || {
+        let catalog = LocalModelCatalog::open(Path::new(&models_dir))?;
+        Ok(catalog
+            .list_installed()?
+            .into_iter()
+            .map(FfiInstalledModelRecord::from)
+            .collect())
+    })
+}
+
+/// Imports an offline bundle directory (`manifest.json` + artifacts) into `models_dir` with 0 network calls.
+pub fn import_offline_model_bundle(
+    models_dir: String,
+    bundle_dir: String,
+) -> Result<FfiInstalledModelRecord, String> {
+    ffi_boundary("models", || {
+        let catalog = LocalModelCatalog::open(Path::new(&models_dir))?;
+        let rec = catalog.import_offline_bundle_dir(Path::new(&bundle_dir), &CancelToken::new())?;
+        Ok(rec.into())
+    })
+}
+
+/// Imports a standalone local `.onnx` file into `models_dir` offline with license and SHA-256 verification.
+#[allow(clippy::too_many_arguments)]
+pub fn import_offline_model_file(
+    models_dir: String,
+    package_id: String,
+    version: String,
+    license: String,
+    kind: FfiModelPackageKind,
+    tier: FfiModelPackageTier,
+    onnx_path: String,
+    expected_sha256: String,
+) -> Result<FfiInstalledModelRecord, String> {
+    ffi_boundary("models", || {
+        let catalog = LocalModelCatalog::open(Path::new(&models_dir))?;
+        let filename = Path::new(&onnx_path)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("model.onnx")
+            .to_string();
+        let spec = OfflineSingleFileSpec {
+            package_id,
+            version,
+            kind: kind.into(),
+            tier: tier.into(),
+            license,
+            languages: vec!["en".to_string()],
+            target_relative_path: filename,
+            expected_sha256,
+        };
+        let rec = catalog.import_offline_file(&spec, Path::new(&onnx_path), &CancelToken::new())?;
+        Ok(rec.into())
+    })
+}
+
+/// Re-verifies every installed artifact for `package_id` against its expected SHA-256 checksum.
+pub fn verify_installed_model(
+    models_dir: String,
+    package_id: String,
+) -> Result<FfiInstalledModelRecord, String> {
+    ffi_boundary("models", || {
+        let catalog = LocalModelCatalog::open(Path::new(&models_dir))?;
+        let rec = catalog.verify_installed(&package_id, &CancelToken::new())?;
+        Ok(rec.into())
+    })
+}
+
+/// Removes an installed local model package from `models_dir`.
+pub fn remove_installed_model(models_dir: String, package_id: String) -> Result<(), String> {
+    ffi_boundary("models", || {
+        let catalog = LocalModelCatalog::open(Path::new(&models_dir))?;
+        catalog.remove_installed(&package_id)
+    })
+}
+
+/// Performs an opt-in, resumable HTTPS manifest + package download into `models_dir`.
+///
+/// Strictly blocked before opening any socket when `offline_lock_enabled == true` or
+/// `user_opt_in_confirmed == false`.
+pub fn download_verified_model_bundle(
+    models_dir: String,
+    manifest_url: String,
+    offline_lock_enabled: bool,
+    user_opt_in_confirmed: bool,
+) -> Result<FfiInstalledModelRecord, String> {
+    ffi_boundary("models", || {
+        let policy = DownloadPolicy {
+            offline_lock_enabled,
+            user_opt_in_confirmed,
+            require_https: true,
+            ..DownloadPolicy::default()
+        };
+        OptInHttpsDownloader::ensure_download_permitted(&manifest_url, &policy)?;
+        let catalog = LocalModelCatalog::open(Path::new(&models_dir))?;
+        let downloader = OptInHttpsDownloader::new(&policy);
+        let rec = downloader.download_manifest_and_package(
+            &catalog,
+            &manifest_url,
+            &policy,
+            &CancelToken::new(),
+            &mut |_| {},
+        )?;
+        Ok(rec.into())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2258,6 +2504,68 @@ mod tests {
             );
         }
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn model_registry_and_offline_import_ffi_work() {
+        let dir = std::env::temp_dir().join(format!("docintel_ffi_models_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+
+        let models_dir = dir.join("models_root");
+        let src_onnx = dir.join("ocr-tiny.onnx");
+        let payload = b"OFFLINE_ONNX_FFI_PAYLOAD";
+        assert!(std::fs::write(&src_onnx, payload).is_ok());
+        let expected_sha = docintel_models::sha256_bytes(payload);
+
+        let imported = import_offline_model_file(
+            models_dir.to_string_lossy().to_string(),
+            "ppocr-v4-en-tiny".to_string(),
+            "4.0.0".to_string(),
+            "Apache-2.0".to_string(),
+            FfiModelPackageKind::OcrBundle,
+            FfiModelPackageTier::Tiny,
+            src_onnx.to_string_lossy().to_string(),
+            expected_sha,
+        );
+        assert!(imported.is_ok(), "offline import failed: {imported:?}");
+
+        let listed = list_installed_models(models_dir.to_string_lossy().to_string());
+        assert!(listed.is_ok());
+        if let Ok(items) = listed {
+            assert_eq!(items.len(), 1);
+            assert_eq!(items[0].package_id, "ppocr-v4-en-tiny");
+            assert_eq!(items[0].tier, FfiModelPackageTier::Tiny);
+            assert_eq!(items[0].source, FfiModelInstallSource::OfflineLocalFile);
+        }
+
+        let verified = verify_installed_model(
+            models_dir.to_string_lossy().to_string(),
+            "ppocr-v4-en-tiny".to_string(),
+        );
+        assert!(verified.is_ok());
+
+        // Offline Lock strictly blocks remote download before any socket call.
+        let blocked = download_verified_model_bundle(
+            models_dir.to_string_lossy().to_string(),
+            "https://example.invalid/manifest.json".to_string(),
+            true,
+            true,
+        );
+        assert!(blocked.is_err());
+
+        assert!(remove_installed_model(
+            models_dir.to_string_lossy().to_string(),
+            "ppocr-v4-en-tiny".to_string()
+        )
+        .is_ok());
+        assert_eq!(
+            list_installed_models(models_dir.to_string_lossy().to_string())
+                .map(|v| v.len())
+                .unwrap_or(99),
+            0
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
