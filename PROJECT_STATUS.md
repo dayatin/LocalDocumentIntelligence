@@ -87,7 +87,15 @@
 
 | Stage | Phase | Subphase | Status | Time | Tokens | Evidence |
 |---|---|---|---|---|---|---|
-| 6 | 6.1 ONNX Runtime integration | 6.1.1 ONNX Runtime (`ort`) integration in `docintel-ai` | VERIFIED | ~14m AI / 90s cmd | ~20,000 (est.) | Integrated zero-network `ort 2.0.0-rc.15` (`load-dynamic`, `api-23`, `ndarray 0.17`, telemetry disabled) in `crates/docintel-ai/src/{types,runtime,lib}.rs` implementing `InferenceRuntime`, `OrtRuntime` library discovery (`DOCINTEL_ORT_PATH`, `ORT_DYLIB_PATH`, `native_libs/<platform>/`), `catch_unwind` FFI guards, deterministic CPU fallback, `TensorValue` / `TensorMap`, and `max_model_bytes` / `max_loaded_sessions` limits; pinned `onnxruntime.dll 1.23.2` SHA-256 (`93457c4f...`) in `native_deps.lock.json`; verified live opset-17 `Mul -> Add` ONNX tensor inference (`[8.5, 8.5]`), corrupt/missing/oversized/residency/cancellation guards, `cargo fmt`/`clippy -D warnings`, `cargo deny check` (all ok, 0 network deps), `cargo test --workspace` (`93/93` passed: `4` in `docintel-ai`), `docintel-ffi` build, `flutter analyze` (`0`), and `flutter test` (`36/36` passed). Completes Phase 6.1. |
+| 6 | 6.1 ONNX Runtime integration | 6.1.1 ONNX Runtime (`ort`) integration in `docintel-ai` | APPROVED | ~14m AI / 90s cmd | ~20,000 (est.) | Integrated zero-network `ort 2.0.0-rc.15` (`load-dynamic`, `api-23`, `ndarray 0.17`, telemetry disabled) in `crates/docintel-ai/src/{types,runtime,lib}.rs` implementing `InferenceRuntime`, `OrtRuntime` library discovery (`DOCINTEL_ORT_PATH`, `ORT_DYLIB_PATH`, `native_libs/<platform>/`), `catch_unwind` FFI guards, deterministic CPU fallback, `TensorValue` / `TensorMap`, and `max_model_bytes` / `max_loaded_sessions` limits; pinned `onnxruntime.dll 1.23.2` SHA-256 (`93457c4f...`) in `native_deps.lock.json`; verified live opset-17 `Mul -> Add` ONNX tensor inference (`[8.5, 8.5]`), corrupt/missing/oversized/residency/cancellation guards, `cargo fmt`/`clippy -D warnings`, `cargo deny check` (all ok, 0 network deps), `cargo test --workspace` (`93/93` passed: `4` in `docintel-ai`), `docintel-ffi` build, `flutter analyze` (`0`), and `flutter test` (`36/36` passed) (commit `cfb0603`). Completes Phase 6.1. |
+
+---
+
+## Stage 4 Active Progress (OCR & Document Intelligence)
+
+| Stage | Phase | Subphase | Status | Time | Tokens | Evidence |
+|---|---|---|---|---|---|---|
+| 4 | 4.1 OCR runtime & model registry | 4.1.1 `docintel-ocr` runtime abstraction & local model registry link | VERIFIED | ~14m AI / 80s cmd | ~20,000 (est.) | Implemented `docintel-ocr` runtime abstraction (`OcrEngine` trait, `OcrOptions`, `OcrWord`/`OcrLine`/`OcrBlock`/`PageOcrResult` with calibrated `Confidence`, explicit `uncertain` & `handwriting_suspected` flags, and `Provenance::RecoveredOcr`), verified offline local bundle registry (`LocalOcrModelRegistry`, `OcrModelManifest`, `OcrModelArtifact`, `OcrModelRole`, Tier 1–3 SPDX license gate, `ResourceLimits::validate_safe_relative_path` traversal guard, streaming SHA-256 verification), and live ONNX Runtime bridge (`PaddleOrtRuntimeLink`, `PaddleOcrEngine`, `image_to_imagenet_nchw`, `align_det_dimensions`) in `crates/docintel-ocr/src/{types,registry,engine,lib}.rs` plus `InferenceRuntime::describe_session` (`docintel-ai`); verified real offline opset-17 `det.onnx` + `rec_en.onnx` + `en_dict.txt` loading into `OrtRuntime`, end-to-end dark-ink inference vs blank-page non-hallucination, tamper/CC-BY-NC/traversal/cancel rejection, `cargo fmt`/`clippy -D warnings`, `cargo deny check` (all ok, 0 network deps), `cargo test --workspace` (`95/95` passed: `3` in `docintel-ocr`), `docintel-ffi` build, `flutter analyze` (`0`), and `flutter test` (`36/36` passed). Completes Phase 4.1. |
 
 ---
 
@@ -95,7 +103,7 @@
 
 | Stage | Phase | Subphase | Status | Time | Tokens | Evidence |
 |---|---|---|---|---|---|---|
-| 4 | 4.1–4.8 OCR and Document Intelligence | 4.1.1 `docintel-ocr` runtime abstraction (queued after `6.1.1`) | NOT_STARTED | — | — | Pending `6.1.1` user approval. |
+| 4 | 4.2–4.8 OCR and Document Intelligence | 4.2.1 Offline language packs & multilingual recognition | NOT_STARTED | — | — | Pending `4.1.1` user approval. |
 | 5 | 5.1–5.7 Document Reconstruction | TBD (0.2.5) | NOT_STARTED | — | — | — |
 | 6 | 6.2–6.8 Local AI and Model Management | 6.2.1–6.8.1 | NOT_STARTED | — | — | `6.1.1` complete (`VERIFIED`). |
 | 7 | 7.1–7.8 Advanced User Experience | TBD (0.2.5) | NOT_STARTED | — | — | — |

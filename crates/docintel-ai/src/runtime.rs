@@ -46,6 +46,9 @@ pub trait InferenceRuntime: Send + Sync {
         cancel: &CancelToken,
     ) -> DocIntelResult<TensorMap>;
 
+    /// Returns tensor metadata descriptors (`inputs`, `outputs`, active EP) for a loaded session.
+    fn describe_session(&self, session: SessionId) -> DocIntelResult<SessionDescriptor>;
+
     /// Unloads a loaded session and releases its native ONNX Runtime memory.
     fn unload_session(&self, session: SessionId) -> DocIntelResult<()>;
 }
@@ -341,6 +344,10 @@ impl InferenceRuntime for OrtRuntime {
         ep_pref: ExecutionProviderPref,
     ) -> DocIntelResult<SessionId> {
         self.load_session_with_options(model, ep_pref, &self.default_options)
+    }
+
+    fn describe_session(&self, session_id: SessionId) -> DocIntelResult<SessionDescriptor> {
+        self.session_descriptor(session_id)
     }
 
     fn run(

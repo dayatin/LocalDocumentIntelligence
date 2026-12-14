@@ -1,6 +1,21 @@
 //! Native Rust PaddleOCR ONNX pipeline, optional Tesseract fallback, reading order, tables, and math (`ADR-005`).
 //!
-//! Zero network dependencies permitted. Full implementation scheduled in Stage `4`.
+//! Zero network dependencies permitted (`REQ-OCR-001`, `REQ-SEC-001`).
+
+pub mod engine;
+pub mod registry;
+pub mod types;
+
+pub use engine::{
+    align_det_dimensions, image_to_imagenet_nchw, OcrEngine, PaddleOcrEngine, PaddleOrtRuntimeLink,
+};
+pub use registry::{
+    sha256_hex, validate_ocr_license, verify_file_sha256, LocalOcrModelRegistry, OcrModelArtifact,
+    OcrModelManifest, OcrModelRole, ResolvedOcrModelPair,
+};
+pub use types::{
+    OcrBackendKind, OcrBlock, OcrBlockKind, OcrLine, OcrOptions, OcrWord, PageOcrResult,
+};
 
 use docintel_types::SubsystemInfo;
 
