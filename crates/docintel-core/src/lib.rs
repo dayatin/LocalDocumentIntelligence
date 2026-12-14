@@ -5,8 +5,10 @@
 pub mod intelligence_pipeline;
 pub mod logging;
 pub mod ocr_pipeline;
+pub mod power;
 pub mod scheduler;
 
+pub use docintel_ai as ai;
 pub use docintel_image as image;
 pub use docintel_ocr as ocr;
 pub use docintel_pdf as pdf;
@@ -24,7 +26,16 @@ pub use ocr_pipeline::{
     add_ocr_text_layer_to_existing_pdf, build_searchable_pdf_with_ocr, index_ocr_pages_into_fts5,
     ocr_page_to_searchable_layer,
 };
-pub use scheduler::{BoundedJobScheduler, JobExecutionReport, SchedulerConfig};
+pub use power::{
+    classify_temperature_celsius, default_model_tier_for_device, evaluate_power_thermal_policy,
+    parse_sysfs_power_and_thermal, probe_device_power_snapshot, BatteryStatus, DevicePowerSnapshot,
+    EpPowerMode, OsPowerMonitor, PowerAndThermalMonitor, SimulatedPowerMonitor, ThermalState,
+    ThrottlePolicyDecision, FAIR_THERMAL_COOLDOWN_MS, LOW_BATTERY_THRESHOLD_PCT,
+    SERIOUS_THERMAL_COOLDOWN_MS,
+};
+pub use scheduler::{
+    BoundedJobScheduler, JobExecutionReport, SchedulerConfig, ThermalJobExecutionReport,
+};
 
 use docintel_types::SubsystemInfo;
 

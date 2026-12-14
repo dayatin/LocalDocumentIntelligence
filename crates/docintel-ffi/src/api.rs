@@ -1750,12 +1750,17 @@ fn run_streaming_batch_core(
     let logical_cores = std::thread::available_parallelism()
         .map(|n| n.get() as u32)
         .unwrap_or(2);
+    let initial_power = docintel_core::probe_device_power_snapshot();
+    let initial_policy = docintel_core::evaluate_power_thermal_policy(
+        &initial_power,
+        rust_tier,
+        logical_cores,
+        None,
+    );
     let effective_workers = if items.is_empty() {
         0
     } else {
-        (rust_tier.max_page_workers(logical_cores).max(1) as usize)
-            .min(items.len())
-            .max(1)
+        initial_policy.max_workers.min(items.len()).max(1)
     };
     let total = items.len();
     let total_u32 = u32::try_from(total).unwrap_or(u32::MAX);
@@ -1811,6 +1816,21 @@ fn run_streaming_batch_core(
     std::thread::scope(|scope| {
         for _ in 0..effective_workers {
             scope.spawn(|| loop {
+                let loop_power = docintel_core::evaluate_power_thermal_policy(
+                    &docintel_core::probe_device_power_snapshot(),
+                    rust_tier,
+                    logical_cores,
+                    None,
+                );
+                if loop_power.should_pause_for_critical_thermal {
+                    pause_signal.set_paused(true);
+                } else if loop_power.inter_page_cooldown > Duration::ZERO
+                    && next_idx.load(Ordering::Acquire) > 0
+                    && !cancel.is_cancelled()
+                {
+                    std::thread::sleep(loop_power.inter_page_cooldown);
+                }
+
                 if pause_signal.is_paused()
                     && !cancel.is_cancelled()
                     && next_idx.load(Ordering::Acquire) < total

@@ -545,6 +545,18 @@ impl LocalDatabase {
         Ok(pages)
     }
 
+    /// Returns the persisted status string (e.g. `"running"`, `"paused_thermal"`, `"completed"`) for `job_id`.
+    pub fn job_status(&self, job_id: &JobId) -> DocIntelResult<Option<String>> {
+        self.conn
+            .query_row(
+                "SELECT status FROM jobs WHERE job_id = ?1",
+                params![job_id.0],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|err| map_sqlite_err("JOB_STATUS_QUERY", err))
+    }
+
     /// Persists a typed application setting key/value pair.
     pub fn set_setting(&self, key: &str, value: &str, updated_at: i64) -> DocIntelResult<()> {
         self.conn
