@@ -326,7 +326,94 @@ pub(crate) fn commit_session_for_ep(
     intra_threads: usize,
     options: &OrtSessionOptions,
 ) -> DocIntelResult<Session> {
+    commit_session_internal(
+        env,
+        model_path,
+        provider,
+        profile,
+        intra_threads,
+        options,
+        None,
+    )
+}
+
+/// Runs ONNX Runtime's `GraphOptimizationLevel::Level3` graph optimizer cleanly over
+/// `input_model_path`, serializes the fused/folded model to `optimized_model_path`, and returns
+/// before/after node-count and byte-size savings (`REQ-PERF-003`).
+pub(crate) fn optimize_onnx_graph_with_ort(
+    env: &Environment,
+    input_model_path: &Path,
+    optimized_model_path: &Path,
+    profile: &HardwareProfile,
+    options: &OrtSessionOptions,
+) -> DocIntelResult<crate::pruning::OrtOptimizedGraphReport> {
+    let max_bytes = options.max_model_bytes.max(1);
+    let input_summary = crate::pruning::inspect_onnx_file(input_model_path, max_bytes)?;
+
+    if let Some(parent) = optimized_model_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| {
+            ai_err(
+                "ORT_OPT_MKDIR",
+                format!("cannot create {}: {e}", parent.display()),
+            )
+        })?;
+    }
+
+    let mut opt_options = *options;
+    opt_options.enable_graph_optimizations = true;
+    let intra_threads = if opt_options.intra_threads == 0 {
+        profile.device_tier.max_page_workers(profile.logical_cores) as usize
+    } else {
+        opt_options.intra_threads
+    };
+
+    let _session = commit_session_internal(
+        env,
+        input_model_path,
+        ExecutionProviderKind::Cpu,
+        profile,
+        intra_threads,
+        &opt_options,
+        Some(optimized_model_path),
+    )?;
+
+    let optimized_summary = crate::pruning::inspect_onnx_file(optimized_model_path, max_bytes)?;
+    let input_bytes = input_summary.file_bytes;
+    let optimized_bytes = optimized_summary.file_bytes;
+    let bytes_saved = input_bytes.saturating_sub(optimized_bytes);
+    let size_reduction_pct = if input_bytes == 0 {
+        0.0
+    } else {
+        ((input_bytes as f64 - optimized_bytes as f64) / input_bytes as f64 * 100.0) as f32
+    };
+    let baseline_nodes = input_summary.node_count;
+    let optimized_nodes = optimized_summary.node_count;
+    let nodes_eliminated = baseline_nodes.saturating_sub(optimized_nodes);
+
+    Ok(crate::pruning::OrtOptimizedGraphReport {
+        input_bytes,
+        optimized_bytes,
+        bytes_saved,
+        size_reduction_pct,
+        baseline_nodes,
+        optimized_nodes,
+        nodes_eliminated,
+        input_summary,
+        optimized_summary,
+    })
+}
+
+fn commit_session_internal(
+    env: &Environment,
+    model_path: &Path,
+    provider: ExecutionProviderKind,
+    profile: &HardwareProfile,
+    intra_threads: usize,
+    options: &OrtSessionOptions,
+    optimized_model_output_path: Option<&Path>,
+) -> DocIntelResult<Session> {
     let model_path = model_path.to_path_buf();
+    let optimized_output = optimized_model_output_path.map(Path::to_path_buf);
     let opt_level = if options.enable_graph_optimizations {
         GraphOptimizationLevel::Level3
     } else {
@@ -336,21 +423,47 @@ pub(crate) fn commit_session_for_ep(
     let device_tier = profile.device_tier;
     let has_npu = profile.accelerators.npu_detected;
     let inter_threads = options.inter_threads.max(1);
+    let enable_mem_pattern =
+        options.enable_memory_pattern && provider != ExecutionProviderKind::DirectML;
+    let enable_prepacking = options.enable_prepacking;
+    let spin_enabled = match options.intra_op_spinning {
+        Some(explicit) => explicit && provider != ExecutionProviderKind::Xnnpack,
+        None => {
+            provider != ExecutionProviderKind::Xnnpack
+                && device_tier != DeviceTier::LowResourceMobile
+        }
+    };
 
     panic::catch_unwind(AssertUnwindSafe(|| -> DocIntelResult<Session> {
         let mut builder = Session::builder(env)
             .map_err(|e| ai_err("ORT_SESSION_BUILDER", e.to_string()))?
             .with_optimization_level(opt_level)
             .map_err(|e| ai_err("ORT_OPT_LEVEL", e.to_string()))?
+            .with_parallel_execution(false)
+            .map_err(|e| ai_err("ORT_PARALLEL_EXEC", e.to_string()))?
+            .with_memory_pattern(enable_mem_pattern)
+            .map_err(|e| ai_err("ORT_MEM_PATTERN", e.to_string()))?
+            .with_prepacking(enable_prepacking)
+            .map_err(|e| ai_err("ORT_PREPACKING", e.to_string()))?
             .with_inter_threads(inter_threads)
             .map_err(|e| ai_err("ORT_INTER_THREADS", e.to_string()))?;
+
+        if let Some(opt_path) = &optimized_output {
+            builder = builder
+                .with_optimized_model_path(opt_path)
+                .map_err(|e| ai_err("ORT_OPT_MODEL_PATH", e.to_string()))?;
+        }
 
         let dispatch = match provider {
             ExecutionProviderKind::Cpu => {
                 builder = builder
+                    .with_intra_op_spinning(spin_enabled)
+                    .map_err(|e| ai_err("ORT_INTRA_SPIN", e.to_string()))?
                     .with_intra_threads(clamped_threads)
                     .map_err(|e| ai_err("ORT_INTRA_THREADS", e.to_string()))?;
-                ep::CPU::default().build()
+                ep::CPU::default()
+                    .with_arena_allocator(enable_mem_pattern)
+                    .build()
             }
             ExecutionProviderKind::DirectML => {
                 builder = builder
@@ -367,8 +480,14 @@ pub(crate) fn commit_session_for_ep(
                         ep::directml::PerformancePreference::HighPerformance
                     }
                 };
+                let dml_filter = if has_npu && device_tier != DeviceTier::HighSpecDesktop {
+                    ep::directml::DeviceFilter::Any
+                } else {
+                    ep::directml::DeviceFilter::Gpu
+                };
                 ep::DirectML::default()
                     .with_performance_preference(dml_pref)
+                    .with_device_filter(dml_filter)
                     .build()
                     .error_on_failure()
             }

@@ -7,6 +7,7 @@ pub mod extensions;
 pub mod hardware;
 pub mod intelligence;
 pub mod model_selector;
+pub mod pruning;
 pub mod runtime;
 pub mod types;
 
@@ -40,6 +41,11 @@ pub use model_selector::{
     default_max_loaded_sessions, estimate_onnx_runtime_ram_mb, recommend_model_tier,
     select_adaptive_model_candidate, tier_distance_score, tier_priority_order, AdaptiveModelPolicy,
     AdaptiveSelectionDecision, ModelFootprintSpec,
+};
+pub use pruning::{
+    build_ort_pruning_report, export_ort_pruning_config, inspect_onnx_bytes, inspect_onnx_file,
+    validate_model_against_allowed_ops, OnnxGraphSummary, OnnxOpsetId, OrtOptimizedGraphReport,
+    OrtPruningConfigReport, FULL_ORT_CATALOG_OPERATOR_COUNT,
 };
 pub use runtime::{InferenceRuntime, OrtRuntime};
 pub use types::{

@@ -229,6 +229,12 @@ pub struct OrtSessionOptions {
     pub max_model_bytes: u64,
     /// Enable ONNX Runtime graph optimizations (`true` default).
     pub enable_graph_optimizations: bool,
+    /// Enable ORT memory-pattern arena reuse across operators (`true` default for CPU/XNNPACK/CoreML; automatically disabled for DirectML).
+    pub enable_memory_pattern: bool,
+    /// Enable ORT ahead-of-time weight prepacking for Conv/MatMul/Gemm (`true` default).
+    pub enable_prepacking: bool,
+    /// Override intra-op threadpool spinning (`None` = auto: disabled on `LowResourceMobile` & `XNNPACK`, enabled on `Standard`/`HighSpec`).
+    pub intra_op_spinning: Option<bool>,
     /// Maximum simultaneous loaded sessions before rejecting additional loads (`0` = tier default).
     pub max_loaded_sessions: usize,
     /// Hard upper bound on estimated resident ONNX model RSS in MiB (`0` = derived from `DeviceTier`).
@@ -244,6 +250,9 @@ impl Default for OrtSessionOptions {
             inter_threads: 1,
             max_model_bytes: 512 * 1024 * 1024,
             enable_graph_optimizations: true,
+            enable_memory_pattern: true,
+            enable_prepacking: true,
+            intra_op_spinning: None,
             max_loaded_sessions: 0,
             max_resident_model_rss_mb: 0,
             auto_fallback_to_cpu: true,

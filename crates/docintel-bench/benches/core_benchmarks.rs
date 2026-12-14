@@ -196,9 +196,94 @@ fn bench_pdf_and_reconstruction(c: &mut Criterion) {
     let _ = t.elapsed();
 }
 
+fn bench_onnx_ep_optimization(c: &mut Criterion) {
+    let cancel = CancelToken::new();
+    let Ok(runtime) = docintel_ai::OrtRuntime::discover() else {
+        return;
+    };
+    let Ok(dir) = tempfile::tempdir() else {
+        return;
+    };
+    let raw_path = dir.path().join("crit_conv_mlp.onnx");
+    let opt_path = dir.path().join("crit_conv_mlp.opt.onnx");
+    let onnx_bytes = docintel_bench::build_stage8_conv_mlp_benchmark_onnx(64, 64);
+    if std::fs::write(&raw_path, &onnx_bytes).is_err() {
+        return;
+    }
+    if runtime
+        .optimize_model_graph(
+            &raw_path,
+            &opt_path,
+            &docintel_ai::OrtSessionOptions::default(),
+        )
+        .is_err()
+    {
+        return;
+    }
+    let opt_ref = docintel_ai::VerifiedModelRef {
+        model_id: "crit-conv-mlp".to_owned(),
+        version: "1.0.0".to_owned(),
+        model_path: opt_path,
+        expected_sha256: None,
+        model_tier: None,
+    };
+    let elem_count = 16 * 64 * 64;
+    let input_vec: Vec<f32> = (0..elem_count)
+        .map(|i| ((i % 251) as f32) / 251.0 - 0.5)
+        .collect();
+    let Ok(tensor) = docintel_ai::TensorValue::from_f32(&[1, 16, 64, 64], input_vec) else {
+        return;
+    };
+    let mut inputs = docintel_ai::TensorMap::new();
+    inputs.insert("X".to_owned(), tensor);
+
+    let mut group = c.benchmark_group("stage6_ort_ep");
+    group.sample_size(10);
+    group.measurement_time(Duration::from_secs(4));
+
+    if let Ok(sess_cpu) = runtime.load_session_with_options(
+        &opt_ref,
+        docintel_ai::ExecutionProviderPref::CpuOnly,
+        &docintel_ai::OrtSessionOptions::default(),
+    ) {
+        group.bench_function("cpu_level3_64x64_cnn", |b| {
+            b.iter(|| {
+                let _ =
+                    docintel_ai::InferenceRuntime::run(&runtime, sess_cpu, inputs.clone(), &cancel);
+            });
+        });
+        let _ = docintel_ai::InferenceRuntime::unload_session(&runtime, sess_cpu);
+    }
+
+    if let Ok(sess_auto) = runtime.load_session_with_options(
+        &opt_ref,
+        docintel_ai::ExecutionProviderPref::Auto,
+        &docintel_ai::OrtSessionOptions::default(),
+    ) {
+        let ep_label = match docintel_ai::InferenceRuntime::describe_session(&runtime, sess_auto) {
+            Ok(desc) => format!("auto_{:?}_64x64_cnn", desc.active_provider),
+            Err(_) => "auto_ep_64x64_cnn".to_owned(),
+        };
+        group.bench_function(&ep_label, |b| {
+            b.iter(|| {
+                let _ = docintel_ai::InferenceRuntime::run(
+                    &runtime,
+                    sess_auto,
+                    inputs.clone(),
+                    &cancel,
+                );
+            });
+        });
+        let _ = docintel_ai::InferenceRuntime::unload_session(&runtime, sess_auto);
+    }
+
+    group.finish();
+}
+
 criterion_group!(
     benches,
     bench_image_restoration,
-    bench_pdf_and_reconstruction
+    bench_pdf_and_reconstruction,
+    bench_onnx_ep_optimization
 );
 criterion_main!(benches);

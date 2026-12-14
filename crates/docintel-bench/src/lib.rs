@@ -3,6 +3,12 @@
 use std::path::Path;
 use std::time::Instant;
 
+use docintel_ai::{
+    build_ort_pruning_report, compare_tensor_maps, inspect_onnx_bytes, EpWarmupSpec,
+    ExecutionProviderKind, ExecutionProviderPref, InferenceRuntime, OrtOptimizedGraphReport,
+    OrtPruningConfigReport, OrtRuntime, OrtSessionOptions, TensorMap, TensorValue,
+    VerifiedModelRef,
+};
 use docintel_image::{
     correct_uneven_illumination, restore_document_tone, scale_document_image,
     sharpen_document_image, ImageBuffer, PixelFormat, ScalingConfig, ShadowRemovalConfig,
@@ -55,6 +61,33 @@ pub struct Stage8ProfileReport {
     pub docx_20p_ms: f64,
     /// Stage 5 20-page reconstructed PDF emission latency (`ms`).
     pub pdf_20p_ms: f64,
+}
+
+/// Stage 8.2.1 empirical ONNX Runtime EP optimization, operator pruning, and numerical parity report (`REQ-PERF-003`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stage8EpOptimizationReport {
+    /// Selected accelerated execution provider when `ExecutionProviderPref::Auto` was requested.
+    pub auto_selected_provider: ExecutionProviderKind,
+    /// Median inference latency (`ms`) for unoptimized single-thread CPU baseline (`Level0`, no prepack/mem-pattern).
+    pub cpu_unoptimized_ms: f64,
+    /// Median inference latency (`ms`) for tuned ORT CPU (`Level3`, tier threads, prepack + mem-pattern).
+    pub cpu_optimized_ms: f64,
+    /// Median inference latency (`ms`) for `Auto` EP (`DirectML` / `CoreML` / `Xnnpack` or CPU fallback).
+    pub auto_ep_ms: f64,
+    /// Speedup ratio of tuned CPU over unoptimized CPU (`cpu_unoptimized_ms / cpu_optimized_ms`).
+    pub cpu_opt_speedup: f64,
+    /// Speedup ratio of `Auto` EP over unoptimized CPU baseline (`cpu_unoptimized_ms / auto_ep_ms`).
+    pub auto_vs_baseline_speedup: f64,
+    /// Maximum absolute tensor output deviation between baseline CPU and tuned CPU (`0.0` target).
+    pub cpu_opt_max_abs_diff: f32,
+    /// Maximum absolute tensor output deviation between baseline CPU and `Auto` EP (`<= 1e-3`).
+    pub auto_ep_max_abs_diff: f32,
+    /// Process resident working-set size (`MB`) after running EP & pruning checks.
+    pub rss_peak_mb: f64,
+    /// ORT `Level3` graph optimization savings report.
+    pub graph_opt: OrtOptimizedGraphReport,
+    /// Reduced-operator ORT pruning report.
+    pub pruning: OrtPruningConfigReport,
 }
 
 /// Returns metadata for `docintel-bench`.
@@ -355,6 +388,337 @@ pub fn run_stage8_rss_and_tier_profile(
     })
 }
 
+fn encode_varint_u64(out: &mut Vec<u8>, mut val: u64) {
+    loop {
+        let mut b = (val & 0x7f) as u8;
+        val >>= 7;
+        if val != 0 {
+            b |= 0x80;
+        }
+        out.push(b);
+        if val == 0 {
+            break;
+        }
+    }
+}
+
+fn encode_varint_field(out: &mut Vec<u8>, field: u32, val: u64) {
+    encode_varint_u64(out, u64::from(field) << 3);
+    encode_varint_u64(out, val);
+}
+
+fn encode_bytes_field(out: &mut Vec<u8>, field: u32, data: &[u8]) {
+    encode_varint_u64(out, (u64::from(field) << 3) | 2);
+    encode_varint_u64(out, data.len() as u64);
+    out.extend_from_slice(data);
+}
+
+fn encode_onnx_node(inputs: &[&str], outputs: &[&str], op: &str) -> Vec<u8> {
+    let mut node = Vec::new();
+    for inp in inputs {
+        encode_bytes_field(&mut node, 1, inp.as_bytes());
+    }
+    for outp in outputs {
+        encode_bytes_field(&mut node, 2, outp.as_bytes());
+    }
+    encode_bytes_field(&mut node, 4, op.as_bytes());
+    node
+}
+
+fn encode_onnx_f32_tensor(name: &str, dims: &[u64], values: &[f32]) -> Vec<u8> {
+    let mut tensor = Vec::new();
+    for &d in dims {
+        encode_varint_field(&mut tensor, 1, d);
+    }
+    encode_varint_field(&mut tensor, 2, 1); // FLOAT
+    encode_bytes_field(&mut tensor, 8, name.as_bytes());
+    let mut raw = Vec::with_capacity(values.len() * 4);
+    for v in values {
+        raw.extend_from_slice(&v.to_le_bytes());
+    }
+    encode_bytes_field(&mut tensor, 9, &raw);
+    tensor
+}
+
+fn encode_onnx_value_info_f32(name: &str, dims: &[u64]) -> Vec<u8> {
+    let mut shape = Vec::new();
+    for &d in dims {
+        let mut dim = Vec::new();
+        encode_varint_field(&mut dim, 1, d);
+        encode_bytes_field(&mut shape, 1, &dim);
+    }
+    let mut tensor_type = Vec::new();
+    encode_varint_field(&mut tensor_type, 1, 1); // FLOAT
+    encode_bytes_field(&mut tensor_type, 2, &shape);
+    let mut type_proto = Vec::new();
+    encode_bytes_field(&mut type_proto, 1, &tensor_type);
+    let mut vi = Vec::new();
+    encode_bytes_field(&mut vi, 1, name.as_bytes());
+    encode_bytes_field(&mut vi, 2, &type_proto);
+    vi
+}
+
+/// Builds a deterministic multi-layer CNN+MLP ONNX opset-17 workload (`[1, 16, H, W] -> [1, 16]`)
+/// with realistic `Identity -> Conv -> Relu -> Conv -> Relu -> GlobalAveragePool -> Flatten -> MatMul -> Add -> Relu -> MatMul -> Identity` layers
+/// for measuring ORT `Level3` fusion, operator pruning, and CPU vs hardware EP speedups.
+pub fn build_stage8_conv_mlp_benchmark_onnx(height: u64, width: u64) -> Vec<u8> {
+    let c_in = 16_usize;
+    let c_mid = 32_usize;
+    let c_out = 64_usize;
+    let classes = 16_usize;
+
+    let det_weights = |len: usize, scale: f32| -> Vec<f32> {
+        (0..len)
+            .map(|i| (((i * 37 + 13) % 97) as f32 / 97.0 - 0.5) * scale)
+            .collect()
+    };
+
+    let w_conv1 = encode_onnx_f32_tensor(
+        "W_conv1",
+        &[c_mid as u64, c_in as u64, 3, 3],
+        &det_weights(c_mid * c_in * 9, 0.2),
+    );
+    let b_conv1 = encode_onnx_f32_tensor("B_conv1", &[c_mid as u64], &det_weights(c_mid, 0.05));
+    let w_conv2 = encode_onnx_f32_tensor(
+        "W_conv2",
+        &[c_out as u64, c_mid as u64, 3, 3],
+        &det_weights(c_out * c_mid * 9, 0.15),
+    );
+    let b_conv2 = encode_onnx_f32_tensor("B_conv2", &[c_out as u64], &det_weights(c_out, 0.05));
+    let w_fc1 = encode_onnx_f32_tensor(
+        "W_fc1",
+        &[c_out as u64, c_out as u64],
+        &det_weights(c_out * c_out, 0.25),
+    );
+    let b_fc1 = encode_onnx_f32_tensor("B_fc1", &[1, c_out as u64], &det_weights(c_out, 0.05));
+    let w_fc2 = encode_onnx_f32_tensor(
+        "W_fc2",
+        &[c_out as u64, classes as u64],
+        &det_weights(c_out * classes, 0.25),
+    );
+
+    let mut graph = Vec::new();
+    for node in [
+        encode_onnx_node(&["X"], &["X_id"], "Identity"),
+        encode_onnx_node(&["X_id", "W_conv1", "B_conv1"], &["c1"], "Conv"),
+        encode_onnx_node(&["c1"], &["r1"], "Relu"),
+        encode_onnx_node(&["r1", "W_conv2", "B_conv2"], &["c2"], "Conv"),
+        encode_onnx_node(&["c2"], &["r2"], "Relu"),
+        encode_onnx_node(&["r2"], &["gap"], "GlobalAveragePool"),
+        encode_onnx_node(&["gap"], &["flat"], "Flatten"),
+        encode_onnx_node(&["flat", "W_fc1"], &["m1"], "MatMul"),
+        encode_onnx_node(&["m1", "B_fc1"], &["a1"], "Add"),
+        encode_onnx_node(&["a1"], &["r3"], "Relu"),
+        encode_onnx_node(&["r3", "W_fc2"], &["logits_pre"], "MatMul"),
+        encode_onnx_node(&["logits_pre"], &["Y"], "Identity"),
+    ] {
+        encode_bytes_field(&mut graph, 1, &node);
+    }
+
+    encode_bytes_field(&mut graph, 2, b"docintel_stage8_conv_mlp");
+    for init in [w_conv1, b_conv1, w_conv2, b_conv2, w_fc1, b_fc1, w_fc2] {
+        encode_bytes_field(&mut graph, 5, &init);
+    }
+    encode_bytes_field(
+        &mut graph,
+        11,
+        &encode_onnx_value_info_f32("X", &[1, c_in as u64, height, width]),
+    );
+    encode_bytes_field(
+        &mut graph,
+        12,
+        &encode_onnx_value_info_f32("Y", &[1, classes as u64]),
+    );
+
+    let mut opset = Vec::new();
+    encode_bytes_field(&mut opset, 1, b"");
+    encode_varint_field(&mut opset, 2, 17);
+
+    let mut model = Vec::new();
+    encode_varint_field(&mut model, 1, 8);
+    encode_bytes_field(&mut model, 2, b"docintel-bench");
+    encode_bytes_field(&mut model, 8, &opset);
+    encode_bytes_field(&mut model, 7, &graph);
+    model
+}
+
+struct ScopedBenchDir(std::path::PathBuf);
+
+impl Drop for ScopedBenchDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn median_ms(samples: &mut [f64]) -> f64 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    samples.sort_by(f64::total_cmp);
+    samples[samples.len() / 2]
+}
+
+/// Runs the Stage 8.2.1 GPU/NPU EP optimization, Level3 graph fusion, reduced-operator pruning,
+/// and zero-accuracy-regression validation benchmark (`REQ-PERF-003`).
+pub fn run_stage8_ep_and_pruning_benchmark(
+    height: u64,
+    width: u64,
+    iterations: usize,
+) -> DocIntelResult<Stage8EpOptimizationReport> {
+    let runtime = OrtRuntime::discover()?;
+    let cancel = CancelToken::new();
+
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let temp_root = ScopedBenchDir(std::env::temp_dir().join(format!(
+        "docintel_ep_bench_{}_{}",
+        std::process::id(),
+        stamp
+    )));
+    std::fs::create_dir_all(&temp_root.0).map_err(|e| {
+        docintel_types::DocIntelError::invalid_input(
+            "BENCH_TEMPDIR",
+            format!("cannot create temp bench dir: {e}"),
+        )
+    })?;
+
+    let raw_path = temp_root.0.join("conv_mlp_raw.onnx");
+    let opt_path = temp_root.0.join("conv_mlp_opt.onnx");
+    let onnx_bytes = build_stage8_conv_mlp_benchmark_onnx(height, width);
+    std::fs::write(&raw_path, &onnx_bytes).map_err(|e| {
+        docintel_types::DocIntelError::invalid_input(
+            "BENCH_WRITE_ONNX",
+            format!("cannot write temp ONNX model: {e}"),
+        )
+    })?;
+
+    let graph_opt =
+        runtime.optimize_model_graph(&raw_path, &opt_path, &OrtSessionOptions::default())?;
+    let opt_bytes = std::fs::read(&opt_path).map_err(|e| {
+        docintel_types::DocIntelError::invalid_input(
+            "BENCH_READ_OPT_ONNX",
+            format!("cannot read optimized ONNX model: {e}"),
+        )
+    })?;
+    let raw_summary = inspect_onnx_bytes(&onnx_bytes)?;
+    let opt_summary = inspect_onnx_bytes(&opt_bytes)?;
+    let pruning = build_ort_pruning_report(&[raw_summary, opt_summary])?;
+
+    let raw_ref = VerifiedModelRef {
+        model_id: "stage8-conv-mlp-raw".to_owned(),
+        version: "1.0.0".to_owned(),
+        model_path: raw_path,
+        expected_sha256: None,
+        model_tier: None,
+    };
+    let opt_ref = VerifiedModelRef {
+        model_id: "stage8-conv-mlp-opt".to_owned(),
+        version: "1.0.0".to_owned(),
+        model_path: opt_path,
+        expected_sha256: None,
+        model_tier: None,
+    };
+
+    let elem_count = 16_usize * height as usize * width as usize;
+    let input_vec: Vec<f32> = (0..elem_count)
+        .map(|i| ((i % 251) as f32) / 251.0 - 0.5)
+        .collect();
+    let mut inputs = TensorMap::new();
+    inputs.insert(
+        "X".to_owned(),
+        TensorValue::from_f32(&[1, 16, height as usize, width as usize], input_vec)?,
+    );
+
+    let unopt_opts = OrtSessionOptions {
+        intra_threads: 1,
+        inter_threads: 1,
+        enable_graph_optimizations: false,
+        enable_memory_pattern: false,
+        enable_prepacking: false,
+        intra_op_spinning: Some(false),
+        ..OrtSessionOptions::default()
+    };
+    let s_unopt =
+        runtime.load_session_with_options(&raw_ref, ExecutionProviderPref::CpuOnly, &unopt_opts)?;
+    let baseline_out = runtime.run(s_unopt, inputs.clone(), &cancel)?;
+    let mut unopt_samples = Vec::with_capacity(iterations.max(1));
+    for _ in 0..iterations.max(1) {
+        let t0 = Instant::now();
+        let _ = runtime.run(s_unopt, inputs.clone(), &cancel)?;
+        unopt_samples.push(t0.elapsed().as_secs_f64() * 1000.0);
+    }
+    runtime.unload_session(s_unopt)?;
+    let cpu_unoptimized_ms = median_ms(&mut unopt_samples);
+
+    let opt_opts = OrtSessionOptions::default();
+    let s_cpu_opt =
+        runtime.load_session_with_options(&opt_ref, ExecutionProviderPref::CpuOnly, &opt_opts)?;
+    let cpu_opt_out = runtime.run(s_cpu_opt, inputs.clone(), &cancel)?;
+    let mut cpu_opt_samples = Vec::with_capacity(iterations.max(1));
+    for _ in 0..iterations.max(1) {
+        let t0 = Instant::now();
+        let _ = runtime.run(s_cpu_opt, inputs.clone(), &cancel)?;
+        cpu_opt_samples.push(t0.elapsed().as_secs_f64() * 1000.0);
+    }
+    runtime.unload_session(s_cpu_opt)?;
+    let cpu_optimized_ms = median_ms(&mut cpu_opt_samples);
+    let (_, cpu_opt_max_abs_diff, _, _) = compare_tensor_maps(&baseline_out, &cpu_opt_out, 1e-3)?;
+
+    let ep_outcome = runtime.load_session_with_ep_outcome(
+        &opt_ref,
+        ExecutionProviderPref::Auto,
+        &opt_opts,
+        Some(&EpWarmupSpec {
+            reference_inputs: inputs.clone(),
+            warmup_runs: 2,
+            bench_runs: 5,
+            max_abs_diff_f32: 1e-3,
+            max_slowdown_ratio: 100.0,
+        }),
+        &cancel,
+    )?;
+    let auto_selected_provider = ep_outcome.active_provider;
+    let auto_ep_out = runtime.run(ep_outcome.session_id, inputs.clone(), &cancel)?;
+    let mut auto_samples = Vec::with_capacity(iterations.max(1));
+    for _ in 0..iterations.max(1) {
+        let t0 = Instant::now();
+        let _ = runtime.run(ep_outcome.session_id, inputs.clone(), &cancel)?;
+        auto_samples.push(t0.elapsed().as_secs_f64() * 1000.0);
+    }
+    runtime.unload_session(ep_outcome.session_id)?;
+    let auto_ep_ms = median_ms(&mut auto_samples);
+    let (_, auto_ep_max_abs_diff, _, _) = compare_tensor_maps(&baseline_out, &auto_ep_out, 1e-3)?;
+
+    let rss_peak_mb = sample_process_rss_bytes().map(bytes_to_mb).unwrap_or(0.0);
+
+    let cpu_opt_speedup = if cpu_optimized_ms > 0.0 {
+        cpu_unoptimized_ms / cpu_optimized_ms
+    } else {
+        1.0
+    };
+    let auto_vs_baseline_speedup = if auto_ep_ms > 0.0 {
+        cpu_unoptimized_ms / auto_ep_ms
+    } else {
+        1.0
+    };
+
+    Ok(Stage8EpOptimizationReport {
+        auto_selected_provider,
+        cpu_unoptimized_ms,
+        cpu_optimized_ms,
+        auto_ep_ms,
+        cpu_opt_speedup,
+        auto_vs_baseline_speedup,
+        cpu_opt_max_abs_diff,
+        auto_ep_max_abs_diff,
+        rss_peak_mb,
+        graph_opt,
+        pruning,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -376,6 +740,24 @@ mod tests {
             rep.rss_peak_mb > 0.0 && rep.rss_peak_mb < 450.0,
             "RSS exceeded Tier A 450 MB budget: {:.2} MB",
             rep.rss_peak_mb
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn stage8_ep_optimization_benchmark_preserves_numerical_parity() -> DocIntelResult<()> {
+        let rep = run_stage8_ep_and_pruning_benchmark(32, 32, 3)?;
+        assert!(rep.graph_opt.nodes_eliminated >= 1);
+        assert!(rep.pruning.operator_reduction_pct > 90.0);
+        assert!(
+            rep.cpu_opt_max_abs_diff <= 1e-4,
+            "CPU Level3 drifted by {}",
+            rep.cpu_opt_max_abs_diff
+        );
+        assert!(
+            rep.auto_ep_max_abs_diff <= 1e-3,
+            "Auto EP drifted by {}",
+            rep.auto_ep_max_abs_diff
         );
         Ok(())
     }

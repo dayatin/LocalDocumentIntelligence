@@ -611,6 +611,7 @@ name = "docintel-bench"
 version = "0.1.0"
 dependencies = [
  "criterion",
+ "docintel-ai",
  "docintel-core",
  "docintel-image",
  "docintel-pdf",

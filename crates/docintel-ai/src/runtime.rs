@@ -273,6 +273,24 @@ impl OrtRuntime {
         &self.library_path
     }
 
+    /// Runs ONNX Runtime's `GraphOptimizationLevel::Level3` graph optimizer cleanly over
+    /// `input_model_path`, writes the optimized graph to `optimized_model_path`, and reports
+    /// exact node/byte reductions (`REQ-PERF-003`).
+    pub fn optimize_model_graph(
+        &self,
+        input_model_path: &Path,
+        optimized_model_path: &Path,
+        options: &OrtSessionOptions,
+    ) -> DocIntelResult<crate::pruning::OrtOptimizedGraphReport> {
+        crate::ep::optimize_onnx_graph_with_ort(
+            &self.env,
+            input_model_path,
+            optimized_model_path,
+            &self.profile,
+            options,
+        )
+    }
+
     /// Loads an ONNX model with explicit [`OrtSessionOptions`] overrides.
     pub fn load_session_with_options(
         &self,
@@ -1422,6 +1440,129 @@ mod tests {
 
         runtime.unload_session(s1)?;
         assert_eq!(runtime.estimated_resident_model_rss_mb(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn ort_runtime_optimizes_graph_and_generates_pruning_manifest_with_zero_drift(
+    ) -> DocIntelResult<()> {
+        let runtime = OrtRuntime::discover()?;
+        let dir = tempdir().map_err(|e| ai_err("TEST_TEMPDIR", format!("{e}")))?;
+        let raw_path = dir.path().join("redundant_affine.onnx");
+        let opt_path = dir.path().join("redundant_affine.opt.onnx");
+        let cfg_path = dir.path().join("required_operators.config");
+
+        // Graph with redundant Identity nodes that ONNX Runtime Level3 cleanly eliminates:
+        // X -> Identity -> Mul(W) -> Add(B) -> Identity -> Y
+        let id_in = encode_node(&["X"], &["X_id"], "Identity");
+        let mul_node = encode_node(&["X_id", "W"], &["T"], "Mul");
+        let add_node = encode_node(&["T", "B"], &["T_add"], "Add");
+        let id_out = encode_node(&["T_add"], &["Y"], "Identity");
+        let w_init = encode_f32_tensor_proto("W", &[1, 2], &[2.0, -3.0]);
+        let b_init = encode_f32_tensor_proto("B", &[1, 2], &[1.5, 4.0]);
+        let x_vi = encode_value_info_f32("X", &[1, 2]);
+        let y_vi = encode_value_info_f32("Y", &[1, 2]);
+
+        let mut graph = Vec::new();
+        encode_bytes_field(&mut graph, 1, &id_in);
+        encode_bytes_field(&mut graph, 1, &mul_node);
+        encode_bytes_field(&mut graph, 1, &add_node);
+        encode_bytes_field(&mut graph, 1, &id_out);
+        encode_bytes_field(&mut graph, 2, b"docintel_redundant_affine");
+        encode_bytes_field(&mut graph, 5, &w_init);
+        encode_bytes_field(&mut graph, 5, &b_init);
+        encode_bytes_field(&mut graph, 11, &x_vi);
+        encode_bytes_field(&mut graph, 12, &y_vi);
+
+        let mut opset = Vec::new();
+        encode_bytes_field(&mut opset, 1, b"");
+        encode_varint_field(&mut opset, 2, 17);
+
+        let mut model_bytes = Vec::new();
+        encode_varint_field(&mut model_bytes, 1, 8);
+        encode_bytes_field(&mut model_bytes, 8, &opset);
+        encode_bytes_field(&mut model_bytes, 7, &graph);
+
+        fs::write(&raw_path, model_bytes).map_err(|e| ai_err("TEST_WRITE_ONNX", format!("{e}")))?;
+
+        let report =
+            runtime.optimize_model_graph(&raw_path, &opt_path, &OrtSessionOptions::default())?;
+        assert_eq!(report.baseline_nodes, 4);
+        assert!(report.optimized_nodes < report.baseline_nodes);
+        assert!(report.nodes_eliminated >= 1);
+
+        let raw_ref = VerifiedModelRef {
+            model_id: "redundant-raw".to_owned(),
+            version: "1.0.0".to_owned(),
+            model_path: raw_path.clone(),
+            expected_sha256: None,
+            model_tier: Some(ModelTierPref::Tiny),
+        };
+        let opt_ref = VerifiedModelRef {
+            model_id: "redundant-opt".to_owned(),
+            version: "1.0.0".to_owned(),
+            model_path: opt_path.clone(),
+            expected_sha256: None,
+            model_tier: Some(ModelTierPref::Tiny),
+        };
+
+        let s_raw = runtime.load_session(&raw_ref, ExecutionProviderPref::CpuOnly)?;
+        let s_opt = runtime.load_session(&opt_ref, ExecutionProviderPref::CpuOnly)?;
+        let mut inputs = TensorMap::new();
+        inputs.insert(
+            "X".to_owned(),
+            TensorValue::from_f32(&[1, 2], vec![3.5, -2.0])?,
+        );
+        let cancel = CancelToken::new();
+        let out_raw = runtime.run(s_raw, inputs.clone(), &cancel)?;
+        let out_opt = runtime.run(s_opt, inputs.clone(), &cancel)?;
+        let (matched_opt, diff_raw_opt, _, ref_notes) =
+            crate::ep::compare_tensor_maps(&out_raw, &out_opt, 1e-6)?;
+        assert!(
+            matched_opt && diff_raw_opt <= 1e-6,
+            "Level3 drifted by {diff_raw_opt}: {ref_notes:?}"
+        );
+
+        // Verify accelerated EP routing (DirectML on Windows / Xnnpack / CoreML when compiled)
+        // preserves exact numerical output relative to CPU.
+        let mut ep_inputs = TensorMap::new();
+        ep_inputs.insert(
+            "X".to_owned(),
+            TensorValue::from_f32(&[1, 2], vec![3.5, -2.0])?,
+        );
+        let outcome = runtime.load_session_with_ep_outcome(
+            &opt_ref,
+            ExecutionProviderPref::Auto,
+            &OrtSessionOptions::default(),
+            Some(&EpWarmupSpec {
+                reference_inputs: ep_inputs,
+                warmup_runs: 1,
+                bench_runs: 3,
+                max_abs_diff_f32: 1e-4,
+                max_slowdown_ratio: 100.0,
+            }),
+            &cancel,
+        )?;
+        let out_auto = runtime.run(outcome.session_id, inputs, &cancel)?;
+        let (matched_ep, diff_ep_cpu, _, ep_notes) =
+            crate::ep::compare_tensor_maps(&out_raw, &out_auto, 1e-4)?;
+        assert!(
+            matched_ep && diff_ep_cpu <= 1e-4,
+            "EP drifted by {diff_ep_cpu}: {ep_notes:?}"
+        );
+
+        let pruning_report = crate::pruning::export_ort_pruning_config(
+            &[&raw_path, &opt_path],
+            8 * 1024 * 1024,
+            Some(&cfg_path),
+        )?;
+        assert!(cfg_path.is_file());
+        assert!(pruning_report.kept_operator_count <= 3);
+        assert!(pruning_report.operator_reduction_pct > 95.0);
+
+        runtime.unload_session(s_raw)?;
+        runtime.unload_session(s_opt)?;
+        runtime.unload_session(outcome.session_id)?;
         Ok(())
     }
 }
