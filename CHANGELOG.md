@@ -160,3 +160,10 @@
   - Linked workspace crates `docintel-image` and `docintel-storage` (`Cargo.toml`, zero network deps) and added `media_tables.rs` (`lib.rs`).
   - Added `preserve_pdf_images_to_blobs`, `detect_and_crop_page_diagrams`, `normalize_document_tables`, and `verify_media_and_table_preservation` encoding PDF XObjects and cropped non-text diagram clusters as lossless PNGs in SHA-256 `BlobStore`, normalizing merged-cell table bounds without clipping, and computing weighted column/row layout fractions.
 - **Verified:** `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo deny check --hide-inclusion-graph` (`advisories ok, bans ok, licenses ok, sources ok`), `cargo test --workspace` (`128/128` passed across 11 crates: `15` in `docintel-reconstruct`), `cargo build -p docintel-ffi`, `flutter analyze` (`0` issues), and `flutter test --timeout 30s` (`38/38` passed).
+
+## [Subphase 5.5.1] - Page Geometry, Margins, Columns & Spatial Layout Solver (`VERIFIED`)
+- **Governance:** Promoted Stage 5 Phase 5.4 (`5.4.1`, `REQ-REC-004`) to `APPROVED` (`6566e3f`).
+- **Implemented (`crates/docintel-reconstruct`):**
+  - Added `crates/docintel-reconstruct/src/page_layout.rs` (`lib.rs`) implementing `PageLayoutConfig`, `PageGeometryPt`, `BlockRectPt` (`to_pdf_bottom_up`, `intersection_area`), `pt_to_twips`, `pt_to_emu`, `SolvedLayoutZone`, `SolvedBlockPlacement`, `SolvedPageLayout`, `SolvedDocumentLayout`, `LayoutSolverSummary`, and `solve_document_layout`.
+  - Added spanning vs multi-column zone partitioning, LTR & RTL column track ordering, rotation-aware (`90`/`270`) margin calculation, running header/footer separation, wrapped line count estimation, and vertical block collision resolution achieving zero body overlap pairs.
+- **Verified:** `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo deny check --hide-inclusion-graph` (`advisories ok, bans ok, licenses ok, sources ok`), `cargo test --workspace` (`131/131` passed across 11 crates: `18` in `docintel-reconstruct`), `cargo build -p docintel-ffi`, `flutter analyze` (`0` issues), and `flutter test --timeout 30s` (`38/38` passed).

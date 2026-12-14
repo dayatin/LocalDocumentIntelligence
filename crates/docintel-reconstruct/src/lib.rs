@@ -4,6 +4,7 @@
 
 pub mod ir_builder;
 pub mod media_tables;
+pub mod page_layout;
 pub mod text_blocks;
 pub mod typography;
 
@@ -15,6 +16,11 @@ pub use media_tables::{
     detect_and_crop_page_diagrams, normalize_document_tables, preserve_pdf_images_to_blobs,
     verify_media_and_table_preservation, MediaPreservationAudit, PreserveMediaConfig,
     PreservedFigure, PreservedTableDescriptor,
+};
+pub use page_layout::{
+    pt_to_emu, pt_to_twips, solve_document_layout, BlockRectPt, LayoutSolverSummary,
+    PageGeometryPt, PageLayoutConfig, SolvedBlockPlacement, SolvedDocumentLayout, SolvedLayoutZone,
+    SolvedPageLayout, EMUS_PER_PT, TWIPS_PER_PT,
 };
 pub use text_blocks::{
     extract_block_plain_text, extract_document_outline, parse_list_marker,
