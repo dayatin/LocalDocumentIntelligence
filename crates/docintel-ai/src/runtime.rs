@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use docintel_types::{CancelToken, DeviceTier, DocIntelError, DocIntelResult};
+use docintel_types::{CancelToken, DocIntelError, DocIntelResult};
 use ort::environment::Environment;
 use ort::session::Session;
 use ort::value::{Outlet, TensorElementType, ValueType};
@@ -21,9 +21,15 @@ use crate::ep::{
     validate_inputs_against_specs, EpAttemptRecord, EpFallbackReason, EpLoadOutcome,
     EpParityReport, EpWarmupSpec, RuntimeProviderSupport,
 };
+use crate::model_selector::{
+    default_max_loaded_sessions, estimate_onnx_runtime_ram_mb, recommend_model_tier,
+    select_adaptive_model_candidate, AdaptiveModelPolicy, AdaptiveSelectionDecision,
+    ModelFootprintSpec,
+};
 use crate::types::{
-    ExecutionProviderKind, ExecutionProviderPref, HardwareProfile, OrtSessionOptions,
-    SessionDescriptor, SessionId, TensorDataType, TensorMap, TensorSpec, VerifiedModelRef,
+    ExecutionProviderKind, ExecutionProviderPref, HardwareProfile, ModelTierPref,
+    OrtSessionOptions, SessionDescriptor, SessionId, TensorDataType, TensorMap, TensorSpec,
+    VerifiedModelRef,
 };
 
 static ORT_ENV_SINGLETON: OnceLock<Environment> = OnceLock::new();
@@ -64,6 +70,11 @@ struct ActiveSession {
     session: Session,
 }
 
+struct ResidentSessionEntry {
+    estimated_rss_mb: u32,
+    handle: Arc<Mutex<ActiveSession>>,
+}
+
 /// Panic-isolated, zero-network ONNX Runtime session manager backed by dynamically loaded `ort`.
 pub struct OrtRuntime {
     env: Environment,
@@ -71,7 +82,7 @@ pub struct OrtRuntime {
     provider_support: RuntimeProviderSupport,
     disabled_providers: Mutex<HashMap<ExecutionProviderKind, EpFallbackReason>>,
     default_options: OrtSessionOptions,
-    sessions: Mutex<HashMap<SessionId, Arc<Mutex<ActiveSession>>>>,
+    sessions: Mutex<HashMap<SessionId, ResidentSessionEntry>>,
     next_id: AtomicU64,
     library_path: PathBuf,
 }
@@ -210,6 +221,53 @@ impl OrtRuntime {
         }
     }
 
+    /// Returns total estimated runtime RAM (`MiB`) attributed to currently loaded ONNX sessions.
+    pub fn estimated_resident_model_rss_mb(&self) -> u32 {
+        self.sessions
+            .lock()
+            .map(|g| {
+                g.values()
+                    .map(|e| e.estimated_rss_mb)
+                    .fold(0u32, u32::saturating_add)
+            })
+            .unwrap_or(0)
+    }
+
+    /// Returns the effective ONNX model RSS limit (`MiB`) enforced for `options`.
+    pub fn effective_rss_budget_mb(&self, options: &OrtSessionOptions) -> u32 {
+        if options.max_resident_model_rss_mb > 0 {
+            options.max_resident_model_rss_mb
+        } else {
+            self.profile.peak_rss_budget_mb
+        }
+    }
+
+    /// Recommends the adaptive model tier (`Tiny`/`Standard`/`Accurate`) accounting for current
+    /// resident ONNX sessions and `policy` constraints (`REQ-AI-004`).
+    pub fn select_adaptive_tier(&self, policy: &AdaptiveModelPolicy) -> ModelTierPref {
+        let mut effective = *policy;
+        effective.active_resident_rss_mb = effective
+            .active_resident_rss_mb
+            .max(self.estimated_resident_model_rss_mb());
+        select_adaptive_model_candidate(&self.profile, &[], &effective)
+            .map(|d| d.selected_tier)
+            .unwrap_or_else(|_| recommend_model_tier(&self.profile))
+    }
+
+    /// Evaluates concrete model footprint candidates against this host's hardware profile, live
+    /// resident ONNX RSS usage, and [`AdaptiveModelPolicy`] (`REQ-AI-004`).
+    pub fn select_adaptive_model(
+        &self,
+        candidates: &[ModelFootprintSpec],
+        policy: &AdaptiveModelPolicy,
+    ) -> DocIntelResult<AdaptiveSelectionDecision> {
+        let mut effective = *policy;
+        effective.active_resident_rss_mb = effective
+            .active_resident_rss_mb
+            .max(self.estimated_resident_model_rss_mb());
+        select_adaptive_model_candidate(&self.profile, candidates, &effective)
+    }
+
     /// Returns the filesystem path of the bound ONNX Runtime shared library.
     pub fn library_path(&self) -> &Path {
         &self.library_path
@@ -266,14 +324,12 @@ impl OrtRuntime {
         }
 
         let max_sessions = if options.max_loaded_sessions == 0 {
-            match self.profile.device_tier {
-                DeviceTier::LowResourceMobile => 2,
-                DeviceTier::StandardMobileOrLaptop => 6,
-                DeviceTier::HighSpecDesktop => 16,
-            }
+            default_max_loaded_sessions(self.profile.device_tier)
         } else {
             options.max_loaded_sessions
         };
+        let estimated_session_rss_mb = estimate_onnx_runtime_ram_mb(meta.len());
+        let rss_budget_mb = self.effective_rss_budget_mb(options);
         {
             let guard = self.sessions.lock().map_err(|_| {
                 ai_err("SESSION_LOCK_POISONED", "AI session registry lock poisoned")
@@ -283,6 +339,18 @@ impl OrtRuntime {
                     "max_loaded_onnx_sessions",
                     guard.len() as u64,
                     max_sessions as u64,
+                ));
+            }
+            let current_rss_mb = guard
+                .values()
+                .map(|e| e.estimated_rss_mb)
+                .fold(0u32, u32::saturating_add);
+            let projected_rss_mb = current_rss_mb.saturating_add(estimated_session_rss_mb);
+            if projected_rss_mb > rss_budget_mb {
+                return Err(DocIntelError::limit_exceeded(
+                    "max_onnx_resident_rss_mb",
+                    u64::from(projected_rss_mb),
+                    u64::from(rss_budget_mb),
                 ));
             }
         }
@@ -544,7 +612,13 @@ impl OrtRuntime {
             .sessions
             .lock()
             .map_err(|_| ai_err("SESSION_LOCK_POISONED", "AI session registry lock poisoned"))?;
-        guard.insert(session_id, active);
+        guard.insert(
+            session_id,
+            ResidentSessionEntry {
+                estimated_rss_mb: estimated_session_rss_mb,
+                handle: active,
+            },
+        );
 
         let fell_back_to_cpu =
             plan.accelerator_desired && active_provider == ExecutionProviderKind::Cpu;
@@ -652,12 +726,15 @@ impl OrtRuntime {
             .sessions
             .lock()
             .map_err(|_| ai_err("SESSION_LOCK_POISONED", "AI session registry lock poisoned"))?;
-        guard.get(&session_id).cloned().ok_or_else(|| {
-            ai_err(
-                "SESSION_NOT_FOUND",
-                format!("unknown session id {}", session_id.0),
-            )
-        })
+        guard
+            .get(&session_id)
+            .map(|e| Arc::clone(&e.handle))
+            .ok_or_else(|| {
+                ai_err(
+                    "SESSION_NOT_FOUND",
+                    format!("unknown session id {}", session_id.0),
+                )
+            })
     }
 }
 
@@ -1279,6 +1356,72 @@ mod tests {
             err_commit.is_err(),
             "foreign EP {foreign_ep:?} must error cleanly rather than silently succeeding"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn ort_runtime_accounts_resident_rss_enforces_budget_and_selects_adaptive_models(
+    ) -> DocIntelResult<()> {
+        let runtime = OrtRuntime::discover()?;
+        let dir = tempdir().map_err(|e| ai_err("TEST_TEMPDIR", format!("{e}")))?;
+        let model_path = dir.path().join("rss_budget.onnx");
+        fs::write(&model_path, build_affine_mul_add_onnx())
+            .map_err(|e| ai_err("TEST_WRITE_ONNX", format!("{e}")))?;
+
+        let model = VerifiedModelRef {
+            model_id: "docintel-rss-check".to_string(),
+            version: "1.0.0".to_string(),
+            model_path,
+            expected_sha256: None,
+            model_tier: Some(ModelTierPref::Tiny),
+        };
+
+        assert_eq!(runtime.estimated_resident_model_rss_mb(), 0);
+        // A single small model consumes 4 MiB floor estimate; budget 5 MiB admits 1 session and blocks the 2nd.
+        let opts = OrtSessionOptions {
+            max_loaded_sessions: 8,
+            max_resident_model_rss_mb: 5,
+            ..OrtSessionOptions::default()
+        };
+        let s1 =
+            runtime.load_session_with_options(&model, ExecutionProviderPref::CpuOnly, &opts)?;
+        assert_eq!(runtime.estimated_resident_model_rss_mb(), 4);
+
+        let rejected =
+            runtime.load_session_with_options(&model, ExecutionProviderPref::CpuOnly, &opts);
+        assert!(matches!(
+            rejected,
+            Err(DocIntelError::ResourceLimitExceeded {
+                ref limit_name,
+                ..
+            }) if limit_name == "max_onnx_resident_rss_mb"
+        ));
+
+        let candidates = vec![
+            ModelFootprintSpec::new("ocr-tiny", ModelTierPref::Tiny, 8 * 1024 * 1024, 24),
+            ModelFootprintSpec::new(
+                "ocr-standard",
+                ModelTierPref::Standard,
+                80 * 1024 * 1024,
+                240,
+            ),
+            ModelFootprintSpec::new(
+                "ocr-accurate",
+                ModelTierPref::Accurate,
+                240 * 1024 * 1024,
+                700,
+            ),
+        ];
+        let decision =
+            runtime.select_adaptive_model(&candidates, &AdaptiveModelPolicy::default())?;
+        assert!(decision.estimated_total_rss_mb <= runtime.hardware_profile().peak_rss_budget_mb);
+        assert!(matches!(
+            runtime.select_adaptive_tier(&AdaptiveModelPolicy::default()),
+            ModelTierPref::Tiny | ModelTierPref::Standard | ModelTierPref::Accurate
+        ));
+
+        runtime.unload_session(s1)?;
+        assert_eq!(runtime.estimated_resident_model_rss_mb(), 0);
         Ok(())
     }
 }

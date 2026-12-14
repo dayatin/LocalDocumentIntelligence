@@ -4,6 +4,7 @@
 
 pub mod ep;
 pub mod hardware;
+pub mod model_selector;
 pub mod runtime;
 pub mod types;
 
@@ -16,6 +17,11 @@ pub use hardware::{
     classify_hardware_snapshot, probe_accelerator_capabilities, probe_cpu_capabilities,
     probe_hardware, probe_system_memory, AcceleratorCapabilities, CpuCapabilities,
     HardwareSnapshot, MemoryCapabilities,
+};
+pub use model_selector::{
+    default_max_loaded_sessions, estimate_onnx_runtime_ram_mb, recommend_model_tier,
+    select_adaptive_model_candidate, tier_distance_score, tier_priority_order, AdaptiveModelPolicy,
+    AdaptiveSelectionDecision, ModelFootprintSpec,
 };
 pub use runtime::{InferenceRuntime, OrtRuntime};
 pub use types::{

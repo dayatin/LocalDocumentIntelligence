@@ -10,7 +10,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use docintel_ai::{ModelTierPref, VerifiedModelRef};
+use docintel_ai::{tier_distance_score, ModelTierPref, VerifiedModelRef};
 use docintel_types::{DocIntelError, DocIntelResult, ResourceLimits};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -191,6 +191,17 @@ impl LocalOcrModelRegistry {
         pack_id: &str,
         preferred_languages: &[String],
     ) -> DocIntelResult<ResolvedOcrModelPair> {
+        self.resolve_and_verify_pack_with_tier(pack_id, preferred_languages, None)
+    }
+
+    /// Resolves `pack_id` while preferring detector/recognizer variants matching `preferred_tier`
+    /// (`Tiny` / `Standard` / `Accurate`) when multiple footprint tiers exist inside one bundle.
+    pub fn resolve_and_verify_pack_with_tier(
+        &self,
+        pack_id: &str,
+        preferred_languages: &[String],
+        preferred_tier: Option<ModelTierPref>,
+    ) -> DocIntelResult<ResolvedOcrModelPair> {
         let (bundle_dir, manifest) = {
             let guard = self
                 .bundles
@@ -208,18 +219,21 @@ impl LocalOcrModelRegistry {
                 })?
         };
 
-        let det_art = manifest
-            .artifacts
-            .iter()
-            .find(|a| a.role == OcrModelRole::TextDetection)
-            .ok_or_else(|| DocIntelError::ModelUnavailable {
-                model_id: format!("{pack_id}:TextDetection"),
+        let det_art =
+            select_detector_artifact(&manifest.artifacts, preferred_tier).ok_or_else(|| {
+                DocIntelError::ModelUnavailable {
+                    model_id: format!("{pack_id}:TextDetection"),
+                }
             })?;
 
-        let rec_art = select_recognizer_artifact(&manifest.artifacts, preferred_languages)
-            .ok_or_else(|| DocIntelError::ModelUnavailable {
-                model_id: format!("{pack_id}:TextRecognition"),
-            })?;
+        let rec_art = select_recognizer_artifact_with_tier(
+            &manifest.artifacts,
+            preferred_languages,
+            preferred_tier,
+        )
+        .ok_or_else(|| DocIntelError::ModelUnavailable {
+            model_id: format!("{pack_id}:TextRecognition"),
+        })?;
 
         let det_ref = verify_artifact_onnx(&bundle_dir, det_art)?;
         let rec_ref = verify_artifact_onnx(&bundle_dir, rec_art)?;
@@ -263,6 +277,17 @@ impl LocalOcrModelRegistry {
         &self,
         preferred_languages: &[String],
     ) -> DocIntelResult<ResolvedOcrModelPair> {
+        self.resolve_pack_for_languages_with_tier(preferred_languages, None)
+    }
+
+    /// Selects the highest-priority registered bundle matching `preferred_languages` and
+    /// `preferred_tier` (`Tiny` on Tier A / low RAM, `Standard` on Tier B, `Accurate` on Tier C)
+    /// (`REQ-AI-004`).
+    pub fn resolve_pack_for_languages_with_tier(
+        &self,
+        preferred_languages: &[String],
+        preferred_tier: Option<ModelTierPref>,
+    ) -> DocIntelResult<ResolvedOcrModelPair> {
         let candidates: Vec<(String, OcrModelManifest)> = {
             let guard = self
                 .bundles
@@ -297,17 +322,50 @@ impl LocalOcrModelRegistry {
             })
             .collect();
 
-        // 1. Exact recognizer language tag match.
+        // 1. Exact recognizer language tag matches scored by adaptive footprint tier proximity.
+        let mut exact_matches: Vec<(&str, &OcrModelManifest)> = Vec::new();
         for target in &norm_targets {
-            if let Some((pack_id, _)) = candidates.iter().find(|(_, m)| {
-                m.artifacts.iter().any(|a| {
+            for (pack_id, m) in &candidates {
+                let has_lang = m.artifacts.iter().any(|a| {
                     a.role == OcrModelRole::TextRecognition
                         && a.languages
                             .iter()
                             .any(|l| l.trim().to_ascii_lowercase() == *target)
-                })
-            }) {
-                return self.resolve_and_verify_pack(pack_id, preferred_languages);
+                });
+                if has_lang && !exact_matches.iter().any(|(id, _)| *id == pack_id.as_str()) {
+                    exact_matches.push((pack_id.as_str(), m));
+                }
+            }
+        }
+        if !exact_matches.is_empty() {
+            let chosen_pack_id = if let Some(target_tier) = preferred_tier {
+                exact_matches
+                    .iter()
+                    .min_by_key(|(pack_id, m)| {
+                        let best_rec_score = m
+                            .artifacts
+                            .iter()
+                            .filter(|a| a.role == OcrModelRole::TextRecognition)
+                            .map(|a| {
+                                tier_distance_score(
+                                    parse_model_tier(a.model_tier.as_deref()),
+                                    target_tier,
+                                )
+                            })
+                            .min()
+                            .unwrap_or(10);
+                        (best_rec_score, *pack_id)
+                    })
+                    .map(|(id, _)| *id)
+            } else {
+                Some(exact_matches[0].0)
+            };
+            if let Some(pack_id) = chosen_pack_id {
+                return self.resolve_and_verify_pack_with_tier(
+                    pack_id,
+                    preferred_languages,
+                    preferred_tier,
+                );
             }
         }
 
@@ -315,12 +373,20 @@ impl LocalOcrModelRegistry {
         let script_pack =
             crate::languages::primary_script_for_languages(preferred_languages).default_pack_id();
         if let Some((pack_id, _)) = candidates.iter().find(|(id, _)| id == script_pack) {
-            return self.resolve_and_verify_pack(pack_id, preferred_languages);
+            return self.resolve_and_verify_pack_with_tier(
+                pack_id,
+                preferred_languages,
+                preferred_tier,
+            );
         }
 
         // 3. Explicit multilingual pack or first available bundle if caller requested generic `"en"`.
         if let Some((pack_id, _)) = candidates.iter().find(|(id, _)| id == "ppocr-v4-multi") {
-            return self.resolve_and_verify_pack(pack_id, preferred_languages);
+            return self.resolve_and_verify_pack_with_tier(
+                pack_id,
+                preferred_languages,
+                preferred_tier,
+            );
         }
 
         Err(DocIntelError::ModelUnavailable {
@@ -417,9 +483,37 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(hasher.finalize())
 }
 
-fn select_recognizer_artifact<'a>(
+/// Parses an optional manifest model tier string (`"tiny"`, `"standard"`, `"accurate"`).
+pub fn parse_model_tier(raw: Option<&str>) -> Option<ModelTierPref> {
+    raw.and_then(|t| match t.trim().to_ascii_lowercase().as_str() {
+        "tiny" => Some(ModelTierPref::Tiny),
+        "standard" => Some(ModelTierPref::Standard),
+        "accurate" => Some(ModelTierPref::Accurate),
+        _ => None,
+    })
+}
+
+fn select_detector_artifact(
+    artifacts: &[OcrModelArtifact],
+    preferred_tier: Option<ModelTierPref>,
+) -> Option<&OcrModelArtifact> {
+    let dets: Vec<&OcrModelArtifact> = artifacts
+        .iter()
+        .filter(|a| a.role == OcrModelRole::TextDetection)
+        .collect();
+    if let Some(target_tier) = preferred_tier {
+        dets.into_iter().min_by_key(|a| {
+            tier_distance_score(parse_model_tier(a.model_tier.as_deref()), target_tier)
+        })
+    } else {
+        dets.into_iter().next()
+    }
+}
+
+fn select_recognizer_artifact_with_tier<'a>(
     artifacts: &'a [OcrModelArtifact],
     preferred_languages: &[String],
+    preferred_tier: Option<ModelTierPref>,
 ) -> Option<&'a OcrModelArtifact> {
     let recs: Vec<&OcrModelArtifact> = artifacts
         .iter()
@@ -428,17 +522,29 @@ fn select_recognizer_artifact<'a>(
     if recs.is_empty() {
         return None;
     }
+
+    let mut matching: Vec<&OcrModelArtifact> = Vec::new();
     for lang in preferred_languages {
         let target = lang.trim().to_ascii_lowercase();
-        if let Some(found) = recs
-            .iter()
-            .copied()
-            .find(|a| a.languages.iter().any(|l| l.to_ascii_lowercase() == target))
-        {
-            return Some(found);
+        for a in &recs {
+            if a.languages.iter().any(|l| l.to_ascii_lowercase() == target)
+                && !matching
+                    .iter()
+                    .any(|existing| existing.model_id == a.model_id)
+            {
+                matching.push(*a);
+            }
         }
     }
-    recs.into_iter().next()
+
+    let pool = if matching.is_empty() { recs } else { matching };
+    if let Some(target_tier) = preferred_tier {
+        pool.into_iter().min_by_key(|a| {
+            tier_distance_score(parse_model_tier(a.model_tier.as_deref()), target_tier)
+        })
+    } else {
+        pool.into_iter().next()
+    }
 }
 
 fn verify_artifact_onnx(
@@ -450,15 +556,7 @@ fn verify_artifact_onnx(
     let full_path = bundle_dir.join(&art.onnx_rel_path);
     let verified_hex = verify_file_sha256(&art.model_id, &full_path, &art.onnx_sha256)?;
 
-    let model_tier =
-        art.model_tier
-            .as_deref()
-            .and_then(|t| match t.trim().to_ascii_lowercase().as_str() {
-                "tiny" => Some(ModelTierPref::Tiny),
-                "standard" => Some(ModelTierPref::Standard),
-                "accurate" => Some(ModelTierPref::Accurate),
-                _ => None,
-            });
+    let model_tier = parse_model_tier(art.model_tier.as_deref());
 
     Ok(VerifiedModelRef {
         model_id: art.model_id.clone(),

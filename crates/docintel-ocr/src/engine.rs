@@ -69,7 +69,12 @@ impl PaddleOrtRuntimeLink {
         preferred_languages: &[String],
         ep_pref: ExecutionProviderPref,
     ) -> DocIntelResult<Self> {
-        let bundle = registry.resolve_and_verify_pack(pack_id, preferred_languages)?;
+        let preferred_tier = runtime.hardware_profile().recommended_model_tier;
+        let bundle = registry.resolve_and_verify_pack_with_tier(
+            pack_id,
+            preferred_languages,
+            Some(preferred_tier),
+        )?;
 
         let det_session = runtime.load_session(&bundle.detector, ep_pref)?;
         let rec_session = match runtime.load_session(&bundle.recognizer, ep_pref) {
@@ -625,7 +630,10 @@ impl MultiScriptOcrRouter {
         languages: &[String],
         ep_pref: ExecutionProviderPref,
     ) -> DocIntelResult<(String, Arc<PaddleOcrEngine>)> {
-        let bundle = self.registry.resolve_pack_for_languages(languages)?;
+        let preferred_tier = self.runtime.hardware_profile().recommended_model_tier;
+        let bundle = self
+            .registry
+            .resolve_pack_for_languages_with_tier(languages, Some(preferred_tier))?;
         let pack_id = bundle.pack_id.clone();
 
         {
@@ -669,7 +677,8 @@ impl MultiScriptOcrRouter {
                     return Ok((pack_id, Arc::clone(cached)));
                 }
                 Err(DocIntelError::ResourceLimitExceeded { ref limit_name, .. })
-                    if limit_name == "max_loaded_onnx_sessions" =>
+                    if limit_name == "max_loaded_onnx_sessions"
+                        || limit_name == "max_onnx_resident_rss_mb" =>
                 {
                     let evicted = {
                         let mut guard =
@@ -687,11 +696,7 @@ impl MultiScriptOcrRouter {
                             .and_then(|k| guard.remove(&k))
                     };
                     if evicted.is_none() {
-                        return Err(DocIntelError::limit_exceeded(
-                            "max_loaded_onnx_sessions",
-                            0,
-                            0,
-                        ));
+                        return Err(DocIntelError::limit_exceeded(limit_name.clone(), 0, 0));
                     }
                     // Dropping `evicted` releases its ORT sessions via `PaddleOrtRuntimeLink::drop`.
                 }
@@ -2180,6 +2185,143 @@ mod tests {
         assert!(res.uncertain_word_count >= 1);
         assert_eq!(res.uncertainty_report.abstained_line_count, 1);
         assert!(res.uncertainty_report.handwriting_suspected);
+        Ok(())
+    }
+
+    #[test]
+    fn adaptive_tier_selection_prefers_tiny_bundle_on_low_ram_runtime_and_respects_rss_cap(
+    ) -> DocIntelResult<()> {
+        struct LowRamHardwareRuntime {
+            inner: Arc<OrtRuntime>,
+        }
+
+        impl InferenceRuntime for LowRamHardwareRuntime {
+            fn hardware_profile(&self) -> docintel_ai::HardwareProfile {
+                let mut p = self.inner.hardware_profile();
+                p.device_tier = docintel_types::DeviceTier::LowResourceMobile;
+                p.memory.total_ram_mb = 3_072;
+                p.memory.available_ram_mb = 900;
+                p.recommended_model_tier = docintel_ai::ModelTierPref::Tiny;
+                p.peak_rss_budget_mb = 450;
+                p.tile_cache_budget_mb = 96;
+                p
+            }
+
+            fn load_session(
+                &self,
+                model: &docintel_ai::VerifiedModelRef,
+                ep_pref: ExecutionProviderPref,
+            ) -> DocIntelResult<SessionId> {
+                self.inner.load_session(model, ep_pref)
+            }
+
+            fn run(
+                &self,
+                session: SessionId,
+                inputs: TensorMap,
+                cancel: &CancelToken,
+            ) -> DocIntelResult<TensorMap> {
+                self.inner.run(session, inputs, cancel)
+            }
+
+            fn describe_session(&self, session: SessionId) -> DocIntelResult<SessionDescriptor> {
+                self.inner.describe_session(session)
+            }
+
+            fn unload_session(&self, session: SessionId) -> DocIntelResult<()> {
+                self.inner.unload_session(session)
+            }
+        }
+
+        let dir = tempdir().map_err(|_| DocIntelError::IoFailure {
+            code: "TEST_IO".into(),
+        })?;
+        let det_bytes = build_dbnet_reducemean_detector_onnx();
+        let rec_bytes = build_dynamic_nchw_onnx([0.0, 0.0, 0.0], [1.0, 4.0, 2.0]);
+        let dict_bytes = b"0\n1\n";
+        fs::write(dir.path().join("det.onnx"), &det_bytes).map_err(|_| {
+            DocIntelError::IoFailure {
+                code: "TEST_IO".into(),
+            }
+        })?;
+        fs::write(dir.path().join("rec.onnx"), &rec_bytes).map_err(|_| {
+            DocIntelError::IoFailure {
+                code: "TEST_IO".into(),
+            }
+        })?;
+        fs::write(dir.path().join("dict.txt"), dict_bytes).map_err(|_| {
+            DocIntelError::IoFailure {
+                code: "TEST_IO".into(),
+            }
+        })?;
+
+        let make_manifest = |pack_id: &str, tier: &str| OcrModelManifest {
+            schema_version: 1,
+            pack_id: pack_id.to_string(),
+            artifacts: vec![
+                OcrModelArtifact {
+                    role: OcrModelRole::TextDetection,
+                    model_id: format!("det-{tier}"),
+                    version: "4.0.0".to_string(),
+                    license: "Apache-2.0".to_string(),
+                    onnx_sha256: sha256_hex(&det_bytes),
+                    onnx_rel_path: "det.onnx".to_string(),
+                    charset_rel_path: None,
+                    charset_sha256: None,
+                    languages: vec!["en".to_string()],
+                    model_tier: Some(tier.to_string()),
+                },
+                OcrModelArtifact {
+                    role: OcrModelRole::TextRecognition,
+                    model_id: format!("rec-{tier}"),
+                    version: "4.0.0".to_string(),
+                    license: "Apache-2.0".to_string(),
+                    onnx_sha256: sha256_hex(&rec_bytes),
+                    onnx_rel_path: "rec.onnx".to_string(),
+                    charset_rel_path: Some("dict.txt".to_string()),
+                    charset_sha256: Some(sha256_hex(dict_bytes)),
+                    languages: vec!["en".to_string()],
+                    model_tier: Some(tier.to_string()),
+                },
+            ],
+        };
+
+        let registry = Arc::new(LocalOcrModelRegistry::new());
+        registry.register_manifest(
+            dir.path(),
+            make_manifest("ppocr-v4-en-accurate", "accurate"),
+        )?;
+        registry.register_manifest(dir.path(), make_manifest("ppocr-v4-en-tiny", "tiny"))?;
+
+        // Direct registry resolution respects both Accurate and Tiny tier preferences.
+        let acc_pair = registry.resolve_pack_for_languages_with_tier(
+            &["en".to_string()],
+            Some(docintel_ai::ModelTierPref::Accurate),
+        )?;
+        assert_eq!(acc_pair.pack_id, "ppocr-v4-en-accurate");
+
+        let tiny_pair = registry.resolve_pack_for_languages_with_tier(
+            &["en".to_string()],
+            Some(docintel_ai::ModelTierPref::Tiny),
+        )?;
+        assert_eq!(tiny_pair.pack_id, "ppocr-v4-en-tiny");
+
+        // MultiScriptOcrRouter bound to a Tier A low-RAM runtime automatically selects the `tiny` bundle.
+        let inner_ort = Arc::new(OrtRuntime::discover()?);
+        let low_ram_runtime: Arc<dyn InferenceRuntime> =
+            Arc::new(LowRamHardwareRuntime { inner: inner_ort });
+        let router = MultiScriptOcrRouter::new(
+            low_ram_runtime,
+            Arc::clone(&registry),
+            ResourceLimits::default(),
+        );
+        let (selected_pack, engine) =
+            router.resolve_engine(&["en-US".to_string()], ExecutionProviderPref::Auto)?;
+        assert_eq!(selected_pack, "ppocr-v4-en-tiny");
+        assert_eq!(
+            engine.runtime_link().bundle().detector.model_tier,
+            Some(docintel_ai::ModelTierPref::Tiny)
+        );
         Ok(())
     }
 }

@@ -230,6 +230,8 @@ pub struct OrtSessionOptions {
     pub enable_graph_optimizations: bool,
     /// Maximum simultaneous loaded sessions before rejecting additional loads (`0` = tier default).
     pub max_loaded_sessions: usize,
+    /// Hard upper bound on estimated resident ONNX model RSS in MiB (`0` = derived from `DeviceTier`).
+    pub max_resident_model_rss_mb: u32,
     /// Automatically fall back to deterministic CPU execution when an accelerated EP fails or is disabled (`true` default).
     pub auto_fallback_to_cpu: bool,
 }
@@ -242,6 +244,7 @@ impl Default for OrtSessionOptions {
             max_model_bytes: 512 * 1024 * 1024,
             enable_graph_optimizations: true,
             max_loaded_sessions: 0,
+            max_resident_model_rss_mb: 0,
             auto_fallback_to_cpu: true,
         }
     }
