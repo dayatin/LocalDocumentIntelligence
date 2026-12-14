@@ -517,8 +517,11 @@ dependencies = [
 name = "docintel-reconstruct"
 version = "0.1.0"
 dependencies = [
+ "docintel-ocr",
  "docintel-pdf",
  "docintel-types",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

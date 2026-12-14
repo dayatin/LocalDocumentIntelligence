@@ -2,6 +2,13 @@
 //!
 //! Zero network dependencies permitted. Full implementation scheduled in Stage `5`.
 
+pub mod ir_builder;
+
+pub use ir_builder::{
+    deserialize_document_ir, serialize_document_ir_pretty, summarize_document_provenance,
+    validate_document_ir, DocumentIrBuilder, IrBuildConfig, IrProvenanceSummary, PageIrSource,
+};
+
 use docintel_types::SubsystemInfo;
 
 /// Returns metadata for `docintel-reconstruct`.
@@ -18,13 +25,19 @@ pub const fn pdf_engine_info() -> SubsystemInfo {
     docintel_pdf::subsystem_info()
 }
 
+/// Returns metadata of the upstream OCR engine used during reconstruction.
+pub const fn ocr_engine_info() -> SubsystemInfo {
+    docintel_ocr::subsystem_info()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn reconstruct_and_pdf_engine_are_offline() {
+    fn reconstruct_and_upstream_engines_are_offline() {
         assert!(!subsystem_info().network_permitted);
         assert!(!pdf_engine_info().network_permitted);
+        assert!(!ocr_engine_info().network_permitted);
     }
 }

@@ -12,3 +12,6 @@ workspace = true
 [dependencies]
 docintel-types.workspace = true
 docintel-pdf.workspace = true
+docintel-ocr.workspace = true
+serde.workspace = true
+serde_json.workspace = true
