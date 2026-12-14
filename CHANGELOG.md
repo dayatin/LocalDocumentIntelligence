@@ -596,3 +596,7 @@
   - `scripts/verify_offline_isolation.ps1` (`cargo deny --offline` + `2/2` Win32 PID zero-socket E2E), `verify_requirements_traceability.py` (`87/87` `APPROVED`), `verify_platform_matrix.py` (`5/5`), `verify_signing_workflow.py` (`5` jobs / `18` secrets), repo-wide markdown links (`54` files, `0` broken).
   - `cargo fmt --all -- --check` ok, `cargo clippy --workspace --all-targets -- -D warnings` ok, `cargo test --workspace` (`190/190` passed across `27` suites), `flutter analyze` (`0` issues), `flutter test --timeout 30s` (`65/65` passed), and Independent Final Release Review (`Verdict: PASS`).
   - `.github/workflows/release.yml`: Fixed `on.push.tags` filter from regex `+` to valid GitHub Actions glob `'v[0-9]*.[0-9]*.[0-9]*'` and added strict semver validation (`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`) inside `preflight-gates` so `v1.0.0-rc.1` triggers automated releases reliably.
+
+## [Project Production Approval — `v1.0.0-rc.1`]
+- **Status:** User approved Subphase `10.8.1` (`proceed`), completing **Stages 0–10 (`95/95` subphases)** and **`87/87` canonical `REQ-*`** (`APPROVED`).
+- **Git Sign-Off:** Annotated tag `v1.0.0-rc.1` updated cleanly to final approved `HEAD` on `main`.
