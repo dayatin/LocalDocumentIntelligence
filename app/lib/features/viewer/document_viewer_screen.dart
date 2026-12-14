@@ -249,6 +249,14 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
           _stepZoom(-0.25),
       const SingleActivator(LogicalKeyboardKey.digit0, control: true): () =>
           _applyZoom(1.0),
+      const SingleActivator(LogicalKeyboardKey.keyI, control: true):
+          controller.toggleInspector,
+      const SingleActivator(LogicalKeyboardKey.keyB, control: true):
+          controller.toggleOutline,
+      const SingleActivator(LogicalKeyboardKey.keyT, control: true):
+          controller.toggleThumbnails,
+      const SingleActivator(LogicalKeyboardKey.escape): () =>
+          controller.setAnnotationTool(ViewerAnnotationTool.pan),
     };
 
     return CallbackShortcuts(
@@ -342,10 +350,13 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                                 : null,
                         icon: const Icon(Icons.zoom_out),
                       ),
-                      ActionChip(
-                        key: const Key('viewer-zoom-reset-button'),
-                        label: Text('${(viewState.zoom * 100).round()}%'),
-                        onPressed: () => _applyZoom(1.0),
+                      Tooltip(
+                        message: 'Reset zoom to 100%',
+                        child: ActionChip(
+                          key: const Key('viewer-zoom-reset-button'),
+                          label: Text('${(viewState.zoom * 100).round()}%'),
+                          onPressed: () => _applyZoom(1.0),
+                        ),
                       ),
                       IconButton(
                         key: const Key('viewer-zoom-in-button'),
@@ -956,7 +967,7 @@ class _PageViewportCanvasState extends State<_PageViewportCanvas> {
 
 Color _inspectorOverlayColor(FfiInspectorOverlayBlock blk) {
   if (blk.uncertain || blk.isHandwritten) {
-    return const Color(0xFFD97706);
+    return const Color(0xFFB45309);
   }
   return switch (blk.provenance) {
     FfiInspectorProvenance.recoveredDirect => const Color(0xFF1D4ED8),
@@ -1402,36 +1413,45 @@ class _AnnotationsPanel extends StatelessWidget {
                   ],
                 ),
                 const SizedBox(height: AppTokens.spaceSm),
-                Row(
+                Wrap(
+                  spacing: AppTokens.spaceXs,
+                  runSpacing: AppTokens.spaceXs,
                   children: <Widget>[
                     for (final ({String label, FfiPdfAnnotationColor color}) s
                         in _swatches)
-                      Padding(
-                        padding: const EdgeInsets.only(right: AppTokens.spaceSm),
+                      Semantics(
+                        label: 'Select ${s.label} annotation color',
+                        button: true,
                         child: Tooltip(
                           message: s.label,
                           child: InkWell(
                             key: Key('viewer-color-${s.label.toLowerCase()}'),
                             customBorder: const CircleBorder(),
                             onTap: () => onSelectColor(s.color),
-                            child: Container(
-                              width: 24,
-                              height: 24,
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                color: Color.fromARGB(
-                                  255,
-                                  s.color.r,
-                                  s.color.g,
-                                  s.color.b,
-                                ),
-                                border: Border.all(
-                                  width: viewState.annotationColor == s.color
-                                      ? 3
-                                      : 1,
-                                  color: viewState.annotationColor == s.color
-                                      ? colors.onSurface
-                                      : colors.outlineVariant,
+                            child: SizedBox(
+                              width: AppTokens.minTouchTarget,
+                              height: AppTokens.minTouchTarget,
+                              child: Center(
+                                child: Container(
+                                  width: 24,
+                                  height: 24,
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: Color.fromARGB(
+                                      255,
+                                      s.color.r,
+                                      s.color.g,
+                                      s.color.b,
+                                    ),
+                                    border: Border.all(
+                                      width: viewState.annotationColor == s.color
+                                          ? 3
+                                          : 1,
+                                      color: viewState.annotationColor == s.color
+                                          ? colors.onSurface
+                                          : colors.outlineVariant,
+                                    ),
+                                  ),
                                 ),
                               ),
                             ),

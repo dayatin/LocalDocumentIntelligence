@@ -237,20 +237,21 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                             ),
                             const SizedBox(width: AppTokens.spaceSm),
                             Expanded(
-                              child: Text(
-                                AppInfo.appSubtitle,
-                                style: text.titleLarge,
+                              child: Semantics(
+                                header: true,
+                                child: Text(
+                                  AppInfo.appSubtitle,
+                                  style: text.titleLarge,
+                                ),
                               ),
                             ),
-                            Tooltip(
-                              message: 'Refresh local workspace index',
-                              child: IconButton(
-                                key: const Key('library-refresh-button'),
-                                onPressed: lib.isBusy || lib.isLoading
-                                    ? null
-                                    : () => ctrl.refresh(),
-                                icon: const Icon(Icons.refresh_outlined),
-                              ),
+                            IconButton(
+                              key: const Key('library-refresh-button'),
+                              tooltip: 'Refresh local workspace index',
+                              onPressed: lib.isBusy || lib.isLoading
+                                  ? null
+                                  : () => ctrl.refresh(),
+                              icon: const Icon(Icons.refresh_outlined),
                             ),
                           ],
                         ),
@@ -484,6 +485,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                           const SizedBox(height: AppTokens.spaceSm),
                           for (final FfiLibraryDocument doc in lib.documents)
                             GestureDetector(
+                              excludeFromSemantics: true,
                               onSecondaryTapDown: (TapDownDetails details) =>
                                   _showDocumentContextMenu(
                                 doc,

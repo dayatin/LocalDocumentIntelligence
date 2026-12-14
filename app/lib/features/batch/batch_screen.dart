@@ -114,7 +114,11 @@ class _HeaderAndControlsCard extends StatelessWidget {
                 Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
-                    Text(statusTitle, style: text.titleLarge),
+                    Semantics(
+                      header: true,
+                      liveRegion: true,
+                      child: Text(statusTitle, style: text.titleLarge),
+                    ),
                     const SizedBox(height: AppTokens.spaceXs),
                     Text(
                       'Streaming pure-Rust restoration pipeline with bounded concurrency, cooperative cancellation, and aligned before/after quality metrics.',
@@ -289,6 +293,9 @@ class _QueueAndSummaryCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final TextTheme text = Theme.of(context).textTheme;
     final ColorScheme colors = Theme.of(context).colorScheme;
+    final DocIntelSemanticColors semantic =
+        Theme.of(context).extension<DocIntelSemanticColors>() ??
+            DocIntelSemanticColors.light;
     final Map<String, FfiBatchImageOutcome> outcomesByInput =
         <String, FfiBatchImageOutcome>{
       if (state.summary != null)
@@ -367,17 +374,17 @@ class _QueueAndSummaryCard extends StatelessWidget {
                     BatchItemStatus.paused => (
                         'Paused',
                         Icons.pause_circle_outline,
-                        colors.tertiary,
+                        semantic.confidenceMedium,
                       ),
                     BatchItemStatus.completed => (
                         'Restored',
                         Icons.check_circle_outline,
-                        Colors.green,
+                        semantic.confidenceHigh,
                       ),
                     BatchItemStatus.cancelled => (
                         'Cancelled',
                         Icons.cancel_outlined,
-                        colors.outline,
+                        colors.onSurfaceVariant,
                       ),
                     BatchItemStatus.failed => (
                         'Failed',
@@ -448,12 +455,7 @@ class _QueueAndSummaryCard extends StatelessWidget {
                         ),
                         IconButton(
                           key: Key('remove-item-$index'),
-                          tooltip: 'Remove from queue',
-                          padding: const EdgeInsets.all(4),
-                          constraints: const BoxConstraints(
-                            minWidth: 32,
-                            minHeight: 32,
-                          ),
+                          tooltip: 'Remove ${file.name} from queue',
                           onPressed: state.isActiveJob
                               ? null
                               : () => controller.removeFileAt(index),

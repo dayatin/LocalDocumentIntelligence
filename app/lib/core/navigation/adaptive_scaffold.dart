@@ -201,6 +201,16 @@ class _AdaptiveShellScaffoldState extends ConsumerState<AdaptiveShellScaffold> {
                           ref.read(themeModeProvider.notifier).cycleThemeMode(),
                       child: const Text('Cycle Theme'),
                     ),
+                    MenuItemButton(
+                      key: const Key('desktop-menu-shortcuts'),
+                      leadingIcon: const Icon(Icons.keyboard_outlined, size: 18),
+                      shortcut: const SingleActivator(
+                        LogicalKeyboardKey.slash,
+                        control: true,
+                      ),
+                      onPressed: () => showShortcutsHelpDialog(context),
+                      child: const Text('Keyboard Shortcuts'),
+                    ),
                   ],
                   child: const Text('Privacy'),
                 ),
@@ -240,6 +250,20 @@ class _AdaptiveShellScaffoldState extends ConsumerState<AdaptiveShellScaffold> {
         control: true,
         shift: true,
       ): () => ref.read(themeModeProvider.notifier).cycleThemeMode(),
+      const SingleActivator(LogicalKeyboardKey.keyO, control: true): () {
+        unawaited(_importDocumentsFromShell());
+      },
+      const SingleActivator(
+        LogicalKeyboardKey.keyO,
+        control: true,
+        shift: true,
+      ): () => ref.read(appSettingsProvider.notifier).toggleOfflineLock(),
+      const SingleActivator(LogicalKeyboardKey.slash, control: true): () {
+        unawaited(showShortcutsHelpDialog(context));
+      },
+      const SingleActivator(LogicalKeyboardKey.f1): () {
+        unawaited(showShortcutsHelpDialog(context));
+      },
     };
 
     final AppBar appBar = AppBar(
@@ -292,6 +316,8 @@ class _AdaptiveShellScaffoldState extends ConsumerState<AdaptiveShellScaffold> {
                       .setOfflineLock(!settings.offlineLockEnabled);
                 case 'theme':
                   ref.read(themeModeProvider.notifier).cycleThemeMode();
+                case 'shortcuts':
+                  unawaited(showShortcutsHelpDialog(context));
               }
             },
             itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
@@ -342,6 +368,16 @@ class _AdaptiveShellScaffoldState extends ConsumerState<AdaptiveShellScaffold> {
                   contentPadding: EdgeInsets.zero,
                   leading: Icon(themeMode.icon),
                   title: Text('Cycle Theme (${themeMode.label})'),
+                ),
+              ),
+              const PopupMenuItem<String>(
+                key: Key('mobile-menu-shortcuts'),
+                value: 'shortcuts',
+                child: ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.keyboard_outlined),
+                  title: Text('Keyboard Shortcuts'),
                 ),
               ),
             ],
@@ -413,4 +449,67 @@ class _AdaptiveShellScaffoldState extends ConsumerState<AdaptiveShellScaffold> {
       ),
     );
   }
+}
+
+/// Modal dialog listing DocIntel desktop/keyboard shortcuts & accessibility controls (`REQ-UX-007`).
+Future<void> showShortcutsHelpDialog(BuildContext context) {
+  const List<({String keys, String action})> items = <({String keys, String action})>[
+    (keys: 'Ctrl + 1..4', action: 'Switch Library, Batch Queue, Models, Settings'),
+    (keys: 'Ctrl + O', action: 'Import Local Document(s)'),
+    (keys: 'Ctrl + Shift + O', action: 'Toggle Offline Lock'),
+    (keys: 'Ctrl + Shift + T', action: 'Cycle System / Light / Dark Theme'),
+    (keys: 'Ctrl + F', action: 'Focus Local FTS5 Search (Library)'),
+    (keys: 'Left / Right · PageUp / Down', action: 'Previous / Next PDF Page (Viewer)'),
+    (keys: 'Ctrl + I / Ctrl + B / Ctrl + T', action: 'Toggle Inspector, Outline, Thumbnails (Viewer)'),
+    (keys: 'Ctrl + = / - / 0', action: 'Zoom In, Zoom Out, Reset 100% (Viewer & Comparison)'),
+    (keys: 'Ctrl + / or F1', action: 'Open Keyboard Shortcuts Guide'),
+  ];
+
+  return showDialog<void>(
+    context: context,
+    builder: (BuildContext ctx) => AlertDialog(
+      key: const Key('shortcuts-help-dialog'),
+      title: const Text('Keyboard Shortcuts & Accessibility'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            for (final ({String keys, String action}) item in items)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: AppTokens.spaceXs),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(minWidth: 140),
+                      child: Text(
+                        item.keys,
+                        style: Theme.of(ctx).textTheme.labelMedium?.copyWith(
+                              fontWeight: FontWeight.w700,
+                            ),
+                      ),
+                    ),
+                    const SizedBox(width: AppTokens.spaceSm),
+                    Expanded(
+                      child: Text(
+                        item.action,
+                        style: Theme.of(ctx).textTheme.bodySmall,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      ),
+      actions: <Widget>[
+        FilledButton(
+          key: const Key('shortcuts-help-close-button'),
+          onPressed: () => Navigator.of(ctx).pop(),
+          child: const Text('Close'),
+        ),
+      ],
+    ),
+  );
 }
