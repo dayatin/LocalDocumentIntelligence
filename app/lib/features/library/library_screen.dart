@@ -180,17 +180,33 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       case 'searchable':
         await _promptAndExportSearchablePdf(doc);
       case 'batch':
-        final File ioFile = File(doc.absoluteBlobPath);
-        ref.read(batchRestorationProvider.notifier).addFiles(
-          <SelectedDocumentFile>[
-            SelectedDocumentFile(
-              name: doc.title,
-              path: doc.absoluteBlobPath,
-              sizeBytes: ioFile.existsSync() ? ioFile.lengthSync() : 0,
-            ),
-          ],
-        );
-        context.go('/batch');
+        final bool isPdf = doc.mimeType.toLowerCase().contains('pdf') ||
+            doc.title.toLowerCase().endsWith('.pdf');
+        if (isPdf) {
+          await ref.read(batchRestorationProvider.notifier).loadPdfSource(
+                path: doc.absoluteBlobPath,
+                title: doc.title,
+                pageCount: doc.pageCount > 0 ? doc.pageCount : 1,
+                docId: doc.id,
+              );
+        } else {
+          final File ioFile = File(doc.absoluteBlobPath);
+          ref.read(batchRestorationProvider.notifier).addFiles(
+            <SelectedDocumentFile>[
+              SelectedDocumentFile(
+                name: doc.title,
+                path: doc.absoluteBlobPath,
+                sizeBytes: ioFile.existsSync() ? ioFile.lengthSync() : 0,
+              ),
+            ],
+          );
+          await ref
+              .read(batchRestorationProvider.notifier)
+              .inspectImagePath(doc.absoluteBlobPath);
+        }
+        if (mounted) {
+          context.go('/batch');
+        }
       case 'tags':
         await _showEditTagsDialog(doc);
       case 'delete':

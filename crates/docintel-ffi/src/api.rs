@@ -10,22 +10,23 @@ use docintel_core::image::{
     decode_image_from_file, infer_output_format, persist_image_atomic, restore_document_image,
     run_batch_restoration, scale_document_image, BatchImageItem, BatchItemOutcome,
     BatchRestorationConfig, ComparisonQualityMetrics, ImageBuffer, ImageDecodeOptions,
-    ImageFormatKind, PixelFormat, RestorationConfig, RestorationPreset, ScalingConfig,
-    StageTimingsReport,
+    ImageFormatKind, PageQuad, PixelFormat, Point2f, RestorationConfig, RestorationPreset,
+    RestorationResult, ScalingConfig, StageTimingsReport,
 };
 use docintel_core::ocr::{
     inspect_image_handwriting_regions, HandwritingConfig, OcrBackendKind, OcrBlockKind, OcrOptions,
     UncertaintyReason, UncertaintyReport,
 };
 use docintel_core::pdf::{
-    delete_pdf_annotation_atomic, delete_pdf_pages_file, export_pdf_to_path, extract_document_text,
-    extract_page_images, extract_page_text, extract_pages_to_file, read_pdf_annotations_from_file,
+    build_searchable_pdf_from_rgb_pages, delete_pdf_annotation_atomic, delete_pdf_pages_file,
+    export_pdf_to_path, extract_document_text, extract_page_images, extract_page_text,
+    extract_pages_to_file, persist_validated_pdf_atomic, read_pdf_annotations_from_file,
     reorder_pdf_file, rotate_pdf_pages_file, write_pdf_annotations_atomic,
     write_pdf_with_metadata_atomic, ExportedArtifact, MetadataFieldPatch, NewPdfAnnotation,
     PageRotationSpec, PdfAnnotationColor, PdfAnnotationKind, PdfAnnotationRecord, PdfEngine,
     PdfExportFormat, PdfExportOptions, PdfHandle, PdfInkStroke, PdfMetadata, PdfMetadataPatch,
-    PdfNormalizedPoint, PdfRotation, PdfiumEngine, RenderRequest, TileCache, TileCacheStats,
-    TiledPdfRenderer,
+    PdfNormalizedPoint, PdfRotation, PdfiumEngine, RenderRequest, SearchableRasterPage, TileCache,
+    TileCacheStats, TiledPdfRenderer,
 };
 use docintel_core::reconstruct::{
     extract_block_plain_text, reconstruct_semantic_text, DocumentIrBuilder, IrBuildConfig,
@@ -1572,6 +1573,156 @@ pub struct FfiImageComparisonResult {
     pub saved_output_bytes: u64,
 }
 
+/// Four normalized quadrilateral corners (`0.0..=1.0`, clockwise from top-left) for manual
+/// perspective rectification (`v2-3.2.1`, `REQ-IMG-003`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FfiNormalizedQuad {
+    /// Upper-left X (`0.0..=1.0`).
+    pub top_left_x: f32,
+    /// Upper-left Y (`0.0..=1.0`).
+    pub top_left_y: f32,
+    /// Upper-right X (`0.0..=1.0`).
+    pub top_right_x: f32,
+    /// Upper-right Y (`0.0..=1.0`).
+    pub top_right_y: f32,
+    /// Lower-right X (`0.0..=1.0`).
+    pub bottom_right_x: f32,
+    /// Lower-right Y (`0.0..=1.0`).
+    pub bottom_right_y: f32,
+    /// Lower-left X (`0.0..=1.0`).
+    pub bottom_left_x: f32,
+    /// Lower-left Y (`0.0..=1.0`).
+    pub bottom_left_y: f32,
+}
+
+impl TryFrom<FfiNormalizedQuad> for PageQuad {
+    type Error = DocIntelError;
+
+    fn try_from(q: FfiNormalizedQuad) -> Result<Self, Self::Error> {
+        Self::from_points([
+            Point2f::new(q.top_left_x, q.top_left_y)?,
+            Point2f::new(q.top_right_x, q.top_right_y)?,
+            Point2f::new(q.bottom_right_x, q.bottom_right_y)?,
+            Point2f::new(q.bottom_left_x, q.bottom_left_y)?,
+        ])
+    }
+}
+
+/// Fine-grained restoration parameter overrides for Scan Restoration Studio (`v2-3.2.1`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FfiRestorationTuning {
+    /// Optional 4-corner normalized quadrilateral overriding auto boundary crop.
+    pub manual_quad: Option<FfiNormalizedQuad>,
+    /// When `true` and `manual_quad` is set, apply 4-point DLT homography rectification.
+    pub rectify_perspective: bool,
+    /// Sauvola adaptive threshold sensitivity `k` (`0.05..=0.60`, default `0.22`).
+    pub sauvola_k: f32,
+    /// Sauvola square half-window radius (`0` = auto, or `2..=96` px).
+    pub sauvola_window_radius: u32,
+    /// Unsharp mask strength (`0.0..=2.0`, default `0.45`).
+    pub sharpen_strength: f32,
+    /// Luminance contrast gamma (`0.2..=4.0`, default `1.0`).
+    pub contrast_gamma: f32,
+}
+
+/// Summary returned when exporting restored pages or scans as a clean multi-page PDF (`v2-3.2.1`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FfiRestoredPdfResult {
+    /// Output PDF path on local disk.
+    pub output_path: String,
+    /// Total restored pages embedded.
+    pub page_count: u32,
+    /// Written file size in bytes.
+    pub output_bytes: u64,
+    /// Total processing and serialization latency (`ms`).
+    pub elapsed_ms: f64,
+}
+
+fn apply_restoration_tuning(
+    cfg: &mut RestorationConfig,
+    tuning: Option<&FfiRestorationTuning>,
+) -> Result<(), DocIntelError> {
+    let Some(t) = tuning else {
+        return Ok(());
+    };
+    if let Some(q) = t.manual_quad {
+        cfg.manual_quad = Some(PageQuad::try_from(q)?);
+        cfg.rectify_manual_perspective = t.rectify_perspective;
+    } else {
+        cfg.rectify_manual_perspective = false;
+    }
+    if t.sauvola_k.is_finite() {
+        cfg.tone.sauvola.k = t.sauvola_k.clamp(0.05, 0.60);
+    }
+    if t.sauvola_window_radius > 0 {
+        cfg.tone.sauvola.window_radius_px = (t.sauvola_window_radius as usize).clamp(2, 96);
+    }
+    if t.sharpen_strength.is_finite() {
+        cfg.sharpen.strength = t.sharpen_strength.clamp(0.0, 2.0);
+    }
+    if t.contrast_gamma.is_finite() {
+        cfg.tone.contrast.gamma = t.contrast_gamma.clamp(0.2, 4.0);
+    }
+    Ok(())
+}
+
+fn build_tuned_restoration_config(
+    config: FfiRestorationConfig,
+    tuning: Option<&FfiRestorationTuning>,
+) -> Result<RestorationConfig, DocIntelError> {
+    let mut cfg: RestorationConfig = config.into();
+    apply_restoration_tuning(&mut cfg, tuning)?;
+    Ok(cfg)
+}
+
+fn finalize_comparison_and_persist(
+    res: RestorationResult,
+    dst_path: Option<&str>,
+    jpeg_quality: u8,
+    max_preview_edge_px: u32,
+    limits: &ResourceLimits,
+    cancel: &CancelToken,
+) -> Result<FfiImageComparisonResult, DocIntelError> {
+    let (saved_output_path, saved_output_bytes) = match dst_path
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(out) => {
+            let out_path = Path::new(out);
+            let out_fmt = infer_output_format(out_path, ImageFormatKind::Png);
+            let bytes =
+                persist_image_atomic(&res.image, out_path, out_fmt, jpeg_quality.clamp(1, 100))?;
+            (Some(out.to_string()), bytes)
+        }
+        None => (None, 0),
+    };
+
+    let edge_cap = max_preview_edge_px.clamp(64, 2_048);
+    let max_dim = res.image.width.max(res.image.height).max(1);
+    let (preview_before, preview_after) = if max_dim > edge_cap {
+        let scale = f64::from(edge_cap) / f64::from(max_dim);
+        let pw = (f64::from(res.image.width) * scale).round().max(1.0) as u32;
+        let ph = (f64::from(res.image.height) * scale).round().max(1.0) as u32;
+        let sc = ScalingConfig::lanczos3(pw, ph);
+        let b_scaled = scale_document_image(&res.before_aligned, &sc, limits, cancel)?.image;
+        let a_scaled = scale_document_image(&res.image, &sc, limits, cancel)?.image;
+        (b_scaled, a_scaled)
+    } else {
+        (res.before_aligned, res.image)
+    };
+
+    Ok(FfiImageComparisonResult {
+        width_px: preview_after.width,
+        height_px: preview_after.height,
+        before_rgba_bytes: preview_before.to_rgba8(),
+        after_rgba_bytes: preview_after.to_rgba8(),
+        metrics: res.metrics.into(),
+        timings: res.timings.into(),
+        saved_output_path,
+        saved_output_bytes,
+    })
+}
+
 /// One queued input/output image pair in a batch restoration request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FfiBatchImageSpec {
@@ -1718,46 +1869,209 @@ pub fn restore_image_preview(
             &cancel,
         )?;
         let res = restore_document_image(&decoded, &config.into(), &limits, &cancel)?;
+        finalize_comparison_and_persist(
+            res,
+            dst_path.as_deref(),
+            config.jpeg_quality,
+            max_preview_edge_px,
+            &limits,
+            &cancel,
+        )
+    })
+}
 
-        let (saved_output_path, saved_output_bytes) =
-            match dst_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                Some(out) => {
-                    let out_path = Path::new(out);
-                    let out_fmt = infer_output_format(out_path, ImageFormatKind::Png);
-                    let bytes = persist_image_atomic(
-                        &res.image,
-                        out_path,
-                        out_fmt,
-                        config.jpeg_quality.clamp(1, 100),
-                    )?;
-                    (Some(out.to_string()), bytes)
+/// Restores either a standalone image (`page_index == None`) or a specific rendered PDF page
+/// (`page_index == Some(idx)`) using full [`FfiRestorationConfig`] + optional [`FfiRestorationTuning`],
+/// optionally saving the restored image atomically to `dst_path` and returning aligned before/after
+/// previews + quality metrics (`v2-3.2.1`).
+#[allow(clippy::too_many_arguments)]
+pub fn restore_scan_preview_tuned(
+    src_path: String,
+    page_index: Option<u32>,
+    render_dpi: u32,
+    dst_path: Option<String>,
+    config: FfiRestorationConfig,
+    tuning: Option<FfiRestorationTuning>,
+    max_preview_edge_px: u32,
+    tier: FfiDeviceTier,
+) -> Result<FfiImageComparisonResult, String> {
+    ffi_boundary("image", || {
+        let trimmed = src_path.trim();
+        if trimmed.is_empty() {
+            return Err(DocIntelError::invalid_input(
+                "EMPTY_SCAN_PATH",
+                "source path must not be empty",
+            ));
+        }
+        let limits = ResourceLimits::for_tier(tier.into());
+        let cancel = CancelToken::new();
+        let rest_cfg = build_tuned_restoration_config(config, tuning.as_ref())?;
+        let path = Path::new(trimmed);
+
+        let input_buf = match page_index {
+            Some(idx) => {
+                let (engine, handle) = open_or_reuse_pdf_for_path(path, &limits)?;
+                let total_pages = u32::try_from(handle.page_sizes_pt().len()).unwrap_or(0);
+                if idx >= total_pages {
+                    return Err(DocIntelError::invalid_input(
+                        "PAGE_INDEX_OUT_OF_RANGE",
+                        format!("page_index {idx} out of range ({total_pages} pages)"),
+                    ));
                 }
-                None => (None, 0),
-            };
-
-        let edge_cap = max_preview_edge_px.clamp(64, 2_048);
-        let max_dim = res.image.width.max(res.image.height).max(1);
-        let (preview_before, preview_after) = if max_dim > edge_cap {
-            let scale = f64::from(edge_cap) / f64::from(max_dim);
-            let pw = (f64::from(res.image.width) * scale).round().max(1.0) as u32;
-            let ph = (f64::from(res.image.height) * scale).round().max(1.0) as u32;
-            let sc = ScalingConfig::lanczos3(pw, ph);
-            let b_scaled = scale_document_image(&res.before_aligned, &sc, &limits, &cancel)?.image;
-            let a_scaled = scale_document_image(&res.image, &sc, &limits, &cancel)?.image;
-            (b_scaled, a_scaled)
-        } else {
-            (res.before_aligned, res.image)
+                let (buf, _, _) = ocr_bridge::render_pdf_page_for_ocr(
+                    &engine,
+                    &handle,
+                    idx,
+                    render_dpi.clamp(72, 300),
+                    &limits,
+                    &cancel,
+                )?;
+                buf
+            }
+            None => decode_image_from_file(path, &ImageDecodeOptions::default(), &limits, &cancel)?,
         };
 
-        Ok(FfiImageComparisonResult {
-            width_px: preview_after.width,
-            height_px: preview_after.height,
-            before_rgba_bytes: preview_before.to_rgba8(),
-            after_rgba_bytes: preview_after.to_rgba8(),
-            metrics: res.metrics.into(),
-            timings: res.timings.into(),
-            saved_output_path,
-            saved_output_bytes,
+        let res = restore_document_image(&input_buf, &rest_cfg, &limits, &cancel)?;
+        finalize_comparison_and_persist(
+            res,
+            dst_path.as_deref(),
+            config.jpeg_quality,
+            max_preview_edge_px,
+            &limits,
+            &cancel,
+        )
+    })
+}
+
+/// Restores selected/all pages of a PDF (`is_pdf_source == true`) or a list of standalone image
+/// scans (`is_pdf_source == false`) using `config` + optional `tuning`, then validates and writes
+/// a clean multi-page PDF atomically to `dst_path` (`v2-3.2.1`).
+#[allow(clippy::too_many_arguments)]
+pub fn export_restored_pdf(
+    src_path: String,
+    is_pdf_source: bool,
+    extra_image_paths: Vec<String>,
+    page_indices: Option<Vec<u32>>,
+    render_dpi: u32,
+    dst_path: String,
+    config: FfiRestorationConfig,
+    tuning: Option<FfiRestorationTuning>,
+    tier: FfiDeviceTier,
+) -> Result<FfiRestoredPdfResult, String> {
+    ffi_boundary("image", || {
+        let start = Instant::now();
+        let trimmed_dst = dst_path.trim();
+        if trimmed_dst.is_empty() {
+            return Err(DocIntelError::invalid_input(
+                "EMPTY_EXPORT_PATH",
+                "destination PDF path must not be empty",
+            ));
+        }
+        let limits = ResourceLimits::for_tier(tier.into());
+        let cancel = CancelToken::new();
+        let rest_cfg = build_tuned_restoration_config(config, tuning.as_ref())?;
+        let clamped_dpi = render_dpi.clamp(72, 300);
+
+        struct RestoredPageRgb {
+            rgb: Vec<u8>,
+            width: u32,
+            height: u32,
+        }
+
+        let mut restored_pages: Vec<RestoredPageRgb> = Vec::new();
+        if is_pdf_source {
+            let trimmed_src = src_path.trim();
+            if trimmed_src.is_empty() {
+                return Err(DocIntelError::invalid_input(
+                    "EMPTY_SCAN_PATH",
+                    "source PDF path must not be empty",
+                ));
+            }
+            let (engine, handle) = open_or_reuse_pdf_for_path(Path::new(trimmed_src), &limits)?;
+            let total_pages = u32::try_from(handle.page_sizes_pt().len()).unwrap_or(0);
+            let targets: Vec<u32> = match page_indices {
+                Some(idxs) => idxs,
+                None => (0..total_pages).collect(),
+            };
+            if targets.is_empty() {
+                return Err(DocIntelError::invalid_input(
+                    "EMPTY_PAGE_SELECTION",
+                    "at least one PDF page must be selected for restored export",
+                ));
+            }
+            for idx in targets {
+                cancel.check("export_restored_pdf_page")?;
+                if idx >= total_pages {
+                    return Err(DocIntelError::invalid_input(
+                        "PAGE_INDEX_OUT_OF_RANGE",
+                        format!("page_index {idx} out of range ({total_pages} pages)"),
+                    ));
+                }
+                let (buf, _, _) = ocr_bridge::render_pdf_page_for_ocr(
+                    &engine,
+                    &handle,
+                    idx,
+                    clamped_dpi,
+                    &limits,
+                    &cancel,
+                )?;
+                let restored = restore_document_image(&buf, &rest_cfg, &limits, &cancel)?.image;
+                restored_pages.push(RestoredPageRgb {
+                    width: restored.width,
+                    height: restored.height,
+                    rgb: restored.to_rgb8(),
+                });
+            }
+        } else {
+            let paths: Vec<String> = if extra_image_paths.is_empty() {
+                vec![src_path]
+            } else {
+                extra_image_paths
+            };
+            if paths.is_empty() || paths.iter().all(|p| p.trim().is_empty()) {
+                return Err(DocIntelError::invalid_input(
+                    "EMPTY_SCAN_PATH",
+                    "at least one image path must be provided",
+                ));
+            }
+            for img_path in paths {
+                cancel.check("export_restored_pdf_image")?;
+                let decoded = decode_image_from_file(
+                    Path::new(img_path.trim()),
+                    &ImageDecodeOptions::default(),
+                    &limits,
+                    &cancel,
+                )?;
+                let restored = restore_document_image(&decoded, &rest_cfg, &limits, &cancel)?.image;
+                restored_pages.push(RestoredPageRgb {
+                    width: restored.width,
+                    height: restored.height,
+                    rgb: restored.to_rgb8(),
+                });
+            }
+        }
+
+        let raster_pages: Vec<SearchableRasterPage<'_>> = restored_pages
+            .iter()
+            .map(|p| SearchableRasterPage {
+                rgb_bytes: &p.rgb,
+                width_px: p.width,
+                height_px: p.height,
+                dpi: clamped_dpi as f32,
+                words: &[],
+            })
+            .collect();
+
+        let pdf_bytes = build_searchable_pdf_from_rgb_pages(&raster_pages, &cancel)?;
+        let dst = Path::new(trimmed_dst);
+        persist_validated_pdf_atomic(&pdf_bytes, dst, &limits)?;
+        let written_len = u64::try_from(pdf_bytes.len()).unwrap_or(u64::MAX);
+
+        Ok(FfiRestoredPdfResult {
+            output_path: trimmed_dst.to_string(),
+            page_count: u32::try_from(restored_pages.len()).unwrap_or(u32::MAX),
+            output_bytes: written_len,
+            elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
         })
     })
 }
@@ -1830,10 +2144,12 @@ pub fn run_image_batch_restoration(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_streaming_batch_core(
     job_id: &str,
     items: Vec<FfiBatchImageSpec>,
     config: FfiRestorationConfig,
+    tuning: Option<&FfiRestorationTuning>,
     tier: FfiDeviceTier,
     cancel: &CancelToken,
     pause_signal: &JobPauseSignal,
@@ -1891,8 +2207,9 @@ fn run_streaming_batch_core(
         })
         .collect();
     let jpeg_q = config.jpeg_quality.clamp(1, 100);
+    let default_config = build_tuned_restoration_config(config, tuning)?;
     let single_cfg = BatchRestorationConfig {
-        default_config: config.into(),
+        default_config,
         tier: rust_tier,
         limits: ResourceLimits::for_tier(rust_tier),
         max_workers: 1,
@@ -2052,6 +2369,19 @@ pub fn stream_image_batch_restoration(
     tier: FfiDeviceTier,
     sink: StreamSink<FfiBatchStreamEvent>,
 ) -> Result<(), String> {
+    stream_image_batch_restoration_tuned(job_id, items, config, None, tier, sink)
+}
+
+/// Streams real-time item progress, cooperative pause/resume (`pause_job` / `resume_job`), and
+/// cooperative cancellation (`cancel_job`) with fine-grained [`FfiRestorationTuning`] (`v2-3.2.1`).
+pub fn stream_image_batch_restoration_tuned(
+    job_id: String,
+    items: Vec<FfiBatchImageSpec>,
+    config: FfiRestorationConfig,
+    tuning: Option<FfiRestorationTuning>,
+    tier: FfiDeviceTier,
+    sink: StreamSink<FfiBatchStreamEvent>,
+) -> Result<(), String> {
     ffi_boundary("image", || {
         if job_id.trim().is_empty() {
             return Err(DocIntelError::invalid_input(
@@ -2067,10 +2397,11 @@ pub fn stream_image_batch_restoration(
             .unwrap_or_else(|| Arc::new(JobPauseSignal::new()));
 
         let sink_mutex = Mutex::new(sink);
-        let _summary = run_streaming_batch_core(
+        if let Err(err) = run_streaming_batch_core(
             &job_id,
             items,
             config,
+            tuning.as_ref(),
             tier,
             &cancel,
             &pause_signal,
@@ -2088,7 +2419,11 @@ pub fn stream_image_batch_restoration(
                     detail: "Dart stream listener closed before batch completion".to_string(),
                 })
             },
-        )?;
+        ) {
+            if let Ok(guard) = sink_mutex.lock() {
+                let _ = guard.add_error(format!("{err}"));
+            }
+        }
         Ok(())
     })
 }
@@ -5732,6 +6067,7 @@ mod tests {
                     &pause_job_id,
                     specs.clone(),
                     cfg,
+                    None,
                     FfiDeviceTier::LowResourceMobile,
                     &cancel_token,
                     &pause_signal,
@@ -5793,6 +6129,7 @@ mod tests {
                 &cancel_job_id,
                 specs,
                 cfg,
+                None,
                 FfiDeviceTier::LowResourceMobile,
                 &cancel_token2,
                 &pause_signal2,
@@ -6697,6 +7034,96 @@ mod tests {
             &|_| Ok(()),
         );
         assert!(blocked_opt_in.is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pdf_page_restoration_tuned_and_export_restored_pdf_work() {
+        let dir =
+            std::env::temp_dir().join(format!("docintel_ffi_pdf_restore_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(std::fs::create_dir_all(&dir).is_ok());
+
+        let pdf_bytes =
+            docintel_core::pdf::corpus::build_outlined_multipage_pdf(2, "Scan Test", "DocIntel");
+        assert!(!pdf_bytes.is_empty());
+        let src_pdf = dir.join("input_scan.pdf");
+        assert!(std::fs::write(&src_pdf, &pdf_bytes).is_ok());
+
+        let page_out = dir.join("page_0_restored.png");
+        let cfg = FfiRestorationConfig {
+            preset: FfiRestorationPreset::CrispScanBinarized,
+            enable_auto_crop: false,
+            enable_deskew: true,
+            enable_denoise: true,
+            enable_shadow_removal: true,
+            enable_sharpen: true,
+            jpeg_quality: 90,
+        };
+        let tuning = FfiRestorationTuning {
+            manual_quad: Some(FfiNormalizedQuad {
+                top_left_x: 0.05,
+                top_left_y: 0.05,
+                top_right_x: 0.95,
+                top_right_y: 0.07,
+                bottom_right_x: 0.96,
+                bottom_right_y: 0.95,
+                bottom_left_x: 0.04,
+                bottom_left_y: 0.93,
+            }),
+            rectify_perspective: true,
+            sauvola_k: 0.25,
+            sauvola_window_radius: 11,
+            sharpen_strength: 0.65,
+            contrast_gamma: 1.1,
+        };
+
+        let preview = restore_scan_preview_tuned(
+            src_pdf.to_string_lossy().to_string(),
+            Some(0),
+            120,
+            Some(page_out.to_string_lossy().to_string()),
+            cfg,
+            Some(tuning),
+            512,
+            FfiDeviceTier::StandardMobileOrLaptop,
+        );
+        assert!(preview.is_ok(), "PDF page preview failed: {preview:?}");
+        if let Ok(comp) = preview {
+            assert!(comp.width_px > 0 && comp.height_px > 0);
+            assert_eq!(comp.before_rgba_bytes.len(), comp.after_rgba_bytes.len());
+            assert!(comp.saved_output_bytes > 0);
+            assert!(page_out.exists());
+        }
+
+        let out_pdf = dir.join("restored_multi.pdf");
+        let pdf_res = export_restored_pdf(
+            src_pdf.to_string_lossy().to_string(),
+            true,
+            Vec::new(),
+            Some(vec![0, 1]),
+            120,
+            out_pdf.to_string_lossy().to_string(),
+            cfg,
+            Some(tuning),
+            FfiDeviceTier::StandardMobileOrLaptop,
+        );
+        assert!(pdf_res.is_ok(), "export_restored_pdf failed: {pdf_res:?}");
+        if let Ok(summary) = pdf_res {
+            assert_eq!(summary.page_count, 2);
+            assert!(summary.output_bytes > 200);
+            assert!(out_pdf.exists());
+            let reopened = open_pdf_document(
+                out_pdf.to_string_lossy().to_string(),
+                FfiDeviceTier::StandardMobileOrLaptop,
+            );
+            assert!(reopened.is_ok(), "reopen restored PDF failed: {reopened:?}");
+            if let Ok(doc) = reopened {
+                assert_eq!(doc.page_count, 2);
+                let _ = close_pdf_document(doc.doc_id);
+            }
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }

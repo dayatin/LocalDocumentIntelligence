@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/ffi/docintel_ffi_service.dart';
 import '../../core/platform/file_picker_service.dart';
 import '../../core/widgets/synchronized_comparison_view.dart';
+import '../library/library_controller.dart';
 import '../viewer/rgba_image_decoder.dart';
 
 /// Lifecycle phase of the active or most recent batch workflow queue (`REQ-UX-005`).
@@ -58,6 +59,52 @@ abstract class BatchRestorationBackend {
   Future<bool> resumeJob(String jobId);
 
   Future<bool> cancelJob(String jobId);
+
+  Future<FfiImageComparisonResult> restoreScanPreviewTuned({
+    required String srcPath,
+    int? pageIndex,
+    int renderDpi = 150,
+    String? dstPath,
+    required FfiRestorationConfig config,
+    FfiRestorationTuning? tuning,
+    int maxPreviewEdgePx = 1280,
+    FfiDeviceTier tier = FfiDeviceTier.standardMobileOrLaptop,
+  }) =>
+      restoreImagePreview(
+        srcPath: srcPath,
+        dstPath: dstPath,
+        config: config,
+        maxPreviewEdgePx: maxPreviewEdgePx,
+        tier: tier,
+      );
+
+  Stream<FfiBatchStreamEvent> streamImageBatchRestorationTuned({
+    required String jobId,
+    required List<FfiBatchImageSpec> items,
+    required FfiRestorationConfig config,
+    FfiRestorationTuning? tuning,
+    FfiDeviceTier tier = FfiDeviceTier.standardMobileOrLaptop,
+  }) =>
+      streamImageBatchRestoration(
+        jobId: jobId,
+        items: items,
+        config: config,
+        tier: tier,
+      );
+
+  Future<FfiRestoredPdfResult> exportRestoredPdf({
+    required String srcPath,
+    required bool isPdfSource,
+    List<String> extraImagePaths = const <String>[],
+    List<int>? pageIndices,
+    int renderDpi = 150,
+    required String dstPath,
+    required FfiRestorationConfig config,
+    FfiRestorationTuning? tuning,
+    FfiDeviceTier tier = FfiDeviceTier.standardMobileOrLaptop,
+  }) {
+    throw UnimplementedError('exportRestoredPdf is not overridden in test stub');
+  }
 }
 
 class FfiBatchRestorationBackend implements BatchRestorationBackend {
@@ -78,6 +125,52 @@ class FfiBatchRestorationBackend implements BatchRestorationBackend {
         dstPath: dstPath,
         config: config,
         maxPreviewEdgePx: maxPreviewEdgePx,
+        tier: tier,
+      );
+
+  @override
+  Future<FfiImageComparisonResult> restoreScanPreviewTuned({
+    required String srcPath,
+    int? pageIndex,
+    int renderDpi = 150,
+    String? dstPath,
+    required FfiRestorationConfig config,
+    FfiRestorationTuning? tuning,
+    int maxPreviewEdgePx = 1280,
+    FfiDeviceTier tier = FfiDeviceTier.standardMobileOrLaptop,
+  }) =>
+      _ffi.restoreScanPreviewTuned(
+        srcPath: srcPath,
+        pageIndex: pageIndex,
+        renderDpi: renderDpi,
+        dstPath: dstPath,
+        config: config,
+        tuning: tuning,
+        maxPreviewEdgePx: maxPreviewEdgePx,
+        tier: tier,
+      );
+
+  @override
+  Future<FfiRestoredPdfResult> exportRestoredPdf({
+    required String srcPath,
+    required bool isPdfSource,
+    List<String> extraImagePaths = const <String>[],
+    List<int>? pageIndices,
+    int renderDpi = 150,
+    required String dstPath,
+    required FfiRestorationConfig config,
+    FfiRestorationTuning? tuning,
+    FfiDeviceTier tier = FfiDeviceTier.standardMobileOrLaptop,
+  }) =>
+      _ffi.exportRestoredPdf(
+        srcPath: srcPath,
+        isPdfSource: isPdfSource,
+        extraImagePaths: extraImagePaths,
+        pageIndices: pageIndices,
+        renderDpi: renderDpi,
+        dstPath: dstPath,
+        config: config,
+        tuning: tuning,
         tier: tier,
       );
 
@@ -110,6 +203,22 @@ class FfiBatchRestorationBackend implements BatchRestorationBackend {
       );
 
   @override
+  Stream<FfiBatchStreamEvent> streamImageBatchRestorationTuned({
+    required String jobId,
+    required List<FfiBatchImageSpec> items,
+    required FfiRestorationConfig config,
+    FfiRestorationTuning? tuning,
+    FfiDeviceTier tier = FfiDeviceTier.standardMobileOrLaptop,
+  }) =>
+      _ffi.streamImageBatchRestorationTuned(
+        jobId: jobId,
+        items: items,
+        config: config,
+        tuning: tuning,
+        tier: tier,
+      );
+
+  @override
   Future<bool> pauseJob(String jobId) => _ffi.pauseJob(jobId);
 
   @override
@@ -124,7 +233,19 @@ final Provider<BatchRestorationBackend> batchRestorationBackendProvider =
   (Ref ref) => FfiBatchRestorationBackend(ref.watch(docIntelFfiProvider)),
 );
 
-/// Immutable UI state for [BatchScreen] and interactive before/after inspection.
+/// Default normalized inset quadrilateral used when manual perspective correction is enabled.
+const FfiNormalizedQuad kDefaultPerspectiveQuad = FfiNormalizedQuad(
+  topLeftX: 0.04,
+  topLeftY: 0.04,
+  topRightX: 0.96,
+  topRightY: 0.04,
+  bottomRightX: 0.96,
+  bottomRightY: 0.96,
+  bottomLeftX: 0.04,
+  bottomLeftY: 0.96,
+);
+
+/// Immutable UI state for [BatchScreen] and the unified Scan Restoration Studio (`v2-3.2.1`).
 class BatchRestorationState {
   const BatchRestorationState({
     this.queuedFiles = const <SelectedDocumentFile>[],
@@ -134,8 +255,23 @@ class BatchRestorationState {
     this.enableDenoise = true,
     this.enableShadowRemoval = true,
     this.enableSharpen = true,
+    this.sauvolaK = 0.22,
+    this.sauvolaWindowRadius = 0,
+    this.sharpenStrength = 0.45,
+    this.contrastGamma = 1.0,
+    this.useManualPerspective = false,
+    this.manualQuad = kDefaultPerspectiveQuad,
+    this.pdfSourcePath,
+    this.pdfSourceTitle,
+    this.pdfSourceDocId,
+    this.pdfSourcePageCount = 0,
+    this.pdfPageIndex = 0,
+    this.pdfRenderDpi = 150,
+    this.outputFormat = 'png',
+    this.autoReimportToLibrary = false,
     this.isRunning = false,
     this.isInspecting = false,
+    this.isExporting = false,
     this.queuePhase = BatchQueuePhase.idle,
     this.completedCount = 0,
     this.totalCount = 0,
@@ -152,6 +288,7 @@ class BatchRestorationState {
     this.comparisonMode = ComparisonViewMode.split,
     this.overlayOpacity = 0.55,
     this.syncZoomEnabled = true,
+    this.statusMessage,
     this.errorMessage,
   });
 
@@ -162,8 +299,23 @@ class BatchRestorationState {
   final bool enableDenoise;
   final bool enableShadowRemoval;
   final bool enableSharpen;
+  final double sauvolaK;
+  final int sauvolaWindowRadius;
+  final double sharpenStrength;
+  final double contrastGamma;
+  final bool useManualPerspective;
+  final FfiNormalizedQuad manualQuad;
+  final String? pdfSourcePath;
+  final String? pdfSourceTitle;
+  final String? pdfSourceDocId;
+  final int pdfSourcePageCount;
+  final int pdfPageIndex;
+  final int pdfRenderDpi;
+  final String outputFormat;
+  final bool autoReimportToLibrary;
   final bool isRunning;
   final bool isInspecting;
+  final bool isExporting;
   final BatchQueuePhase queuePhase;
   final int completedCount;
   final int totalCount;
@@ -180,22 +332,34 @@ class BatchRestorationState {
   final ComparisonViewMode comparisonMode;
   final double overlayOpacity;
   final bool syncZoomEnabled;
+  final String? statusMessage;
   final String? errorMessage;
 
   bool get sideBySide => comparisonMode == ComparisonViewMode.sideBySide;
   bool get isPaused => queuePhase == BatchQueuePhase.paused;
   bool get isActiveJob => isRunning || isPaused;
+  bool get hasPdfSource =>
+      pdfSourcePath != null && pdfSourcePath!.trim().isNotEmpty;
   double get progressFraction =>
       totalCount <= 0 ? 0.0 : (completedCount / totalCount).clamp(0.0, 1.0);
 
   FfiRestorationConfig toFfiConfig() => FfiRestorationConfig(
         preset: preset,
-        enableAutoCrop: enableAutoCrop,
+        enableAutoCrop: useManualPerspective ? false : enableAutoCrop,
         enableDeskew: enableDeskew,
         enableDenoise: enableDenoise,
         enableShadowRemoval: enableShadowRemoval,
         enableSharpen: enableSharpen,
         jpegQuality: 92,
+      );
+
+  FfiRestorationTuning toFfiTuning() => FfiRestorationTuning(
+        manualQuad: useManualPerspective ? manualQuad : null,
+        rectifyPerspective: useManualPerspective,
+        sauvolaK: sauvolaK,
+        sauvolaWindowRadius: sauvolaWindowRadius,
+        sharpenStrength: sharpenStrength,
+        contrastGamma: contrastGamma,
       );
 
   BatchRestorationState copyWith({
@@ -206,8 +370,24 @@ class BatchRestorationState {
     bool? enableDenoise,
     bool? enableShadowRemoval,
     bool? enableSharpen,
+    double? sauvolaK,
+    int? sauvolaWindowRadius,
+    double? sharpenStrength,
+    double? contrastGamma,
+    bool? useManualPerspective,
+    FfiNormalizedQuad? manualQuad,
+    String? pdfSourcePath,
+    String? pdfSourceTitle,
+    String? pdfSourceDocId,
+    int? pdfSourcePageCount,
+    int? pdfPageIndex,
+    int? pdfRenderDpi,
+    bool clearPdfSource = false,
+    String? outputFormat,
+    bool? autoReimportToLibrary,
     bool? isRunning,
     bool? isInspecting,
+    bool? isExporting,
     BatchQueuePhase? queuePhase,
     int? completedCount,
     int? totalCount,
@@ -229,6 +409,8 @@ class BatchRestorationState {
     double? overlayOpacity,
     bool? syncZoomEnabled,
     bool? sideBySide,
+    String? statusMessage,
+    bool clearStatus = false,
     String? errorMessage,
     bool clearError = false,
   }) {
@@ -246,8 +428,28 @@ class BatchRestorationState {
       enableDenoise: enableDenoise ?? this.enableDenoise,
       enableShadowRemoval: enableShadowRemoval ?? this.enableShadowRemoval,
       enableSharpen: enableSharpen ?? this.enableSharpen,
+      sauvolaK: sauvolaK ?? this.sauvolaK,
+      sauvolaWindowRadius: sauvolaWindowRadius ?? this.sauvolaWindowRadius,
+      sharpenStrength: sharpenStrength ?? this.sharpenStrength,
+      contrastGamma: contrastGamma ?? this.contrastGamma,
+      useManualPerspective: useManualPerspective ?? this.useManualPerspective,
+      manualQuad: manualQuad ?? this.manualQuad,
+      pdfSourcePath:
+          clearPdfSource ? null : (pdfSourcePath ?? this.pdfSourcePath),
+      pdfSourceTitle:
+          clearPdfSource ? null : (pdfSourceTitle ?? this.pdfSourceTitle),
+      pdfSourceDocId:
+          clearPdfSource ? null : (pdfSourceDocId ?? this.pdfSourceDocId),
+      pdfSourcePageCount:
+          clearPdfSource ? 0 : (pdfSourcePageCount ?? this.pdfSourcePageCount),
+      pdfPageIndex: clearPdfSource ? 0 : (pdfPageIndex ?? this.pdfPageIndex),
+      pdfRenderDpi: pdfRenderDpi ?? this.pdfRenderDpi,
+      outputFormat: outputFormat ?? this.outputFormat,
+      autoReimportToLibrary:
+          autoReimportToLibrary ?? this.autoReimportToLibrary,
       isRunning: isRunning ?? this.isRunning,
       isInspecting: isInspecting ?? this.isInspecting,
+      isExporting: isExporting ?? this.isExporting,
       queuePhase: queuePhase ?? this.queuePhase,
       completedCount: completedCount ?? this.completedCount,
       totalCount: totalCount ?? this.totalCount,
@@ -265,6 +467,8 @@ class BatchRestorationState {
       comparisonMode: nextMode,
       overlayOpacity: overlayOpacity ?? this.overlayOpacity,
       syncZoomEnabled: syncZoomEnabled ?? this.syncZoomEnabled,
+      statusMessage:
+          clearStatus ? null : (statusMessage ?? this.statusMessage),
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
     );
   }
@@ -283,12 +487,17 @@ class BatchRestorationController extends Notifier<BatchRestorationState> {
 
   int _jobCounter = 0;
   StreamSubscription<FfiBatchStreamEvent>? _batchSub;
+  Timer? _previewDebounce;
+  bool _disposed = false;
   ui.Image? _liveBefore;
   ui.Image? _liveAfter;
 
   @override
   BatchRestorationState build() {
     ref.onDispose(() {
+      _disposed = true;
+      _previewDebounce?.cancel();
+      _previewDebounce = null;
       unawaited(_batchSub?.cancel());
       _batchSub = null;
       _liveBefore?.dispose();
@@ -297,6 +506,122 @@ class BatchRestorationController extends Notifier<BatchRestorationState> {
       _liveAfter = null;
     });
     return const BatchRestorationState();
+  }
+
+  /// Opens a local PDF file in the unified Scan Restoration Studio and previews page 1.
+  Future<void> pickPdfDocument() async {
+    final FilePickerService picker = ref.read(filePickerServiceProvider);
+    final List<SelectedDocumentFile> picked = await picker.pickDocuments();
+    if (picked.isEmpty) {
+      return;
+    }
+    final SelectedDocumentFile? pdfFile = picked
+        .cast<SelectedDocumentFile?>()
+        .firstWhere(
+          (SelectedDocumentFile? f) =>
+              f != null && f.name.toLowerCase().endsWith('.pdf'),
+          orElse: () => null,
+        );
+    if (pdfFile == null) {
+      state = state.copyWith(
+        errorMessage: 'Select a PDF document to restore scanned pages in Studio.',
+      );
+      return;
+    }
+    int pageCount = 1;
+    try {
+      final FfiOpenedPdfDocument doc =
+          await ref.read(docIntelFfiProvider).openPdfDocument(path: pdfFile.path);
+      pageCount = doc.pageCount > 0 ? doc.pageCount : 1;
+      await ref.read(docIntelFfiProvider).closePdfDocument(doc.docId);
+    } catch (_) {}
+    await loadPdfSource(
+      path: pdfFile.path,
+      title: pdfFile.name,
+      pageCount: pageCount,
+    );
+  }
+
+  /// Loads a PDF document source (from Viewer, Library, or file picker) and generates its preview.
+  Future<void> loadPdfSource({
+    required String path,
+    required String title,
+    required int pageCount,
+    int initialPageIndex = 0,
+    String? docId,
+  }) async {
+    final int clampedTotal = pageCount <= 0 ? 1 : pageCount;
+    final int clampedPage = initialPageIndex.clamp(0, clampedTotal - 1);
+    _previewDebounce?.cancel();
+    state = state.copyWith(
+      pdfSourcePath: path,
+      pdfSourceTitle: title,
+      pdfSourceDocId: docId,
+      pdfSourcePageCount: clampedTotal,
+      pdfPageIndex: clampedPage,
+      clearSelection: true,
+      clearError: true,
+      clearStatus: true,
+    );
+    await refreshActivePreview();
+  }
+
+  void clearPdfSource() {
+    _previewDebounce?.cancel();
+    state = state.copyWith(
+      clearPdfSource: true,
+      clearPreview: true,
+      clearError: true,
+      clearStatus: true,
+    );
+  }
+
+  Future<void> setPdfPageIndex(int index) async {
+    if (!state.hasPdfSource) {
+      return;
+    }
+    final int maxIdx =
+        state.pdfSourcePageCount > 0 ? state.pdfSourcePageCount - 1 : 0;
+    final int clamped = index.clamp(0, maxIdx);
+    if (clamped == state.pdfPageIndex) {
+      return;
+    }
+    state = state.copyWith(pdfPageIndex: clamped, clearError: true);
+    await refreshActivePreview();
+  }
+
+  Future<void> setPdfRenderDpi(int dpi) async {
+    final int clamped = dpi.clamp(72, 300);
+    if (clamped == state.pdfRenderDpi) {
+      return;
+    }
+    state = state.copyWith(pdfRenderDpi: clamped, clearError: true);
+    await refreshActivePreview();
+  }
+
+  void _scheduleAutoPreview() {
+    if (!state.hasPdfSource && state.selectedPath == null) {
+      return;
+    }
+    _previewDebounce?.cancel();
+    _previewDebounce = Timer(const Duration(milliseconds: 180), () {
+      if (!_disposed && (state.hasPdfSource || state.selectedPath != null)) {
+        unawaited(refreshActivePreview());
+      }
+    });
+  }
+
+  /// Immediately refreshes the Before/After preview for whichever source is active (PDF page or scan).
+  Future<void> refreshActivePreview() async {
+    if (state.hasPdfSource) {
+      await _inspectSource(
+        srcPath: state.pdfSourcePath!,
+        pageIndex: state.pdfPageIndex,
+        renderDpi: state.pdfRenderDpi,
+      );
+    } else if (state.selectedPath != null && state.selectedPath!.isNotEmpty) {
+      await inspectImagePath(state.selectedPath!);
+    }
   }
 
   Future<void> pickImages() async {
@@ -432,6 +757,7 @@ class BatchRestorationController extends Notifier<BatchRestorationState> {
           enableSharpen: true,
         );
     }
+    _scheduleAutoPreview();
   }
 
   void setStageFlags({
@@ -448,6 +774,42 @@ class BatchRestorationController extends Notifier<BatchRestorationState> {
       enableShadowRemoval: enableShadowRemoval,
       enableSharpen: enableSharpen,
     );
+    _scheduleAutoPreview();
+  }
+
+  void setTuning({
+    double? sauvolaK,
+    int? sauvolaWindowRadius,
+    double? sharpenStrength,
+    double? contrastGamma,
+    bool? useManualPerspective,
+    FfiNormalizedQuad? manualQuad,
+  }) {
+    state = state.copyWith(
+      sauvolaK: sauvolaK?.clamp(0.05, 0.60),
+      sauvolaWindowRadius: sauvolaWindowRadius?.clamp(0, 96),
+      sharpenStrength: sharpenStrength?.clamp(0.0, 2.0),
+      contrastGamma: contrastGamma?.clamp(0.2, 4.0),
+      useManualPerspective: useManualPerspective,
+      manualQuad: manualQuad,
+    );
+    _scheduleAutoPreview();
+  }
+
+  void resetManualQuad() {
+    state = state.copyWith(manualQuad: kDefaultPerspectiveQuad);
+    _scheduleAutoPreview();
+  }
+
+  void setOutputFormat(String fmt) {
+    final String norm = fmt.toLowerCase();
+    if (<String>{'png', 'jpg', 'tiff', 'webp'}.contains(norm)) {
+      state = state.copyWith(outputFormat: norm);
+    }
+  }
+
+  void setAutoReimportToLibrary(bool value) {
+    state = state.copyWith(autoReimportToLibrary: value);
   }
 
   void setSplitPosition(double value) {
@@ -517,7 +879,8 @@ class BatchRestorationController extends Notifier<BatchRestorationState> {
         FfiBatchImageSpec(
           id: 'item_${i + 1}',
           inputPath: file.path,
-          outputPath: '$outDir${Platform.pathSeparator}${stem}_restored.png',
+          outputPath:
+              '$outDir${Platform.pathSeparator}${stem}_restored.${state.outputFormat}',
         ),
       );
     }
@@ -526,10 +889,11 @@ class BatchRestorationController extends Notifier<BatchRestorationState> {
     FfiBatchRestorationSummary? finalSummary;
 
     _batchSub = backend
-        .streamImageBatchRestoration(
+        .streamImageBatchRestorationTuned(
           jobId: jobId,
           items: specs,
           config: state.toFfiConfig(),
+          tuning: state.toFfiTuning(),
         )
         .listen(
       (FfiBatchStreamEvent event) {
@@ -733,6 +1097,23 @@ class BatchRestorationController extends Notifier<BatchRestorationState> {
     state = state.copyWith(
       isInspecting: true,
       selectedPath: srcPath,
+      clearPdfSource: true,
+      clearError: true,
+    );
+    await _inspectSource(srcPath: srcPath, pageIndex: null, renderDpi: 150);
+  }
+
+  Future<void> _inspectSource({
+    required String srcPath,
+    required int? pageIndex,
+    required int renderDpi,
+  }) async {
+    if (srcPath.trim().isEmpty) {
+      return;
+    }
+    state = state.copyWith(
+      isInspecting: true,
+      selectedPath: pageIndex == null ? srcPath : null,
       clearError: true,
     );
 
@@ -741,9 +1122,13 @@ class BatchRestorationController extends Notifier<BatchRestorationState> {
     final RgbaImageDecoder decoder = ref.read(rgbaImageDecoderProvider);
 
     try {
-      final FfiImageComparisonResult comp = await backend.restoreImagePreview(
+      final FfiImageComparisonResult comp =
+          await backend.restoreScanPreviewTuned(
         srcPath: srcPath,
+        pageIndex: pageIndex,
+        renderDpi: renderDpi,
         config: state.toFfiConfig(),
+        tuning: state.toFfiTuning(),
       );
       final ui.Image beforeImg = await decoder(
         comp.beforeRgbaBytes,
@@ -755,6 +1140,11 @@ class BatchRestorationController extends Notifier<BatchRestorationState> {
         comp.widthPx,
         comp.heightPx,
       );
+      if (_disposed) {
+        beforeImg.dispose();
+        afterImg.dispose();
+        return;
+      }
 
       final ui.Image? prevBefore = _liveBefore;
       final ui.Image? prevAfter = _liveAfter;
@@ -770,9 +1160,111 @@ class BatchRestorationController extends Notifier<BatchRestorationState> {
       prevBefore?.dispose();
       prevAfter?.dispose();
     } catch (err) {
+      if (_disposed) {
+        return;
+      }
       state = state.copyWith(
         isInspecting: false,
         errorMessage: 'Preview inspection failed: $err',
+      );
+    }
+  }
+
+  /// Saves the currently active scan or PDF page cleanly at full resolution to [dstPath]
+  /// and optionally re-imports it into the local Library workspace.
+  Future<void> saveCurrentPreviewToPath(String dstPath) async {
+    final String? srcPath =
+        state.hasPdfSource ? state.pdfSourcePath : state.selectedPath;
+    if (srcPath == null || dstPath.trim().isEmpty || state.isExporting) {
+      return;
+    }
+    state = state.copyWith(
+      isExporting: true,
+      clearError: true,
+      clearStatus: true,
+    );
+    try {
+      final FfiImageComparisonResult res =
+          await ref.read(batchRestorationBackendProvider).restoreScanPreviewTuned(
+        srcPath: srcPath,
+        pageIndex: state.hasPdfSource ? state.pdfPageIndex : null,
+        renderDpi: state.pdfRenderDpi,
+        dstPath: dstPath.trim(),
+        config: state.toFfiConfig(),
+        tuning: state.toFfiTuning(),
+      );
+      if (_disposed) {
+        return;
+      }
+      String msg =
+          'Saved restored image (${res.savedOutputBytes} bytes) to $dstPath.';
+      if (state.autoReimportToLibrary) {
+        await ref.read(libraryControllerProvider.notifier).importFilePath(dstPath);
+        msg = '$msg Re-imported into Library.';
+      }
+      state = state.copyWith(isExporting: false, statusMessage: msg);
+    } catch (err) {
+      if (_disposed) {
+        return;
+      }
+      state = state.copyWith(
+        isExporting: false,
+        errorMessage: 'Failed to save restored scan: $err',
+      );
+    }
+  }
+
+  /// Exports either the loaded PDF (selected page or all pages) or queued scans as a clean
+  /// multi-page restored PDF at [dstPath] and optionally re-imports it into Library.
+  Future<void> exportRestoredPdfToPath(
+    String dstPath, {
+    bool allPdfPages = true,
+  }) async {
+    if (dstPath.trim().isEmpty || state.isExporting) {
+      return;
+    }
+    final bool isPdf = state.hasPdfSource;
+    if (!isPdf && state.queuedFiles.isEmpty) {
+      return;
+    }
+    state = state.copyWith(
+      isExporting: true,
+      clearError: true,
+      clearStatus: true,
+    );
+    try {
+      final FfiRestoredPdfResult pdfRes =
+          await ref.read(batchRestorationBackendProvider).exportRestoredPdf(
+        srcPath: isPdf ? state.pdfSourcePath! : state.queuedFiles.first.path,
+        isPdfSource: isPdf,
+        extraImagePaths: isPdf
+            ? const <String>[]
+            : state.queuedFiles.map((SelectedDocumentFile f) => f.path).toList(),
+        pageIndices: isPdf && !allPdfPages ? <int>[state.pdfPageIndex] : null,
+        renderDpi: state.pdfRenderDpi,
+        dstPath: dstPath.trim(),
+        config: state.toFfiConfig(),
+        tuning: state.toFfiTuning(),
+      );
+      if (_disposed) {
+        return;
+      }
+      String msg =
+          'Exported ${pdfRes.pageCount}-page restored PDF (${pdfRes.outputBytes} bytes) to ${pdfRes.outputPath}.';
+      if (state.autoReimportToLibrary) {
+        await ref
+            .read(libraryControllerProvider.notifier)
+            .importFilePath(pdfRes.outputPath);
+        msg = '$msg Re-imported into Library.';
+      }
+      state = state.copyWith(isExporting: false, statusMessage: msg);
+    } catch (err) {
+      if (_disposed) {
+        return;
+      }
+      state = state.copyWith(
+        isExporting: false,
+        errorMessage: 'Restored PDF export failed: $err',
       );
     }
   }

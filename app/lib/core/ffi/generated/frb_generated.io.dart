@@ -66,6 +66,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  FfiNormalizedQuad dco_decode_box_autoadd_ffi_normalized_quad(dynamic raw);
+
+  @protected
   FfiOcrDocumentSummary dco_decode_box_autoadd_ffi_ocr_document_summary(
     dynamic raw,
   );
@@ -85,6 +88,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FfiRestorationConfig dco_decode_box_autoadd_ffi_restoration_config(
+    dynamic raw,
+  );
+
+  @protected
+  FfiRestorationTuning dco_decode_box_autoadd_ffi_restoration_tuning(
     dynamic raw,
   );
 
@@ -193,6 +201,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FfiNormalizedPoint dco_decode_ffi_normalized_point(dynamic raw);
 
   @protected
+  FfiNormalizedQuad dco_decode_ffi_normalized_quad(dynamic raw);
+
+  @protected
   FfiOcrBlock dco_decode_ffi_ocr_block(dynamic raw);
 
   @protected
@@ -268,6 +279,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FfiRestorationPreset dco_decode_ffi_restoration_preset(dynamic raw);
+
+  @protected
+  FfiRestorationTuning dco_decode_ffi_restoration_tuning(dynamic raw);
+
+  @protected
+  FfiRestoredPdfResult dco_decode_ffi_restored_pdf_result(dynamic raw);
 
   @protected
   FfiSearchablePdfExportResult dco_decode_ffi_searchable_pdf_export_result(
@@ -394,6 +411,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   dco_decode_opt_box_autoadd_ffi_comparison_quality_metrics(dynamic raw);
 
   @protected
+  FfiNormalizedQuad? dco_decode_opt_box_autoadd_ffi_normalized_quad(
+    dynamic raw,
+  );
+
+  @protected
+  FfiRestorationTuning? dco_decode_opt_box_autoadd_ffi_restoration_tuning(
+    dynamic raw,
+  );
+
+  @protected
   int? dco_decode_opt_box_autoadd_u_32(dynamic raw);
 
   @protected
@@ -475,6 +502,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  FfiNormalizedQuad sse_decode_box_autoadd_ffi_normalized_quad(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   FfiOcrDocumentSummary sse_decode_box_autoadd_ffi_ocr_document_summary(
     SseDeserializer deserializer,
   );
@@ -496,6 +528,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FfiRestorationConfig sse_decode_box_autoadd_ffi_restoration_config(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiRestorationTuning sse_decode_box_autoadd_ffi_restoration_tuning(
     SseDeserializer deserializer,
   );
 
@@ -640,6 +677,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  FfiNormalizedQuad sse_decode_ffi_normalized_quad(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   FfiOcrBlock sse_decode_ffi_ocr_block(SseDeserializer deserializer);
 
   @protected
@@ -745,6 +787,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FfiRestorationPreset sse_decode_ffi_restoration_preset(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiRestorationTuning sse_decode_ffi_restoration_tuning(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiRestoredPdfResult sse_decode_ffi_restored_pdf_result(
     SseDeserializer deserializer,
   );
 
@@ -913,6 +965,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  FfiNormalizedQuad? sse_decode_opt_box_autoadd_ffi_normalized_quad(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiRestorationTuning? sse_decode_opt_box_autoadd_ffi_restoration_tuning(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer);
 
   @protected
@@ -1005,6 +1067,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_ffi_normalized_quad(
+    FfiNormalizedQuad self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_ffi_ocr_document_summary(
     FfiOcrDocumentSummary self,
     SseSerializer serializer,
@@ -1031,6 +1099,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_ffi_restoration_config(
     FfiRestorationConfig self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_ffi_restoration_tuning(
+    FfiRestorationTuning self,
     SseSerializer serializer,
   );
 
@@ -1206,6 +1280,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_ffi_normalized_quad(
+    FfiNormalizedQuad self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_ffi_ocr_block(FfiOcrBlock self, SseSerializer serializer);
 
   @protected
@@ -1346,6 +1426,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_ffi_restoration_preset(
     FfiRestorationPreset self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_restoration_tuning(
+    FfiRestorationTuning self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_restored_pdf_result(
+    FfiRestoredPdfResult self,
     SseSerializer serializer,
   );
 
@@ -1553,6 +1645,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_ffi_comparison_quality_metrics(
     FfiComparisonQualityMetrics? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_ffi_normalized_quad(
+    FfiNormalizedQuad? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_ffi_restoration_tuning(
+    FfiRestorationTuning? self,
     SseSerializer serializer,
   );
 

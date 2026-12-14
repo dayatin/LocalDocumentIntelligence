@@ -13,6 +13,47 @@ import 'batch_restoration_controller.dart';
 class BatchScreen extends ConsumerWidget {
   const BatchScreen({super.key});
 
+  Future<void> _promptSavePreview(
+    BuildContext context,
+    WidgetRef ref,
+    BatchRestorationState state,
+  ) async {
+    final String ext = state.outputFormat;
+    final String baseName = state.hasPdfSource
+        ? '${(state.pdfSourceTitle ?? "scan").replaceAll(RegExp(r'\.pdf$', caseSensitive: false), "")}_p${state.pdfPageIndex + 1}_restored.$ext'
+        : 'scan_restored.$ext';
+    final String? dst =
+        await ref.read(filePickerServiceProvider).pickExportSavePath(
+              suggestedName: baseName,
+              extension: ext,
+            );
+    if (dst == null || dst.trim().isEmpty) {
+      return;
+    }
+    await ref.read(batchRestorationProvider.notifier).saveCurrentPreviewToPath(dst);
+  }
+
+  Future<void> _promptExportPdf(
+    BuildContext context,
+    WidgetRef ref,
+    BatchRestorationState state,
+  ) async {
+    final String baseName = state.hasPdfSource
+        ? '${(state.pdfSourceTitle ?? "scan").replaceAll(RegExp(r'\.pdf$', caseSensitive: false), "")}_restored.pdf'
+        : 'restored_scans.pdf';
+    final String? dst =
+        await ref.read(filePickerServiceProvider).pickExportSavePath(
+              suggestedName: baseName,
+              extension: 'pdf',
+            );
+    if (dst == null || dst.trim().isEmpty) {
+      return;
+    }
+    await ref
+        .read(batchRestorationProvider.notifier)
+        .exportRestoredPdfToPath(dst, allPdfPages: true);
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final WindowSizeClass sizeClass = AdaptiveLayout.of(context);
@@ -28,8 +69,17 @@ class BatchScreen extends ConsumerWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
-              _HeaderAndControlsCard(state: state, controller: ctrl),
+              _HeaderAndControlsCard(
+                state: state,
+                controller: ctrl,
+                onSavePreview: () => _promptSavePreview(context, ref, state),
+                onExportPdf: () => _promptExportPdf(context, ref, state),
+              ),
               const SizedBox(height: AppTokens.spaceMd),
+              if (state.statusMessage != null) ...<Widget>[
+                _StatusBanner(message: state.statusMessage!),
+                const SizedBox(height: AppTokens.spaceMd),
+              ],
               if (state.errorMessage != null) ...<Widget>[
                 _ErrorBanner(message: state.errorMessage!),
                 const SizedBox(height: AppTokens.spaceMd),
@@ -66,10 +116,14 @@ class _HeaderAndControlsCard extends StatelessWidget {
   const _HeaderAndControlsCard({
     required this.state,
     required this.controller,
+    required this.onSavePreview,
+    required this.onExportPdf,
   });
 
   final BatchRestorationState state;
   final BatchRestorationController controller;
+  final VoidCallback onSavePreview;
+  final VoidCallback onExportPdf;
 
   @override
   Widget build(BuildContext context) {
@@ -138,6 +192,14 @@ class _HeaderAndControlsCard extends StatelessWidget {
                           state.isActiveJob ? null : controller.pickImages,
                       icon: const Icon(Icons.add_photo_alternate_outlined),
                       label: const Text('Add Scans'),
+                    ),
+                    OutlinedButton.icon(
+                      key: const Key('studio-load-pdf-btn'),
+                      onPressed: state.isActiveJob || state.isExporting
+                          ? null
+                          : controller.pickPdfDocument,
+                      icon: const Icon(Icons.picture_as_pdf_outlined),
+                      label: const Text('Load PDF'),
                     ),
                     if (state.isRunning)
                       OutlinedButton.icon(
@@ -273,8 +335,306 @@ class _HeaderAndControlsCard extends StatelessWidget {
                 ),
               ],
             ),
+            if (state.hasPdfSource) ...<Widget>[
+              const SizedBox(height: AppTokens.spaceMd),
+              Container(
+                key: const Key('studio-pdf-bar'),
+                width: double.infinity,
+                padding: const EdgeInsets.all(AppTokens.spaceSm),
+                decoration: BoxDecoration(
+                  color: colors.surfaceContainerLow,
+                  borderRadius: BorderRadius.circular(AppTokens.radiusSm),
+                  border: Border.all(color: colors.outlineVariant),
+                ),
+                child: Wrap(
+                  spacing: AppTokens.spaceSm,
+                  runSpacing: AppTokens.spaceXs,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: <Widget>[
+                    Icon(Icons.picture_as_pdf_outlined, color: colors.primary),
+                    Text(
+                      '${state.pdfSourceTitle ?? "PDF Document"} · Page ${state.pdfPageIndex + 1} / ${state.pdfSourcePageCount}',
+                      style: text.labelLarge,
+                    ),
+                    IconButton(
+                      key: const Key('studio-pdf-prev-btn'),
+                      tooltip: 'Previous PDF Page',
+                      onPressed: state.isInspecting || state.pdfPageIndex <= 0
+                          ? null
+                          : () => controller.setPdfPageIndex(
+                                state.pdfPageIndex - 1,
+                              ),
+                      icon: const Icon(Icons.chevron_left),
+                    ),
+                    IconButton(
+                      key: const Key('studio-pdf-next-btn'),
+                      tooltip: 'Next PDF Page',
+                      onPressed: state.isInspecting ||
+                              state.pdfPageIndex + 1 >= state.pdfSourcePageCount
+                          ? null
+                          : () => controller.setPdfPageIndex(
+                                state.pdfPageIndex + 1,
+                              ),
+                      icon: const Icon(Icons.chevron_right),
+                    ),
+                    DropdownButton<int>(
+                      key: const Key('studio-pdf-dpi-dropdown'),
+                      value: state.pdfRenderDpi,
+                      items: const <DropdownMenuItem<int>>[
+                        DropdownMenuItem<int>(value: 100, child: Text('100 DPI')),
+                        DropdownMenuItem<int>(value: 150, child: Text('150 DPI')),
+                        DropdownMenuItem<int>(value: 200, child: Text('200 DPI')),
+                        DropdownMenuItem<int>(value: 300, child: Text('300 DPI')),
+                      ],
+                      onChanged: state.isInspecting
+                          ? null
+                          : (int? v) {
+                              if (v != null) {
+                                controller.setPdfRenderDpi(v);
+                              }
+                            },
+                    ),
+                    TextButton.icon(
+                      key: const Key('studio-pdf-close-btn'),
+                      onPressed: controller.clearPdfSource,
+                      icon: const Icon(Icons.close, size: 18),
+                      label: const Text('Close PDF'),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+            const SizedBox(height: AppTokens.spaceSm),
+            _StudioTuningPanel(
+              state: state,
+              controller: controller,
+              onSavePreview: onSavePreview,
+              onExportPdf: onExportPdf,
+            ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _StudioTuningPanel extends StatefulWidget {
+  const _StudioTuningPanel({
+    required this.state,
+    required this.controller,
+    required this.onSavePreview,
+    required this.onExportPdf,
+  });
+
+  final BatchRestorationState state;
+  final BatchRestorationController controller;
+  final VoidCallback onSavePreview;
+  final VoidCallback onExportPdf;
+
+  @override
+  State<_StudioTuningPanel> createState() => _StudioTuningPanelState();
+}
+
+class _StudioTuningPanelState extends State<_StudioTuningPanel> {
+  bool _expanded = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final TextTheme text = Theme.of(context).textTheme;
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    final BatchRestorationState state = widget.state;
+    final BatchRestorationController controller = widget.controller;
+
+    return Container(
+      key: const Key('studio-tuning-panel'),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(AppTokens.radiusSm),
+        border: Border.all(color: colors.outlineVariant),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          InkWell(
+            key: const Key('studio-tuning-toggle'),
+            borderRadius: BorderRadius.circular(AppTokens.radiusSm),
+            onTap: () => setState(() => _expanded = !_expanded),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(
+                horizontal: AppTokens.spaceMd,
+                vertical: AppTokens.spaceSm,
+              ),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 32),
+                child: Row(
+                  children: <Widget>[
+                    Icon(Icons.tune, size: 18, color: colors.primary),
+                    const SizedBox(width: AppTokens.spaceSm),
+                    Expanded(
+                      child: Text(
+                        'Tuning, Perspective & Export Options',
+                        style: text.labelLarge,
+                      ),
+                    ),
+                    Icon(
+                      _expanded ? Icons.expand_less : Icons.expand_more,
+                      color: colors.onSurfaceVariant,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          if (_expanded)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                AppTokens.spaceMd,
+                0,
+                AppTokens.spaceMd,
+                AppTokens.spaceMd,
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  const Divider(height: AppTokens.spaceSm),
+                  _StudioSliderRow(
+                    label:
+                        'Sauvola sensitivity k (${state.sauvolaK.toStringAsFixed(2)})',
+                    sliderKey: const Key('studio-sauvola-k-slider'),
+                    value: state.sauvolaK,
+                    min: 0.05,
+                    max: 0.50,
+                    onChanged: state.isActiveJob
+                        ? null
+                        : (double v) => controller.setTuning(sauvolaK: v),
+                  ),
+                  _StudioSliderRow(
+                    label:
+                        'Contrast gamma (${state.contrastGamma.toStringAsFixed(2)})',
+                    sliderKey: const Key('studio-contrast-gamma-slider'),
+                    value: state.contrastGamma,
+                    min: 0.60,
+                    max: 2.00,
+                    onChanged: state.isActiveJob
+                        ? null
+                        : (double v) => controller.setTuning(contrastGamma: v),
+                  ),
+                  _StudioSliderRow(
+                    label:
+                        'Sharpen strength (${state.sharpenStrength.toStringAsFixed(2)})',
+                    sliderKey: const Key('studio-sharpen-strength-slider'),
+                    value: state.sharpenStrength,
+                    min: 0.0,
+                    max: 1.50,
+                    onChanged: state.isActiveJob
+                        ? null
+                        : (double v) =>
+                            controller.setTuning(sharpenStrength: v),
+                  ),
+                  const SizedBox(height: AppTokens.spaceXs),
+                  Wrap(
+                    spacing: AppTokens.spaceSm,
+                    runSpacing: AppTokens.spaceXs,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: <Widget>[
+                      FilterChip(
+                        key: const Key('studio-perspective-switch'),
+                        label: const Text('Manual Perspective Quad'),
+                        selected: state.useManualPerspective,
+                        onSelected: state.isActiveJob
+                            ? null
+                            : (bool v) => controller.setTuning(
+                                  useManualPerspective: v,
+                                ),
+                      ),
+                      if (state.useManualPerspective)
+                        TextButton.icon(
+                          key: const Key('studio-perspective-reset-btn'),
+                          onPressed: state.isActiveJob
+                              ? null
+                              : controller.resetManualQuad,
+                          icon: const Icon(Icons.restart_alt, size: 18),
+                          label: const Text('Reset Corners'),
+                        ),
+                    ],
+                  ),
+                  if (state.useManualPerspective)
+                    _ManualPerspectiveCornerControls(
+                      quad: state.manualQuad,
+                      enabled: !state.isActiveJob,
+                      onChanged: (FfiNormalizedQuad next) =>
+                          controller.setTuning(manualQuad: next),
+                    ),
+                  const Divider(height: AppTokens.spaceMd),
+                  Wrap(
+                    key: const Key('studio-output-controls'),
+                    spacing: AppTokens.spaceSm,
+                    runSpacing: AppTokens.spaceXs,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: <Widget>[
+                      Text('Format:', style: text.labelMedium),
+                      DropdownButton<String>(
+                        key: const Key('studio-output-format-dropdown'),
+                        value: state.outputFormat,
+                        items: const <DropdownMenuItem<String>>[
+                          DropdownMenuItem<String>(
+                            value: 'png',
+                            child: Text('PNG (Lossless)'),
+                          ),
+                          DropdownMenuItem<String>(
+                            value: 'jpg',
+                            child: Text('JPEG'),
+                          ),
+                          DropdownMenuItem<String>(
+                            value: 'tiff',
+                            child: Text('TIFF'),
+                          ),
+                          DropdownMenuItem<String>(
+                            value: 'webp',
+                            child: Text('WebP'),
+                          ),
+                        ],
+                        onChanged: state.isActiveJob
+                            ? null
+                            : (String? v) {
+                                if (v != null) {
+                                  controller.setOutputFormat(v);
+                                }
+                              },
+                      ),
+                      FilterChip(
+                        key: const Key('studio-reimport-checkbox'),
+                        label: const Text('Re-import to Library'),
+                        selected: state.autoReimportToLibrary,
+                        onSelected: state.isExporting
+                            ? null
+                            : controller.setAutoReimportToLibrary,
+                      ),
+                      OutlinedButton.icon(
+                        key: const Key('studio-save-preview-btn'),
+                        onPressed: (state.hasPdfSource ||
+                                    state.selectedPath != null) &&
+                                !state.isExporting
+                            ? widget.onSavePreview
+                            : null,
+                        icon: const Icon(Icons.save_alt_outlined),
+                        label: const Text('Save Restored Image'),
+                      ),
+                      FilledButton.tonalIcon(
+                        key: const Key('studio-export-pdf-btn'),
+                        onPressed: (state.hasPdfSource ||
+                                    state.queuedFiles.isNotEmpty) &&
+                                !state.isExporting
+                            ? widget.onExportPdf
+                            : null,
+                        icon: const Icon(Icons.picture_as_pdf_outlined),
+                        label: const Text('Export Restored PDF'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+        ],
       ),
     );
   }
@@ -650,6 +1010,144 @@ class _MetricPill extends StatelessWidget {
           ),
           Text(value, style: text.labelLarge),
         ],
+      ),
+    );
+  }
+}
+
+class _StudioSliderRow extends StatelessWidget {
+  const _StudioSliderRow({
+    required this.label,
+    required this.sliderKey,
+    required this.value,
+    required this.min,
+    required this.max,
+    required this.onChanged,
+  });
+
+  final String label;
+  final Key sliderKey;
+  final double value;
+  final double min;
+  final double max;
+  final ValueChanged<double>? onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: <Widget>[
+        SizedBox(
+          width: 190,
+          child: Text(
+            label,
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        ),
+        Expanded(
+          child: Slider(
+            key: sliderKey,
+            value: value.clamp(min, max),
+            min: min,
+            max: max,
+            onChanged: onChanged,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _ManualPerspectiveCornerControls extends StatelessWidget {
+  const _ManualPerspectiveCornerControls({
+    required this.quad,
+    required this.enabled,
+    required this.onChanged,
+  });
+
+  final FfiNormalizedQuad quad;
+  final bool enabled;
+  final ValueChanged<FfiNormalizedQuad> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        _StudioSliderRow(
+          label:
+              'Top-Left Inset (${(quad.topLeftX * 100).round()}%, ${(quad.topLeftY * 100).round()}%)',
+          sliderKey: const Key('studio-quad-tl-slider'),
+          value: quad.topLeftX,
+          min: 0.0,
+          max: 0.35,
+          onChanged: enabled
+              ? (double v) => onChanged(
+                    FfiNormalizedQuad(
+                      topLeftX: v,
+                      topLeftY: v,
+                      topRightX: quad.topRightX,
+                      topRightY: quad.topRightY,
+                      bottomRightX: quad.bottomRightX,
+                      bottomRightY: quad.bottomRightY,
+                      bottomLeftX: quad.bottomLeftX,
+                      bottomLeftY: quad.bottomLeftY,
+                    ),
+                  )
+              : null,
+        ),
+        _StudioSliderRow(
+          label:
+              'Bottom-Right Extent (${(quad.bottomRightX * 100).round()}%, ${(quad.bottomRightY * 100).round()}%)',
+          sliderKey: const Key('studio-quad-br-slider'),
+          value: quad.bottomRightX,
+          min: 0.65,
+          max: 1.0,
+          onChanged: enabled
+              ? (double v) => onChanged(
+                    FfiNormalizedQuad(
+                      topLeftX: quad.topLeftX,
+                      topLeftY: quad.topLeftY,
+                      topRightX: quad.topRightX,
+                      topRightY: quad.topRightY,
+                      bottomRightX: v,
+                      bottomRightY: v,
+                      bottomLeftX: quad.bottomLeftX,
+                      bottomLeftY: quad.bottomLeftY,
+                    ),
+                  )
+              : null,
+        ),
+      ],
+    );
+  }
+}
+
+class _StatusBanner extends StatelessWidget {
+  const _StatusBanner({required this.message});
+
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    return Material(
+      key: const Key('studio-status-banner'),
+      color: colors.primaryContainer,
+      borderRadius: BorderRadius.circular(AppTokens.radiusMd),
+      child: Padding(
+        padding: const EdgeInsets.all(AppTokens.spaceSm),
+        child: Row(
+          children: <Widget>[
+            Icon(Icons.check_circle_outline, color: colors.onPrimaryContainer),
+            const SizedBox(width: AppTokens.spaceSm),
+            Expanded(
+              child: Text(
+                message,
+                style: TextStyle(color: colors.onPrimaryContainer),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

@@ -30,10 +30,16 @@ Future<ui.Image> _syncTestDecoder(
   return image;
 }
 
-class _TestBatchBackend implements BatchRestorationBackend {
+class _TestBatchBackend extends BatchRestorationBackend {
   FfiRestorationConfig? lastBatchConfig;
+  FfiRestorationTuning? lastTuning;
+  int? lastPreviewPageIndex;
+  int lastPreviewDpi = 150;
+  String? lastExportPdfPath;
   int batchCalls = 0;
   int previewCalls = 0;
+  int tunedPreviewCalls = 0;
+  int exportPdfCalls = 0;
   bool controlledStepMode = false;
   bool _paused = false;
   bool _cancelled = false;
@@ -242,12 +248,61 @@ class _TestBatchBackend implements BatchRestorationBackend {
     releaseGate();
     return true;
   }
+
+  @override
+  Future<FfiImageComparisonResult> restoreScanPreviewTuned({
+    required String srcPath,
+    int? pageIndex,
+    int renderDpi = 150,
+    String? dstPath,
+    required FfiRestorationConfig config,
+    FfiRestorationTuning? tuning,
+    int maxPreviewEdgePx = 1280,
+    FfiDeviceTier tier = FfiDeviceTier.standardMobileOrLaptop,
+  }) async {
+    tunedPreviewCalls += 1;
+    lastPreviewPageIndex = pageIndex;
+    lastPreviewDpi = renderDpi;
+    lastTuning = tuning;
+    return restoreImagePreview(
+      srcPath: srcPath,
+      dstPath: dstPath,
+      config: config,
+      maxPreviewEdgePx: maxPreviewEdgePx,
+      tier: tier,
+    );
+  }
+
+  @override
+  Future<FfiRestoredPdfResult> exportRestoredPdf({
+    required String srcPath,
+    required bool isPdfSource,
+    List<String> extraImagePaths = const <String>[],
+    List<int>? pageIndices,
+    int renderDpi = 150,
+    required String dstPath,
+    required FfiRestorationConfig config,
+    FfiRestorationTuning? tuning,
+    FfiDeviceTier tier = FfiDeviceTier.standardMobileOrLaptop,
+  }) async {
+    exportPdfCalls += 1;
+    lastExportPdfPath = dstPath;
+    lastTuning = tuning;
+    File(dstPath).writeAsBytesSync(<int>[0x25, 0x50, 0x44, 0x46]);
+    return FfiRestoredPdfResult(
+      outputPath: dstPath,
+      pageCount: pageIndices?.length ?? 2,
+      outputBytes: BigInt.from(2048),
+      elapsedMs: 42.0,
+    );
+  }
 }
 
 class _FakeSelectorBackend implements FileSelectorBackend {
-  _FakeSelectorBackend(this._paths);
+  _FakeSelectorBackend(this._paths, {this.saveLocation});
 
   final List<String> _paths;
+  final String? saveLocation;
 
   @override
   Future<List<XFile>> openFiles({
@@ -264,7 +319,7 @@ class _FakeSelectorBackend implements FileSelectorBackend {
     required List<XTypeGroup> acceptedTypeGroups,
     required String suggestedName,
   }) async =>
-      null;
+      saveLocation == null ? null : FileSaveLocation(saveLocation!);
 }
 
 void main() {
@@ -514,5 +569,107 @@ void main() {
     await tester.pump();
     expect(find.text('scan_3.png'), findsNothing);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'Scan Restoration Studio restores PDF pages with DPI/tuning/perspective controls, auto-updating preview & PDF export',
+      (WidgetTester tester) async {
+    final Directory dir =
+        Directory.systemTemp.createTempSync('docintel_studio_pdf_ui_');
+    addTearDown(() {
+      if (dir.existsSync()) {
+        dir.deleteSync(recursive: true);
+      }
+    });
+    final File pdfFile = File('${dir.path}${Platform.pathSeparator}scanned_contract.pdf')
+      ..writeAsBytesSync(<int>[0x25, 0x50, 0x44, 0x46]);
+    final String outPdfPath =
+        '${dir.path}${Platform.pathSeparator}contract_restored.pdf';
+
+    for (final Size viewport in const <Size>[
+      Size(1280, 800),
+      Size(390, 844),
+    ]) {
+      final _TestBatchBackend backend = _TestBatchBackend();
+      tester.view.physicalSize = viewport;
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          key: ValueKey<Size>(viewport),
+          overrides: [
+            batchRestorationBackendProvider.overrideWithValue(backend),
+            fileSelectorBackendProvider.overrideWithValue(
+              _FakeSelectorBackend(
+                <String>[pdfFile.path],
+                saveLocation: outPdfPath,
+              ),
+            ),
+            rgbaImageDecoderProvider.overrideWithValue(_syncTestDecoder),
+          ],
+          child: const MaterialApp(
+            home: Scaffold(body: BatchScreen()),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final BuildContext ctx = tester.element(find.byType(BatchScreen));
+      final BatchRestorationController ctrl =
+          ProviderScope.containerOf(ctx).read(batchRestorationProvider.notifier);
+
+      await ctrl.loadPdfSource(
+        path: pdfFile.path,
+        title: 'scanned_contract.pdf',
+        pageCount: 3,
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('studio-pdf-bar')), findsOneWidget);
+      expect(find.textContaining('Page 1 / 3'), findsOneWidget);
+      expect(backend.lastPreviewPageIndex, 0);
+
+      // Step to page 2 cleanly and switch DPI.
+      await tester.ensureVisible(find.byKey(const Key('studio-pdf-next-btn')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('studio-pdf-next-btn')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Page 2 / 3'), findsOneWidget);
+      expect(backend.lastPreviewPageIndex, 1);
+
+      // Expand Tuning & Perspective panel and adjust Sauvola + Perspective Quad.
+      final Finder tuningHeader = find.byKey(const Key('studio-tuning-toggle'));
+      await tester.ensureVisible(tuningHeader);
+      await tester.pumpAndSettle();
+      await tester.tap(tuningHeader);
+      await tester.pumpAndSettle();
+
+      final Finder perspectiveChip =
+          find.byKey(const Key('studio-perspective-switch'));
+      await tester.ensureVisible(perspectiveChip);
+      await tester.pumpAndSettle();
+      await tester.tap(perspectiveChip);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('studio-quad-tl-slider')), findsOneWidget);
+
+      // Wait for debounced auto-updating preview (>180ms) to fire tuned call.
+      await tester.pump(const Duration(milliseconds: 250));
+      await tester.pumpAndSettle();
+      expect(backend.lastTuning?.rectifyPerspective, isTrue);
+      expect(backend.lastTuning?.manualQuad, isNotNull);
+
+      // Export multi-page restored PDF cleanly via save-path picker.
+      final Finder exportPdfBtn =
+          find.byKey(const Key('studio-export-pdf-btn'));
+      await tester.ensureVisible(exportPdfBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(exportPdfBtn);
+      await tester.pumpAndSettle();
+      expect(backend.lastExportPdfPath, equals(outPdfPath));
+      expect(find.byKey(const Key('studio-status-banner')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    }
   });
 }

@@ -642,25 +642,43 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                             ),
                         ],
                       ),
-                      if (viewState.isImageDocument &&
-                          viewState.filePath != null)
+                      if (viewState.filePath != null)
                         IconButton(
                           key: const Key('viewer-queue-image-batch-button'),
-                          tooltip: 'Restore image in Batch Queue',
+                          tooltip: viewState.isImageDocument
+                              ? 'Open Image in Scan Restoration Studio'
+                              : 'Open PDF Page in Scan Restoration Studio',
                           onPressed: () {
-                            final String imgPath = viewState.filePath!;
-                            final File ioFile = File(imgPath);
-                            ref.read(batchRestorationProvider.notifier).addFiles(
-                              <SelectedDocumentFile>[
-                                SelectedDocumentFile(
-                                  name: viewState.displayName,
-                                  path: imgPath,
-                                  sizeBytes: ioFile.existsSync()
-                                      ? ioFile.lengthSync()
-                                      : 0,
-                                ),
-                              ],
-                            );
+                            final String targetPath = viewState.filePath!;
+                            if (viewState.isImageDocument) {
+                              final File ioFile = File(targetPath);
+                              ref
+                                  .read(batchRestorationProvider.notifier)
+                                  .addFiles(
+                                <SelectedDocumentFile>[
+                                  SelectedDocumentFile(
+                                    name: viewState.displayName,
+                                    path: targetPath,
+                                    sizeBytes: ioFile.existsSync()
+                                        ? ioFile.lengthSync()
+                                        : 0,
+                                  ),
+                                ],
+                              );
+                            } else {
+                              ref
+                                  .read(batchRestorationProvider.notifier)
+                                  .loadPdfSource(
+                                    path: targetPath,
+                                    title: viewState.displayName,
+                                    pageCount: viewState.pageCount > 0
+                                        ? viewState.pageCount
+                                        : 1,
+                                    initialPageIndex:
+                                        viewState.currentPageIndex,
+                                    docId: viewState.workspaceDocId,
+                                  );
+                            }
                             context.go('/batch');
                           },
                           icon: const Icon(Icons.auto_fix_high_outlined),

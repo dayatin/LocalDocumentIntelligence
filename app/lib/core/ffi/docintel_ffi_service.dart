@@ -51,6 +51,7 @@ export 'generated/api.dart'
         FfiNewPdfAnnotation,
         FfiNormalizedBox,
         FfiNormalizedPoint,
+        FfiNormalizedQuad,
         FfiOcrBlock,
         FfiOcrDocumentSummary,
         FfiOcrEngineStatus,
@@ -81,6 +82,8 @@ export 'generated/api.dart'
         FfiResourceLimits,
         FfiRestorationConfig,
         FfiRestorationPreset,
+        FfiRestorationTuning,
+        FfiRestoredPdfResult,
         FfiSearchablePdfExportResult,
         FfiStageTimingsReport,
         FfiSubsystemInfo,
@@ -471,6 +474,54 @@ class DocIntelFfiService {
     );
   }
 
+  Future<ffi_api.FfiImageComparisonResult> restoreScanPreviewTuned({
+    required String srcPath,
+    int? pageIndex,
+    int renderDpi = 150,
+    String? dstPath,
+    required ffi_api.FfiRestorationConfig config,
+    ffi_api.FfiRestorationTuning? tuning,
+    int maxPreviewEdgePx = 1280,
+    ffi_api.FfiDeviceTier? tier,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.restoreScanPreviewTuned(
+      srcPath: srcPath,
+      pageIndex: pageIndex,
+      renderDpi: renderDpi,
+      dstPath: dstPath,
+      config: config,
+      tuning: tuning,
+      maxPreviewEdgePx: maxPreviewEdgePx,
+      tier: tier ?? effectiveDeviceTier,
+    );
+  }
+
+  Future<ffi_api.FfiRestoredPdfResult> exportRestoredPdf({
+    required String srcPath,
+    required bool isPdfSource,
+    List<String> extraImagePaths = const <String>[],
+    List<int>? pageIndices,
+    int renderDpi = 150,
+    required String dstPath,
+    required ffi_api.FfiRestorationConfig config,
+    ffi_api.FfiRestorationTuning? tuning,
+    ffi_api.FfiDeviceTier? tier,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.exportRestoredPdf(
+      srcPath: srcPath,
+      isPdfSource: isPdfSource,
+      extraImagePaths: extraImagePaths,
+      pageIndices: pageIndices == null ? null : Uint32List.fromList(pageIndices),
+      renderDpi: renderDpi,
+      dstPath: dstPath,
+      config: config,
+      tuning: tuning,
+      tier: tier ?? effectiveDeviceTier,
+    );
+  }
+
   Future<ffi_api.FfiBatchRestorationSummary> runImageBatchRestoration({
     String? jobId,
     required List<ffi_api.FfiBatchImageSpec> items,
@@ -497,6 +548,23 @@ class DocIntelFfiService {
       jobId: jobId,
       items: items,
       config: config,
+      tier: tier ?? effectiveDeviceTier,
+    );
+  }
+
+  Stream<ffi_api.FfiBatchStreamEvent> streamImageBatchRestorationTuned({
+    required String jobId,
+    required List<ffi_api.FfiBatchImageSpec> items,
+    required ffi_api.FfiRestorationConfig config,
+    ffi_api.FfiRestorationTuning? tuning,
+    ffi_api.FfiDeviceTier? tier,
+  }) async* {
+    await ensureInitialized();
+    yield* ffi_api.streamImageBatchRestorationTuned(
+      jobId: jobId,
+      items: items,
+      config: config,
+      tuning: tuning,
       tier: tier ?? effectiveDeviceTier,
     );
   }

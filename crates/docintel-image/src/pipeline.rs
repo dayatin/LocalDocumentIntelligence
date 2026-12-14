@@ -17,7 +17,7 @@ use crate::crop::{crop_image_by_quad, detect_page_boundary, PageDetectConfig, Pa
 use crate::decode::{decode_image_from_file, ImageDecodeOptions};
 use crate::denoise::{compute_quality_metrics, denoise_document_image, DenoiseConfig};
 use crate::enhance::{restore_document_tone, ToneRestorationConfig, ToneRestorationMode};
-use crate::geometry::{deskew_image, DeskewConfig};
+use crate::geometry::{deskew_image, rectify_perspective, DeskewConfig};
 use crate::illumination::{correct_uneven_illumination, ShadowRemovalConfig};
 use crate::sharpen::{scale_document_image, sharpen_document_image, ScalingConfig, SharpenConfig};
 use crate::types::{ImageBuffer, ImageFormatKind, PixelFormat};
@@ -42,6 +42,9 @@ pub struct RestorationConfig {
     pub enable_auto_crop: bool,
     /// Explicit caller-supplied normalized quad overriding auto boundary detection.
     pub manual_quad: Option<PageQuad>,
+    /// When `true` and `manual_quad` is `Some`, warp the quadrilateral via 4-point projective
+    /// homography (`rectify_perspective`) instead of axis-aligned bounding crop (`v2-3.2.1`).
+    pub rectify_manual_perspective: bool,
     /// Automatic boundary detector tuning.
     pub crop_detect: PageDetectConfig,
     /// Detect and correct residual page tilt via multi-scale projection profiles.
@@ -102,6 +105,7 @@ impl Default for RestorationConfig {
         Self {
             enable_auto_crop: true,
             manual_quad: None,
+            rectify_manual_perspective: false,
             crop_detect: PageDetectConfig::default(),
             enable_deskew: true,
             deskew: DeskewConfig::default(),
@@ -260,7 +264,11 @@ pub fn restore_document_image(
     // Stage 3.2: Page boundary detection & crop.
     let crop_t0 = Instant::now();
     let (cropped, detected_quad, crop_confidence) = if let Some(quad) = config.manual_quad {
-        let buf = crop_image_by_quad(input, &quad, 0.0, cancel)?;
+        let buf = if config.rectify_manual_perspective {
+            rectify_perspective(input, &quad, limits, cancel)?
+        } else {
+            crop_image_by_quad(input, &quad, 0.0, cancel)?
+        };
         (buf, Some(quad), 1.0_f32)
     } else if config.enable_auto_crop {
         let det = detect_page_boundary(input, &config.crop_detect, cancel)?;
@@ -1034,6 +1042,38 @@ mod tests {
         assert_eq!(summary.succeeded_count, 0);
         assert_eq!(summary.failed_count, 1);
         assert!(!dir.path().join("never_written.png").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn manual_quad_perspective_rectification_and_sauvola_sharpen_tuning_work() -> DocIntelResult<()>
+    {
+        let limits = ResourceLimits::default();
+        let cancel = CancelToken::new();
+        let scan = degraded_scan_fixture(160, 120, 0.0)?;
+        let quad = PageQuad::from_points([
+            crate::crop::Point2f::new(0.10, 0.08)?,
+            crate::crop::Point2f::new(0.88, 0.12)?,
+            crate::crop::Point2f::new(0.92, 0.90)?,
+            crate::crop::Point2f::new(0.06, 0.88)?,
+        ])?;
+
+        let mut cfg = RestorationConfig::from_preset(RestorationPreset::CrispScanBinarized);
+        cfg.manual_quad = Some(quad);
+        cfg.rectify_manual_perspective = true;
+        cfg.enable_deskew = false;
+        cfg.tone.sauvola.k = 0.28;
+        cfg.tone.sauvola.window_radius_px = 11;
+        cfg.tone.contrast.gamma = 1.15;
+        cfg.enable_sharpen = true;
+        cfg.sharpen.strength = 0.75;
+
+        let res = restore_document_image(&scan, &cfg, &limits, &cancel)?;
+        assert_eq!(res.detected_quad, Some(quad));
+        assert!(res.image.width >= 100 && res.image.width < 160);
+        assert!(res.image.height >= 80 && res.image.height < 120);
+        assert_eq!(res.image.format, PixelFormat::Gray8);
+        assert_eq!(res.metrics.crop_confidence, 1.0);
         Ok(())
     }
 }

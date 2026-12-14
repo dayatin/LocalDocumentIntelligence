@@ -1145,6 +1145,89 @@ void main() {
       throwsA(anything),
     );
   });
+
+  test(
+      'restoreScanPreviewTuned handles PDF page + manual perspective quad + Sauvola/sharpen tuning & exportRestoredPdf via FFI (v2-3.2.1)',
+      () async {
+    final Directory tmp =
+        Directory.systemTemp.createTempSync('docintel_ffi_studio_v2_');
+    addTearDown(() {
+      if (tmp.existsSync()) {
+        tmp.deleteSync(recursive: true);
+      }
+    });
+    final String sep = Platform.pathSeparator;
+    final String srcPdf = '${tmp.path}${sep}scan_src.pdf';
+    final String savedPng = '${tmp.path}${sep}restored_page0.png';
+    final String restoredPdf = '${tmp.path}${sep}restored_doc.pdf';
+
+    await File(srcPdf).writeAsBytes(_buildDartScannedOnePagePdf());
+
+    final ProviderContainer container = ProviderContainer();
+    addTearDown(container.dispose);
+    final DocIntelFfiService service = container.read(docIntelFfiProvider);
+    await service.ensureInitialized();
+
+    const FfiRestorationConfig cfg = FfiRestorationConfig(
+      preset: FfiRestorationPreset.crispScanBinarized,
+      enableAutoCrop: false,
+      enableDeskew: true,
+      enableDenoise: true,
+      enableShadowRemoval: true,
+      enableSharpen: true,
+      jpegQuality: 90,
+    );
+    const FfiRestorationTuning tuning = FfiRestorationTuning(
+      manualQuad: FfiNormalizedQuad(
+        topLeftX: 0.04,
+        topLeftY: 0.04,
+        topRightX: 0.96,
+        topRightY: 0.06,
+        bottomRightX: 0.95,
+        bottomRightY: 0.95,
+        bottomLeftX: 0.05,
+        bottomLeftY: 0.94,
+      ),
+      rectifyPerspective: true,
+      sauvolaK: 0.26,
+      sauvolaWindowRadius: 11,
+      sharpenStrength: 0.65,
+      contrastGamma: 1.15,
+    );
+
+    final FfiImageComparisonResult comp = await service.restoreScanPreviewTuned(
+      srcPath: srcPdf,
+      pageIndex: 0,
+      renderDpi: 120,
+      dstPath: savedPng,
+      config: cfg,
+      tuning: tuning,
+      maxPreviewEdgePx: 512,
+    );
+    expect(comp.widthPx, greaterThan(0));
+    expect(comp.heightPx, greaterThan(0));
+    expect(comp.beforeRgbaBytes.length, equals(comp.afterRgbaBytes.length));
+    expect(comp.savedOutputBytes, greaterThan(BigInt.zero));
+    expect(File(savedPng).existsSync(), isTrue);
+
+    final FfiRestoredPdfResult exported = await service.exportRestoredPdf(
+      srcPath: srcPdf,
+      isPdfSource: true,
+      pageIndices: const <int>[0],
+      renderDpi: 120,
+      dstPath: restoredPdf,
+      config: cfg,
+      tuning: tuning,
+    );
+    expect(exported.pageCount, equals(1));
+    expect(exported.outputBytes, greaterThan(BigInt.from(200)));
+    expect(File(restoredPdf).existsSync(), isTrue);
+
+    final FfiOpenedPdfDocument reopened =
+        await service.openPdfDocument(path: restoredPdf);
+    expect(reopened.pageCount, equals(1));
+    await service.closePdfDocument(reopened.docId);
+  });
 }
 
 void _pbVarint(int n, List<int> out) {

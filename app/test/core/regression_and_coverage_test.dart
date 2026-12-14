@@ -399,7 +399,7 @@ class _StubFileSelector implements FileSelectorBackend {
       FileSaveLocation('${Directory.systemTemp.path}${Platform.pathSeparator}$suggestedName');
 }
 
-class _ScriptedBatchBackend implements BatchRestorationBackend {
+class _ScriptedBatchBackend extends BatchRestorationBackend {
   bool throwOnPreview = false;
   bool emitStreamError = false;
   String? pausedJob;

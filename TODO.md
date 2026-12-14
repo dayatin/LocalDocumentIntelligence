@@ -69,3 +69,7 @@
 ## 2026-12-14 — Subphase `v2-3.1.1`
 
 - [ ] `[V2-P0-5]` Partial milestone (`v2-3.1.1` Model onboarding & EP status completed; `v2-3.2.1`..`v2-4.2.1` remaining): exposed `probe_hardware_capabilities`, `list_curated_starter_packs`, `compute_file_sha256`, and `stream_download_verified_model_bundle` (with `StreamSink::add_error` forwarding and `cancel_job` support) via `docintel-ffi` + FRB v2, and redesigned `ModelsController`/`ModelsScreen` to surface live `DeviceTier` / EP / OCR readiness, curated starter packs with `Recommended` / `Installed` indicators, live streaming HTTPS download progress & cancel controls, and auto-hashed single-`.onnx` import with `FfiModelPackageKind` selection.
+
+## 2026-12-14 — Subphase `v2-3.2.1`
+
+- [ ] `[V2-P0-5]` Partial milestone (`v2-3.2.1` Scan Restoration Studio completed; `v2-4.1.1`..`v2-4.2.1` remaining): added `rectify_manual_perspective` 4-point DLT homography support in `docintel-image`, exposed `FfiNormalizedQuad`, `FfiRestorationTuning`, `FfiRestoredPdfResult`, `restore_scan_preview_tuned`, `export_restored_pdf`, and `stream_image_batch_restoration_tuned` via `docintel-ffi` + FRB v2, built the unified Scan Restoration Studio in `BatchController`/`BatchScreen` (PDF page navigation & DPI selector, debounced auto-updating Before/After split preview, Sauvola/gamma/sharpen sliders + Manual Perspective Quad controls, configurable image/PDF save-path exports + optional Library re-import), and wired both PDF & image launch actions from `LibraryScreen` and `DocumentViewerScreen`.

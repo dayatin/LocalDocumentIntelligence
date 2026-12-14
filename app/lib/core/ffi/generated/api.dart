@@ -8,9 +8,9 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'api.freezed.dart';
 
-// These functions are ignored because they are not marked as `pub`: `boxes_overlap`, `canonicalize_best_effort`, `clone_pdf_session`, `emit_event`, `fnv1a_hash`, `invalidate_cached_pdf_path`, `is_paused`, `new`, `normalize_theme_mode`, `now_epoch_secs_i64`, `ocr_block_kind_label`, `open_library_stores`, `open_or_reuse_pdf_for_path`, `page_ocr_to_ffi`, `probed_host_device_tier`, `register`, `run_streaming_batch_core`, `run_streaming_model_download_core`, `run_streaming_ocr_core`, `set_paused`, `to_ffi_library_doc`, `wait_while_paused`, `wake`, `with_pdf_runtime`
+// These functions are ignored because they are not marked as `pub`: `apply_restoration_tuning`, `boxes_overlap`, `build_tuned_restoration_config`, `canonicalize_best_effort`, `clone_pdf_session`, `emit_event`, `finalize_comparison_and_persist`, `fnv1a_hash`, `invalidate_cached_pdf_path`, `is_paused`, `new`, `normalize_theme_mode`, `now_epoch_secs_i64`, `ocr_block_kind_label`, `open_library_stores`, `open_or_reuse_pdf_for_path`, `page_ocr_to_ffi`, `probed_host_device_tier`, `register`, `run_streaming_batch_core`, `run_streaming_model_download_core`, `run_streaming_ocr_core`, `set_paused`, `to_ffi_library_doc`, `wait_while_paused`, `wake`, `with_pdf_runtime`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `JobPauseSignal`, `JobRegistrationGuard`, `PdfSessionEntry`, `PdfSessionRuntime`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`
 
 /// Returns workspace runtime topology confirming offline isolation outside `docintel-models`.
 Future<List<FfiSubsystemInfo>> getRuntimeTopology() =>
@@ -257,6 +257,55 @@ Future<FfiImageComparisonResult> restoreImagePreview({
   tier: tier,
 );
 
+/// Restores either a standalone image (`page_index == None`) or a specific rendered PDF page
+/// (`page_index == Some(idx)`) using full [`FfiRestorationConfig`] + optional [`FfiRestorationTuning`],
+/// optionally saving the restored image atomically to `dst_path` and returning aligned before/after
+/// previews + quality metrics (`v2-3.2.1`).
+Future<FfiImageComparisonResult> restoreScanPreviewTuned({
+  required String srcPath,
+  int? pageIndex,
+  required int renderDpi,
+  String? dstPath,
+  required FfiRestorationConfig config,
+  FfiRestorationTuning? tuning,
+  required int maxPreviewEdgePx,
+  required FfiDeviceTier tier,
+}) => RustLib.instance.api.crateApiRestoreScanPreviewTuned(
+  srcPath: srcPath,
+  pageIndex: pageIndex,
+  renderDpi: renderDpi,
+  dstPath: dstPath,
+  config: config,
+  tuning: tuning,
+  maxPreviewEdgePx: maxPreviewEdgePx,
+  tier: tier,
+);
+
+/// Restores selected/all pages of a PDF (`is_pdf_source == true`) or a list of standalone image
+/// scans (`is_pdf_source == false`) using `config` + optional `tuning`, then validates and writes
+/// a clean multi-page PDF atomically to `dst_path` (`v2-3.2.1`).
+Future<FfiRestoredPdfResult> exportRestoredPdf({
+  required String srcPath,
+  required bool isPdfSource,
+  required List<String> extraImagePaths,
+  Uint32List? pageIndices,
+  required int renderDpi,
+  required String dstPath,
+  required FfiRestorationConfig config,
+  FfiRestorationTuning? tuning,
+  required FfiDeviceTier tier,
+}) => RustLib.instance.api.crateApiExportRestoredPdf(
+  srcPath: srcPath,
+  isPdfSource: isPdfSource,
+  extraImagePaths: extraImagePaths,
+  pageIndices: pageIndices,
+  renderDpi: renderDpi,
+  dstPath: dstPath,
+  config: config,
+  tuning: tuning,
+  tier: tier,
+);
+
 /// Runs streaming, memory-bounded batch image restoration across `items`, respecting `DeviceTier`
 /// worker limits and optional cooperative cancellation via `job_id` (`cancel_job`).
 Future<FfiBatchRestorationSummary> runImageBatchRestoration({
@@ -282,6 +331,22 @@ Stream<FfiBatchStreamEvent> streamImageBatchRestoration({
   jobId: jobId,
   items: items,
   config: config,
+  tier: tier,
+);
+
+/// Streams real-time item progress, cooperative pause/resume (`pause_job` / `resume_job`), and
+/// cooperative cancellation (`cancel_job`) with fine-grained [`FfiRestorationTuning`] (`v2-3.2.1`).
+Stream<FfiBatchStreamEvent> streamImageBatchRestorationTuned({
+  required String jobId,
+  required List<FfiBatchImageSpec> items,
+  required FfiRestorationConfig config,
+  FfiRestorationTuning? tuning,
+  required FfiDeviceTier tier,
+}) => RustLib.instance.api.crateApiStreamImageBatchRestorationTuned(
+  jobId: jobId,
+  items: items,
+  config: config,
+  tuning: tuning,
   tier: tier,
 );
 
@@ -1951,6 +2016,70 @@ class FfiNormalizedPoint {
           y == other.y;
 }
 
+/// Four normalized quadrilateral corners (`0.0..=1.0`, clockwise from top-left) for manual
+/// perspective rectification (`v2-3.2.1`, `REQ-IMG-003`).
+class FfiNormalizedQuad {
+  /// Upper-left X (`0.0..=1.0`).
+  final double topLeftX;
+
+  /// Upper-left Y (`0.0..=1.0`).
+  final double topLeftY;
+
+  /// Upper-right X (`0.0..=1.0`).
+  final double topRightX;
+
+  /// Upper-right Y (`0.0..=1.0`).
+  final double topRightY;
+
+  /// Lower-right X (`0.0..=1.0`).
+  final double bottomRightX;
+
+  /// Lower-right Y (`0.0..=1.0`).
+  final double bottomRightY;
+
+  /// Lower-left X (`0.0..=1.0`).
+  final double bottomLeftX;
+
+  /// Lower-left Y (`0.0..=1.0`).
+  final double bottomLeftY;
+
+  const FfiNormalizedQuad({
+    required this.topLeftX,
+    required this.topLeftY,
+    required this.topRightX,
+    required this.topRightY,
+    required this.bottomRightX,
+    required this.bottomRightY,
+    required this.bottomLeftX,
+    required this.bottomLeftY,
+  });
+
+  @override
+  int get hashCode =>
+      topLeftX.hashCode ^
+      topLeftY.hashCode ^
+      topRightX.hashCode ^
+      topRightY.hashCode ^
+      bottomRightX.hashCode ^
+      bottomRightY.hashCode ^
+      bottomLeftX.hashCode ^
+      bottomLeftY.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiNormalizedQuad &&
+          runtimeType == other.runtimeType &&
+          topLeftX == other.topLeftX &&
+          topLeftY == other.topLeftY &&
+          topRightX == other.topRightX &&
+          topRightY == other.topRightY &&
+          bottomRightX == other.bottomRightX &&
+          bottomRightY == other.bottomRightY &&
+          bottomLeftX == other.bottomLeftX &&
+          bottomLeftY == other.bottomLeftY;
+}
+
 /// FFI-safe logical OCR text block with normalized coordinates and reading order.
 class FfiOcrBlock {
   /// Deterministic block identifier.
@@ -3232,6 +3361,96 @@ enum FfiRestorationPreset {
 
   /// Low-latency white balance, contrast stretch, and sharpening.
   fastEnhanceOnly,
+}
+
+/// Fine-grained restoration parameter overrides for Scan Restoration Studio (`v2-3.2.1`).
+class FfiRestorationTuning {
+  /// Optional 4-corner normalized quadrilateral overriding auto boundary crop.
+  final FfiNormalizedQuad? manualQuad;
+
+  /// When `true` and `manual_quad` is set, apply 4-point DLT homography rectification.
+  final bool rectifyPerspective;
+
+  /// Sauvola adaptive threshold sensitivity `k` (`0.05..=0.60`, default `0.22`).
+  final double sauvolaK;
+
+  /// Sauvola square half-window radius (`0` = auto, or `2..=96` px).
+  final int sauvolaWindowRadius;
+
+  /// Unsharp mask strength (`0.0..=2.0`, default `0.45`).
+  final double sharpenStrength;
+
+  /// Luminance contrast gamma (`0.2..=4.0`, default `1.0`).
+  final double contrastGamma;
+
+  const FfiRestorationTuning({
+    this.manualQuad,
+    required this.rectifyPerspective,
+    required this.sauvolaK,
+    required this.sauvolaWindowRadius,
+    required this.sharpenStrength,
+    required this.contrastGamma,
+  });
+
+  @override
+  int get hashCode =>
+      manualQuad.hashCode ^
+      rectifyPerspective.hashCode ^
+      sauvolaK.hashCode ^
+      sauvolaWindowRadius.hashCode ^
+      sharpenStrength.hashCode ^
+      contrastGamma.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiRestorationTuning &&
+          runtimeType == other.runtimeType &&
+          manualQuad == other.manualQuad &&
+          rectifyPerspective == other.rectifyPerspective &&
+          sauvolaK == other.sauvolaK &&
+          sauvolaWindowRadius == other.sauvolaWindowRadius &&
+          sharpenStrength == other.sharpenStrength &&
+          contrastGamma == other.contrastGamma;
+}
+
+/// Summary returned when exporting restored pages or scans as a clean multi-page PDF (`v2-3.2.1`).
+class FfiRestoredPdfResult {
+  /// Output PDF path on local disk.
+  final String outputPath;
+
+  /// Total restored pages embedded.
+  final int pageCount;
+
+  /// Written file size in bytes.
+  final BigInt outputBytes;
+
+  /// Total processing and serialization latency (`ms`).
+  final double elapsedMs;
+
+  const FfiRestoredPdfResult({
+    required this.outputPath,
+    required this.pageCount,
+    required this.outputBytes,
+    required this.elapsedMs,
+  });
+
+  @override
+  int get hashCode =>
+      outputPath.hashCode ^
+      pageCount.hashCode ^
+      outputBytes.hashCode ^
+      elapsedMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiRestoredPdfResult &&
+          runtimeType == other.runtimeType &&
+          outputPath == other.outputPath &&
+          pageCount == other.pageCount &&
+          outputBytes == other.outputBytes &&
+          elapsedMs == other.elapsedMs;
 }
 
 /// Result returned when exporting a scanned PDF with an aligned invisible `3 Tr` searchable text layer.

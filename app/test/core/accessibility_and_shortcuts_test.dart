@@ -50,7 +50,7 @@ class _A11yMockFfi extends DocIntelFfiService {
   }
 }
 
-class _A11yBatchBackend implements BatchRestorationBackend {
+class _A11yBatchBackend extends BatchRestorationBackend {
   @override
   Future<bool> cancelJob(String jobId) async => true;
 

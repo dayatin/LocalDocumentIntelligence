@@ -38,7 +38,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.12.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1580918786;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 798997314;
 
 // Section: executor
 
@@ -415,6 +415,58 @@ fn wire__crate__api__export_pdf_document_impl(
                         api_dst_path_or_dir,
                         api_file_stem,
                         api_options,
+                        api_tier,
+                    )?;
+                    Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__api__export_restored_pdf_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "export_restored_pdf",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_src_path = <String>::sse_decode(&mut deserializer);
+            let api_is_pdf_source = <bool>::sse_decode(&mut deserializer);
+            let api_extra_image_paths = <Vec<String>>::sse_decode(&mut deserializer);
+            let api_page_indices = <Option<Vec<u32>>>::sse_decode(&mut deserializer);
+            let api_render_dpi = <u32>::sse_decode(&mut deserializer);
+            let api_dst_path = <String>::sse_decode(&mut deserializer);
+            let api_config = <crate::api::FfiRestorationConfig>::sse_decode(&mut deserializer);
+            let api_tuning =
+                <Option<crate::api::FfiRestorationTuning>>::sse_decode(&mut deserializer);
+            let api_tier = <crate::api::FfiDeviceTier>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, String>((move || {
+                    let output_ok = crate::api::export_restored_pdf(
+                        api_src_path,
+                        api_is_pdf_source,
+                        api_extra_image_paths,
+                        api_page_indices,
+                        api_render_dpi,
+                        api_dst_path,
+                        api_config,
+                        api_tuning,
                         api_tier,
                     )?;
                     Ok(output_ok)
@@ -1548,6 +1600,56 @@ fn wire__crate__api__restore_image_preview_impl(
         },
     )
 }
+fn wire__crate__api__restore_scan_preview_tuned_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "restore_scan_preview_tuned",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_src_path = <String>::sse_decode(&mut deserializer);
+            let api_page_index = <Option<u32>>::sse_decode(&mut deserializer);
+            let api_render_dpi = <u32>::sse_decode(&mut deserializer);
+            let api_dst_path = <Option<String>>::sse_decode(&mut deserializer);
+            let api_config = <crate::api::FfiRestorationConfig>::sse_decode(&mut deserializer);
+            let api_tuning =
+                <Option<crate::api::FfiRestorationTuning>>::sse_decode(&mut deserializer);
+            let api_max_preview_edge_px = <u32>::sse_decode(&mut deserializer);
+            let api_tier = <crate::api::FfiDeviceTier>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, String>((move || {
+                    let output_ok = crate::api::restore_scan_preview_tuned(
+                        api_src_path,
+                        api_page_index,
+                        api_render_dpi,
+                        api_dst_path,
+                        api_config,
+                        api_tuning,
+                        api_max_preview_edge_px,
+                        api_tier,
+                    )?;
+                    Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
 fn wire__crate__api__resume_job_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -1903,6 +2005,50 @@ fn wire__crate__api__stream_image_batch_restoration_impl(
                 transform_result_sse::<_, String>((move || {
                     let output_ok = crate::api::stream_image_batch_restoration(
                         api_job_id, api_items, api_config, api_tier, api_sink,
+                    )?;
+                    Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__api__stream_image_batch_restoration_tuned_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "stream_image_batch_restoration_tuned",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_job_id = <String>::sse_decode(&mut deserializer);
+            let api_items = <Vec<crate::api::FfiBatchImageSpec>>::sse_decode(&mut deserializer);
+            let api_config = <crate::api::FfiRestorationConfig>::sse_decode(&mut deserializer);
+            let api_tuning =
+                <Option<crate::api::FfiRestorationTuning>>::sse_decode(&mut deserializer);
+            let api_tier = <crate::api::FfiDeviceTier>::sse_decode(&mut deserializer);
+            let api_sink = <StreamSink<
+                crate::api::FfiBatchStreamEvent,
+                flutter_rust_bridge::for_generated::SseCodec,
+            >>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, String>((move || {
+                    let output_ok = crate::api::stream_image_batch_restoration_tuned(
+                        api_job_id, api_items, api_config, api_tuning, api_tier, api_sink,
                     )?;
                     Ok(output_ok)
                 })())
@@ -2947,6 +3093,30 @@ impl SseDecode for crate::api::FfiNormalizedPoint {
     }
 }
 
+impl SseDecode for crate::api::FfiNormalizedQuad {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_topLeftX = <f32>::sse_decode(deserializer);
+        let mut var_topLeftY = <f32>::sse_decode(deserializer);
+        let mut var_topRightX = <f32>::sse_decode(deserializer);
+        let mut var_topRightY = <f32>::sse_decode(deserializer);
+        let mut var_bottomRightX = <f32>::sse_decode(deserializer);
+        let mut var_bottomRightY = <f32>::sse_decode(deserializer);
+        let mut var_bottomLeftX = <f32>::sse_decode(deserializer);
+        let mut var_bottomLeftY = <f32>::sse_decode(deserializer);
+        return crate::api::FfiNormalizedQuad {
+            top_left_x: var_topLeftX,
+            top_left_y: var_topLeftY,
+            top_right_x: var_topRightX,
+            top_right_y: var_topRightY,
+            bottom_right_x: var_bottomRightX,
+            bottom_right_y: var_bottomRightY,
+            bottom_left_x: var_bottomLeftX,
+            bottom_left_y: var_bottomLeftY,
+        };
+    }
+}
+
 impl SseDecode for crate::api::FfiOcrBlock {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -3511,6 +3681,42 @@ impl SseDecode for crate::api::FfiRestorationPreset {
     }
 }
 
+impl SseDecode for crate::api::FfiRestorationTuning {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_manualQuad = <Option<crate::api::FfiNormalizedQuad>>::sse_decode(deserializer);
+        let mut var_rectifyPerspective = <bool>::sse_decode(deserializer);
+        let mut var_sauvolaK = <f32>::sse_decode(deserializer);
+        let mut var_sauvolaWindowRadius = <u32>::sse_decode(deserializer);
+        let mut var_sharpenStrength = <f32>::sse_decode(deserializer);
+        let mut var_contrastGamma = <f32>::sse_decode(deserializer);
+        return crate::api::FfiRestorationTuning {
+            manual_quad: var_manualQuad,
+            rectify_perspective: var_rectifyPerspective,
+            sauvola_k: var_sauvolaK,
+            sauvola_window_radius: var_sauvolaWindowRadius,
+            sharpen_strength: var_sharpenStrength,
+            contrast_gamma: var_contrastGamma,
+        };
+    }
+}
+
+impl SseDecode for crate::api::FfiRestoredPdfResult {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_outputPath = <String>::sse_decode(deserializer);
+        let mut var_pageCount = <u32>::sse_decode(deserializer);
+        let mut var_outputBytes = <u64>::sse_decode(deserializer);
+        let mut var_elapsedMs = <f64>::sse_decode(deserializer);
+        return crate::api::FfiRestoredPdfResult {
+            output_path: var_outputPath,
+            page_count: var_pageCount,
+            output_bytes: var_outputBytes,
+            elapsed_ms: var_elapsedMs,
+        };
+    }
+}
+
 impl SseDecode for crate::api::FfiSearchablePdfExportResult {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -3983,6 +4189,28 @@ impl SseDecode for Option<crate::api::FfiComparisonQualityMetrics> {
     }
 }
 
+impl SseDecode for Option<crate::api::FfiNormalizedQuad> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::api::FfiNormalizedQuad>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
+impl SseDecode for Option<crate::api::FfiRestorationTuning> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::api::FfiRestorationTuning>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
 impl SseDecode for Option<u32> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -4070,70 +4298,78 @@ fn pde_ffi_dispatcher_primary_impl(
         }
         9 => wire__crate__api__echo_zero_copy_buffer_impl(port, ptr, rust_vec_len, data_len),
         10 => wire__crate__api__export_pdf_document_impl(port, ptr, rust_vec_len, data_len),
-        11 => wire__crate__api__export_searchable_pdf_impl(port, ptr, rust_vec_len, data_len),
-        12 => wire__crate__api__extract_pdf_pages_ffi_impl(port, ptr, rust_vec_len, data_len),
-        13 => wire__crate__api__ffi_pdf_metadata_default_impl(port, ptr, rust_vec_len, data_len),
-        14 => wire__crate__api__get_app_settings_impl(port, ptr, rust_vec_len, data_len),
-        15 => wire__crate__api__get_default_resource_limits_impl(port, ptr, rust_vec_len, data_len),
-        16 => wire__crate__api__get_library_workspace_impl(port, ptr, rust_vec_len, data_len),
-        17 => wire__crate__api__get_ocr_engine_status_impl(port, ptr, rust_vec_len, data_len),
-        18 => wire__crate__api__get_pdf_tile_cache_stats_impl(port, ptr, rust_vec_len, data_len),
-        19 => wire__crate__api__get_probed_device_tier_impl(port, ptr, rust_vec_len, data_len),
-        20 => wire__crate__api__get_runtime_topology_impl(port, ptr, rust_vec_len, data_len),
-        21 => wire__crate__api__import_library_document_impl(port, ptr, rust_vec_len, data_len),
-        22 => wire__crate__api__import_offline_model_bundle_impl(port, ptr, rust_vec_len, data_len),
-        23 => wire__crate__api__import_offline_model_file_impl(port, ptr, rust_vec_len, data_len),
-        24 => wire__crate__api__init_app_impl(port, ptr, rust_vec_len, data_len),
-        25 => wire__crate__api__inspect_image_handwriting_uncertainty_impl(
+        11 => wire__crate__api__export_restored_pdf_impl(port, ptr, rust_vec_len, data_len),
+        12 => wire__crate__api__export_searchable_pdf_impl(port, ptr, rust_vec_len, data_len),
+        13 => wire__crate__api__extract_pdf_pages_ffi_impl(port, ptr, rust_vec_len, data_len),
+        14 => wire__crate__api__ffi_pdf_metadata_default_impl(port, ptr, rust_vec_len, data_len),
+        15 => wire__crate__api__get_app_settings_impl(port, ptr, rust_vec_len, data_len),
+        16 => wire__crate__api__get_default_resource_limits_impl(port, ptr, rust_vec_len, data_len),
+        17 => wire__crate__api__get_library_workspace_impl(port, ptr, rust_vec_len, data_len),
+        18 => wire__crate__api__get_ocr_engine_status_impl(port, ptr, rust_vec_len, data_len),
+        19 => wire__crate__api__get_pdf_tile_cache_stats_impl(port, ptr, rust_vec_len, data_len),
+        20 => wire__crate__api__get_probed_device_tier_impl(port, ptr, rust_vec_len, data_len),
+        21 => wire__crate__api__get_runtime_topology_impl(port, ptr, rust_vec_len, data_len),
+        22 => wire__crate__api__import_library_document_impl(port, ptr, rust_vec_len, data_len),
+        23 => wire__crate__api__import_offline_model_bundle_impl(port, ptr, rust_vec_len, data_len),
+        24 => wire__crate__api__import_offline_model_file_impl(port, ptr, rust_vec_len, data_len),
+        25 => wire__crate__api__init_app_impl(port, ptr, rust_vec_len, data_len),
+        26 => wire__crate__api__inspect_image_handwriting_uncertainty_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        26 => wire__crate__api__inspect_pdf_page_processing_impl(port, ptr, rust_vec_len, data_len),
-        27 => wire__crate__api__list_curated_starter_packs_impl(port, ptr, rust_vec_len, data_len),
-        28 => wire__crate__api__list_installed_models_impl(port, ptr, rust_vec_len, data_len),
-        29 => wire__crate__api__list_model_versions_impl(port, ptr, rust_vec_len, data_len),
-        30 => wire__crate__api__list_pdf_annotations_impl(port, ptr, rust_vec_len, data_len),
-        31 => wire__crate__api__ocr_pdf_page_impl(port, ptr, rust_vec_len, data_len),
-        32 => wire__crate__api__open_pdf_document_impl(port, ptr, rust_vec_len, data_len),
-        33 => wire__crate__api__pause_job_impl(port, ptr, rust_vec_len, data_len),
-        34 => wire__crate__api__probe_hardware_capabilities_impl(port, ptr, rust_vec_len, data_len),
-        35 => wire__crate__api__register_trusted_model_key_impl(port, ptr, rust_vec_len, data_len),
-        36 => wire__crate__api__remove_installed_model_impl(port, ptr, rust_vec_len, data_len),
-        37 => wire__crate__api__render_pdf_page_preview_impl(port, ptr, rust_vec_len, data_len),
-        38 => wire__crate__api__render_pdf_viewport_tiles_impl(port, ptr, rust_vec_len, data_len),
-        39 => wire__crate__api__reorder_pdf_pages_ffi_impl(port, ptr, rust_vec_len, data_len),
-        40 => wire__crate__api__restore_image_preview_impl(port, ptr, rust_vec_len, data_len),
-        41 => wire__crate__api__resume_job_impl(port, ptr, rust_vec_len, data_len),
-        42 => wire__crate__api__rollback_model_package_impl(port, ptr, rust_vec_len, data_len),
-        43 => wire__crate__api__rotate_pdf_page_impl(port, ptr, rust_vec_len, data_len),
-        44 => {
+        27 => wire__crate__api__inspect_pdf_page_processing_impl(port, ptr, rust_vec_len, data_len),
+        28 => wire__crate__api__list_curated_starter_packs_impl(port, ptr, rust_vec_len, data_len),
+        29 => wire__crate__api__list_installed_models_impl(port, ptr, rust_vec_len, data_len),
+        30 => wire__crate__api__list_model_versions_impl(port, ptr, rust_vec_len, data_len),
+        31 => wire__crate__api__list_pdf_annotations_impl(port, ptr, rust_vec_len, data_len),
+        32 => wire__crate__api__ocr_pdf_page_impl(port, ptr, rust_vec_len, data_len),
+        33 => wire__crate__api__open_pdf_document_impl(port, ptr, rust_vec_len, data_len),
+        34 => wire__crate__api__pause_job_impl(port, ptr, rust_vec_len, data_len),
+        35 => wire__crate__api__probe_hardware_capabilities_impl(port, ptr, rust_vec_len, data_len),
+        36 => wire__crate__api__register_trusted_model_key_impl(port, ptr, rust_vec_len, data_len),
+        37 => wire__crate__api__remove_installed_model_impl(port, ptr, rust_vec_len, data_len),
+        38 => wire__crate__api__render_pdf_page_preview_impl(port, ptr, rust_vec_len, data_len),
+        39 => wire__crate__api__render_pdf_viewport_tiles_impl(port, ptr, rust_vec_len, data_len),
+        40 => wire__crate__api__reorder_pdf_pages_ffi_impl(port, ptr, rust_vec_len, data_len),
+        41 => wire__crate__api__restore_image_preview_impl(port, ptr, rust_vec_len, data_len),
+        42 => wire__crate__api__restore_scan_preview_tuned_impl(port, ptr, rust_vec_len, data_len),
+        43 => wire__crate__api__resume_job_impl(port, ptr, rust_vec_len, data_len),
+        44 => wire__crate__api__rollback_model_package_impl(port, ptr, rust_vec_len, data_len),
+        45 => wire__crate__api__rotate_pdf_page_impl(port, ptr, rust_vec_len, data_len),
+        46 => {
             wire__crate__api__run_cancellable_probe_stream_impl(port, ptr, rust_vec_len, data_len)
         }
-        45 => wire__crate__api__run_image_batch_restoration_impl(port, ptr, rust_vec_len, data_len),
-        46 => wire__crate__api__save_app_settings_impl(port, ptr, rust_vec_len, data_len),
-        47 => wire__crate__api__search_library_fts_impl(port, ptr, rust_vec_len, data_len),
-        48 => wire__crate__api__stream_download_verified_model_bundle_impl(
+        47 => wire__crate__api__run_image_batch_restoration_impl(port, ptr, rust_vec_len, data_len),
+        48 => wire__crate__api__save_app_settings_impl(port, ptr, rust_vec_len, data_len),
+        49 => wire__crate__api__search_library_fts_impl(port, ptr, rust_vec_len, data_len),
+        50 => wire__crate__api__stream_download_verified_model_bundle_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        49 => {
+        51 => {
             wire__crate__api__stream_image_batch_restoration_impl(port, ptr, rust_vec_len, data_len)
         }
-        50 => wire__crate__api__stream_ocr_library_document_impl(port, ptr, rust_vec_len, data_len),
-        51 => wire__crate__api__strip_pdf_metadata_impl(port, ptr, rust_vec_len, data_len),
-        52 => {
+        52 => wire__crate__api__stream_image_batch_restoration_tuned_impl(
+            port,
+            ptr,
+            rust_vec_len,
+            data_len,
+        ),
+        53 => wire__crate__api__stream_ocr_library_document_impl(port, ptr, rust_vec_len, data_len),
+        54 => wire__crate__api__strip_pdf_metadata_impl(port, ptr, rust_vec_len, data_len),
+        55 => {
             wire__crate__api__update_library_document_tags_impl(port, ptr, rust_vec_len, data_len)
         }
-        53 => wire__crate__api__update_pdf_metadata_impl(port, ptr, rust_vec_len, data_len),
-        54 => {
+        56 => wire__crate__api__update_pdf_metadata_impl(port, ptr, rust_vec_len, data_len),
+        57 => {
             wire__crate__api__validate_image_dimensions_ffi_impl(port, ptr, rust_vec_len, data_len)
         }
-        55 => wire__crate__api__validate_relative_path_ffi_impl(port, ptr, rust_vec_len, data_len),
-        56 => wire__crate__api__verify_installed_model_impl(port, ptr, rust_vec_len, data_len),
+        58 => wire__crate__api__validate_relative_path_ffi_impl(port, ptr, rust_vec_len, data_len),
+        59 => wire__crate__api__verify_installed_model_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -4949,6 +5185,30 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::FfiNormalizedPoint>
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::FfiNormalizedQuad {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.top_left_x.into_into_dart().into_dart(),
+            self.top_left_y.into_into_dart().into_dart(),
+            self.top_right_x.into_into_dart().into_dart(),
+            self.top_right_y.into_into_dart().into_dart(),
+            self.bottom_right_x.into_into_dart().into_dart(),
+            self.bottom_right_y.into_into_dart().into_dart(),
+            self.bottom_left_x.into_into_dart().into_dart(),
+            self.bottom_left_y.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::FfiNormalizedQuad {}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::FfiNormalizedQuad>
+    for crate::api::FfiNormalizedQuad
+{
+    fn into_into_dart(self) -> crate::api::FfiNormalizedQuad {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::api::FfiOcrBlock {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
@@ -5592,6 +5852,54 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::FfiRestorationPreset>
     for crate::api::FfiRestorationPreset
 {
     fn into_into_dart(self) -> crate::api::FfiRestorationPreset {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::FfiRestorationTuning {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.manual_quad.into_into_dart().into_dart(),
+            self.rectify_perspective.into_into_dart().into_dart(),
+            self.sauvola_k.into_into_dart().into_dart(),
+            self.sauvola_window_radius.into_into_dart().into_dart(),
+            self.sharpen_strength.into_into_dart().into_dart(),
+            self.contrast_gamma.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::FfiRestorationTuning
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::FfiRestorationTuning>
+    for crate::api::FfiRestorationTuning
+{
+    fn into_into_dart(self) -> crate::api::FfiRestorationTuning {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::FfiRestoredPdfResult {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.output_path.into_into_dart().into_dart(),
+            self.page_count.into_into_dart().into_dart(),
+            self.output_bytes.into_into_dart().into_dart(),
+            self.elapsed_ms.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::FfiRestoredPdfResult
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::FfiRestoredPdfResult>
+    for crate::api::FfiRestoredPdfResult
+{
+    fn into_into_dart(self) -> crate::api::FfiRestoredPdfResult {
         self
     }
 }
@@ -6373,6 +6681,20 @@ impl SseEncode for crate::api::FfiNormalizedPoint {
     }
 }
 
+impl SseEncode for crate::api::FfiNormalizedQuad {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <f32>::sse_encode(self.top_left_x, serializer);
+        <f32>::sse_encode(self.top_left_y, serializer);
+        <f32>::sse_encode(self.top_right_x, serializer);
+        <f32>::sse_encode(self.top_right_y, serializer);
+        <f32>::sse_encode(self.bottom_right_x, serializer);
+        <f32>::sse_encode(self.bottom_right_y, serializer);
+        <f32>::sse_encode(self.bottom_left_x, serializer);
+        <f32>::sse_encode(self.bottom_left_y, serializer);
+    }
+}
+
 impl SseEncode for crate::api::FfiOcrBlock {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -6759,6 +7081,28 @@ impl SseEncode for crate::api::FfiRestorationPreset {
     }
 }
 
+impl SseEncode for crate::api::FfiRestorationTuning {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <Option<crate::api::FfiNormalizedQuad>>::sse_encode(self.manual_quad, serializer);
+        <bool>::sse_encode(self.rectify_perspective, serializer);
+        <f32>::sse_encode(self.sauvola_k, serializer);
+        <u32>::sse_encode(self.sauvola_window_radius, serializer);
+        <f32>::sse_encode(self.sharpen_strength, serializer);
+        <f32>::sse_encode(self.contrast_gamma, serializer);
+    }
+}
+
+impl SseEncode for crate::api::FfiRestoredPdfResult {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.output_path, serializer);
+        <u32>::sse_encode(self.page_count, serializer);
+        <u64>::sse_encode(self.output_bytes, serializer);
+        <f64>::sse_encode(self.elapsed_ms, serializer);
+    }
+}
+
 impl SseEncode for crate::api::FfiSearchablePdfExportResult {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -7119,6 +7463,26 @@ impl SseEncode for Option<crate::api::FfiComparisonQualityMetrics> {
         <bool>::sse_encode(self.is_some(), serializer);
         if let Some(value) = self {
             <crate::api::FfiComparisonQualityMetrics>::sse_encode(value, serializer);
+        }
+    }
+}
+
+impl SseEncode for Option<crate::api::FfiNormalizedQuad> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::api::FfiNormalizedQuad>::sse_encode(value, serializer);
+        }
+    }
+}
+
+impl SseEncode for Option<crate::api::FfiRestorationTuning> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::api::FfiRestorationTuning>::sse_encode(value, serializer);
         }
     }
 }
