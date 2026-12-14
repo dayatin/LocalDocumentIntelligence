@@ -107,7 +107,11 @@ def install_pdfium(lock: dict, plat: str, out_root: pathlib.Path) -> pathlib.Pat
                 extracted = tf.extractfile(member)
                 if extracted is None:
                     raise RuntimeError(f"Failed reading {member.name} from PDFium archive")
-                dest.write_bytes(extracted.read())
+                payload = extracted.read()
+                pinned_extracted = spec.get("extracted_sha256")
+                if pinned_extracted and sha256_bytes(payload) != pinned_extracted.lower():
+                    raise RuntimeError(f"Extracted PDFium SHA-256 mismatch for {dest}")
+                dest.write_bytes(payload)
                 print(f"[native_deps] Installed verified {dest} ({dest.stat().st_size} bytes)")
                 return dest
     raise RuntimeError(f"Member '{target_member}' not found in {spec['url']}")
@@ -127,6 +131,14 @@ def install_onnxruntime(lock: dict, plat: str, out_root: pathlib.Path) -> pathli
         pinned_file_sha = spec.get("sha256")
         if pinned_file_sha and sha256_bytes(dest.read_bytes()) != pinned_file_sha.lower():
             raise RuntimeError(f"SHA-256 mismatch on existing {dest}")
+        sidecar_name = spec.get("sidecar_filename")
+        sidecar_sha = spec.get("sidecar_sha256")
+        if sidecar_name:
+            sidecar_dest = out_dir / sidecar_name
+            if not sidecar_dest.is_file():
+                raise RuntimeError(f"Missing expected ORT sidecar {sidecar_dest}")
+            if sidecar_sha and sha256_bytes(sidecar_dest.read_bytes()) != sidecar_sha.lower():
+                raise RuntimeError(f"SHA-256 mismatch on existing sidecar {sidecar_dest}")
         print(f"[native_deps] Using verified {dest}")
         return dest
 
@@ -169,17 +181,25 @@ def install_onnxruntime(lock: dict, plat: str, out_root: pathlib.Path) -> pathli
             elif base.startswith("onnxruntime_providers_shared") or base.startswith(
                 "libonnxruntime_providers_shared"
             ):
+                sidecar_payload = zf.read(info)
+                sidecar_sha = spec.get("sidecar_sha256")
+                if sidecar_sha and sha256_bytes(sidecar_payload) != sidecar_sha.lower():
+                    raise RuntimeError(f"Extracted sidecar SHA-256 mismatch for {base}")
                 sidecar = out_dir / base
-                sidecar.write_bytes(zf.read(info))
-                print(f"[native_deps] Installed sidecar {sidecar}")
+                sidecar.write_bytes(sidecar_payload)
+                print(f"[native_deps] Installed verified sidecar {sidecar}")
 
     if not installed_main:
         raise RuntimeError(f"Could not locate {spec['filename']} inside {spec['url']}")
     return dest
 
 
-def stage_android_jni_libs(out_root: pathlib.Path, pdfium_path: pathlib.Path, ort_path: pathlib.Path | None) -> None:
-    jni_dir = REPO_ROOT / "app" / "android" / "app" / "src" / "main" / "jniLibs" / "arm64-v8a"
+def stage_android_jni_libs(
+    abi: str,
+    pdfium_path: pathlib.Path,
+    ort_path: pathlib.Path | None,
+) -> None:
+    jni_dir = REPO_ROOT / "app" / "android" / "app" / "src" / "main" / "jniLibs" / abi
     jni_dir.mkdir(parents=True, exist_ok=True)
     shutil.copy2(pdfium_path, jni_dir / pdfium_path.name)
     if ort_path is not None:
@@ -195,6 +215,8 @@ def validate_lockfile(lock: dict) -> None:
                 has_digest = bool(spec.get("sha256") or spec.get("archive_sha256"))
                 if not spec.get("url") or not has_digest:
                     raise RuntimeError(f"{pkg}.{name} marked PINNED_VERIFIED without url+sha256")
+                if pkg == "onnxruntime" and not spec.get("sha256"):
+                    raise RuntimeError(f"onnxruntime.{name} must pin extracted file sha256")
     print(f"[native_deps] Lockfile schema & digests valid ({LOCK_PATH})")
 
 
@@ -210,6 +232,8 @@ def main() -> int:
             "macos-arm64",
             "macos-x86_64",
             "android-arm64-v8a",
+            "android-x86_64",
+            "android-all",
             "ios-arm64",
         ],
         help="Target platform subdir to populate under native_libs/",
@@ -226,12 +250,19 @@ def main() -> int:
     if args.check_lock:
         return 0
 
-    plat = resolve_host_platform() if args.platform == "auto" else args.platform
     out_root = REPO_ROOT / "native_libs"
-    pdfium_path = install_pdfium(lock, plat, out_root)
-    ort_path = install_onnxruntime(lock, plat, out_root)
-    if plat == "android-arm64-v8a":
-        stage_android_jni_libs(out_root, pdfium_path, ort_path)
+    platforms = (
+        ["android-arm64-v8a", "android-x86_64"]
+        if args.platform == "android-all"
+        else [resolve_host_platform() if args.platform == "auto" else args.platform]
+    )
+    for plat in platforms:
+        pdfium_path = install_pdfium(lock, plat, out_root)
+        ort_path = install_onnxruntime(lock, plat, out_root)
+        if plat == "android-arm64-v8a":
+            stage_android_jni_libs("arm64-v8a", pdfium_path, ort_path)
+        elif plat == "android-x86_64":
+            stage_android_jni_libs("x86_64", pdfium_path, ort_path)
     return 0
 
 

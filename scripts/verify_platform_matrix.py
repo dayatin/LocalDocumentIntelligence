@@ -83,10 +83,14 @@ def main() -> int:
     lock = json.loads(read_text("native_deps.lock.json"))
     pdfium_targets = lock["artifacts"]["pdfium"]["targets"]
     ort_targets = lock["artifacts"]["onnxruntime"]["targets"]
-    for p in ("windows-x86_64", "linux-x86_64", "macos-universal", "android-arm64-v8a", "ios-arm64"):
+    for p in ("windows-x86_64", "linux-x86_64", "macos-universal", "android-arm64-v8a", "android-x86_64", "ios-arm64"):
         check(p in pdfium_targets, f"native_deps.lock.json missing PDFium entry for {p}")
-    for p in ("windows-x86_64", "linux-x86_64", "macos-arm64", "android-arm64-v8a", "ios-arm64"):
+    for p in ("windows-x86_64", "linux-x86_64", "macos-arm64", "macos-x86_64", "android-arm64-v8a", "android-x86_64", "ios-arm64"):
         check(p in ort_targets, f"native_deps.lock.json missing ORT entry for {p}")
+        if ort_targets[p].get("status") == "PINNED_VERIFIED":
+            check(bool(ort_targets[p].get("sha256")), f"native_deps.lock.json ORT `{p}` missing extracted sha256")
+    check(bool(ort_targets["windows-x86_64"].get("sidecar_sha256")), "Windows ORT missing sidecar_sha256")
+    check(bool(ort_targets["linux-x86_64"].get("sidecar_sha256")), "Linux ORT missing sidecar_sha256")
 
     ai_rt = read_text("crates/docintel-ai/src/runtime.rs")
     pdf_eng = read_text("crates/docintel-pdf/src/engine.rs")
@@ -98,10 +102,23 @@ def main() -> int:
     check("../Frameworks" in pdf_eng and "pdfium.framework" in pdf_eng, "docintel-pdf engine missing Apple Frameworks discovery")
     check("../Frameworks" in dart_ffi and "ExternalLibrary.process" in dart_ffi, "docintel_ffi_service.dart missing macOS Frameworks & iOS process loader")
 
-    # 7. CI + release packaging coverage
+    # 7. CI, sidecar verification, ADR-011 & 1.0.0 manifest alignment (`v2-6.2.1`)
     build_wf = read_text(".github/workflows/build-platforms.yml")
+    rel_wf = read_text(".github/workflows/release.yml")
+    cargo_toml = read_text("Cargo.toml")
+    pubspec = read_text("app/pubspec.yaml")
+    app_info = read_text("app/lib/core/config/app_info.dart")
+    decisions = read_text("DECISIONS.md")
     for job in ("build-android:", "build-ios:", "build-windows:", "build-linux:", "build-macos:"):
         check(job in build_wf, f"build-platforms.yml missing job {job}")
+    check("android-x64" in build_wf and "-t arm64-v8a -t x86_64" in build_wf, "build-android missing dual arm64-v8a+x86_64 build")
+    check("--build-name=" in build_wf and "--build-number=" in build_wf, "build-platforms.yml missing --build-name/--build-number propagation")
+    check("onnxruntime_providers_shared.dll" in build_wf and "libonnxruntime_providers_shared.so" in build_wf, "CI missing ORT sidecar presence assertions")
+    check("version = \"1.0.0\"" in cargo_toml, "Cargo.toml workspace version != 1.0.0")
+    check("version: 1.0.0+1" in pubspec, "app/pubspec.yaml version != 1.0.0+1")
+    check("version = '1.0.0'" in app_info, "app/lib/core/config/app_info.dart version != 1.0.0")
+    check("default: '1.0.0'" in build_wf and "default: '1.0.0'" in rel_wf, "Workflows default version_label != 1.0.0")
+    check("ADR-011" in decisions, "DECISIONS.md missing ADR-011 sandbox/network alignment")
 
     if errors:
         for e in errors:

@@ -18,7 +18,7 @@ on:
       version_label:
         description: Optional artifact version label
         required: false
-        default: '0.1.0'
+        default: '1.0.0'
         type: string
   workflow_call:
     inputs:
@@ -27,7 +27,7 @@ on:
         default: all
       version_label:
         type: string
-        default: '0.1.0'
+        default: '1.0.0'
     secrets:
       ANDROID_KEYSTORE_BASE64:
         required: false
@@ -128,8 +128,10 @@ jobs:
       - name: Cache verified Android native libraries
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
-          path: native_libs/android-arm64-v8a
-          key: native-android-arm64-${{ hashFiles('native_deps.lock.json') }}
+          path: |
+            native_libs/android-arm64-v8a
+            native_libs/android-x86_64
+          key: native-android-all-${{ hashFiles('native_deps.lock.json') }}
 
       - name: Install cargo-ndk & build docintel-ffi Android .so libraries
         env:
@@ -137,8 +139,8 @@ jobs:
           ANDROID_NDK_ROOT: ${{ env.ANDROID_SDK_ROOT }}/ndk/27.2.12479018
         run: |
           cargo install cargo-ndk --locked
-          python scripts/fetch_native_deps.py --platform android-arm64-v8a
-          cargo ndk -t arm64-v8a -P 28 -o app/android/app/src/main/jniLibs --manifest-path crates/docintel-ffi/Cargo.toml build -p docintel-ffi --release --locked
+          python scripts/fetch_native_deps.py --platform android-all
+          cargo ndk -t arm64-v8a -t x86_64 -P 28 -o app/android/app/src/main/jniLibs --manifest-path crates/docintel-ffi/Cargo.toml build -p docintel-ffi --release --locked
 
       - name: Setup pinned Flutter SDK
         uses: subosito/flutter-action@835556bdbcaad4a6dc140fd68af2662b10a53df4 # v2
@@ -169,12 +171,15 @@ jobs:
             echo "mode=unsigned-fallback" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Build standalone Android APK (arm64-v8a) & AAB
+      - name: Build standalone Android APK & AAB (arm64-v8a + x86_64)
         working-directory: app
         run: |
+          VER="${{ inputs.version_label || '1.0.0' }}"
+          VER="${VER#v}"
+          BUILD_NUM="${{ github.run_number || '1' }}"
           flutter pub get
-          flutter build apk --release --target-platform android-arm64
-          flutter build appbundle --release --target-platform android-arm64
+          flutter build apk --release --target-platform android-arm64,android-x64 --build-name="${VER}" --build-number="${BUILD_NUM}"
+          flutter build appbundle --release --target-platform android-arm64,android-x64 --build-name="${VER}" --build-number="${BUILD_NUM}"
 
       - name: Cleanup ephemeral Android keystore & key.properties
         if: always()
@@ -183,10 +188,10 @@ jobs:
       - name: Prepare standalone Android release files (zero nested ZIPs)
         shell: bash
         run: |
-          VER="${{ inputs.version_label || '0.1.0' }}"
+          VER="${{ inputs.version_label || '1.0.0' }}"
           VER="${VER#v}"
           mkdir -p dist/android
-          cp app/build/app/outputs/flutter-apk/app-release.apk "dist/android/docintel-${VER}-android-arm64.apk"
+          cp app/build/app/outputs/flutter-apk/app-release.apk "dist/android/docintel-${VER}-android.apk"
           cp app/build/app/outputs/bundle/release/app-release.aab "dist/android/docintel-${VER}-android.aab"
           printf 'platform=android\nsigning=%s\n' "${{ steps.android_sign.outputs.mode }}" > dist/android/SIGNING_MODE.txt
           ls -lh dist/android
@@ -194,8 +199,8 @@ jobs:
       - name: Upload standalone Android APK
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: docintel-android-arm64-apk
-          path: dist/android/docintel-*-android-arm64.apk
+          name: docintel-android-apk
+          path: dist/android/docintel-*-android.apk
           if-no-files-found: error
 
       - name: Upload standalone Android AAB
@@ -274,13 +279,14 @@ jobs:
 
       - name: Build iOS archive and export signed .ipa (when secrets present) or unsigned .xcarchive
         run: |
-          VER="${{ inputs.version_label || '0.1.0' }}"
+          VER="${{ inputs.version_label || '1.0.0' }}"
           VER="${VER#v}"
+          BUILD_NUM="${{ github.run_number || '1' }}"
           mkdir -p dist/ios
           cd app
           flutter pub get
           if [ "${{ steps.ios_sign.outputs.signed }}" = "true" ]; then
-            flutter build ios --release
+            flutter build ios --release --build-name="${VER}" --build-number="${BUILD_NUM}"
             xcodebuild -workspace ios/Runner.xcworkspace -scheme Runner -configuration Release \
               -archivePath "../dist/ios/docintel-${VER}-ios-arm64.xcarchive" archive
             xcodebuild -exportArchive \
@@ -289,7 +295,7 @@ jobs:
               -exportPath "../dist/ios/export"
             cp ../dist/ios/export/*.ipa "../dist/ios/docintel-${VER}-ios-arm64.ipa"
           else
-            flutter build ios --release --no-codesign
+            flutter build ios --release --no-codesign --build-name="${VER}" --build-number="${BUILD_NUM}"
             xcodebuild -workspace ios/Runner.xcworkspace -scheme Runner -configuration Release \
               -archivePath "../dist/ios/docintel-${VER}-ios-arm64.xcarchive" \
               CODE_SIGNING_ALLOWED=NO archive
@@ -356,16 +362,19 @@ jobs:
       - name: Build Windows Release bundle & standalone Inno Setup installer (.exe)
         shell: pwsh
         run: |
-          $ver = ("${{ inputs.version_label || '0.1.0' }}").TrimStart('v')
+          $ver = ("${{ inputs.version_label || '1.0.0' }}").TrimStart('v')
+          $buildNum = "${{ github.run_number || '1' }}"
           Set-Location app
           flutter pub get
-          flutter build windows --release
+          flutter build windows --release --build-name="$ver" --build-number="$buildNum"
           Set-Location ..
           New-Item -ItemType Directory -Force -Path dist/windows | Out-Null
           $outDir = (Resolve-Path "dist/windows").Path
           $bundleDir = (Resolve-Path "app/build/windows/x64/runner/Release").Path
           if (-not (Test-Path "$bundleDir/docintel_ffi.dll")) { throw "Missing bundled docintel_ffi.dll" }
           if (-not (Test-Path "$bundleDir/pdfium.dll")) { throw "Missing bundled pdfium.dll" }
+          if (-not (Test-Path "$bundleDir/onnxruntime.dll")) { throw "Missing bundled onnxruntime.dll" }
+          if (-not (Test-Path "$bundleDir/onnxruntime_providers_shared.dll")) { throw "Missing bundled onnxruntime_providers_shared.dll sidecar" }
           $issLines = @(
             "[Setup]",
             "AppName=DocIntel",
@@ -464,15 +473,18 @@ jobs:
       - name: Build Linux Release bundle & package standalone .deb
         shell: bash
         run: |
-          VER="${{ inputs.version_label || '0.1.0' }}"
+          VER="${{ inputs.version_label || '1.0.0' }}"
           DEB_VER="${VER#v}"
+          BUILD_NUM="${{ github.run_number || '1' }}"
           cd app
           flutter pub get
-          flutter build linux --release
+          flutter build linux --release --build-name="${DEB_VER}" --build-number="${BUILD_NUM}"
           cd ..
           BUNDLE="app/build/linux/x64/release/bundle"
           test -f "$BUNDLE/lib/libdocintel_ffi.so"
           test -f "$BUNDLE/lib/libpdfium.so"
+          test -f "$BUNDLE/lib/libonnxruntime.so"
+          test -f "$BUNDLE/lib/libonnxruntime_providers_shared.so"
           PKG="dist/linux/pkgroot"
           mkdir -p "$PKG/DEBIAN" "$PKG/opt/docintel" "$PKG/usr/local/bin" "$PKG/usr/share/applications"
           chmod 0755 "$PKG/DEBIAN"
@@ -577,17 +589,19 @@ jobs:
           NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
           NOTARY_KEY_P8_B64: ${{ secrets.APPLE_NOTARY_KEY_P8_BASE64 }}
         run: |
-          VER="${{ inputs.version_label || '0.1.0' }}"
+          VER="${{ inputs.version_label || '1.0.0' }}"
           VER="${VER#v}"
+          BUILD_NUM="${{ github.run_number || '1' }}"
           cd app
           flutter pub get
-          flutter build macos --release
+          flutter build macos --release --build-name="${VER}" --build-number="${BUILD_NUM}"
           cd ..
           APP_PATH="app/build/macos/Build/Products/Release/docintel_app.app"
           test -d "$APP_PATH"
           bash scripts/stage_apple_frameworks.sh --platform macos --app-bundle "$APP_PATH" --configuration release --strict
           test -f "$APP_PATH/Contents/Frameworks/libdocintel_ffi.dylib"
           test -f "$APP_PATH/Contents/Frameworks/libpdfium.dylib"
+          test -f "$APP_PATH/Contents/Frameworks/libonnxruntime.dylib"
           mkdir -p dist/macos
           DMG_PATH="dist/macos/docintel-${VER}-macos-arm64.dmg"
 

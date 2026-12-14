@@ -438,10 +438,10 @@ def build_cyclonedx(components: list[ComponentRecord], digest: str) -> dict[str,
         "version": 1,
         "metadata": {
             "component": {
-                "bom-ref": "app:docintel@0.1.0",
+                "bom-ref": "app:docintel@1.0.0",
                 "type": "application",
                 "name": "docintel",
-                "version": "0.1.0",
+                "version": "1.0.0",
                 "licenses": [{"expression": "Apache-2.0"}],
             }
         },
@@ -465,7 +465,7 @@ def build_spdx(components: list[ComponentRecord], digest: str) -> dict[str, Any]
         {
             "spdxElementId": "SPDXRef-docintel-app",
             "name": "docintel",
-            "versionInfo": "0.1.0",
+            "versionInfo": "1.0.0",
             "downloadLocation": "NOASSERTION",
             "licenseConcluded": "Apache-2.0",
             "licenseDeclared": "Apache-2.0",

@@ -98,3 +98,8 @@
 ## 2026-12-14 — Subphase `v2-6.1.1`
 
 - [x] `[V2-P0-6]` Resolved in Subphase `v2-6.1.1`: added executable-relative `Frameworks`/`../Frameworks` + `.framework` binary discovery in `crates/docintel-pdf/src/engine.rs`, `crates/docintel-ai/src/runtime.rs`, and `app/lib/core/ffi/docintel_ffi_service.dart` (with `ExternalLibrary.process(iKnowHowToUseIt: true)` static iOS fallback), created `scripts/stage_apple_frameworks.sh` (`libdocintel_ffi.dylib`, `libpdfium.dylib`, `libonnxruntime*.dylib` on macOS; `pdfium.framework` + `@rpath` Mach-O IDs on iOS), wired Xcode `Stage Apple Native Frameworks` phases and iOS `-force_load libdocintel_ffi.a` + `-framework Security -framework CoreFoundation -lc++` into `app/{macos,ios}` configs, and added CI archive/FFI verification in `.github/workflows/build-platforms.yml` & `scripts/verify_platform_matrix.py`.
+
+
+## 2026-12-14 — Subphase `v2-6.2.1`
+
+- [x] `[V2-P1-2]` Resolved in Subphase `v2-6.2.1` (completing Stage `v2-6`): added verified `android-x86_64` PDFium archive+extracted digests and `--platform android-all` multi-ABI jniLibs staging in `native_deps.lock.json` / `scripts/fetch_native_deps.py` / `build-platforms.yml` / `verify_release_install.py`; pinned extracted SHA-256 & `providers_shared` sidecar SHA-256 digests for `linux-x86_64`, `macos-arm64`, `macos-x86_64`, and `windows-x86_64` ORT binaries; expanded `deny.toml` lower-level TLS/socket/HTTP2/WebSocket crate bans strictly behind `docintel-models`; recorded `ADR-011` in `DECISIONS.md`; aligned all manifests, workflows, SBOMs, `THIRD_PARTY_NOTICES.md`, and CI `--build-name`/`--build-number` + ORT sidecar checks to `1.0.0`.

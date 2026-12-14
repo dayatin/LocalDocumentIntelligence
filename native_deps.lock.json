@@ -14,6 +14,14 @@
           "sha256": "d8112248d71d55a8a6d95377ae3fb9a683fdc795f29577d41c11fc6d9646ff9f",
           "status": "PINNED_VERIFIED"
         },
+        "android-x86_64": {
+          "filename": "libpdfium.so",
+          "archive_path": "lib/libpdfium.so",
+          "url": "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8206/pdfium-android-x64.tgz",
+          "sha256": "19d6d72a623590912d43ffddbdc07fc34904d91932c143f2b7829b182a2b9ce0",
+          "extracted_sha256": "9dc9bd7e15581b6a5e7d2126e6bc6f2d8b12e6aca16cc6437aa32bf37056bdff",
+          "status": "PINNED_VERIFIED"
+        },
         "ios-arm64": {
           "filename": "libpdfium.dylib",
           "archive_path": "lib/libpdfium.dylib",
@@ -79,6 +87,8 @@
           "url": "https://files.pythonhosted.org/packages/c0/b4/569d298f9fc4d286c11c45e85d9ffa9e877af12ace98af8cab52396e8f46/onnxruntime-1.23.2-cp312-cp312-win_amd64.whl",
           "archive_sha256": "25de5214923ce941a3523739d34a520aac30f21e631de53bba9174dc9c004435",
           "sha256": "462ea8e85b881b26388c595f96b1b9b39e57565aa4725fe29136695c1ead179f",
+          "sidecar_filename": "onnxruntime_providers_shared.dll",
+          "sidecar_sha256": "2bd2e339386d268a3770b021484ea94824194652319ab11064a4ef13f9a4abb",
           "status": "PINNED_VERIFIED"
         },
         "linux-x86_64": {
@@ -86,7 +96,9 @@
           "source": "pypi:onnxruntime==1.23.2",
           "url": "https://files.pythonhosted.org/packages/ef/88/9cc25d2bafe6bc0d4d3c1db3ade98196d5b355c0b273e6a5dc09c5d5d0d5/onnxruntime-1.23.2-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
           "archive_sha256": "0f9b4ae77f8e3c9bee50c27bc1beede83f786fe1d52e99ac85aa8d65a01e9b77",
-          "sha256": null,
+          "sha256": "718c3fb0785d5ea06061b92c32ce4ad35be1bd4c71ae6192efe06f1ab21f0f8a",
+          "sidecar_filename": "libonnxruntime_providers_shared.so",
+          "sidecar_sha256": "086ec1d5388f64153d9c63470d126693db9a182c8ce236d3a1119068471b8a0d",
           "status": "PINNED_VERIFIED"
         },
         "macos-arm64": {
@@ -95,7 +107,7 @@
           "source": "pypi:onnxruntime==1.23.2",
           "url": "https://files.pythonhosted.org/packages/1b/9e/f748cd64161213adeef83d0cb16cb8ace1e62fa501033acdd9f9341fff57/onnxruntime-1.23.2-cp312-cp312-macosx_13_0_arm64.whl",
           "archive_sha256": "b8f029a6b98d3cf5be564d52802bb50a8489ab73409fa9db0bf583eabb7c2321",
-          "sha256": null,
+          "sha256": "92500010659b052368797e30c1841956b0efd699a8061ef8b3b25f27449c86e7",
           "status": "PINNED_VERIFIED"
         },
         "macos-x86_64": {
@@ -104,7 +116,7 @@
           "source": "pypi:onnxruntime==1.23.2",
           "url": "https://files.pythonhosted.org/packages/91/9d/a81aafd899b900101988ead7fb14974c8a58695338ab6a0f3d6b0100f30b/onnxruntime-1.23.2-cp312-cp312-macosx_13_0_x86_64.whl",
           "archive_sha256": "218295a8acae83905f6f1aed8cacb8e3eb3bd7513a13fe4ba3b2664a19fc4a6b",
-          "sha256": null,
+          "sha256": "41e7960eccef34f60ca21d091d37bc97d0e70a0b4ce902babf5f795a76e1af74",
           "status": "PINNED_VERIFIED"
         }
       }

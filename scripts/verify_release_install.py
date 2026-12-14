@@ -57,17 +57,20 @@ def inspect_mobile_archives(release_dir: pathlib.Path) -> None:
         assert apk.stat().st_size <= MAX_INSTALLER_BYTES, f"APK exceeds 60 MB cap: {apk.name}"
         with zipfile.ZipFile(apk) as zf:
             names = set(zf.namelist())
-            assert "lib/arm64-v8a/libdocintel_ffi.so" in names, f"{apk.name} missing libdocintel_ffi.so"
-            assert "lib/arm64-v8a/libpdfium.so" in names, f"{apk.name} missing libpdfium.so"
-            assert "lib/arm64-v8a/libonnxruntime.so" in names, f"{apk.name} missing libonnxruntime.so"
+            for abi in ("arm64-v8a", "x86_64"):
+                assert f"lib/{abi}/libdocintel_ffi.so" in names, f"{apk.name} missing lib/{abi}/libdocintel_ffi.so"
+                assert f"lib/{abi}/libpdfium.so" in names, f"{apk.name} missing lib/{abi}/libpdfium.so"
+                assert f"lib/{abi}/libonnxruntime.so" in names, f"{apk.name} missing lib/{abi}/libonnxruntime.so"
         print(f"[verify-install] APK layout verified: {apk.name}")
 
     for aab in sorted(release_dir.glob("*.aab")):
         assert aab.stat().st_size <= MAX_INSTALLER_BYTES, f"AAB exceeds 60 MB cap: {aab.name}"
         with zipfile.ZipFile(aab) as zf:
             names = set(zf.namelist())
-            assert "base/lib/arm64-v8a/libdocintel_ffi.so" in names, f"{aab.name} missing libdocintel_ffi.so"
-            assert "base/lib/arm64-v8a/libpdfium.so" in names, f"{aab.name} missing libpdfium.so"
+            for abi in ("arm64-v8a", "x86_64"):
+                assert f"base/lib/{abi}/libdocintel_ffi.so" in names, f"{aab.name} missing base/lib/{abi}/libdocintel_ffi.so"
+                assert f"base/lib/{abi}/libpdfium.so" in names, f"{aab.name} missing base/lib/{abi}/libpdfium.so"
+                assert f"base/lib/{abi}/libonnxruntime.so" in names, f"{aab.name} missing base/lib/{abi}/libonnxruntime.so"
         print(f"[verify-install] AAB layout verified: {aab.name}")
 
     for xc_tar in sorted(release_dir.glob("*.xcarchive.tar.gz")):
@@ -96,9 +99,13 @@ def verify_desktop_packages(release_dir: pathlib.Path) -> None:
                 app_bin = root / "opt/docintel/docintel_app"
                 ffi_so = root / "opt/docintel/lib/libdocintel_ffi.so"
                 pdf_so = root / "opt/docintel/lib/libpdfium.so"
+                ort_so = root / "opt/docintel/lib/libonnxruntime.so"
+                ort_sidecar = root / "opt/docintel/lib/libonnxruntime_providers_shared.so"
                 assert app_bin.is_file(), "Extracted .deb missing /opt/docintel/docintel_app"
                 assert ffi_so.is_file(), "Extracted .deb missing /opt/docintel/lib/libdocintel_ffi.so"
                 assert pdf_so.is_file(), "Extracted .deb missing /opt/docintel/lib/libpdfium.so"
+                assert ort_so.is_file(), "Extracted .deb missing /opt/docintel/lib/libonnxruntime.so"
+                assert ort_sidecar.is_file(), "Extracted .deb missing /opt/docintel/lib/libonnxruntime_providers_shared.so"
                 env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "LD_LIBRARY_PATH": str(root / "opt/docintel/lib")}
                 ldd = subprocess.check_output(["ldd", str(ffi_so)], text=True, env=env)
                 missing = [line.strip() for line in ldd.splitlines() if "not found" in line]

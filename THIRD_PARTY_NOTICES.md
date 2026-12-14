@@ -4,10 +4,10 @@ This file is automatically synchronized by `scripts/generate_sbom.py` from `Carg
 
 ## Lockfile Inventory Summary
 
-- **Lockfile SHA-256 Fingerprint:** `f560c05dfeb8ead3f7b8bde418ea4ddad0219c96970248dac4216a624cc63e68`
+- **Lockfile SHA-256 Fingerprint:** `372db75142acd0a629b90246b195d6823665791bd8f3ae683f5acd4d6352b5dd`
 - **External Rust Crates (`Cargo.lock`):** `254`
 - **Dart / Flutter Packages (`app/pubspec.lock`):** `106`
-- **Pinned Native Binaries (`native_deps.lock.json`):** `11`
+- **Pinned Native Binaries (`native_deps.lock.json`):** `12`
 - **Bundled Typography Fallback Catalog:** `noto-fallback-catalog` (`OFL-1.1`)
 
 ## SPDX License Breakdown
@@ -20,7 +20,7 @@ This file is automatically synchronized by `scripts/generate_sbom.py` from `Carg
 | `Apache-2.0 OR MIT` | 23 | Tier 1/2 Approved |
 | `Apache-2.0` | 19 | Tier 1/2 Approved |
 | `MIT/Apache-2.0` | 19 | Tier 1/2 Approved |
-| `Apache-2.0 AND BSD-3-Clause` | 5 | Tier 1/2 Approved |
+| `Apache-2.0 AND BSD-3-Clause` | 6 | Tier 1/2 Approved |
 | `Unlicense OR MIT` | 5 | Tier 1/2 Approved |
 | `(MIT OR Apache-2.0) AND Unicode-3.0` | 3 | Tier 1/2 Approved |
 | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | 3 | Tier 1/2 Approved |
@@ -46,15 +46,16 @@ This file is automatically synchronized by `scripts/generate_sbom.py` from `Carg
 | Binary Target | Version | SPDX License | SHA-256 Digest |
 |---|---|---|---|
 | `pdfium-android-arm64-v8a` | `chromium/8206` | `Apache-2.0 AND BSD-3-Clause` | `d8112248d71d55a8a6d95377ae3fb9a683fdc795f29577d41c11fc6d9646ff9f` |
+| `pdfium-android-x86_64` | `chromium/8206` | `Apache-2.0 AND BSD-3-Clause` | `19d6d72a623590912d43ffddbdc07fc34904d91932c143f2b7829b182a2b9ce0` |
 | `pdfium-ios-arm64` | `chromium/8206` | `Apache-2.0 AND BSD-3-Clause` | `ad59aa2301ce0d893b12007cbdb879b44f188d15ffeed147f6175cd2439b1819` |
 | `pdfium-linux-x86_64` | `chromium/8206` | `Apache-2.0 AND BSD-3-Clause` | `d9a0530e58ba813240eb699ad47c1c699e4dd6f967941b4a76ca1e9e61f38d89` |
 | `pdfium-macos-universal` | `chromium/8206` | `Apache-2.0 AND BSD-3-Clause` | `e10ba3e47c70dbd9d16f087d132568d543d3bc8bf243136e66aa853323318bbf` |
 | `pdfium-windows-x86_64` | `chromium/8206` | `Apache-2.0 AND BSD-3-Clause` | `6b24b1d1247e2471ef90042546ec8500bffc3d6948b03c367bc148e87dd45489` |
 | `onnxruntime-android-arm64-v8a` | `1.23.2` | `MIT` | `e40f09d07dc53726b8bfbf48a7907673b8f86718a057655a62790a39874a7302` |
 | `onnxruntime-android-x86_64` | `1.23.2` | `MIT` | `972c17c056eaae946a415d9efdd8018b729639974df075e495f0092441478fb7` |
-| `onnxruntime-linux-x86_64` | `1.23.2` | `MIT` | `0f9b4ae77f8e3c9bee50c27bc1beede83f786fe1d52e99ac85aa8d65a01e9b77` |
-| `onnxruntime-macos-arm64` | `1.23.2` | `MIT` | `b8f029a6b98d3cf5be564d52802bb50a8489ab73409fa9db0bf583eabb7c2321` |
-| `onnxruntime-macos-x86_64` | `1.23.2` | `MIT` | `218295a8acae83905f6f1aed8cacb8e3eb3bd7513a13fe4ba3b2664a19fc4a6b` |
+| `onnxruntime-linux-x86_64` | `1.23.2` | `MIT` | `718c3fb0785d5ea06061b92c32ce4ad35be1bd4c71ae6192efe06f1ab21f0f8a` |
+| `onnxruntime-macos-arm64` | `1.23.2` | `MIT` | `92500010659b052368797e30c1841956b0efd699a8061ef8b3b25f27449c86e7` |
+| `onnxruntime-macos-x86_64` | `1.23.2` | `MIT` | `41e7960eccef34f60ca21d091d37bc97d0e70a0b4ce902babf5f795a76e1af74` |
 | `onnxruntime-windows-x86_64` | `1.23.2` | `MIT` | `462ea8e85b881b26388c595f96b1b9b39e57565aa4725fe29136695c1ead179f` |
 
 ## Rust Crate Attributions (`Cargo.lock`)
