@@ -210,3 +210,37 @@
 | **TOTAL (Stages 0–10)** | **95** | **~1,417 min (~23.6 h)** | **~2,070 min (~34.5 h)** | **~1.98M** | **~2.59M** |
 
 > Individual subphase budgets will be recalibrated using actual historical consumption recorded in `PROJECT_STATUS.md` as each stage progresses.
+
+
+---
+
+## 14. v2 Production Hardening & UX Modernization Roadmap (Stages `v2-0` → `v2-7`)
+
+Derived from the **Stage `v2-0` Multi-Agent Audit** (live 351-page scanned PDF desktop testing + Rust FFI gap audit + Flutter UI/UX audit + 5-platform native bundling & security audit). All 95 v1.0 subphases (`0.1.1`..`10.8.1`) remain `APPROVED`; the `15` v2 subphases below close every P0/P1/P2 end-to-end product, UX, performance, and cross-platform bundling gap strictly **one approved subphase at a time**.
+
+| ID | Stage & Phase | Subphase Objective | Deps | Agents | Cx | Time (Best / Exp / Max) | Tokens (Exp / Max Est.) | Acceptance Criteria |
+|---|---|---|---|---|---:|---|---|---|
+| `v2-0.1.1` | `v2-0` / `v2-0.1` | Governance, Antigravity environment & v2 tracker/roadmap alignment (`AGENT_GUIDE.md`, `GEMINI.md`, `ROADMAP.md`, `PROJECT_STATUS.md`, `TODO.md`, `CHANGELOG.md`) | Stage `v2-0` Audit | Arch, Docs | 2 | 8m / 12m / 16m | 14k / 19k | `Research & Requirements Analyst` role aligned, 8-col v2 tracker in `PROJECT_STATUS.md` preserving v1 history, `0` broken links, `87/87` traceability green. |
+| `v2-1.1.1` | `v2-1` / `v2-1.1` | Fix scanned-PDF Inspector false handwriting (`api.rs`, `handwriting.rs`) + explicit scanned-page status | `v2-0.1.1` | Rust, OCR, QA | 3 | 12m / 16m / 22m | 19k / 25k | Full-page `Figure` never triggers false handwriting; scanned PDF pages report `"Scanned page — OCR pending"` with automated regression test. |
+| `v2-1.2.1` | `v2-1` / `v2-1.2` | Eliminate full-PDF memory duplication & `O(N)` 351x PDFium re-opens + `DeviceTier` limits & `TileCache` sizing | `v2-1.1.1` | PDF, Perf, Rust | 4 | 16m / 22m / 30m | 24k / 32k | Single-pass `extract_document_text`, cached/pooled `PdfDocument` handle, zero double `fs::read`/`lopdf` parse, Tier-accurate `TileCache` & desktop page limit; before/after benchmark logged. |
+| `v2-1.3.1` | `v2-1` / `v2-1.3` | Fix native window titles (`DocIntel`), shell `AppBar`/chrome stacking, Library chips/deduplication/search `pageIndex`/image viewer & Export save-path picker | `v2-1.1.1` | UI, Plat, QA | 3 | 14m / 20m / 28m | 22k / 29k | Native window titles `DocIntel`, zero stacked `Library` header in Viewer, `pickExportSavePath()` used for Export/Extract, search hits jump to `pageIndex`, delete confirmations, image docs open cleanly. |
+| `v2-2.1.1` | `v2-2` / `v2-2.1` | Bridge `docintel-models` ↔ `docintel-ocr::LocalOcrModelRegistry` + expose OCR, streaming full-doc OCR, searchable PDF & FTS5 re-indexing over `docintel-ffi` | `v2-1.2.1` | OCR, Rust, QA | 4 | 18m / 24m / 32m | 26k / 34k | `get_ocr_engine_status`, `ocr_pdf_page`, `stream_ocr_library_document`, `export_searchable_pdf` live over FFI; `ocr_fts` updates per OCR'd page with semantic tests. |
+| `v2-2.2.1` | `v2-2` / `v2-2.2` | Wire Run OCR, live progress/cancel, searchable PDF export & accurate `indexed / pending OCR` UI into Library & Viewer | `v2-2.1.1`, `v2-1.3.1` | UI, OCR, QA | 3 | 14m / 20m / 26m | 22k / 28k | Users can OCR current page or full document from Viewer/Library with live progress, cancel, searchable PDF export, and accurate `X / N indexed` badge. |
+| `v2-3.1.1` | `v2-3` / `v2-3.1` | Expose hardware/EP capability probe & streaming model download progress in FFI; redesign `ModelsScreen` onboarding | `v2-2.1.1` | AI, UI, Sec | 3 | 14m / 20m / 26m | 22k / 28k | `ModelsScreen` displays live DeviceTier/EP readiness, curated starter packs, streaming download progress, and auto-hashed local `.onnx` import w/ kind selector. |
+| `v2-3.2.1` | `v2-3` / `v2-3.2` | Expose PDF-page restoration preview + perspective/Sauvola tuning over FFI & build unified **Scan Restoration Studio** (Viewer/Library/Batch) | `v2-1.3.1` | Img, Rust, UI | 4 | 16m / 22m / 30m | 24k / 31k | Users can restore standalone scans or scanned PDF pages with auto-updating Before/After split preview, perspective/Sauvola/sharpen controls, and configurable output/re-import. |
+| `v2-4.1.1` | `v2-4` / `v2-4.1` | Expose `docintel-reconstruct` (DOCX, reconstructed PDF, Markdown, diff report) over FFI & add Viewer **Reconstruct & Diff** tab | `v2-2.1.1` | PDF, Rust, UI | 4 | 16m / 22m / 30m | 24k / 31k | Users can reconstruct PDF/OCR'd docs to schema-valid `.docx`/PDF/Markdown and inspect visual/text/provenance diff in Viewer. |
+| `v2-4.2.1` | `v2-4` / `v2-4.2` | Expose `docintel-ai` (summarize, classify, KV extract, translate) + PDF merge/split over FFI & add Viewer **Local AI** tab | `v2-4.1.1` | AI, UI, QA | 3 | 14m / 20m / 26m | 22k / 28k | Offline summary, genre tags, structured KV table, glossary translation, and PDF merge/split working end-to-end in UI with tests. |
+| `v2-5.1.1` | `v2-5` / `v2-5.1` | Viewer UX modernization: single-row grouped toolbar, editable `[Page]/N` jump, Fit Width/Page, in-doc `Ctrl+F`, compact rail & macOS `Cmd` shortcuts | `v2-4.2.1` | UI, QA | 3 | 14m / 18m / 24m | 20k / 26k | Single-row grouped Viewer toolbar at 1280px+, direct page jump, in-doc search, compact rail in Viewer, full keyboard & accessibility tests. |
+| `v2-5.2.1` | `v2-5` / `v2-5.2` | Library responsive multi-column grid + thumbnails, typography/tabular numerals & expanded `SettingsScreen` (storage/cache, EP pref, OCR/export defaults, privacy status) | `v2-5.1.1` | UI, Perf, Sec | 3 | 14m / 18m / 24m | 20k / 26k | `AdaptiveLayout.gridColumns` active, document cover thumbnails, tabular numerals, real cache stats/clear & hardware/OCR settings persisted. |
+| `v2-6.1.1` | `v2-6` / `v2-6.1` | Fix macOS `Contents/Frameworks/` & iOS `Frameworks/` runtime discovery (`docintel-pdf`, `docintel-ai`, `docintel_ffi_service.dart`) + Xcode `libdocintel_ffi.a` / `pdfium.framework` embedding | `v2-1.2.1` | Plat, Rust, DevOps | 4 | 16m / 22m / 30m | 24k / 31k | Executable-relative `Frameworks/` lookup works outside repo CWD; iOS & macOS bundles embed & verify FFI + PDFium. |
+| `v2-6.2.1` | `v2-6` / `v2-6.2` | Android ABI/lockfile parity, pin Linux/macOS ORT binary SHA-256s, expand `deny.toml`, enforce ORT sidecar CI checks, sandbox/download ADR & `1.0.0` version alignment | `v2-6.1.1` | Sec, DevOps, Plat | 3 | 14m / 20m / 26m | 22k / 28k | All 5 CI packaging jobs verify ORT sidecars + `--build-name`/`--build-number`, `deny.toml` restricts low-level net crates, ADR recorded, `1.0.0` manifests aligned. |
+| `v2-7.1.1` | `v2-7` / `v2-7.1` | Final Independent Architecture Review, large scanned-PDF RSS & latency benchmarks, full 5-platform CI green verification & `v1.0.0` GA sign-off | `v2-5.2.1`, `v2-6.2.1` | Rev, Perf, QA, DevOps | 3 | 14m / 20m / 26m | 20k / 26k | Zero BLOCKER/HIGH findings, all Tier A/B/C budgets green, 100% Rust/Flutter/CI tests passing, `v1.0.0` GA ready. |
+
+### v2 Rollup Summary (`Stages v2-0` → `v2-7`)
+
+| Metric | Total (`15` Subphases) |
+|---|---|
+| **Expected Active Engineering Time** | `~296 min (~4.9 h)` |
+| **Conservative Maximum Time** | `~396 min (~6.6 h)` |
+| **Expected Total Tokens (Est.)** | `~325k (est.)` |
+| **Maximum Hard-Cap Tokens (Est.)** | `~425k (est.)` |

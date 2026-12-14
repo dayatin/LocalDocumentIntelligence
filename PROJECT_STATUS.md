@@ -6,11 +6,11 @@
 
 ## Current State
 
-- **Active Stage:** Stage 10 — Production Readiness (**ALL 11 STAGES / 95 SUBPHASES APPROVED**)
-- **Active Phase:** Phase 10.8 — Complete (**Project Sign-Off Approved**)
-- **Latest Completed Subphase:** `10.8.1` (`APPROVED` — **Stage 10 & All 95 Planned Subphases Complete**, RC `v1.0.0-rc.1`, base commit `b8019cb`)
-- **Current Subphase:** None (Final Project Production Sign-Off Approved)
-- **Repository Baseline:** Local Git on `main` + annotated tag `v1.0.0-rc.1`; Stages 0–10 (`95/95` subphases) `APPROVED`, `87/87` `REQ-*` `APPROVED`, `--release` `docintel_ffi.dll` clean-env load verified, CycloneDX `1.5` (`382` components) + SPDX `2.3` (`383` packages) + `THIRD_PARTY_NOTICES.md` + `SHA256SUMS.txt` verified (`dist/rc-v1.0.0-rc.1/`), `verify_offline_isolation.ps1` (`cargo deny --offline` + `2/2` Win32 PID zero-socket E2E), `cargo test --workspace` (`190/190`), `flutter analyze` `0`, and `flutter test` (`65/65`); remote GitHub Actions installer builds & Release upload await configuring remote `[GOV-001]`.
+- **Active Stage:** Stage `v2-0` — Production Hardening & UX Modernization (**Phase `v2-0.1` Exit**)
+- **Active Phase:** Phase `v2-0.1` — Governance, Antigravity Environment & v2 Roadmap Alignment
+- **Latest Completed Subphase:** `10.8.1` (`APPROVED` — **All 95 v1.0 Subphases Complete**, `v1.0.0-rc.10` @ `112de70`)
+- **Current Subphase:** `v2-0.1.1` (`VERIFIED` — awaiting user approval; **Stage `v2-0` Complete**)
+- **Repository Baseline:** Local & remote Git on `main` (`origin -> https://github.com/dayatin/LocalDocumentIntelligence.git`); v1.0 Stages `0–10` (`95/95` subphases) & `87/87` `REQ-*` `APPROVED`; Stage `v2-0` multi-agent audit complete (`15` v2 subphases tracked below for live scanned-PDF fixes, FFI/UI end-to-end workflows, UX modernization, and 5-platform native bundling hardening).
 
 ---
 
@@ -193,6 +193,28 @@
 | 0–9 | Audit, App Foundation, PDF Engine, Image Restoration, OCR & Intelligence, Reconstruction, Local AI & Models, Advanced UX, Perf/Security/Reliability, CI/CD & Release | `0.3.5`..`9.7.1` | `APPROVED` | All implementation stages & `v0.1.0` CI/release pipelines completed and approved on `main`. |
 | 10 | Production Readiness (`10.1`..`10.7`) | `10.1.1`..`10.7.1` | `APPROVED` | `87/87` `REQ-*` traceability, independent review (`PASS`), 5-platform matrix, 10-category corpus, security/zero-egress, Tier A/B/C perf benchmarks & 20-doc/SBOM sign-off (`830be25`). |
 | 10 | Release Candidate & Final Approval (`10.8`) | `10.8.1` | `APPROVED` | Final RC (`v1.0.0-rc.1`) build, clean-env FFI load, SBOM/checksum bundle, offline isolation & independent final sign-off approved (`b8019cb`). |
+
+---
+
+## Stage `v2-0`..`v2-7` — Production Hardening & UX Modernization Tracker
+
+| Stage | Phase | Subphase | Status | Estimated Time | Actual Time | Token Budget | Evidence |
+|---|---|---|---|---|---|---|---|
+| `v2-0` | `v2-0.1` Governance & v2 alignment | `v2-0.1.1` Governance, Antigravity env & v2 tracker/roadmap alignment | `VERIFIED` | 12m (max 16m) | ~8m AI / ~35s cmd | 14k / 19k (est.) (~10k est. used) | Aligned `AGENT_GUIDE.md` (`Research & Requirements Analyst`) and `GEMINI.md`, appended 15-subphase `v2-0`..`v2-7` roadmap to `ROADMAP.md`, added 8-column v2 tracker to `PROJECT_STATUS.md` preserving v1 history, appended P0/P1/P2 audit backlog to `TODO.md` & `CHANGELOG.md`; verified `0` broken links across `54` `.md` files, `verify_requirements_traceability.py` (`87/87`), `cargo deny --offline check` ok, `cargo test --workspace --locked` (`190/190`), `flutter analyze` (`0`), and `flutter test --timeout 30s` (`65/65`). |
+| `v2-1` | `v2-1.1` Scanned-PDF Inspector fix | `v2-1.1.1` Fix false handwriting on full-page `Figure` & scanned-page status | `NOT_STARTED` | 16m (max 22m) | — | 19k / 25k (est.) | Pending approval |
+| `v2-1` | `v2-1.2` Large-PDF memory & speed | `v2-1.2.1` Eliminate PDF memory duplication & `O(N)` PDFium re-opens + `DeviceTier` limits/cache | `NOT_STARTED` | 22m (max 30m) | — | 24k / 32k (est.) | Pending `v2-1.1.1` |
+| `v2-1` | `v2-1.3` Desktop chrome & Library/Export fixes | `v2-1.3.1` Window title `DocIntel`, shell `AppBar`/chrome, Library dedup/chips/search jump/image viewer & Export save picker | `NOT_STARTED` | 20m (max 28m) | — | 22k / 29k (est.) | Pending `v2-1.1.1` |
+| `v2-2` | `v2-2.1` OCR FFI & FTS5 bridge | `v2-2.1.1` Bridge `docintel-models` ↔ `docintel-ocr`, expose OCR/streaming OCR/searchable PDF/FTS5 over FFI | `NOT_STARTED` | 24m (max 32m) | — | 26k / 34k (est.) | Pending `v2-1.2.1` |
+| `v2-2` | `v2-2.2` OCR UI workflows | `v2-2.2.1` Wire Run OCR, live progress/cancel, searchable PDF export & accurate `indexed / pending OCR` UI | `NOT_STARTED` | 20m (max 26m) | — | 22k / 28k (est.) | Pending `v2-2.1.1`, `v2-1.3.1` |
+| `v2-3` | `v2-3.1` Model onboarding & EP status | `v2-3.1.1` Hardware/EP FFI probe, streaming model download progress & redesigned `ModelsScreen` | `NOT_STARTED` | 20m (max 26m) | — | 22k / 28k (est.) | Pending `v2-2.1.1` |
+| `v2-3` | `v2-3.2` Scan Restoration Studio | `v2-3.2.1` PDF-page restoration FFI + unified Scan Restoration Studio w/ auto-updating Before/After split | `NOT_STARTED` | 22m (max 30m) | — | 24k / 31k (est.) | Pending `v2-1.3.1` |
+| `v2-4` | `v2-4.1` Document Reconstruction UI | `v2-4.1.1` Expose `docintel-reconstruct` (DOCX/PDF/MD/diff) over FFI & Viewer Reconstruct & Diff tab | `NOT_STARTED` | 22m (max 30m) | — | 24k / 31k (est.) | Pending `v2-2.1.1` |
+| `v2-4` | `v2-4.2` Local AI & PDF Merge/Split UI | `v2-4.2.1` Expose `docintel-ai` (summarize/classify/KV/translate) + PDF merge/split over FFI & Viewer Local AI tab | `NOT_STARTED` | 20m (max 26m) | — | 22k / 28k (est.) | Pending `v2-4.1.1` |
+| `v2-5` | `v2-5.1` Viewer UX modernization | `v2-5.1.1` Single-row grouped toolbar, editable `[Page]/N` jump, Fit Width/Page, in-doc `Ctrl+F`, compact rail & macOS `Cmd` shortcuts | `NOT_STARTED` | 18m (max 24m) | — | 20k / 26k (est.) | Pending `v2-4.2.1` |
+| `v2-5` | `v2-5.2` Library grid & Settings expansion | `v2-5.2.1` Responsive Library grid + cover thumbnails, tabular numerals & expanded `SettingsScreen` | `NOT_STARTED` | 18m (max 24m) | — | 20k / 26k (est.) | Pending `v2-5.1.1` |
+| `v2-6` | `v2-6.1` Apple native bundling & discovery | `v2-6.1.1` Fix macOS/iOS `Frameworks/` runtime discovery + Xcode `libdocintel_ffi.a` / `pdfium.framework` embedding | `NOT_STARTED` | 22m (max 30m) | — | 24k / 31k (est.) | Pending `v2-1.2.1` |
+| `v2-6` | `v2-6.2` Cross-platform CI, security & `1.0.0` alignment | `v2-6.2.1` Android ABI parity, Linux/macOS ORT binary SHA-256s, `deny.toml` net bans, ORT sidecar checks, sandbox ADR & `1.0.0` manifests | `NOT_STARTED` | 20m (max 26m) | — | 22k / 28k (est.) | Pending `v2-6.1.1` |
+| `v2-7` | `v2-7.1` Final GA sign-off | `v2-7.1.1` Independent Architecture Review, 351p/100p RSS/latency benchmarks, 5-platform CI green & `v1.0.0` GA sign-off | `NOT_STARTED` | 20m (max 26m) | — | 20k / 26k (est.) | Pending `v2-5.2.1`, `v2-6.2.1` |
 
 ---
 

@@ -629,3 +629,13 @@
 
 ## [2026-12-14 — Linux `unshare -n` Namespace Verification Fix (`v1.0.0-rc.10`)]
 - **`crates/docintel-core/tests/offline_network_isolation.rs`:** Switched `DOCINTEL_EXPECT_UNSHARE_NET=1` network-interface verification from `/sys/class/net` (which stays bound to the parent mount namespace unless `sysfs` is remounted) to `/proc/net/dev` (which reads the active kernel `net_ns` directly and confirms only `lo` exists inside `unshare -n`).
+
+## [Subphase v2-0.1.1] - Governance, Antigravity Environment & v2 Roadmap Alignment (VERIFIED — Completes Stage `v2-0`)
+- **Objective:** Record the complete Stage `v2-0` multi-agent audit findings into the persistent roadmap and 8-column tracker (`ROADMAP.md`, `PROJECT_STATUS.md`, `TODO.md`) and align `AGENT_GUIDE.md` & `GEMINI.md`.
+- **Changes:**
+  - `AGENT_GUIDE.md` & `GEMINI.md`: Aligned Role #2 to `Research & Requirements Analyst` and pointed `GEMINI.md` directly to `ARCHITECTURE.md`.
+  - `ROADMAP.md`: Appended Section 14 (`Stages v2-0` → `v2-7`, `15` independently verifiable subphases with dependencies, agents, complexity, time, and token budgets).
+  - `PROJECT_STATUS.md`: Added the 8-column `Stage v2-0..v2-7` tracker table preserving all historical v1.0 (`0.1.1`..`10.8.1`) `APPROVED` rows and set `v2-0.1.1` to `VERIFIED`.
+  - `TODO.md`: Strictly appended `[V2-P0-1]`..`[V2-P1-2]` audit backlog entries mapped to owning `v2` subphases.
+- **Verification:**
+  - Repo-wide markdown link scan (`0` broken links), `verify_requirements_traceability.py` (`87/87` `APPROVED`), `cargo deny --offline check --hide-inclusion-graph` ok, `cargo test --workspace --locked` (`190/190`), `flutter analyze` (`0` issues), and `flutter test --timeout 30s` (`65/65`).

@@ -18,5 +18,5 @@ This workspace follows the binding Global Engineering Contract in `AGENTS.md` (l
 4. **Source of Truth Files:**
    - Current subphase & status: `PROJECT_STATUS.md`
    - Refined subphase roadmap & budgets: `ROADMAP.md`
-   - Architecture & interfaces: `docs/architecture/0.2.3-architecture-and-interfaces.md` (promoted to `ARCHITECTURE.md` in `0.3.5`)
+   - Architecture & interfaces: `ARCHITECTURE.md` (detailed trait/schema reference: `docs/architecture/0.2.3-architecture-and-interfaces.md`)
    - License & threat baseline: `docs/audit/0.1.3-dependency-licensing-security-audit.md`

@@ -12,7 +12,7 @@ Roles may be combined on small subphases, but clear ownership and independent re
 | # | Agent Role | Primary Ownership & Accountability | Primary Skills |
 |---|---|---|---|
 | 1 | **Principal Architect** | System architecture, crate DAG, trait/FFI contracts, ADRs, conflict resolution, governance. | `rust-core-ffi`, `docs-requirements-traceability` |
-| 2 | **Requirements Analyst** | `REQ-*` traceability matrix, acceptance criteria, scope control, gap analysis. | `docs-requirements-traceability` |
+| 2 | **Research & Requirements Analyst** | Technology research, alternatives evaluation, `REQ-*` traceability matrix, acceptance criteria, scope control, gap analysis. | `docs-requirements-traceability` |
 | 3 | **Flutter UI Engineer** | Adaptive Flutter UI (`app/lib/`), Material 3 design system, Riverpod/go_router, accessibility. | `flutter-platform-ui` |
 | 4 | **Rust Engineer** | Shared Rust workspace (`crates/docintel-*`), concurrency, memory safety, `flutter_rust_bridge` v2. | `rust-core-ffi` |
 | 5 | **PDF Engineer** | `docintel-pdf` (PDFium rendering + `lopdf`/`pdf-writer` edits, annotations, exports). | `pdf-processing-rendering` |

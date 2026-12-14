@@ -34,3 +34,14 @@
 ## 2026-12-14 — Subphase `10.7.1`
 
 - [x] `[SBOM-001]` Resolved in Subphase `10.7.1`: `scripts/generate_sbom.py::load_native_components()` now reads `native_deps.lock.json` under `artifacts.{pdfium,onnxruntime}.targets` (`sha256` / `lib_sha256` / `archive_sha256`) with explicit `PODSPEC_OPT_GRACEFUL_CPU_FALLBACK` skip and fail-closed violation reporting; regenerated `THIRD_PARTY_NOTICES.md` and SBOMs (`382` CycloneDX components / `383` SPDX packages incl. `11` pinned native binaries, `0` policy violations).
+
+## 2026-12-14 — Stage `v2-0` Multi-Agent Audit Backlog (Subphase `v2-0.1.1`)
+
+- [ ] `[V2-P0-1]` Fix false `Handwriting suspected` on full-page scanned `BlockKind::Figure` in `crates/docintel-ffi/src/api.rs::inspect_pdf_page_processing` and report explicit scanned-page OCR status (`v2-1.1.1`).
+- [ ] `[V2-P0-2]` Eliminate full-PDF memory duplication and `O(N)` 351x PDFium re-opens during import/render/inspect; honor `DeviceTier` `TileCache` and desktop page caps (`v2-1.2.1`).
+- [ ] `[V2-P0-3]` Fix native window titles (`DocIntel`), stacked `Library` `AppBar`/chrome in Viewer, developer platform chips & duplicate lists in Library, `pageIndex` search jump, delete confirmations, image-doc viewing, and `pickExportSavePath()` for Export/Extract (`v2-1.3.1`).
+- [ ] `[V2-P0-4]` Bridge `docintel-models` ↔ `docintel-ocr::LocalOcrModelRegistry` and wire Run OCR, live progress/cancel, searchable PDF export, and FTS5 re-indexing over FFI & UI so scanned PDFs index all pages (`v2-2.1.1`, `v2-2.2.1`).
+- [ ] `[V2-P0-5]` Expose hardware/EP probe, streaming model downloads, PDF-page restoration, `docintel-reconstruct` (DOCX/PDF/MD/diff), and `docintel-ai` (summarize/classify/KV/translate) + PDF merge/split over FFI and build cohesive Models/Restoration/Reconstruct/AI UI studios (`v2-3.1.1`..`v2-4.2.1`).
+- [ ] `[V2-P0-6]` Fix macOS/iOS executable-relative `Frameworks/` discovery (`docintel-pdf`, `docintel-ai`, `docintel_ffi_service.dart`) and Xcode `libdocintel_ffi.a` / `pdfium.framework` embedding (`v2-6.1.1`).
+- [ ] `[V2-P1-1]` Modernize Viewer toolbar (single grouped row, editable `[Page]/N` jump, Fit Width/Page, `Ctrl+F`, compact rail, macOS `Cmd` shortcuts), responsive Library grid/thumbnails, and expanded `SettingsScreen` (`v2-5.1.1`, `v2-5.2.1`).
+- [ ] `[V2-P1-2]` Resolve Android `x86_64` ABI/lockfile parity, pin extracted Linux/macOS ORT SHA-256s, expand `deny.toml` lower-level net bans, enforce ORT sidecar CI checks, record Android/macOS sandbox vs opt-in download ADR, and align `1.0.0` manifests + `--build-name`/`--build-number` (`v2-6.2.1`).
