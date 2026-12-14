@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -10,6 +11,8 @@ import '../../core/ffi/docintel_ffi_service.dart';
 import '../../core/layout/breakpoints.dart';
 import '../../core/platform/file_picker_service.dart';
 import '../../core/theme/app_tokens.dart';
+import '../../core/widgets/adaptive_drop_zone.dart';
+import '../batch/batch_restoration_controller.dart';
 import 'library_controller.dart';
 
 class SelectedDocumentsNotifier extends Notifier<List<SelectedDocumentFile>> {
@@ -59,11 +62,109 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   Future<void> _selectDocuments() async {
     final List<SelectedDocumentFile> files =
         await ref.read(filePickerServiceProvider).pickDocuments();
+    await _importDocumentsList(files);
+  }
+
+  Future<void> _importDocumentsList(List<SelectedDocumentFile> files) async {
     if (files.isNotEmpty) {
       ref.read(selectedDocumentsProvider.notifier).setFiles(files);
       await ref
           .read(libraryControllerProvider.notifier)
           .importPickedFiles(files);
+    }
+  }
+
+  Future<void> _showDocumentContextMenu(
+    FfiLibraryDocument doc,
+    Offset globalPosition,
+  ) async {
+    final RenderObject? overlayObj =
+        Overlay.of(context).context.findRenderObject();
+    if (overlayObj is! RenderBox) {
+      return;
+    }
+    final Size overlaySize = overlayObj.size;
+    final String? action = await showMenu<String>(
+      context: context,
+      position: RelativeRect.fromRect(
+        Rect.fromLTWH(globalPosition.dx, globalPosition.dy, 1, 1),
+        Offset.zero & overlaySize,
+      ),
+      items: <PopupMenuEntry<String>>[
+        const PopupMenuItem<String>(
+          key: Key('ctx-menu-open-viewer'),
+          value: 'open',
+          child: ListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(Icons.visibility_outlined),
+            title: Text('Open in Viewer'),
+          ),
+        ),
+        const PopupMenuItem<String>(
+          key: Key('ctx-menu-send-batch'),
+          value: 'batch',
+          child: ListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(Icons.layers_outlined),
+            title: Text('Queue for Batch Restoration'),
+          ),
+        ),
+        const PopupMenuItem<String>(
+          key: Key('ctx-menu-edit-tags'),
+          value: 'tags',
+          child: ListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(Icons.sell_outlined),
+            title: Text('Edit Tags'),
+          ),
+        ),
+        const PopupMenuDivider(),
+        PopupMenuItem<String>(
+          key: const Key('ctx-menu-delete'),
+          value: 'delete',
+          child: ListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(
+              Icons.delete_outline,
+              color: Theme.of(context).colorScheme.error,
+            ),
+            title: Text(
+              'Delete Document',
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
+          ),
+        ),
+      ],
+    );
+    if (!mounted || action == null) {
+      return;
+    }
+    switch (action) {
+      case 'open':
+        _openDocumentInViewer(
+          path: doc.absoluteBlobPath,
+          displayName: doc.title,
+        );
+      case 'batch':
+        final File ioFile = File(doc.absoluteBlobPath);
+        ref.read(batchRestorationProvider.notifier).addFiles(
+          <SelectedDocumentFile>[
+            SelectedDocumentFile(
+              name: doc.title,
+              path: doc.absoluteBlobPath,
+              sizeBytes: ioFile.existsSync() ? ioFile.lengthSync() : 0,
+            ),
+          ],
+        );
+        context.go('/batch');
+      case 'tags':
+        await _showEditTagsDialog(doc);
+      case 'delete':
+        await ref.read(libraryControllerProvider.notifier).deleteDocument(doc.id);
     }
   }
 
@@ -187,6 +288,27 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                               ),
                             ),
                           ],
+                        ),
+                        const SizedBox(height: AppTokens.spaceMd),
+                        AdaptiveDocumentDropZone(
+                          key: const Key('library-drop-zone'),
+                          title: 'Drop local PDFs or image scans here',
+                          subtitle:
+                              'Accepts PDF, PNG, JPEG, TIFF, and WebP · tap to browse',
+                          allowedExtensions: const <String>{
+                            'pdf',
+                            'png',
+                            'jpg',
+                            'jpeg',
+                            'tif',
+                            'tiff',
+                            'webp',
+                          },
+                          enabled: !lib.isBusy,
+                          onBrowsePressed: _selectDocuments,
+                          onFilesDropped: (List<SelectedDocumentFile> files) {
+                            unawaited(_importDocumentsList(files));
+                          },
                         ),
                       ],
                     ),
@@ -361,45 +483,82 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                           Text('Workspace Documents', style: text.titleMedium),
                           const SizedBox(height: AppTokens.spaceSm),
                           for (final FfiLibraryDocument doc in lib.documents)
-                            Card(
-                              key: Key('library-doc-card-${doc.id}'),
-                              margin: const EdgeInsets.only(
-                                bottom: AppTokens.spaceSm,
+                            GestureDetector(
+                              onSecondaryTapDown: (TapDownDetails details) =>
+                                  _showDocumentContextMenu(
+                                doc,
+                                details.globalPosition,
                               ),
-                              color: colors.surfaceContainerLow,
-                              child: Padding(
-                                padding: const EdgeInsets.all(AppTokens.spaceMd),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: <Widget>[
-                                    Row(
-                                      children: <Widget>[
-                                        Icon(
-                                          doc.mimeType == 'application/pdf'
-                                              ? Icons.picture_as_pdf_outlined
-                                              : Icons.image_outlined,
-                                        ),
-                                        const SizedBox(width: AppTokens.spaceSm),
-                                        Expanded(
-                                          child: Column(
-                                            crossAxisAlignment:
-                                                CrossAxisAlignment.start,
-                                            children: <Widget>[
-                                              Text(
-                                                doc.title,
-                                                style: text.titleSmall,
-                                              ),
-                                              Text(
-                                                '${doc.pageCount} page${doc.pageCount == 1 ? '' : 's'} · ${doc.mimeType} · ${doc.sourceHashSha256.substring(0, 12)}',
-                                                style: text.bodySmall?.copyWith(
-                                                  color: colors.onSurfaceVariant,
-                                                ),
-                                              ),
-                                            ],
+                              onLongPressStart: (LongPressStartDetails details) =>
+                                  _showDocumentContextMenu(
+                                doc,
+                                details.globalPosition,
+                              ),
+                              child: Card(
+                                key: Key('library-doc-card-${doc.id}'),
+                                margin: const EdgeInsets.only(
+                                  bottom: AppTokens.spaceSm,
+                                ),
+                                color: colors.surfaceContainerLow,
+                                child: Padding(
+                                  padding: const EdgeInsets.all(AppTokens.spaceMd),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: <Widget>[
+                                      Row(
+                                        children: <Widget>[
+                                          Icon(
+                                            doc.mimeType == 'application/pdf'
+                                                ? Icons.picture_as_pdf_outlined
+                                                : Icons.image_outlined,
                                           ),
-                                        ),
-                                      ],
-                                    ),
+                                          const SizedBox(width: AppTokens.spaceSm),
+                                          Expanded(
+                                            child: Column(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
+                                              children: <Widget>[
+                                                Text(
+                                                  doc.title,
+                                                  style: text.titleSmall,
+                                                ),
+                                                Text(
+                                                  '${doc.pageCount} page${doc.pageCount == 1 ? '' : 's'} · ${doc.mimeType} · ${doc.sourceHashSha256.substring(0, 12)}',
+                                                  style: text.bodySmall?.copyWith(
+                                                    color: colors.onSurfaceVariant,
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                          Builder(
+                                            builder: (BuildContext btnCtx) =>
+                                                IconButton(
+                                              key: Key(
+                                                'doc-context-menu-${doc.id}',
+                                              ),
+                                              tooltip: 'Document actions menu',
+                                              onPressed: () {
+                                                final RenderObject? ro = btnCtx
+                                                    .findRenderObject();
+                                                if (ro is RenderBox) {
+                                                  final Offset pos =
+                                                      ro.localToGlobal(
+                                                    ro.size.bottomRight(
+                                                      Offset.zero,
+                                                    ),
+                                                  );
+                                                  _showDocumentContextMenu(
+                                                    doc,
+                                                    pos,
+                                                  );
+                                                }
+                                              },
+                                              icon: const Icon(Icons.more_vert),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
                                     if (doc.tags.isNotEmpty) ...<Widget>[
                                       const SizedBox(height: AppTokens.spaceSm),
                                       Wrap(
@@ -460,6 +619,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                                 ),
                               ),
                             ),
+                          ),
                         ],
                       ),
                     ),

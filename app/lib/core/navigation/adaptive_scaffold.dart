@@ -1,9 +1,15 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../features/batch/batch_restoration_controller.dart';
+import '../../features/library/library_controller.dart';
+import '../../features/library/library_screen.dart' show selectedDocumentsProvider;
 import '../layout/breakpoints.dart';
+import '../platform/file_picker_service.dart';
 import '../settings/app_settings_controller.dart';
 import '../theme/app_tokens.dart';
 import '../theme/theme_controller.dart';
@@ -42,6 +48,170 @@ class _AdaptiveShellScaffoldState extends ConsumerState<AdaptiveShellScaffold> {
     _shellFocusNode.requestFocus();
   }
 
+  Future<void> _importDocumentsFromShell() async {
+    final List<SelectedDocumentFile> files =
+        await ref.read(filePickerServiceProvider).pickDocuments();
+    if (!mounted || files.isEmpty) {
+      return;
+    }
+    ref.read(selectedDocumentsProvider.notifier).setFiles(files);
+    await ref.read(libraryControllerProvider.notifier).importPickedFiles(files);
+    if (mounted) {
+      _goBranch(0);
+    }
+  }
+
+  Future<void> _queueBatchScansFromShell() async {
+    _goBranch(1);
+    await ref.read(batchRestorationProvider.notifier).pickImages();
+  }
+
+  Widget _buildDesktopMenuBar(AppSettingsState settings) {
+    return Container(
+      decoration: BoxDecoration(
+        color: Theme.of(context).colorScheme.surfaceContainerLow,
+        border: Border(
+          bottom: BorderSide(
+            color: Theme.of(context).colorScheme.outlineVariant,
+          ),
+        ),
+      ),
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: MenuBar(
+              key: const Key('desktop-menu-bar'),
+              style: const MenuStyle(
+                elevation: WidgetStatePropertyAll<double>(0),
+                backgroundColor:
+                    WidgetStatePropertyAll<Color>(Colors.transparent),
+              ),
+              children: <Widget>[
+                SubmenuButton(
+                  key: const Key('desktop-menu-file'),
+                  menuChildren: <Widget>[
+                    MenuItemButton(
+                      key: const Key('desktop-menu-import'),
+                      leadingIcon: const Icon(Icons.file_open_outlined, size: 18),
+                      shortcut: const SingleActivator(
+                        LogicalKeyboardKey.keyO,
+                        control: true,
+                      ),
+                      onPressed: () {
+                        unawaited(_importDocumentsFromShell());
+                      },
+                      child: const Text('Import Documents...'),
+                    ),
+                    MenuItemButton(
+                      key: const Key('desktop-menu-batch-add'),
+                      leadingIcon:
+                          const Icon(Icons.add_photo_alternate_outlined, size: 18),
+                      onPressed: () {
+                        unawaited(_queueBatchScansFromShell());
+                      },
+                      child: const Text('Queue Scans for Batch...'),
+                    ),
+                    MenuItemButton(
+                      key: const Key('desktop-menu-refresh'),
+                      leadingIcon: const Icon(Icons.refresh_outlined, size: 18),
+                      onPressed: () {
+                        _goBranch(0);
+                        unawaited(
+                          ref.read(libraryControllerProvider.notifier).refresh(),
+                        );
+                      },
+                      child: const Text('Refresh Workspace'),
+                    ),
+                  ],
+                  child: const Text('File'),
+                ),
+                SubmenuButton(
+                  key: const Key('desktop-menu-navigate'),
+                  menuChildren: <Widget>[
+                    MenuItemButton(
+                      key: const Key('desktop-menu-nav-library'),
+                      shortcut: const SingleActivator(
+                        LogicalKeyboardKey.digit1,
+                        control: true,
+                      ),
+                      onPressed: () => _goBranch(0),
+                      child: const Text('Open Library Workspace'),
+                    ),
+                    MenuItemButton(
+                      key: const Key('desktop-menu-nav-batch'),
+                      shortcut: const SingleActivator(
+                        LogicalKeyboardKey.digit2,
+                        control: true,
+                      ),
+                      onPressed: () => _goBranch(1),
+                      child: const Text('Open Batch Queue'),
+                    ),
+                    MenuItemButton(
+                      key: const Key('desktop-menu-nav-models'),
+                      shortcut: const SingleActivator(
+                        LogicalKeyboardKey.digit3,
+                        control: true,
+                      ),
+                      onPressed: () => _goBranch(2),
+                      child: const Text('Open Model Manager'),
+                    ),
+                    MenuItemButton(
+                      key: const Key('desktop-menu-nav-settings'),
+                      shortcut: const SingleActivator(
+                        LogicalKeyboardKey.digit4,
+                        control: true,
+                      ),
+                      onPressed: () => _goBranch(3),
+                      child: const Text('Open Settings'),
+                    ),
+                  ],
+                  child: const Text('Navigate'),
+                ),
+                SubmenuButton(
+                  key: const Key('desktop-menu-privacy'),
+                  menuChildren: <Widget>[
+                    MenuItemButton(
+                      key: const Key('desktop-menu-toggle-offline'),
+                      leadingIcon: Icon(
+                        settings.offlineLockEnabled
+                            ? Icons.lock_outline
+                            : Icons.lock_open_outlined,
+                        size: 18,
+                      ),
+                      onPressed: () {
+                        ref
+                            .read(appSettingsProvider.notifier)
+                            .setOfflineLock(!settings.offlineLockEnabled);
+                      },
+                      child: Text(
+                        settings.offlineLockEnabled
+                            ? 'Disable Offline Lock'
+                            : 'Enable Offline Lock',
+                      ),
+                    ),
+                    MenuItemButton(
+                      key: const Key('desktop-menu-cycle-theme'),
+                      leadingIcon: const Icon(Icons.brightness_6_outlined, size: 18),
+                      shortcut: const SingleActivator(
+                        LogicalKeyboardKey.keyT,
+                        control: true,
+                        shift: true,
+                      ),
+                      onPressed: () =>
+                          ref.read(themeModeProvider.notifier).cycleThemeMode(),
+                      child: const Text('Cycle Theme'),
+                    ),
+                  ],
+                  child: const Text('Privacy'),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final WindowSizeClass sizeClass = AdaptiveLayout.of(context);
@@ -73,10 +243,14 @@ class _AdaptiveShellScaffoldState extends ConsumerState<AdaptiveShellScaffold> {
     };
 
     final AppBar appBar = AppBar(
-      title: Text(activeDestination.label),
+      title: Text(
+        activeDestination.label,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
       actions: <Widget>[
         Padding(
-          padding: const EdgeInsets.only(right: AppTokens.spaceSm),
+          padding: const EdgeInsets.only(right: AppTokens.spaceXs),
           child: Semantics(
             label: settings.offlineLockEnabled
                 ? 'Offline Lock Active'
@@ -102,6 +276,76 @@ class _AdaptiveShellScaffoldState extends ConsumerState<AdaptiveShellScaffold> {
               ref.read(themeModeProvider.notifier).cycleThemeMode(),
           icon: Icon(themeMode.icon),
         ),
+        if (sizeClass != WindowSizeClass.expanded)
+          PopupMenuButton<String>(
+            key: const Key('mobile-shell-menu-button'),
+            tooltip: 'Workspace actions',
+            onSelected: (String value) {
+              switch (value) {
+                case 'import':
+                  unawaited(_importDocumentsFromShell());
+                case 'batch':
+                  unawaited(_queueBatchScansFromShell());
+                case 'offline':
+                  ref
+                      .read(appSettingsProvider.notifier)
+                      .setOfflineLock(!settings.offlineLockEnabled);
+                case 'theme':
+                  ref.read(themeModeProvider.notifier).cycleThemeMode();
+              }
+            },
+            itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
+              const PopupMenuItem<String>(
+                key: Key('mobile-menu-import'),
+                value: 'import',
+                child: ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.file_open_outlined),
+                  title: Text('Import Documents'),
+                ),
+              ),
+              const PopupMenuItem<String>(
+                key: Key('mobile-menu-batch'),
+                value: 'batch',
+                child: ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.layers_outlined),
+                  title: Text('Queue Batch Scans'),
+                ),
+              ),
+              const PopupMenuDivider(),
+              PopupMenuItem<String>(
+                key: const Key('mobile-menu-offline'),
+                value: 'offline',
+                child: ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(
+                    settings.offlineLockEnabled
+                        ? Icons.lock_outline
+                        : Icons.lock_open_outlined,
+                  ),
+                  title: Text(
+                    settings.offlineLockEnabled
+                        ? 'Disable Offline Lock'
+                        : 'Enable Offline Lock',
+                  ),
+                ),
+              ),
+              PopupMenuItem<String>(
+                key: const Key('mobile-menu-theme'),
+                value: 'theme',
+                child: ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(themeMode.icon),
+                  title: Text('Cycle Theme (${themeMode.label})'),
+                ),
+              ),
+            ],
+          ),
       ],
     );
 
@@ -127,25 +371,33 @@ class _AdaptiveShellScaffoldState extends ConsumerState<AdaptiveShellScaffold> {
       WindowSizeClass.medium || WindowSizeClass.expanded => Scaffold(
           appBar: appBar,
           body: SafeArea(
-            child: Row(
+            child: Column(
               children: <Widget>[
-                NavigationRail(
-                  key: const Key('adaptive-nav-rail'),
-                  extended: sizeClass == WindowSizeClass.expanded,
-                  selectedIndex: currentIndex,
-                  onDestinationSelected: _goBranch,
-                  destinations: AppDestination.values
-                      .map(
-                        (AppDestination d) => NavigationRailDestination(
-                          icon: Icon(d.icon),
-                          selectedIcon: Icon(d.selectedIcon),
-                          label: Text(d.label),
-                        ),
-                      )
-                      .toList(growable: false),
+                if (sizeClass == WindowSizeClass.expanded)
+                  _buildDesktopMenuBar(settings),
+                Expanded(
+                  child: Row(
+                    children: <Widget>[
+                      NavigationRail(
+                        key: const Key('adaptive-nav-rail'),
+                        extended: sizeClass == WindowSizeClass.expanded,
+                        selectedIndex: currentIndex,
+                        onDestinationSelected: _goBranch,
+                        destinations: AppDestination.values
+                            .map(
+                              (AppDestination d) => NavigationRailDestination(
+                                icon: Icon(d.icon),
+                                selectedIcon: Icon(d.selectedIcon),
+                                label: Text(d.label),
+                              ),
+                            )
+                            .toList(growable: false),
+                      ),
+                      const VerticalDivider(width: 1),
+                      Expanded(child: widget.navigationShell),
+                    ],
+                  ),
                 ),
-                const VerticalDivider(width: 1),
-                Expanded(child: widget.navigationShell),
               ],
             ),
           ),

@@ -50,4 +50,8 @@ class AdaptiveLayout {
       WindowSizeClass.expanded => 3,
     };
   }
+
+  /// True for phone and tablet classes prioritizing touch ergonomics (`REQ-UX-006`).
+  static bool isTouchFirst(WindowSizeClass sizeClass) =>
+      sizeClass != WindowSizeClass.expanded;
 }

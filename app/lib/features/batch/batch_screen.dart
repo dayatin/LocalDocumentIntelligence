@@ -5,6 +5,7 @@ import '../../core/ffi/docintel_ffi_service.dart';
 import '../../core/layout/breakpoints.dart';
 import '../../core/platform/file_picker_service.dart';
 import '../../core/theme/app_tokens.dart';
+import '../../core/widgets/adaptive_drop_zone.dart';
 import '../../core/widgets/synchronized_comparison_view.dart';
 import 'batch_restoration_controller.dart';
 
@@ -303,6 +304,24 @@ class _QueueAndSummaryCard extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
             Text('Batch Queue & Results', style: text.titleMedium),
+            const SizedBox(height: AppTokens.spaceSm),
+            AdaptiveDocumentDropZone(
+              key: const Key('batch-drop-zone'),
+              title: 'Drop image scans to queue',
+              subtitle: 'Accepts PNG, JPEG, TIFF, WebP · tap to browse',
+              allowedExtensions: const <String>{
+                'png',
+                'jpg',
+                'jpeg',
+                'tif',
+                'tiff',
+                'webp',
+              },
+              enabled: !state.isActiveJob,
+              onBrowsePressed:
+                  state.isActiveJob ? null : controller.pickImages,
+              onFilesDropped: controller.addFiles,
+            ),
             const SizedBox(height: AppTokens.spaceSm),
             if (state.queuedFiles.isEmpty)
               Padding(
