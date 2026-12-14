@@ -3,6 +3,7 @@
 //! Zero network dependencies permitted.
 
 pub mod logging;
+pub mod ocr_pipeline;
 pub mod scheduler;
 
 pub use docintel_image as image;
@@ -11,6 +12,10 @@ pub use docintel_pdf as pdf;
 pub use logging::{
     sanitize_log_message, RedactedLogBuffer, RedactedLogEntry, RedactedPath, RedactedText,
     RedactedTracingSubscriber,
+};
+pub use ocr_pipeline::{
+    add_ocr_text_layer_to_existing_pdf, build_searchable_pdf_with_ocr, index_ocr_pages_into_fts5,
+    ocr_page_to_searchable_layer,
 };
 pub use scheduler::{BoundedJobScheduler, JobExecutionReport, SchedulerConfig};
 

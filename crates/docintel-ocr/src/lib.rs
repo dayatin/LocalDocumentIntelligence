@@ -5,6 +5,7 @@
 pub mod ctc;
 pub mod dbnet;
 pub mod engine;
+pub mod export;
 pub mod handwriting;
 pub mod languages;
 pub mod layout;
@@ -19,6 +20,10 @@ pub use dbnet::{extract_dbnet_regions, DbNetConfig, DetectedTextRegion};
 pub use engine::{
     align_det_dimensions, image_to_imagenet_nchw, MultiScriptOcrRouter, OcrEngine, PaddleOcrEngine,
     PaddleOrtRuntimeLink,
+};
+pub use export::{
+    export_ocr_to_json_pretty, export_ocr_to_markdown, write_ocr_export_atomic, OcrDocumentExport,
+    OCR_JSON_EXPORT_SCHEMA_VERSION,
 };
 pub use handwriting::{
     analyze_crop_stroke_morphology, assess_page_handwriting_and_uncertainty,
