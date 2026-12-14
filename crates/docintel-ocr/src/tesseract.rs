@@ -17,8 +17,9 @@ use docintel_types::{
 };
 
 use crate::engine::OcrEngine;
-use crate::languages::resolve_tesseract_lang_arg;
-use crate::types::{OcrBlock, OcrBlockKind, OcrLine, OcrOptions, OcrWord, PageOcrResult};
+use crate::languages::{primary_script_for_languages, resolve_tesseract_lang_arg};
+use crate::layout::{analyze_page_layout, LayoutConfig};
+use crate::types::{OcrLine, OcrOptions, OcrWord, PageOcrResult};
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -254,11 +255,10 @@ pub fn parse_tesseract_tsv(
         }
     }
 
-    let mut blocks: Vec<OcrBlock> = Vec::new();
-    let mut full_lines: Vec<String> = Vec::new();
+    let mut ocr_lines: Vec<OcrLine> = Vec::new();
     let mut reading_order = 0u32;
 
-    for ((block_num, _, _), words) in line_groups {
+    for (_, words) in line_groups {
         if words.is_empty() {
             continue;
         }
@@ -267,7 +267,6 @@ pub fn parse_tesseract_tsv(
             .map(|w| w.text.as_str())
             .collect::<Vec<_>>()
             .join(" ");
-        full_lines.push(line_text.clone());
 
         let line_bbox = union_bboxes(words.iter().map(|w| w.bbox))?;
         let line_conf_avg = words
@@ -278,40 +277,22 @@ pub fn parse_tesseract_tsv(
         let line_conf = Confidence::new(line_conf_avg.clamp(0.0, 1.0) as f32)?;
         let line_uncertain = words.iter().any(|w| w.uncertain);
 
-        let line = OcrLine {
+        ocr_lines.push(OcrLine {
             text: line_text,
             words,
             bbox: line_bbox,
             confidence: line_conf,
             reading_order,
             uncertain: line_uncertain,
-        };
+        });
         reading_order += 1;
-
-        let block_id = format!("blk_{block_num}");
-        if let Some(existing) = blocks.iter_mut().find(|b| b.block_id == block_id) {
-            existing.lines.push(line);
-            existing.bbox = union_bboxes(existing.lines.iter().map(|l| l.bbox))?;
-            let avg = existing
-                .lines
-                .iter()
-                .map(|l| f64::from(l.confidence.value()))
-                .sum::<f64>()
-                / (existing.lines.len() as f64);
-            existing.confidence = Confidence::new(avg.clamp(0.0, 1.0) as f32)?;
-        } else {
-            let block_order = u32::try_from(blocks.len()).unwrap_or(u32::MAX);
-            blocks.push(OcrBlock {
-                block_id,
-                kind: OcrBlockKind::Text,
-                lines: vec![line],
-                bbox: line_bbox,
-                confidence: line_conf,
-                reading_order: block_order,
-                column_index: 0,
-            });
-        }
     }
+
+    let layout_cfg = LayoutConfig {
+        rtl_column_order: primary_script_for_languages(&opts.languages).is_rtl(),
+        ..LayoutConfig::default()
+    };
+    let layout = analyze_page_layout(ocr_lines, &layout_cfg)?;
 
     let mean_conf = if word_count == 0 {
         Confidence::new(1.0)?
@@ -323,8 +304,8 @@ pub fn parse_tesseract_tsv(
         page_index: PageIndex(0),
         engine_id: engine_id.to_string(),
         languages_applied: opts.languages.clone(),
-        full_text: full_lines.join("\n"),
-        blocks,
+        full_text: layout.full_text,
+        blocks: layout.blocks,
         mean_confidence: mean_conf,
         uncertain_word_count,
         elapsed_ms,

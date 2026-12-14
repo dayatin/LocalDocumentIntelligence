@@ -19,8 +19,9 @@ use crate::languages::{
     detect_dominant_script, normalize_ocr_unicode, primary_script_for_languages,
     reorder_visual_rtl_line_to_logical,
 };
+use crate::layout::{analyze_page_layout, LayoutConfig};
 use crate::registry::{LocalOcrModelRegistry, ResolvedOcrModelPair};
-use crate::types::{OcrBlock, OcrBlockKind, OcrLine, OcrOptions, PageOcrResult};
+use crate::types::{OcrLine, OcrOptions, PageOcrResult};
 
 /// Unified local OCR engine interface implemented across PaddleOCR ONNX (`4.1+`) and optional Tesseract (`4.2+`).
 pub trait OcrEngine: Send + Sync {
@@ -164,6 +165,7 @@ pub struct PaddleOcrEngine {
     limits: ResourceLimits,
     dbnet: DbNetConfig,
     ctc: CtcConfig,
+    layout: LayoutConfig,
 }
 
 impl PaddleOcrEngine {
@@ -210,7 +212,15 @@ impl PaddleOcrEngine {
             limits,
             dbnet,
             ctc,
+            layout: LayoutConfig::default(),
         })
+    }
+
+    /// Overrides the default [`LayoutConfig`] used for multi-column reading order segmentation.
+    pub fn with_layout_config(mut self, layout: LayoutConfig) -> DocIntelResult<Self> {
+        layout.validate()?;
+        self.layout = layout;
+        Ok(self)
     }
 
     /// Returns a shared reference to the bound ONNX Runtime link.
@@ -267,8 +277,7 @@ impl OcrEngine for PaddleOcrEngine {
             None => Vec::new(),
         };
 
-        let mut blocks = Vec::new();
-        let mut line_strings: Vec<String> = Vec::new();
+        let mut ocr_lines = Vec::new();
         let mut uncertain_words = 0u32;
         let mut conf_sum = 0.0f64;
         let mut conf_count = 0u32;
@@ -303,7 +312,7 @@ impl OcrEngine for PaddleOcrEngine {
                 &self.ctc,
             )?;
 
-            let mut ocr_lines = Vec::with_capacity(decoded_lines.len());
+            ocr_lines.reserve(decoded_lines.len());
             for (idx, decoded) in decoded_lines.into_iter().enumerate() {
                 let mut normalized_text = if decoded.text.is_empty() {
                     String::new()
@@ -330,74 +339,39 @@ impl OcrEngine for PaddleOcrEngine {
                     conf_count += 1;
                 }
 
-                if !normalized_text.is_empty() {
-                    line_strings.push(normalized_text.clone());
-                }
-
-                let line = OcrLine {
+                ocr_lines.push(OcrLine {
                     text: normalized_text,
                     words: decoded.words,
                     bbox: regions[idx].bbox,
                     confidence: decoded.confidence,
                     reading_order: u32::try_from(idx).unwrap_or(u32::MAX),
                     uncertain: decoded.uncertain,
-                };
-                ocr_lines.push(line);
-            }
-
-            if !ocr_lines.is_empty() {
-                let blk_bbox = union_line_bboxes(&ocr_lines)?;
-                let blk_conf_val = ocr_lines
-                    .iter()
-                    .map(|l| f64::from(l.confidence.value()))
-                    .sum::<f64>()
-                    / (ocr_lines.len() as f64);
-                let blk_conf = Confidence::new(blk_conf_val.clamp(0.0, 1.0) as f32)?;
-                blocks.push(OcrBlock {
-                    block_id: "blk_0".to_string(),
-                    kind: OcrBlockKind::Text,
-                    lines: ocr_lines,
-                    bbox: blk_bbox,
-                    confidence: blk_conf,
-                    reading_order: 0,
-                    column_index: 0,
                 });
             }
         }
+
+        let mut layout_cfg = self.layout;
+        layout_cfg.rtl_column_order = layout_cfg.rtl_column_order || script.is_rtl();
+        let layout_res = analyze_page_layout(ocr_lines, &layout_cfg)?;
 
         let mean_conf = if conf_count == 0 {
             Confidence::new(1.0)?
         } else {
             Confidence::new((conf_sum / f64::from(conf_count)).clamp(0.0, 1.0) as f32)?
         };
-        let full_text = line_strings.join("\n");
 
         Ok(PageOcrResult {
             page_index: PageIndex(0),
             engine_id: self.engine_id().to_string(),
             languages_applied: opts.languages.clone(),
-            full_text,
-            blocks,
+            full_text: layout_res.full_text,
+            blocks: layout_res.blocks,
             mean_confidence: mean_conf,
             uncertain_word_count: uncertain_words,
             elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
             provenance: Provenance::RecoveredOcr,
         })
     }
-}
-
-fn union_line_bboxes(lines: &[OcrLine]) -> DocIntelResult<NormalizedBBox> {
-    let mut x0 = 1.0f32;
-    let mut y0 = 1.0f32;
-    let mut x1 = 0.0f32;
-    let mut y1 = 0.0f32;
-    for l in lines {
-        x0 = x0.min(l.bbox.x0);
-        y0 = y0.min(l.bbox.y0);
-        x1 = x1.max(l.bbox.x1);
-        y1 = y1.max(l.bbox.y1);
-    }
-    NormalizedBBox::new(x0, y0, x1, y1)
 }
 
 /// Multilingual [`OcrEngine`] router resolving verified offline script packs from
@@ -1434,6 +1408,127 @@ mod tests {
             deg_res.full_text
         );
         assert!(deg_res.uncertain_word_count > 0);
+        Ok(())
+    }
+
+    #[test]
+    fn end_to_end_multi_column_scan_through_live_onnx_recovers_column_reading_order(
+    ) -> DocIntelResult<()> {
+        let dir = tempdir().map_err(|_| DocIntelError::IoFailure {
+            code: "TEST_IO".into(),
+        })?;
+        let det_bytes = build_dbnet_reducemean_detector_onnx();
+        let rec_bytes = build_conv_ctc_recognizer_onnx();
+        let dict_bytes = b"D\no\nc\n2\n0\n6\n";
+
+        fs::write(dir.path().join("det.onnx"), &det_bytes).map_err(|_| {
+            DocIntelError::IoFailure {
+                code: "TEST_IO".into(),
+            }
+        })?;
+        fs::write(dir.path().join("rec.onnx"), &rec_bytes).map_err(|_| {
+            DocIntelError::IoFailure {
+                code: "TEST_IO".into(),
+            }
+        })?;
+        fs::write(dir.path().join("dict.txt"), dict_bytes).map_err(|_| {
+            DocIntelError::IoFailure {
+                code: "TEST_IO".into(),
+            }
+        })?;
+
+        let manifest = OcrModelManifest {
+            schema_version: 1,
+            pack_id: "ppocr-v4-multicolumn".to_string(),
+            artifacts: vec![
+                OcrModelArtifact {
+                    role: OcrModelRole::TextDetection,
+                    model_id: "det-cnn".to_string(),
+                    version: "4.0.0".to_string(),
+                    license: "Apache-2.0".to_string(),
+                    onnx_sha256: sha256_hex(&det_bytes),
+                    onnx_rel_path: "det.onnx".to_string(),
+                    charset_rel_path: None,
+                    charset_sha256: None,
+                    languages: vec!["en".to_string()],
+                    model_tier: Some("tiny".to_string()),
+                },
+                OcrModelArtifact {
+                    role: OcrModelRole::TextRecognition,
+                    model_id: "rec-cnn".to_string(),
+                    version: "4.0.0".to_string(),
+                    license: "Apache-2.0".to_string(),
+                    onnx_sha256: sha256_hex(&rec_bytes),
+                    onnx_rel_path: "rec.onnx".to_string(),
+                    charset_rel_path: Some("dict.txt".to_string()),
+                    charset_sha256: Some(sha256_hex(dict_bytes)),
+                    languages: vec!["en".to_string()],
+                    model_tier: Some("tiny".to_string()),
+                },
+            ],
+        };
+
+        let registry = LocalOcrModelRegistry::new();
+        registry.register_manifest(dir.path(), manifest)?;
+        let runtime: Arc<dyn InferenceRuntime> = Arc::new(OrtRuntime::discover()?);
+        let link = Arc::new(PaddleOrtRuntimeLink::from_registry(
+            runtime,
+            &registry,
+            "ppocr-v4-multicolumn",
+            &["en".to_string()],
+            ExecutionProviderPref::Auto,
+        )?);
+
+        let engine = PaddleOcrEngine::with_configs(
+            link,
+            "x",
+            "x",
+            ResourceLimits::default(),
+            DbNetConfig {
+                unclip_ratio: 1.0,
+                box_thresh: 0.35,
+                ..DbNetConfig::default()
+            },
+            CtcConfig::default(),
+        )?;
+
+        // Two-column scan (`256x160`):
+        // Left column (x=16..40): top y=24..72 "Doc", bottom y=92..140 "206"
+        // Right column (x=144..176): top y=24..72 "2026", bottom y=92..140 "600"
+        let w = 256u32;
+        let h = 160u32;
+        let mut data = vec![248u8; (w * h * 3) as usize];
+        let ink = 8u8;
+
+        let draw_line = |buf: &mut [u8], x0: usize, y0: usize, glyphs: &[usize]| {
+            let end_x = x0 + glyphs.len() * 8;
+            for x in x0..end_x {
+                let off = ((y0 + 47) * (w as usize) + x) * 3;
+                buf[off] = ink;
+                buf[off + 1] = ink;
+                buf[off + 2] = ink;
+            }
+            for (i, &g) in glyphs.iter().enumerate() {
+                draw_glyph_token(buf, w as usize, x0 + i * 8, y0, Some(g), ink);
+            }
+        };
+
+        // Dict indices: 0='D', 1='o', 2='c', 3='2', 4='0', 5='6'
+        draw_line(&mut data, 16, 24, &[0, 1, 2]); // Col 0 row 1: "Doc"
+        draw_line(&mut data, 16, 92, &[3, 4, 5]); // Col 0 row 2: "206"
+        draw_line(&mut data, 144, 24, &[3, 4, 3, 5]); // Col 1 row 1: "2026"
+        draw_line(&mut data, 144, 92, &[5, 3, 4]); // Col 1 row 2: "620"
+
+        let img = ImageBuffer::new(w, h, PixelFormat::Rgb8, data, None)?;
+        let res = engine.recognize_page(&img, &OcrOptions::default(), &CancelToken::new())?;
+
+        // Column-first reading order must read all of Left column before Right column, NOT row-by-row.
+        assert_eq!(res.full_text, "Doc\n206\n\n2026\n620");
+        assert_eq!(res.blocks.len(), 2);
+        assert_eq!(res.blocks[0].column_index, 0);
+        assert_eq!(res.blocks[0].reading_order, 0);
+        assert_eq!(res.blocks[1].column_index, 1);
+        assert_eq!(res.blocks[1].reading_order, 1);
         Ok(())
     }
 }
