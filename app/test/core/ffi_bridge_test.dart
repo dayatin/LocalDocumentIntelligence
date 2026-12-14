@@ -1403,6 +1403,83 @@ void main() {
     expect(docHits.first.matchCount, greaterThanOrEqualTo(1));
     expect(docHits.first.snippet.toLowerCase(), contains('factura'));
   });
+
+  test('Live FFI workspace settings, cover thumbnail, storage stats, and clear caches work end-to-end (v2-5.2.1)', () async {
+    final Directory tempDir =
+        Directory.systemTemp.createTempSync('docintel_ffi_v252_');
+    addTearDown(() {
+      if (tempDir.existsSync()) {
+        tempDir.deleteSync(recursive: true);
+      }
+    });
+    final ProviderContainer container = ProviderContainer();
+    addTearDown(container.dispose);
+    final DocIntelFfiService service = container.read(docIntelFfiProvider);
+    await service.ensureInitialized();
+
+    final String sep = Platform.pathSeparator;
+    final String wsDir = '${tempDir.path}${sep}ws';
+    final FfiWorkspaceSettings defaults = await service.getWorkspaceSettings(
+      workspaceDir: wsDir,
+    );
+    expect(defaults.zeroEgressVerified, isTrue);
+    expect(defaults.offlineSubsystemCount, greaterThanOrEqualTo(8));
+
+    final FfiWorkspaceSettings saved = await service.saveWorkspaceSettings(
+      workspaceDir: wsDir,
+      settings: const FfiWorkspaceSettings(
+        preferredEp: 'cpu',
+        defaultOcrDpi: 300,
+        defaultOcrLanguages: <String>['en', 'de'],
+        defaultExportFormat: 'searchable_pdf',
+        zeroEgressVerified: false,
+        offlineSubsystemCount: 0,
+      ),
+    );
+    expect(saved.preferredEp, equals('cpu'));
+    expect(saved.defaultOcrDpi, equals(300));
+    expect(saved.defaultOcrLanguages, equals(<String>['en', 'de']));
+    expect(saved.defaultExportFormat, equals('searchable_pdf'));
+    expect(saved.zeroEgressVerified, isTrue);
+
+    final FfiWorkspaceSettings reloaded = await service.getWorkspaceSettings(
+      workspaceDir: wsDir,
+    );
+    expect(reloaded.preferredEp, equals('cpu'));
+    expect(reloaded.defaultOcrDpi, equals(300));
+    expect(reloaded.defaultExportFormat, equals('searchable_pdf'));
+
+    final String samplePdf = '${tempDir.path}${sep}cover.pdf';
+    File(samplePdf).writeAsBytesSync(
+      _buildDartSinglePageTextPdf('BT\n/F1 12 Tf\n72 740 Td\n(Cover Test) Tj\nET\n'),
+      flush: true,
+    );
+    final FfiLibraryDocument imported = await service.importLibraryDocument(
+      workspaceDir: wsDir,
+      srcPath: samplePdf,
+      title: 'Cover Test',
+    );
+    final FfiRenderedPdfBitmap thumb = await service.renderDocumentCoverThumbnail(
+      srcPath: imported.absoluteBlobPath,
+      maxEdgePx: 144,
+    );
+    expect(thumb.width, greaterThan(0));
+    expect(thumb.height, greaterThan(0));
+    expect(thumb.width, lessThanOrEqualTo(144));
+    expect(thumb.height, lessThanOrEqualTo(144));
+    expect(thumb.rgbaBytes.length, equals(thumb.width * thumb.height * 4));
+
+    final FfiStorageCacheStats stats = await service.getStorageAndCacheStats(
+      workspaceDir: wsDir,
+    );
+    expect(stats.libraryDbBytes.toInt(), greaterThan(0));
+    expect(stats.blobsDirBytes.toInt(), greaterThan(0));
+    expect(stats.blobFileCount, greaterThanOrEqualTo(1));
+
+    final FfiTileCacheStats cleared = await service.clearRuntimeCaches();
+    expect(cleared.entryCount.toInt(), equals(0));
+    expect(cleared.residentBytes.toInt(), equals(0));
+  });
 }
 
 Uint8List _buildDartSinglePageTextPdf(String stream) {

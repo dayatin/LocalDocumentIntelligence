@@ -10,13 +10,34 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-class _InMemoryDurableStore implements AppSettingsStore {
+class _InMemoryDurableStore extends AppSettingsStore {
   FfiAppSettings _persisted = const FfiAppSettings(
     offlineLockEnabled: true,
     themeMode: 'system',
     highContrastEnabled: false,
   );
+  FfiWorkspaceSettings _workspaceSettings = const FfiWorkspaceSettings(
+    preferredEp: 'auto',
+    defaultOcrDpi: 150,
+    defaultOcrLanguages: <String>['en'],
+    defaultExportFormat: 'pdf',
+    zeroEgressVerified: true,
+    offlineSubsystemCount: 9,
+  );
+  FfiStorageCacheStats _storageStats = FfiStorageCacheStats(
+    workspaceDir: '/tmp/docintel_workspace',
+    libraryDbBytes: BigInt.from(24576),
+    blobsDirBytes: BigInt.from(1048576),
+    blobFileCount: 6,
+    modelsDirBytes: BigInt.from(5242880),
+    tileCacheUsedBytes: BigInt.from(65536),
+    tileCacheMaxBytes: BigInt.from(67108864),
+    tileCacheEntries: BigInt.from(12),
+    openPdfHandles: 1,
+  );
   int saveCalls = 0;
+  int workspaceSaveCalls = 0;
+  int clearCacheCalls = 0;
 
   @override
   Future<FfiAppSettings> load() async => _persisted;
@@ -26,6 +47,46 @@ class _InMemoryDurableStore implements AppSettingsStore {
     saveCalls += 1;
     _persisted = settings;
     return _persisted;
+  }
+
+  @override
+  Future<FfiWorkspaceSettings?> loadWorkspaceSettings() async =>
+      _workspaceSettings;
+
+  @override
+  Future<FfiWorkspaceSettings?> saveWorkspaceSettings(
+    FfiWorkspaceSettings settings,
+  ) async {
+    workspaceSaveCalls += 1;
+    _workspaceSettings = settings;
+    return _workspaceSettings;
+  }
+
+  @override
+  Future<FfiStorageCacheStats?> loadStorageStats() async => _storageStats;
+
+  @override
+  Future<FfiTileCacheStats?> clearRuntimeCaches() async {
+    clearCacheCalls += 1;
+    _storageStats = FfiStorageCacheStats(
+      workspaceDir: _storageStats.workspaceDir,
+      libraryDbBytes: _storageStats.libraryDbBytes,
+      blobsDirBytes: _storageStats.blobsDirBytes,
+      blobFileCount: _storageStats.blobFileCount,
+      modelsDirBytes: _storageStats.modelsDirBytes,
+      tileCacheUsedBytes: BigInt.zero,
+      tileCacheMaxBytes: _storageStats.tileCacheMaxBytes,
+      tileCacheEntries: BigInt.zero,
+      openPdfHandles: 0,
+    );
+    return FfiTileCacheStats(
+      entryCount: BigInt.zero,
+      residentBytes: BigInt.zero,
+      maxBytes: _storageStats.tileCacheMaxBytes,
+      hits: BigInt.zero,
+      misses: BigInt.zero,
+      evictions: BigInt.zero,
+    );
   }
 }
 
@@ -154,5 +215,109 @@ void main() {
       find.byKey(const Key('models-manifest-url-field')),
     );
     expect(urlField.enabled, isFalse);
+  });
+
+  testWidgets(
+      'SettingsScreen persists EP, OCR DPI/languages, export defaults, shows storage/zero-egress stats, and clears cache (v2-5.2.1)',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final Directory tmpDir =
+        Directory.systemTemp.createTempSync('docintel_settings_v252_');
+    addTearDown(() {
+      if (tmpDir.existsSync()) {
+        tmpDir.deleteSync(recursive: true);
+      }
+    });
+
+    final _InMemoryDurableStore durableStore = _InMemoryDurableStore();
+
+    await tester.pumpWidget(
+      ProviderScope(
+        key: const ValueKey<String>('settings-v252-session-1'),
+        overrides: [
+          docIntelFfiProvider.overrideWithValue(_OfflineSafeMockFfi()),
+          libraryWorkspaceDirOverrideProvider.overrideWithValue(tmpDir.path),
+          appSettingsStoreProvider.overrideWithValue(durableStore),
+        ],
+        child: const DocIntelApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Settings'));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('settings-privacy-status-card')), findsOneWidget);
+    expect(find.byKey(const Key('settings-zero-egress-summary')), findsOneWidget);
+    expect(find.textContaining('9 core & FFI subsystems'), findsOneWidget);
+
+    for (final Key target in <Key>[
+      const Key('settings-ep-directml'),
+      const Key('settings-ocr-dpi-200'),
+      const Key('settings-ocr-lang-es'),
+      const Key('settings-export-fmt-docx'),
+    ]) {
+      final Finder finder = find.byKey(target);
+      await tester.ensureVisible(finder);
+      await tester.tap(finder);
+      await tester.pumpAndSettle();
+    }
+
+    expect(durableStore.workspaceSaveCalls, greaterThanOrEqualTo(4));
+
+    final Finder tileStatFinder = find.byKey(const Key('settings-stat-tilecache'));
+    await tester.ensureVisible(tileStatFinder);
+    expect(find.byKey(const Key('settings-stat-db')), findsOneWidget);
+    expect(find.byKey(const Key('settings-stat-blobs')), findsOneWidget);
+    expect(find.byKey(const Key('settings-stat-models')), findsOneWidget);
+    expect(find.textContaining('12 entries'), findsOneWidget);
+
+    final Finder clearCacheBtn =
+        find.byKey(const Key('settings-clear-cache-button'));
+    await tester.ensureVisible(clearCacheBtn);
+    await tester.tap(clearCacheBtn);
+    await tester.pumpAndSettle();
+
+    expect(durableStore.clearCacheCalls, equals(1));
+    expect(find.textContaining('0 entries'), findsOneWidget);
+    expect(find.byKey(const Key('settings-status-message')), findsOneWidget);
+
+    // Simulated restart: verify persisted workspace preferences hydrate cleanly.
+    await tester.pumpWidget(
+      ProviderScope(
+        key: const ValueKey<String>('settings-v252-session-2'),
+        overrides: [
+          docIntelFfiProvider.overrideWithValue(_OfflineSafeMockFfi()),
+          libraryWorkspaceDirOverrideProvider.overrideWithValue(tmpDir.path),
+          appSettingsStoreProvider.overrideWithValue(durableStore),
+        ],
+        child: const DocIntelApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Settings'));
+    await tester.pumpAndSettle();
+
+    expect(
+      tester.widget<ChoiceChip>(find.byKey(const Key('settings-ep-directml'))).selected,
+      isTrue,
+    );
+    expect(
+      tester.widget<ChoiceChip>(find.byKey(const Key('settings-ocr-dpi-200'))).selected,
+      isTrue,
+    );
+    expect(
+      tester.widget<FilterChip>(find.byKey(const Key('settings-ocr-lang-es'))).selected,
+      isTrue,
+    );
+    expect(
+      tester.widget<ChoiceChip>(find.byKey(const Key('settings-export-fmt-docx'))).selected,
+      isTrue,
+    );
+    expect(tester.takeException(), isNull);
   });
 }

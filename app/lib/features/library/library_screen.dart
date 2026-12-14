@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -340,6 +341,189 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
         );
   }
 
+  Widget _buildDocumentCard({
+    required FfiLibraryDocument doc,
+    required LibraryState lib,
+    required LibraryController ctrl,
+    required ColorScheme colors,
+    required TextTheme text,
+  }) {
+    final ui.Image? coverThumb = lib.coverThumbnails[doc.id];
+    if (coverThumb == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          unawaited(ctrl.ensureCoverThumbnail(doc));
+        }
+      });
+    }
+    return GestureDetector(
+      excludeFromSemantics: true,
+      onSecondaryTapDown: (TapDownDetails details) =>
+          _showDocumentContextMenu(doc, details.globalPosition),
+      onLongPressStart: (LongPressStartDetails details) =>
+          _showDocumentContextMenu(doc, details.globalPosition),
+      child: Card(
+        key: Key('library-doc-card-${doc.id}'),
+        margin: EdgeInsets.zero,
+        color: colors.surfaceContainerLow,
+        child: Padding(
+          padding: const EdgeInsets.all(AppTokens.spaceMd),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Container(
+                    width: 44,
+                    height: 60,
+                    clipBehavior: Clip.antiAlias,
+                    decoration: BoxDecoration(
+                      color: colors.surfaceContainerHighest,
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(color: colors.outlineVariant),
+                    ),
+                    child: coverThumb != null
+                        ? RawImage(
+                            key: Key('library-doc-thumb-${doc.id}'),
+                            image: coverThumb,
+                            fit: BoxFit.cover,
+                            filterQuality: FilterQuality.medium,
+                          )
+                        : Center(
+                            key: Key('library-doc-thumb-placeholder-${doc.id}'),
+                            child: Icon(
+                              doc.mimeType == 'application/pdf'
+                                  ? Icons.picture_as_pdf_outlined
+                                  : Icons.image_outlined,
+                              size: 22,
+                            ),
+                          ),
+                  ),
+                  const SizedBox(width: AppTokens.spaceSm),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          doc.title,
+                          style: text.titleSmall,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        Text(
+                          '${doc.pageCount} page${doc.pageCount == 1 ? '' : 's'} · ${doc.mimeType} · ${doc.sourceHashSha256.substring(0, 12)}',
+                          style: text.bodySmall?.copyWith(
+                            color: colors.onSurfaceVariant,
+                            fontFeatures: const <ui.FontFeature>[
+                              ui.FontFeature.tabularFigures(),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Builder(
+                    builder: (BuildContext btnCtx) => IconButton(
+                      key: Key('doc-context-menu-${doc.id}'),
+                      tooltip: 'Document actions menu',
+                      onPressed: () {
+                        final RenderObject? ro = btnCtx.findRenderObject();
+                        if (ro is RenderBox) {
+                          final Offset pos = ro.localToGlobal(
+                            ro.size.bottomRight(Offset.zero),
+                          );
+                          _showDocumentContextMenu(doc, pos);
+                        }
+                      },
+                      icon: const Icon(Icons.more_vert),
+                    ),
+                  ),
+                ],
+              ),
+              if (doc.tags.isNotEmpty) ...<Widget>[
+                const SizedBox(height: AppTokens.spaceSm),
+                Wrap(
+                  spacing: AppTokens.spaceXs,
+                  runSpacing: AppTokens.spaceXs,
+                  children: <Widget>[
+                    for (final String t in doc.tags)
+                      Chip(
+                        label: Text(t),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                  ],
+                ),
+              ],
+              const SizedBox(height: AppTokens.spaceSm),
+              Wrap(
+                spacing: AppTokens.spaceSm,
+                runSpacing: AppTokens.spaceXs,
+                children: <Widget>[
+                  FilledButton.tonalIcon(
+                    key: Key('open-doc-viewer-${doc.id}'),
+                    onPressed: () => _openDocumentInViewer(
+                      path: doc.absoluteBlobPath,
+                      displayName: doc.title,
+                      mimeType: doc.mimeType,
+                      docId: doc.id,
+                      workspaceDirPath: lib.workspaceDirPath,
+                    ),
+                    icon: const Icon(Icons.visibility_outlined),
+                    label: const Text('Open Viewer'),
+                  ),
+                  OutlinedButton.icon(
+                    key: Key('run-ocr-${doc.id}'),
+                    onPressed: lib.isBusy
+                        ? null
+                        : () => ctrl.runOcrForDocument(doc),
+                    icon: const Icon(Icons.document_scanner_outlined),
+                    label: const Text('Run OCR'),
+                  ),
+                  if (doc.mimeType == 'application/pdf')
+                    OutlinedButton.icon(
+                      key: Key('export-searchable-${doc.id}'),
+                      onPressed: lib.isBusy
+                          ? null
+                          : () => _promptAndExportSearchablePdf(doc),
+                      icon: const Icon(Icons.picture_as_pdf_outlined),
+                      label: const Text('Searchable PDF'),
+                    ),
+                  if (doc.mimeType == 'application/pdf')
+                    OutlinedButton.icon(
+                      key: Key('split-pdf-${doc.id}'),
+                      onPressed:
+                          lib.isBusy ? null : () => _promptAndSplitPdf(doc),
+                      icon: const Icon(Icons.call_split_outlined),
+                      label: const Text('Split PDF'),
+                    ),
+                  OutlinedButton.icon(
+                    key: Key('edit-tags-${doc.id}'),
+                    onPressed:
+                        lib.isBusy ? null : () => _showEditTagsDialog(doc),
+                    icon: const Icon(Icons.sell_outlined),
+                    label: const Text('Tags'),
+                  ),
+                  TextButton.icon(
+                    key: Key('delete-doc-${doc.id}'),
+                    onPressed: lib.isBusy
+                        ? null
+                        : () => _confirmAndDeleteDocument(doc),
+                    icon: Icon(Icons.delete_outline, color: colors.error),
+                    label: Text(
+                      'Delete',
+                      style: TextStyle(color: colors.error),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   void _openDocumentInViewer({
     required String path,
     required String displayName,
@@ -387,7 +571,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
         padding: AdaptiveLayout.contentPadding(sizeClass),
         child: Center(
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 960),
+            constraints: const BoxConstraints(maxWidth: 1200),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
@@ -466,6 +650,11 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                                     : (lib.pendingOcrPages > 0
                                         ? '${lib.documents.length} docs · ${lib.indexedPageCount} / ${lib.totalDocumentPages} indexed · ${lib.pendingOcrPages} pending OCR'
                                         : '${lib.documents.length} docs · ${lib.indexedPageCount} / ${lib.totalDocumentPages} indexed'),
+                                style: const TextStyle(
+                                  fontFeatures: <ui.FontFeature>[
+                                    ui.FontFeature.tabularFigures(),
+                                  ],
+                                ),
                               ),
                             ),
                           ],
@@ -714,191 +903,81 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                     key: const Key('library-workspace-documents-card'),
                     child: Padding(
                       padding: const EdgeInsets.all(AppTokens.spaceLg),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: <Widget>[
-                          Text('Workspace Documents', style: text.titleMedium),
-                          const SizedBox(height: AppTokens.spaceSm),
-                          for (final FfiLibraryDocument doc in lib.documents)
-                            GestureDetector(
-                              excludeFromSemantics: true,
-                              onSecondaryTapDown: (TapDownDetails details) =>
-                                  _showDocumentContextMenu(
-                                doc,
-                                details.globalPosition,
+                      child: Builder(
+                        builder: (BuildContext context) {
+                          final int cols = AdaptiveLayout.gridColumns(sizeClass);
+                          return Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
+                              Text(
+                                'Workspace Documents',
+                                style: text.titleMedium,
                               ),
-                              onLongPressStart: (LongPressStartDetails details) =>
-                                  _showDocumentContextMenu(
-                                doc,
-                                details.globalPosition,
-                              ),
-                              child: Card(
-                                key: Key('library-doc-card-${doc.id}'),
-                                margin: const EdgeInsets.only(
-                                  bottom: AppTokens.spaceSm,
-                                ),
-                                color: colors.surfaceContainerLow,
-                                child: Padding(
-                                  padding: const EdgeInsets.all(AppTokens.spaceMd),
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: <Widget>[
-                                      Row(
-                                        children: <Widget>[
-                                          Icon(
-                                            doc.mimeType == 'application/pdf'
-                                                ? Icons.picture_as_pdf_outlined
-                                                : Icons.image_outlined,
-                                          ),
-                                          const SizedBox(width: AppTokens.spaceSm),
-                                          Expanded(
-                                            child: Column(
-                                              crossAxisAlignment:
-                                                  CrossAxisAlignment.start,
-                                              children: <Widget>[
-                                                Text(
-                                                  doc.title,
-                                                  style: text.titleSmall,
+                              const SizedBox(height: AppTokens.spaceSm),
+                              if (cols == 1)
+                                Column(
+                                  key: const Key('library-doc-grid-cols-1'),
+                                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                                  children: <Widget>[
+                                    for (final FfiLibraryDocument doc
+                                        in lib.documents)
+                                      Padding(
+                                        padding: const EdgeInsets.only(
+                                          bottom: AppTokens.spaceSm,
+                                        ),
+                                        child: _buildDocumentCard(
+                                          doc: doc,
+                                          lib: lib,
+                                          ctrl: ctrl,
+                                          colors: colors,
+                                          text: text,
+                                        ),
+                                      ),
+                                  ],
+                                )
+                              else
+                                Column(
+                                  key: Key('library-doc-grid-cols-$cols'),
+                                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                                  children: <Widget>[
+                                    for (int rowStart = 0;
+                                        rowStart < lib.documents.length;
+                                        rowStart += cols)
+                                      Padding(
+                                        padding: const EdgeInsets.only(
+                                          bottom: AppTokens.spaceSm,
+                                        ),
+                                        child: Row(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: <Widget>[
+                                            for (int c = 0; c < cols; c++) ...<Widget>[
+                                              if (c > 0)
+                                                const SizedBox(
+                                                  width: AppTokens.spaceSm,
                                                 ),
-                                                Text(
-                                                  '${doc.pageCount} page${doc.pageCount == 1 ? '' : 's'} · ${doc.mimeType} · ${doc.sourceHashSha256.substring(0, 12)}',
-                                                  style: text.bodySmall?.copyWith(
-                                                    color: colors.onSurfaceVariant,
-                                                  ),
-                                                ),
-                                              ],
-                                            ),
-                                          ),
-                                          Builder(
-                                            builder: (BuildContext btnCtx) =>
-                                                IconButton(
-                                              key: Key(
-                                                'doc-context-menu-${doc.id}',
+                                              Expanded(
+                                                child: rowStart + c <
+                                                        lib.documents.length
+                                                    ? _buildDocumentCard(
+                                                        doc: lib.documents[
+                                                            rowStart + c],
+                                                        lib: lib,
+                                                        ctrl: ctrl,
+                                                        colors: colors,
+                                                        text: text,
+                                                      )
+                                                    : const SizedBox.shrink(),
                                               ),
-                                              tooltip: 'Document actions menu',
-                                              onPressed: () {
-                                                final RenderObject? ro = btnCtx
-                                                    .findRenderObject();
-                                                if (ro is RenderBox) {
-                                                  final Offset pos =
-                                                      ro.localToGlobal(
-                                                    ro.size.bottomRight(
-                                                      Offset.zero,
-                                                    ),
-                                                  );
-                                                  _showDocumentContextMenu(
-                                                    doc,
-                                                    pos,
-                                                  );
-                                                }
-                                              },
-                                              icon: const Icon(Icons.more_vert),
-                                            ),
-                                          ),
-                                        ],
+                                            ],
+                                          ],
+                                        ),
                                       ),
-                                    if (doc.tags.isNotEmpty) ...<Widget>[
-                                      const SizedBox(height: AppTokens.spaceSm),
-                                      Wrap(
-                                        spacing: AppTokens.spaceXs,
-                                        runSpacing: AppTokens.spaceXs,
-                                        children: <Widget>[
-                                          for (final String t in doc.tags)
-                                            Chip(
-                                              label: Text(t),
-                                              visualDensity:
-                                                  VisualDensity.compact,
-                                            ),
-                                        ],
-                                      ),
-                                    ],
-                                    const SizedBox(height: AppTokens.spaceSm),
-                                    Wrap(
-                                      spacing: AppTokens.spaceSm,
-                                      runSpacing: AppTokens.spaceXs,
-                                      children: <Widget>[
-                                        FilledButton.tonalIcon(
-                                          key: Key('open-doc-viewer-${doc.id}'),
-                                          onPressed: () => _openDocumentInViewer(
-                                            path: doc.absoluteBlobPath,
-                                            displayName: doc.title,
-                                            mimeType: doc.mimeType,
-                                            docId: doc.id,
-                                            workspaceDirPath:
-                                                lib.workspaceDirPath,
-                                          ),
-                                          icon: const Icon(
-                                            Icons.visibility_outlined,
-                                          ),
-                                          label: const Text('Open Viewer'),
-                                        ),
-                                        OutlinedButton.icon(
-                                          key: Key('run-ocr-${doc.id}'),
-                                          onPressed: lib.isBusy
-                                              ? null
-                                              : () => ctrl.runOcrForDocument(doc),
-                                          icon: const Icon(
-                                            Icons.document_scanner_outlined,
-                                          ),
-                                          label: const Text('Run OCR'),
-                                        ),
-                                        if (doc.mimeType == 'application/pdf')
-                                          OutlinedButton.icon(
-                                            key: Key(
-                                              'export-searchable-${doc.id}',
-                                            ),
-                                            onPressed: lib.isBusy
-                                                ? null
-                                                : () =>
-                                                    _promptAndExportSearchablePdf(
-                                                      doc,
-                                                    ),
-                                            icon: const Icon(
-                                              Icons.picture_as_pdf_outlined,
-                                            ),
-                                            label: const Text('Searchable PDF'),
-                                          ),
-                                        if (doc.mimeType == 'application/pdf')
-                                          OutlinedButton.icon(
-                                            key: Key('split-pdf-${doc.id}'),
-                                            onPressed: lib.isBusy
-                                                ? null
-                                                : () => _promptAndSplitPdf(doc),
-                                            icon: const Icon(
-                                              Icons.call_split_outlined,
-                                            ),
-                                            label: const Text('Split PDF'),
-                                          ),
-                                        OutlinedButton.icon(
-                                          key: Key('edit-tags-${doc.id}'),
-                                          onPressed: lib.isBusy
-                                              ? null
-                                              : () => _showEditTagsDialog(doc),
-                                          icon: const Icon(Icons.sell_outlined),
-                                          label: const Text('Tags'),
-                                        ),
-                                        TextButton.icon(
-                                          key: Key('delete-doc-${doc.id}'),
-                                          onPressed: lib.isBusy
-                                              ? null
-                                              : () => _confirmAndDeleteDocument(doc),
-                                          icon: Icon(
-                                            Icons.delete_outline,
-                                            color: colors.error,
-                                          ),
-                                          label: Text(
-                                            'Delete',
-                                            style: TextStyle(color: colors.error),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
                                   ],
                                 ),
-                              ),
-                            ),
-                          ),
-                        ],
+                            ],
+                          );
+                        },
                       ),
                     ),
                   ),

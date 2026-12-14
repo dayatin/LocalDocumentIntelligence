@@ -13,6 +13,14 @@ import '../theme/theme_controller.dart';
 abstract class AppSettingsStore {
   Future<FfiAppSettings> load();
   Future<FfiAppSettings> save(FfiAppSettings settings);
+
+  Future<FfiWorkspaceSettings?> loadWorkspaceSettings() async => null;
+  Future<FfiWorkspaceSettings?> saveWorkspaceSettings(
+    FfiWorkspaceSettings settings,
+  ) async =>
+      settings;
+  Future<FfiStorageCacheStats?> loadStorageStats() async => null;
+  Future<FfiTileCacheStats?> clearRuntimeCaches() async => null;
 }
 
 /// Production SQLite-backed store delegating to `docintel-ffi` -> `docintel-storage`.
@@ -44,6 +52,49 @@ class FfiAppSettingsStore implements AppSettingsStore {
           settings: settings,
         );
   }
+
+  Future<String> _resolveModelsDir() async {
+    final String? override = _ref.read(modelsDirOverrideProvider);
+    if (override != null && override.trim().isNotEmpty) {
+      return override.trim();
+    }
+    final AppPaths paths = await _ref.read(appPathsProvider.future);
+    return '${paths.modelsDir.path}${Platform.pathSeparator}registry';
+  }
+
+  @override
+  Future<FfiWorkspaceSettings?> loadWorkspaceSettings() async {
+    final String wsDir = await _resolveWorkspaceDir();
+    return _ref.read(docIntelFfiProvider).getWorkspaceSettings(
+          workspaceDir: wsDir,
+        );
+  }
+
+  @override
+  Future<FfiWorkspaceSettings?> saveWorkspaceSettings(
+    FfiWorkspaceSettings settings,
+  ) async {
+    final String wsDir = await _resolveWorkspaceDir();
+    return _ref.read(docIntelFfiProvider).saveWorkspaceSettings(
+          workspaceDir: wsDir,
+          settings: settings,
+        );
+  }
+
+  @override
+  Future<FfiStorageCacheStats?> loadStorageStats() async {
+    final String wsDir = await _resolveWorkspaceDir();
+    final String modelsDir = await _resolveModelsDir();
+    return _ref.read(docIntelFfiProvider).getStorageAndCacheStats(
+          workspaceDir: wsDir,
+          modelsDir: modelsDir,
+        );
+  }
+
+  @override
+  Future<FfiTileCacheStats?> clearRuntimeCaches() async {
+    return _ref.read(docIntelFfiProvider).clearRuntimeCaches();
+  }
 }
 
 final Provider<AppSettingsStore> appSettingsStoreProvider =
@@ -70,6 +121,15 @@ class AppSettingsState {
     this.highContrastEnabled = false,
     this.isHydrated = false,
     this.isPersisted = false,
+    this.preferredEp = 'auto',
+    this.defaultOcrDpi = 150,
+    this.defaultOcrLanguages = const <String>['en'],
+    this.defaultExportFormat = 'pdf',
+    this.zeroEgressVerified = true,
+    this.offlineSubsystemCount = 8,
+    this.storageStats,
+    this.isClearingCaches = false,
+    this.settingsStatusMessage,
   });
 
   /// When true, even optional model/language-pack HTTPS downloads are blocked;
@@ -85,17 +145,49 @@ class AppSettingsState {
   /// True when settings are verified stored in persistent local SQLite.
   final bool isPersisted;
 
+  final String preferredEp;
+  final int defaultOcrDpi;
+  final List<String> defaultOcrLanguages;
+  final String defaultExportFormat;
+  final bool zeroEgressVerified;
+  final int offlineSubsystemCount;
+  final FfiStorageCacheStats? storageStats;
+  final bool isClearingCaches;
+  final String? settingsStatusMessage;
+
   AppSettingsState copyWith({
     bool? offlineLockEnabled,
     bool? highContrastEnabled,
     bool? isHydrated,
     bool? isPersisted,
+    String? preferredEp,
+    int? defaultOcrDpi,
+    List<String>? defaultOcrLanguages,
+    String? defaultExportFormat,
+    bool? zeroEgressVerified,
+    int? offlineSubsystemCount,
+    FfiStorageCacheStats? storageStats,
+    bool? isClearingCaches,
+    String? settingsStatusMessage,
+    bool clearStatusMessage = false,
   }) {
     return AppSettingsState(
       offlineLockEnabled: offlineLockEnabled ?? this.offlineLockEnabled,
       highContrastEnabled: highContrastEnabled ?? this.highContrastEnabled,
       isHydrated: isHydrated ?? this.isHydrated,
       isPersisted: isPersisted ?? this.isPersisted,
+      preferredEp: preferredEp ?? this.preferredEp,
+      defaultOcrDpi: defaultOcrDpi ?? this.defaultOcrDpi,
+      defaultOcrLanguages: defaultOcrLanguages ?? this.defaultOcrLanguages,
+      defaultExportFormat: defaultExportFormat ?? this.defaultExportFormat,
+      zeroEgressVerified: zeroEgressVerified ?? this.zeroEgressVerified,
+      offlineSubsystemCount:
+          offlineSubsystemCount ?? this.offlineSubsystemCount,
+      storageStats: storageStats ?? this.storageStats,
+      isClearingCaches: isClearingCaches ?? this.isClearingCaches,
+      settingsStatusMessage: clearStatusMessage
+          ? null
+          : (settingsStatusMessage ?? this.settingsStatusMessage),
     );
   }
 
@@ -105,15 +197,46 @@ class AppSettingsState {
         other.offlineLockEnabled == offlineLockEnabled &&
         other.highContrastEnabled == highContrastEnabled &&
         other.isHydrated == isHydrated &&
-        other.isPersisted == isPersisted;
+        other.isPersisted == isPersisted &&
+        other.preferredEp == preferredEp &&
+        other.defaultOcrDpi == defaultOcrDpi &&
+        other.defaultExportFormat == defaultExportFormat &&
+        other.zeroEgressVerified == zeroEgressVerified &&
+        other.offlineSubsystemCount == offlineSubsystemCount &&
+        other.isClearingCaches == isClearingCaches &&
+        other.settingsStatusMessage == settingsStatusMessage &&
+        other.storageStats == storageStats &&
+        _stringListsEqual(other.defaultOcrLanguages, defaultOcrLanguages);
   }
 
   @override
-  int get hashCode =>
-      offlineLockEnabled.hashCode ^
-      highContrastEnabled.hashCode ^
-      isHydrated.hashCode ^
-      isPersisted.hashCode;
+  int get hashCode => Object.hash(
+        offlineLockEnabled,
+        highContrastEnabled,
+        isHydrated,
+        isPersisted,
+        preferredEp,
+        defaultOcrDpi,
+        defaultExportFormat,
+        zeroEgressVerified,
+        offlineSubsystemCount,
+        isClearingCaches,
+        settingsStatusMessage,
+        storageStats,
+        Object.hashAll(defaultOcrLanguages),
+      );
+
+  static bool _stringListsEqual(List<String> a, List<String> b) {
+    if (a.length != b.length) {
+      return false;
+    }
+    for (int i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) {
+        return false;
+      }
+    }
+    return true;
+  }
 }
 
 class AppSettingsController extends Notifier<AppSettingsState> {
@@ -137,6 +260,29 @@ class AppSettingsController extends Notifier<AppSettingsState> {
       ref
           .read(themeModeProvider.notifier)
           .applyPersistedThemeMode(themeModeFromStorageString(loaded.themeMode));
+      try {
+        final FfiWorkspaceSettings? ws =
+            await store.loadWorkspaceSettings();
+        final FfiStorageCacheStats? stats = await store.loadStorageStats();
+        if (!ref.mounted) {
+          return;
+        }
+        state = state.copyWith(
+          preferredEp: ws?.preferredEp ?? state.preferredEp,
+          defaultOcrDpi: ws?.defaultOcrDpi ?? state.defaultOcrDpi,
+          defaultOcrLanguages:
+              ws?.defaultOcrLanguages ?? state.defaultOcrLanguages,
+          defaultExportFormat:
+              ws?.defaultExportFormat ?? state.defaultExportFormat,
+          zeroEgressVerified:
+              ws?.zeroEgressVerified ?? state.zeroEgressVerified,
+          offlineSubsystemCount:
+              ws?.offlineSubsystemCount ?? state.offlineSubsystemCount,
+          storageStats: stats ?? state.storageStats,
+        );
+      } catch (_) {
+        // Headless mocks without workspace settings remain functional.
+      }
     } catch (_) {
       if (ref.mounted) {
         state = state.copyWith(isHydrated: true, isPersisted: false);
@@ -180,6 +326,107 @@ class AppSettingsController extends Notifier<AppSettingsState> {
   }
 
   Future<void> persistThemeMode(ThemeMode mode) => _persist(themeOverride: mode);
+
+  Future<void> _persistWorkspace() async {
+    try {
+      final AppSettingsStore store = ref.read(appSettingsStoreProvider);
+      final FfiWorkspaceSettings? saved = await store.saveWorkspaceSettings(
+        FfiWorkspaceSettings(
+          preferredEp: state.preferredEp,
+          defaultOcrDpi: state.defaultOcrDpi,
+          defaultOcrLanguages: state.defaultOcrLanguages,
+          defaultExportFormat: state.defaultExportFormat,
+          zeroEgressVerified: state.zeroEgressVerified,
+          offlineSubsystemCount: state.offlineSubsystemCount,
+        ),
+      );
+      if (ref.mounted && saved != null) {
+        state = state.copyWith(
+          preferredEp: saved.preferredEp,
+          defaultOcrDpi: saved.defaultOcrDpi,
+          defaultOcrLanguages: saved.defaultOcrLanguages,
+          defaultExportFormat: saved.defaultExportFormat,
+          zeroEgressVerified: saved.zeroEgressVerified,
+          offlineSubsystemCount: saved.offlineSubsystemCount,
+        );
+      }
+    } catch (_) {
+      // Non-fatal in headless test environments.
+    }
+  }
+
+  Future<void> setPreferredEp(String ep) async {
+    state = state.copyWith(preferredEp: ep, clearStatusMessage: true);
+    await _persistWorkspace();
+  }
+
+  Future<void> setDefaultOcrDpi(int dpi) async {
+    state = state.copyWith(defaultOcrDpi: dpi, clearStatusMessage: true);
+    await _persistWorkspace();
+  }
+
+  Future<void> toggleDefaultOcrLanguage(String lang) async {
+    final String norm = lang.trim().toLowerCase();
+    final List<String> next = List<String>.from(state.defaultOcrLanguages);
+    if (next.contains(norm)) {
+      if (next.length > 1) {
+        next.remove(norm);
+      }
+    } else {
+      next.add(norm);
+    }
+    state = state.copyWith(
+      defaultOcrLanguages: next,
+      clearStatusMessage: true,
+    );
+    await _persistWorkspace();
+  }
+
+  Future<void> setDefaultExportFormat(String format) async {
+    state = state.copyWith(
+      defaultExportFormat: format,
+      clearStatusMessage: true,
+    );
+    await _persistWorkspace();
+  }
+
+  Future<void> refreshStorageStats() async {
+    try {
+      final FfiStorageCacheStats? stats =
+          await ref.read(appSettingsStoreProvider).loadStorageStats();
+      if (ref.mounted && stats != null) {
+        state = state.copyWith(storageStats: stats);
+      }
+    } catch (_) {
+      // Safe fallback when workspace store isn't available.
+    }
+  }
+
+  Future<void> clearRuntimeCaches() async {
+    state = state.copyWith(
+      isClearingCaches: true,
+      clearStatusMessage: true,
+    );
+    try {
+      final AppSettingsStore store = ref.read(appSettingsStoreProvider);
+      await store.clearRuntimeCaches();
+      final FfiStorageCacheStats? stats = await store.loadStorageStats();
+      if (ref.mounted) {
+        state = state.copyWith(
+          isClearingCaches: false,
+          storageStats: stats ?? state.storageStats,
+          settingsStatusMessage: 'Cleared TileCache & PDF path session caches.',
+        );
+      }
+    } catch (err) {
+      if (ref.mounted) {
+        state = state.copyWith(
+          isClearingCaches: false,
+          settingsStatusMessage: 'Cache clear failed: $err',
+        );
+      }
+    }
+  }
 }
 
 final NotifierProvider<AppSettingsController, AppSettingsState>

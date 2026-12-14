@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -7,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/ffi/docintel_ffi_service.dart';
 import '../../core/platform/app_paths.dart';
 import '../../core/platform/file_picker_service.dart';
+import '../viewer/rgba_image_decoder.dart';
 
 /// Immutable UI state for local SQLite/FTS5 library management (`REQ-UX-001`, Stage 7.1).
 @immutable
@@ -31,6 +33,7 @@ class LibraryState {
     this.activeOcrEngineId,
     this.statusMessage,
     this.errorMessage,
+    this.coverThumbnails = const <String, ui.Image>{},
   });
 
   final String workspaceDirPath;
@@ -52,6 +55,7 @@ class LibraryState {
   final String? activeOcrEngineId;
   final String? statusMessage;
   final String? errorMessage;
+  final Map<String, ui.Image> coverThumbnails;
 
   int get totalDocumentPages => documents.fold<int>(
         0,
@@ -84,6 +88,7 @@ class LibraryState {
     String? statusMessage,
     String? errorMessage,
     bool clearMessages = false,
+    Map<String, ui.Image>? coverThumbnails,
   }) {
     return LibraryState(
       workspaceDirPath: workspaceDirPath ?? this.workspaceDirPath,
@@ -117,6 +122,7 @@ class LibraryState {
           clearMessages ? statusMessage : (statusMessage ?? this.statusMessage),
       errorMessage:
           clearMessages ? errorMessage : (errorMessage ?? this.errorMessage),
+      coverThumbnails: coverThumbnails ?? this.coverThumbnails,
     );
   }
 }
@@ -133,6 +139,9 @@ final Provider<String?> modelsDirOverrideProvider =
 class LibraryController extends Notifier<LibraryState> {
   StreamSubscription<FfiOcrStreamEvent>? _ocrSub;
   bool _disposed = false;
+  final Set<String> _loadingCoverThumbs = <String>{};
+  final Set<String> _failedCoverThumbs = <String>{};
+  final Map<String, ui.Image> _ownedThumbnails = <String, ui.Image>{};
 
   @override
   LibraryState build() {
@@ -141,8 +150,56 @@ class LibraryController extends Notifier<LibraryState> {
       _disposed = true;
       unawaited(_ocrSub?.cancel());
       _ocrSub = null;
+      for (final ui.Image img in _ownedThumbnails.values) {
+        img.dispose();
+      }
+      _ownedThumbnails.clear();
     });
     return const LibraryState();
+  }
+
+  /// Lazily renders & caches page-0 cover thumbnail for [doc] (`v2-5.2.1`).
+  Future<void> ensureCoverThumbnail(FfiLibraryDocument doc) async {
+    if (_disposed ||
+        state.coverThumbnails.containsKey(doc.id) ||
+        _loadingCoverThumbs.contains(doc.id) ||
+        _failedCoverThumbs.contains(doc.id) ||
+        doc.absoluteBlobPath.trim().isEmpty) {
+      return;
+    }
+    _loadingCoverThumbs.add(doc.id);
+    try {
+      final DocIntelFfiService ffi = ref.read(docIntelFfiProvider);
+      final RgbaImageDecoder decode = ref.read(rgbaImageDecoderProvider);
+      final FfiRenderedPdfBitmap bmp = await ffi.renderDocumentCoverThumbnail(
+        srcPath: doc.absoluteBlobPath,
+        maxEdgePx: 144,
+      );
+      if (_disposed || bmp.width <= 0 || bmp.height <= 0) {
+        return;
+      }
+      final ui.Image image = await decode(
+        bmp.rgbaBytes,
+        bmp.width,
+        bmp.height,
+      );
+      if (_disposed) {
+        image.dispose();
+        return;
+      }
+      final Map<String, ui.Image> nextThumbs =
+          Map<String, ui.Image>.from(state.coverThumbnails);
+      final ui.Image? prev = _ownedThumbnails.remove(doc.id);
+      prev?.dispose();
+      _ownedThumbnails[doc.id] = image;
+      nextThumbs[doc.id] = image;
+      state = state.copyWith(coverThumbnails: nextThumbs);
+    } catch (_) {
+      // Missing blob or headless mock without native DLL safely retains placeholder icon.
+      _failedCoverThumbs.add(doc.id);
+    } finally {
+      _loadingCoverThumbs.remove(doc.id);
+    }
   }
 
   Future<String> _ensureWorkspaceDir() async {
@@ -426,6 +483,12 @@ class LibraryController extends Notifier<LibraryState> {
         workspaceDir: wsDir,
         docId: docId,
       );
+      final Map<String, ui.Image> nextThumbs =
+          Map<String, ui.Image>.from(state.coverThumbnails);
+      nextThumbs.remove(docId);
+      final ui.Image? staleThumb = _ownedThumbnails.remove(docId);
+      staleThumb?.dispose();
+      _failedCoverThumbs.remove(docId);
       final FfiLibraryWorkspaceOverview overview = await ffi.getLibraryWorkspace(
         workspaceDir: wsDir,
         tagFilter: state.selectedTagFilter,
@@ -444,6 +507,7 @@ class LibraryController extends Notifier<LibraryState> {
         availableTags: overview.availableTags,
         indexedPageCount: overview.indexedPageCount,
         searchHits: hits,
+        coverThumbnails: nextThumbs,
         isBusy: false,
         statusMessage: removed ? 'Deleted document from local workspace.' : null,
       );

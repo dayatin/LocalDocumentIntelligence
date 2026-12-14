@@ -99,6 +99,7 @@ export 'generated/api.dart'
         FfiRestoredPdfResult,
         FfiSearchablePdfExportResult,
         FfiStageTimingsReport,
+        FfiStorageCacheStats,
         FfiSubsystemInfo,
         FfiSummarySentence,
         FfiTileCacheStats,
@@ -107,7 +108,8 @@ export 'generated/api.dart'
         FfiUncertaintyIndicator,
         FfiUncertaintyReason,
         FfiUncertaintyReport,
-        FfiViewportTileBatch;
+        FfiViewportTileBatch,
+        FfiWorkspaceSettings;
 
 /// Typed Dart facade wrapping the generated `flutter_rust_bridge` v2 Rust bindings.
 class DocIntelFfiService {
@@ -1020,6 +1022,53 @@ class DocIntelFfiService {
   Future<ffi_api.FfiHardwareCapabilityReport> probeHardwareCapabilities() async {
     await ensureInitialized();
     return ffi_api.probeHardwareCapabilities();
+  }
+
+  Future<ffi_api.FfiWorkspaceSettings> getWorkspaceSettings({
+    required String workspaceDir,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.getWorkspaceSettings(workspaceDir: workspaceDir);
+  }
+
+  Future<ffi_api.FfiWorkspaceSettings> saveWorkspaceSettings({
+    required String workspaceDir,
+    required ffi_api.FfiWorkspaceSettings settings,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.saveWorkspaceSettings(
+      workspaceDir: workspaceDir,
+      settings: settings,
+    );
+  }
+
+  Future<ffi_api.FfiStorageCacheStats> getStorageAndCacheStats({
+    required String workspaceDir,
+    String? modelsDir,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.getStorageAndCacheStats(
+      workspaceDir: workspaceDir,
+      modelsDir: modelsDir,
+    );
+  }
+
+  Future<ffi_api.FfiTileCacheStats> clearRuntimeCaches() async {
+    await ensureInitialized();
+    return ffi_api.clearRuntimeCaches();
+  }
+
+  Future<ffi_api.FfiRenderedPdfBitmap> renderDocumentCoverThumbnail({
+    required String srcPath,
+    int maxEdgePx = 144,
+    ffi_api.FfiDeviceTier? tier,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.renderDocumentCoverThumbnail(
+      srcPath: srcPath,
+      maxEdgePx: maxEdgePx,
+      tier: tier ?? effectiveDeviceTier,
+    );
   }
 
   Future<List<ffi_api.FfiCuratedStarterPack>> listCuratedStarterPacks() async {

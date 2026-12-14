@@ -738,7 +738,11 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                             viewState.pageCount > 0
                                 ? 'Page ${viewState.currentPageIndex + 1} / ${viewState.pageCount}'
                                 : 'Page —',
-                            style: text.labelLarge,
+                            style: text.labelLarge?.copyWith(
+                              fontFeatures: const <FontFeature>[
+                                FontFeature.tabularFigures(),
+                              ],
+                            ),
                           ),
                         ),
                       IconButton(
@@ -767,7 +771,14 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                         message: 'Reset zoom to 100%',
                         child: ActionChip(
                           key: const Key('viewer-zoom-reset-button'),
-                          label: Text('${(viewState.zoom * 100).round()}%'),
+                          label: Text(
+                            '${(viewState.zoom * 100).round()}%',
+                            style: const TextStyle(
+                              fontFeatures: <FontFeature>[
+                                FontFeature.tabularFigures(),
+                              ],
+                            ),
+                          ),
                           onPressed: _applyFitPage,
                         ),
                       ),

@@ -88,3 +88,8 @@
 ## 2026-12-14 — Subphase `v2-5.1.1`
 
 - [ ] `[V2-P1-1]` Partial milestone (`v2-5.1.1` Viewer UX modernization completed; `v2-5.2.1` Library grid & expanded Settings remaining): exposed pooled `search_pdf_document_text` (PDFium + SQLite `ocr_fts` fallback) over `docintel-ffi` + FRB v2, grouped the desktop Viewer toolbar into a single clean row at `1280px+` (`viewer-toolbar-single-row` + `viewer-page-tools-menu-button`), added editable `[Page]/N` jump (`Ctrl/Cmd+G`), Fit Width / Fit Page zoom modes, inline in-document Find bar (`Ctrl/Cmd+F`), compact Viewer `NavigationRail`, and dual `Ctrl`/`Cmd` (`meta: true`) shortcuts across desktop UI & comparison views.
+
+
+## 2026-12-14 — Subphase `v2-5.2.1`
+
+- [x] `[V2-P1-1]` Fully resolved (`v2-5.1.1`..`v2-5.2.1`, completing Stage `v2-5`): added `FfiWorkspaceSettings`, `FfiStorageCacheStats`, `get_workspace_settings`, `save_workspace_settings`, `get_storage_and_cache_stats`, `clear_runtime_caches`, and `render_document_cover_thumbnail` over `docintel-ffi` + FRB v2; implemented responsive `AdaptiveLayout.gridColumns` (1/2/3 cols) Library grid with cached `ui.Image` cover thumbnails and `FontFeature.tabularFigures()` metrics across Library & Viewer; and expanded `AppSettingsController`/`SettingsScreen` with persisted AI EP, OCR DPI/language, export defaults, storage/TileCache stats + Clear action, and verifiable 8-subsystem zero-egress badge.

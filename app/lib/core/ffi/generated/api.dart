@@ -8,9 +8,9 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'api.freezed.dart';
 
-// These functions are ignored because they are not marked as `pub`: `apply_restoration_tuning`, `boxes_overlap`, `build_search_snippet`, `build_tuned_restoration_config`, `canonicalize_best_effort`, `clone_pdf_session`, `emit_event`, `finalize_comparison_and_persist`, `fnv1a_hash`, `format_diff_reason_label`, `format_provenance_label`, `invalidate_cached_pdf_path`, `is_paused`, `new`, `normalize_theme_mode`, `now_epoch_secs_i64`, `ocr_block_kind_label`, `open_library_stores`, `open_or_reuse_pdf_for_path`, `page_ocr_to_ffi`, `probed_host_device_tier`, `register`, `run_streaming_batch_core`, `run_streaming_model_download_core`, `run_streaming_ocr_core`, `set_paused`, `to_ffi_library_doc`, `to_ffi_reconstruct_report`, `to_run_config`, `wait_while_paused`, `wake`, `with_pdf_runtime`
+// These functions are ignored because they are not marked as `pub`: `apply_restoration_tuning`, `boxes_overlap`, `build_search_snippet`, `build_tuned_restoration_config`, `canonicalize_best_effort`, `clone_pdf_session`, `dir_bytes_and_files`, `emit_event`, `finalize_comparison_and_persist`, `fnv1a_hash`, `format_diff_reason_label`, `format_provenance_label`, `invalidate_cached_pdf_path`, `is_paused`, `new`, `normalize_export_format`, `normalize_preferred_ep`, `normalize_theme_mode`, `now_epoch_secs_i64`, `ocr_block_kind_label`, `open_library_stores`, `open_or_reuse_pdf_for_path`, `page_ocr_to_ffi`, `probed_host_device_tier`, `register`, `run_streaming_batch_core`, `run_streaming_model_download_core`, `run_streaming_ocr_core`, `set_paused`, `to_ffi_library_doc`, `to_ffi_reconstruct_report`, `to_run_config`, `verify_offline_subsystems`, `wait_while_paused`, `wake`, `with_pdf_runtime`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `JobPauseSignal`, `JobRegistrationGuard`, `PdfSessionEntry`, `PdfSessionRuntime`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`
 
 /// Returns workspace runtime topology confirming offline isolation outside `docintel-models`.
 Future<List<FfiSubsystemInfo>> getRuntimeTopology() =>
@@ -761,6 +761,46 @@ Future<List<FfiDocumentSearchHit>> searchPdfDocumentText({
   docId: docId,
   query: query,
   limit: limit,
+  tier: tier,
+);
+
+/// Reads persisted EP/OCR/export preferences and zero-egress audit status from SQLite (`v2-5.2.1`).
+Future<FfiWorkspaceSettings> getWorkspaceSettings({
+  required String workspaceDir,
+}) => RustLib.instance.api.crateApiGetWorkspaceSettings(
+  workspaceDir: workspaceDir,
+);
+
+/// Validates and persists workspace EP/OCR/export preferences atomically into SQLite (`v2-5.2.1`).
+Future<FfiWorkspaceSettings> saveWorkspaceSettings({
+  required String workspaceDir,
+  required FfiWorkspaceSettings settings,
+}) => RustLib.instance.api.crateApiSaveWorkspaceSettings(
+  workspaceDir: workspaceDir,
+  settings: settings,
+);
+
+/// Inspects on-disk SQLite/blobs/models sizes and in-memory PDFium/TileCache residency (`v2-5.2.1`).
+Future<FfiStorageCacheStats> getStorageAndCacheStats({
+  required String workspaceDir,
+  String? modelsDir,
+}) => RustLib.instance.api.crateApiGetStorageAndCacheStats(
+  workspaceDir: workspaceDir,
+  modelsDir: modelsDir,
+);
+
+/// Clears in-memory PDFium TileCache textures and cached path-session mappings (`v2-5.2.1`).
+Future<FfiTileCacheStats> clearRuntimeCaches() =>
+    RustLib.instance.api.crateApiClearRuntimeCaches();
+
+/// Renders page 0 of a local PDF or resizes a standalone scan into a compact RGBA cover thumbnail (`v2-5.2.1`).
+Future<FfiRenderedPdfBitmap> renderDocumentCoverThumbnail({
+  required String srcPath,
+  required int maxEdgePx,
+  required FfiDeviceTier tier,
+}) => RustLib.instance.api.crateApiRenderDocumentCoverThumbnail(
+  srcPath: srcPath,
+  maxEdgePx: maxEdgePx,
   tier: tier,
 );
 
@@ -4405,6 +4445,75 @@ class FfiStageTimingsReport {
           totalMs == other.totalMs;
 }
 
+/// On-disk workspace footprint + in-memory PDFium/TileCache residency telemetry (`v2-5.2.1`).
+class FfiStorageCacheStats {
+  /// Resolved local workspace directory path.
+  final String workspaceDir;
+
+  /// Size of `library.db` in bytes (`0` if not yet initialized).
+  final BigInt libraryDbBytes;
+
+  /// Combined size of `blobs/` content-addressed files in bytes.
+  final BigInt blobsDirBytes;
+
+  /// Number of stored blob files inside `blobs/`.
+  final int blobFileCount;
+
+  /// Combined size of verified local models under `models_dir` in bytes.
+  final BigInt modelsDirBytes;
+
+  /// Current resident TileCache pixel bytes.
+  final BigInt tileCacheUsedBytes;
+
+  /// Configured TileCache max byte ceiling.
+  final BigInt tileCacheMaxBytes;
+
+  /// Number of cached tile textures currently in RAM.
+  final BigInt tileCacheEntries;
+
+  /// Active open PDFium session handles cached in memory.
+  final int openPdfHandles;
+
+  const FfiStorageCacheStats({
+    required this.workspaceDir,
+    required this.libraryDbBytes,
+    required this.blobsDirBytes,
+    required this.blobFileCount,
+    required this.modelsDirBytes,
+    required this.tileCacheUsedBytes,
+    required this.tileCacheMaxBytes,
+    required this.tileCacheEntries,
+    required this.openPdfHandles,
+  });
+
+  @override
+  int get hashCode =>
+      workspaceDir.hashCode ^
+      libraryDbBytes.hashCode ^
+      blobsDirBytes.hashCode ^
+      blobFileCount.hashCode ^
+      modelsDirBytes.hashCode ^
+      tileCacheUsedBytes.hashCode ^
+      tileCacheMaxBytes.hashCode ^
+      tileCacheEntries.hashCode ^
+      openPdfHandles.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiStorageCacheStats &&
+          runtimeType == other.runtimeType &&
+          workspaceDir == other.workspaceDir &&
+          libraryDbBytes == other.libraryDbBytes &&
+          blobsDirBytes == other.blobsDirBytes &&
+          blobFileCount == other.blobFileCount &&
+          modelsDirBytes == other.modelsDirBytes &&
+          tileCacheUsedBytes == other.tileCacheUsedBytes &&
+          tileCacheMaxBytes == other.tileCacheMaxBytes &&
+          tileCacheEntries == other.tileCacheEntries &&
+          openPdfHandles == other.openPdfHandles;
+}
+
 /// FFI-safe subsystem topology record.
 class FfiSubsystemInfo {
   /// Cargo crate name.
@@ -4792,4 +4901,55 @@ class FfiViewportTileBatch {
           runtimeType == other.runtimeType &&
           grid == other.grid &&
           tiles == other.tiles;
+}
+
+/// Persistent workspace AI/OCR/export preferences stored in SQLite (`v2-5.2.1`).
+class FfiWorkspaceSettings {
+  /// Preferred ONNX Execution Provider (`auto`, `cpu`, `coreml`, `directml`, `xnnpack`, `nnapi`).
+  final String preferredEp;
+
+  /// Default raster DPI used by OCR jobs (`100`, `150`, `200`, `300`).
+  final int defaultOcrDpi;
+
+  /// Default BCP-47 language codes applied to OCR jobs (e.g. `["en"]`).
+  final List<String> defaultOcrLanguages;
+
+  /// Default export format identifier (`pdf`, `docx`, `markdown`, `json`, `searchable_pdf`).
+  final String defaultExportFormat;
+
+  /// Compile/runtime audit verifying all core processing & FFI subsystems have `network_permitted == false`.
+  final bool zeroEgressVerified;
+
+  /// Number of core offline subsystems audited (`docintel-core` + `docintel-ffi`).
+  final int offlineSubsystemCount;
+
+  const FfiWorkspaceSettings({
+    required this.preferredEp,
+    required this.defaultOcrDpi,
+    required this.defaultOcrLanguages,
+    required this.defaultExportFormat,
+    required this.zeroEgressVerified,
+    required this.offlineSubsystemCount,
+  });
+
+  @override
+  int get hashCode =>
+      preferredEp.hashCode ^
+      defaultOcrDpi.hashCode ^
+      defaultOcrLanguages.hashCode ^
+      defaultExportFormat.hashCode ^
+      zeroEgressVerified.hashCode ^
+      offlineSubsystemCount.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiWorkspaceSettings &&
+          runtimeType == other.runtimeType &&
+          preferredEp == other.preferredEp &&
+          defaultOcrDpi == other.defaultOcrDpi &&
+          defaultOcrLanguages == other.defaultOcrLanguages &&
+          defaultExportFormat == other.defaultExportFormat &&
+          zeroEgressVerified == other.zeroEgressVerified &&
+          offlineSubsystemCount == other.offlineSubsystemCount;
 }

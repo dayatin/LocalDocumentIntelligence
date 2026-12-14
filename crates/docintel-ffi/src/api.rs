@@ -5784,6 +5784,309 @@ pub fn search_pdf_document_text(
     })
 }
 
+/// Persistent workspace AI/OCR/export preferences stored in SQLite (`v2-5.2.1`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FfiWorkspaceSettings {
+    /// Preferred ONNX Execution Provider (`auto`, `cpu`, `coreml`, `directml`, `xnnpack`, `nnapi`).
+    pub preferred_ep: String,
+    /// Default raster DPI used by OCR jobs (`100`, `150`, `200`, `300`).
+    pub default_ocr_dpi: u32,
+    /// Default BCP-47 language codes applied to OCR jobs (e.g. `["en"]`).
+    pub default_ocr_languages: Vec<String>,
+    /// Default export format identifier (`pdf`, `docx`, `markdown`, `json`, `searchable_pdf`).
+    pub default_export_format: String,
+    /// Compile/runtime audit verifying all core processing & FFI subsystems have `network_permitted == false`.
+    pub zero_egress_verified: bool,
+    /// Number of core offline subsystems audited (`docintel-core` + `docintel-ffi`).
+    pub offline_subsystem_count: u32,
+}
+
+/// On-disk workspace footprint + in-memory PDFium/TileCache residency telemetry (`v2-5.2.1`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FfiStorageCacheStats {
+    /// Resolved local workspace directory path.
+    pub workspace_dir: String,
+    /// Size of `library.db` in bytes (`0` if not yet initialized).
+    pub library_db_bytes: u64,
+    /// Combined size of `blobs/` content-addressed files in bytes.
+    pub blobs_dir_bytes: u64,
+    /// Number of stored blob files inside `blobs/`.
+    pub blob_file_count: u32,
+    /// Combined size of verified local models under `models_dir` in bytes.
+    pub models_dir_bytes: u64,
+    /// Current resident TileCache pixel bytes.
+    pub tile_cache_used_bytes: u64,
+    /// Configured TileCache max byte ceiling.
+    pub tile_cache_max_bytes: u64,
+    /// Number of cached tile textures currently in RAM.
+    pub tile_cache_entries: u64,
+    /// Active open PDFium session handles cached in memory.
+    pub open_pdf_handles: u32,
+}
+
+fn normalize_preferred_ep(raw: &str) -> Result<String, DocIntelError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "" | "auto" => Ok("auto".to_string()),
+        "cpu" => Ok("cpu".to_string()),
+        "coreml" => Ok("coreml".to_string()),
+        "directml" => Ok("directml".to_string()),
+        "xnnpack" => Ok("xnnpack".to_string()),
+        "nnapi" => Ok("nnapi".to_string()),
+        _ => Err(DocIntelError::invalid_input(
+            "INVALID_EP_PREF",
+            "preferred_ep must be 'auto', 'cpu', 'coreml', 'directml', 'xnnpack', or 'nnapi'",
+        )),
+    }
+}
+
+fn normalize_export_format(raw: &str) -> Result<String, DocIntelError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "" | "pdf" => Ok("pdf".to_string()),
+        "docx" => Ok("docx".to_string()),
+        "markdown" | "md" => Ok("markdown".to_string()),
+        "json" => Ok("json".to_string()),
+        "searchable_pdf" => Ok("searchable_pdf".to_string()),
+        _ => Err(DocIntelError::invalid_input(
+            "INVALID_EXPORT_FORMAT",
+            "default_export_format must be 'pdf', 'docx', 'markdown', 'json', or 'searchable_pdf'",
+        )),
+    }
+}
+
+fn verify_offline_subsystems() -> (bool, u32) {
+    let core_subs = docintel_core::orchestrated_subsystems();
+    let ffi_sub = crate::subsystem_info();
+    let all_offline = core_subs.iter().all(|s| !s.network_permitted) && !ffi_sub.network_permitted;
+    let count = u32::try_from(core_subs.len() + 1).unwrap_or(u32::MAX);
+    (all_offline, count)
+}
+
+fn dir_bytes_and_files(root: &Path) -> (u64, u32) {
+    if !root.exists() {
+        return (0, 0);
+    }
+    let mut stack = vec![root.to_path_buf()];
+    let mut total_bytes = 0_u64;
+    let mut file_count = 0_u32;
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_dir() {
+                stack.push(entry.path());
+            } else if ft.is_file() {
+                file_count = file_count.saturating_add(1);
+                if let Ok(meta) = entry.metadata() {
+                    total_bytes = total_bytes.saturating_add(meta.len());
+                }
+            }
+        }
+    }
+    (total_bytes, file_count)
+}
+
+/// Reads persisted EP/OCR/export preferences and zero-egress audit status from SQLite (`v2-5.2.1`).
+pub fn get_workspace_settings(workspace_dir: String) -> Result<FfiWorkspaceSettings, String> {
+    ffi_boundary("storage", || {
+        let (db, _blobs, _blobs_root) = open_library_stores(&workspace_dir)?;
+        let preferred_ep = db
+            .get_setting("preferred_ep")?
+            .and_then(|v| normalize_preferred_ep(&v).ok())
+            .unwrap_or_else(|| "auto".to_string());
+        let default_ocr_dpi = db
+            .get_setting("default_ocr_dpi")?
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .filter(|dpi| matches!(dpi, 100 | 150 | 200 | 300))
+            .unwrap_or(150);
+        let default_ocr_languages: Vec<String> = db
+            .get_setting("default_ocr_languages")?
+            .map(|raw| {
+                raw.split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_ascii_lowercase)
+                    .collect::<Vec<_>>()
+            })
+            .filter(|langs| !langs.is_empty())
+            .unwrap_or_else(|| vec!["en".to_string()]);
+        let default_export_format = db
+            .get_setting("default_export_format")?
+            .and_then(|v| normalize_export_format(&v).ok())
+            .unwrap_or_else(|| "pdf".to_string());
+        let (zero_egress_verified, offline_subsystem_count) = verify_offline_subsystems();
+
+        Ok(FfiWorkspaceSettings {
+            preferred_ep,
+            default_ocr_dpi,
+            default_ocr_languages,
+            default_export_format,
+            zero_egress_verified,
+            offline_subsystem_count,
+        })
+    })
+}
+
+/// Validates and persists workspace EP/OCR/export preferences atomically into SQLite (`v2-5.2.1`).
+pub fn save_workspace_settings(
+    workspace_dir: String,
+    settings: FfiWorkspaceSettings,
+) -> Result<FfiWorkspaceSettings, String> {
+    ffi_boundary("storage", || {
+        let ep = normalize_preferred_ep(&settings.preferred_ep)?;
+        let export_fmt = normalize_export_format(&settings.default_export_format)?;
+        if !matches!(settings.default_ocr_dpi, 100 | 150 | 200 | 300) {
+            return Err(DocIntelError::invalid_input(
+                "INVALID_OCR_DPI",
+                "default_ocr_dpi must be 100, 150, 200, or 300",
+            ));
+        }
+        let mut langs: Vec<String> = settings
+            .default_ocr_languages
+            .iter()
+            .map(|l| l.trim().to_ascii_lowercase())
+            .filter(|l| !l.is_empty())
+            .collect();
+        if langs.is_empty() {
+            langs.push("en".to_string());
+        }
+        let langs_csv = langs.join(",");
+
+        let (db, _blobs, _blobs_root) = open_library_stores(&workspace_dir)?;
+        let now = now_epoch_secs_i64();
+        db.set_setting("preferred_ep", &ep, now)?;
+        db.set_setting(
+            "default_ocr_dpi",
+            &settings.default_ocr_dpi.to_string(),
+            now,
+        )?;
+        db.set_setting("default_ocr_languages", &langs_csv, now)?;
+        db.set_setting("default_export_format", &export_fmt, now)?;
+        let (zero_egress_verified, offline_subsystem_count) = verify_offline_subsystems();
+
+        Ok(FfiWorkspaceSettings {
+            preferred_ep: ep,
+            default_ocr_dpi: settings.default_ocr_dpi,
+            default_ocr_languages: langs,
+            default_export_format: export_fmt,
+            zero_egress_verified,
+            offline_subsystem_count,
+        })
+    })
+}
+
+/// Inspects on-disk SQLite/blobs/models sizes and in-memory PDFium/TileCache residency (`v2-5.2.1`).
+pub fn get_storage_and_cache_stats(
+    workspace_dir: String,
+    models_dir: Option<String>,
+) -> Result<FfiStorageCacheStats, String> {
+    ffi_boundary("storage", || {
+        let ws = workspace_dir.trim();
+        let ws_path = Path::new(ws);
+        let db_bytes = std::fs::metadata(ws_path.join("library.db"))
+            .map(|m| m.len())
+            .unwrap_or(0);
+        let (blobs_dir_bytes, blob_file_count) = dir_bytes_and_files(&ws_path.join("blobs"));
+        let models_dir_bytes = models_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| dir_bytes_and_files(Path::new(s)).0)
+            .unwrap_or(0);
+
+        let (tile_stats, open_handles) = with_pdf_runtime(|rt| {
+            Ok((
+                rt.cache.stats(),
+                u32::try_from(rt.sessions.len()).unwrap_or(u32::MAX),
+            ))
+        })?;
+
+        Ok(FfiStorageCacheStats {
+            workspace_dir: ws.to_string(),
+            library_db_bytes: db_bytes,
+            blobs_dir_bytes,
+            blob_file_count,
+            models_dir_bytes,
+            tile_cache_used_bytes: u64::try_from(tile_stats.resident_bytes).unwrap_or(u64::MAX),
+            tile_cache_max_bytes: u64::try_from(tile_stats.max_bytes).unwrap_or(u64::MAX),
+            tile_cache_entries: u64::try_from(tile_stats.entry_count).unwrap_or(u64::MAX),
+            open_pdf_handles: open_handles,
+        })
+    })
+}
+
+/// Clears in-memory PDFium TileCache textures and cached path-session mappings (`v2-5.2.1`).
+pub fn clear_runtime_caches() -> Result<FfiTileCacheStats, String> {
+    ffi_boundary("pdf", || {
+        with_pdf_runtime(|rt| {
+            rt.cache.clear();
+            rt.path_sessions.clear();
+            Ok(rt.cache.stats().into())
+        })
+    })
+}
+
+/// Renders page 0 of a local PDF or resizes a standalone scan into a compact RGBA cover thumbnail (`v2-5.2.1`).
+pub fn render_document_cover_thumbnail(
+    src_path: String,
+    max_edge_px: u32,
+    tier: FfiDeviceTier,
+) -> Result<FfiRenderedPdfBitmap, String> {
+    ffi_boundary("pdf", || {
+        let trimmed = src_path.trim();
+        if trimmed.is_empty() {
+            return Err(DocIntelError::invalid_input(
+                "EMPTY_THUMB_SRC_PATH",
+                "thumbnail source path must not be empty",
+            ));
+        }
+        let edge_cap = max_edge_px.clamp(64, 512);
+        let device_tier: DeviceTier = tier.into();
+        let limits = ResourceLimits::for_tier(device_tier);
+        let cancel = CancelToken::new();
+        let path = Path::new(trimmed);
+
+        if crate::ocr_bridge::path_looks_like_pdf(path)? {
+            let (engine, handle) = open_or_reuse_pdf_for_path(path, &limits)?;
+            let bmp = engine.render_page(
+                &handle,
+                &RenderRequest {
+                    page_index: PageIndex(0),
+                    dpi: 72,
+                    max_width_px: Some(edge_cap),
+                    max_height_px: Some(edge_cap),
+                },
+                &cancel,
+            )?;
+            return Ok(FfiRenderedPdfBitmap {
+                width: bmp.width,
+                height: bmp.height,
+                rgba_bytes: bmp.pixels_rgba,
+            });
+        }
+
+        let (img, _, _) = crate::ocr_bridge::decode_image_page_for_ocr(path, &limits, &cancel)?;
+        let max_dim = img.width.max(img.height).max(1);
+        let thumb = if max_dim > edge_cap {
+            let scale = f64::from(edge_cap) / f64::from(max_dim);
+            let pw = (f64::from(img.width) * scale).round().max(1.0) as u32;
+            let ph = (f64::from(img.height) * scale).round().max(1.0) as u32;
+            let sc = ScalingConfig::lanczos3(pw, ph);
+            scale_document_image(&img, &sc, &limits, &cancel)?.image
+        } else {
+            img
+        };
+        Ok(FfiRenderedPdfBitmap {
+            width: thumb.width,
+            height: thumb.height,
+            rgba_bytes: thumb.to_rgba8(),
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -8175,6 +8478,101 @@ mod tests {
         if let Ok(hits) = fts_hits {
             assert_eq!(hits.len(), 1);
             assert_eq!(hits[0].page_index, 0);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn workspace_settings_storage_stats_clear_caches_and_cover_thumbnail_work() {
+        let dir = std::env::temp_dir().join(format!(
+            "docintel_ffi_settings_thumb_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let ws_dir = dir.join("ws");
+        let models_dir = dir.join("models");
+        assert!(std::fs::create_dir_all(&ws_dir).is_ok());
+        assert!(std::fs::create_dir_all(&models_dir).is_ok());
+        assert!(std::fs::write(models_dir.join("dummy.onnx"), vec![1u8; 256]).is_ok());
+
+        let ws_str = ws_dir.to_string_lossy().to_string();
+        let models_str = models_dir.to_string_lossy().to_string();
+
+        let defaults = get_workspace_settings(ws_str.clone());
+        assert!(defaults.is_ok());
+        if let Ok(cfg) = defaults {
+            assert_eq!(cfg.preferred_ep, "auto");
+            assert_eq!(cfg.default_ocr_dpi, 150);
+            assert_eq!(cfg.default_ocr_languages, vec!["en".to_string()]);
+            assert_eq!(cfg.default_export_format, "pdf");
+            assert!(cfg.zero_egress_verified);
+            assert!(cfg.offline_subsystem_count >= 8);
+        }
+
+        let updated = save_workspace_settings(
+            ws_str.clone(),
+            FfiWorkspaceSettings {
+                preferred_ep: "DirectML".to_string(),
+                default_ocr_dpi: 200,
+                default_ocr_languages: vec!["en".to_string(), "es".to_string()],
+                default_export_format: "docx".to_string(),
+                zero_egress_verified: false,
+                offline_subsystem_count: 0,
+            },
+        );
+        assert!(
+            updated.is_ok(),
+            "save_workspace_settings failed: {updated:?}"
+        );
+        if let Ok(cfg) = updated {
+            assert_eq!(cfg.preferred_ep, "directml");
+            assert_eq!(cfg.default_ocr_dpi, 200);
+            assert_eq!(cfg.default_export_format, "docx");
+            assert!(cfg.zero_egress_verified);
+        }
+
+        let reloaded = get_workspace_settings(ws_str.clone());
+        assert!(reloaded.is_ok());
+        if let Ok(cfg) = reloaded {
+            assert_eq!(cfg.preferred_ep, "directml");
+            assert_eq!(cfg.default_ocr_dpi, 200);
+            assert_eq!(
+                cfg.default_ocr_languages,
+                vec!["en".to_string(), "es".to_string()]
+            );
+            assert_eq!(cfg.default_export_format, "docx");
+        }
+
+        let pdf_path = dir.join("thumb_test.pdf");
+        assert!(std::fs::write(&pdf_path, build_two_page_scanned_image_pdf()).is_ok());
+        let thumb = render_document_cover_thumbnail(
+            pdf_path.to_string_lossy().to_string(),
+            160,
+            FfiDeviceTier::StandardMobileOrLaptop,
+        );
+        assert!(thumb.is_ok(), "cover thumb failed: {thumb:?}");
+        if let Ok(bmp) = thumb {
+            assert!(bmp.width > 0 && bmp.width <= 160);
+            assert!(bmp.height > 0 && bmp.height <= 160);
+            assert_eq!(bmp.rgba_bytes.len(), (bmp.width * bmp.height * 4) as usize);
+        }
+
+        let stats = get_storage_and_cache_stats(ws_str, Some(models_str));
+        assert!(stats.is_ok());
+        if let Ok(st) = stats {
+            assert!(st.library_db_bytes > 0);
+            assert!(st.models_dir_bytes >= 256);
+            assert!(st.tile_cache_max_bytes > 0);
+        }
+
+        let cleared = clear_runtime_caches();
+        assert!(cleared.is_ok());
+        if let Ok(st) = cleared {
+            assert_eq!(st.entry_count, 0);
+            assert_eq!(st.resident_bytes, 0);
         }
 
         let _ = std::fs::remove_dir_all(&dir);

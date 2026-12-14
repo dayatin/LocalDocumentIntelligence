@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:docintel_app/core/ffi/docintel_ffi_service.dart';
 import 'package:docintel_app/core/platform/file_picker_service.dart';
 import 'package:docintel_app/core/theme/app_theme.dart';
 import 'package:docintel_app/features/library/library_controller.dart';
 import 'package:docintel_app/features/library/library_screen.dart';
+import 'package:docintel_app/features/viewer/rgba_image_decoder.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -60,6 +62,19 @@ class _FakeLibraryFfiService extends DocIntelFfiService {
 
   @override
   Future<void> ensureInitialized({ExternalLibrary? externalLibrary}) async {}
+
+  @override
+  Future<FfiRenderedPdfBitmap> renderDocumentCoverThumbnail({
+    required String srcPath,
+    int maxEdgePx = 144,
+    FfiDeviceTier? tier,
+  }) async {
+    return FfiRenderedPdfBitmap(
+      width: 4,
+      height: 4,
+      rgbaBytes: Uint8List.fromList(List<int>.filled(4 * 4 * 4, 220)),
+    );
+  }
 
   @override
   Future<FfiLibraryWorkspaceOverview> getLibraryWorkspace({
@@ -441,7 +456,9 @@ void main() {
     expect(find.text('1 docs · 2 / 2 indexed'), findsOneWidget);
 
     // 2. Edit tags interactively
-    await tester.tap(find.byKey(const Key('edit-tags-doc-lib-1')));
+    final Finder editTagsBtn = find.byKey(const Key('edit-tags-doc-lib-1'));
+    await tester.ensureVisible(editTagsBtn);
+    await tester.tap(editTagsBtn);
     await tester.pumpAndSettle();
 
     await tester.enterText(
@@ -689,6 +706,102 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(fakeFfi.lastSplitCall?.$3, 1);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'LibraryScreen renders responsive 1/2/3-column grid, cover thumbnails, and tabular numerals across breakpoints (v2-5.2.1)',
+      (WidgetTester tester) async {
+    final Directory tempDir =
+        Directory.systemTemp.createTempSync('docintel_lib_grid_v252_');
+    addTearDown(() {
+      if (tempDir.existsSync()) {
+        tempDir.deleteSync(recursive: true);
+      }
+    });
+
+    final String sep = Platform.pathSeparator;
+    final String pathA = '${tempDir.path}${sep}alpha.pdf';
+    final String pathB = '${tempDir.path}${sep}beta.pdf';
+    final String pathC = '${tempDir.path}${sep}gamma.pdf';
+    for (final String p in <String>[pathA, pathB, pathC]) {
+      File(p).writeAsBytesSync(<int>[0x25, 0x50, 0x44, 0x46]);
+    }
+
+    Future<ui.Image> syncCoverDecoder(
+      Uint8List rgbaBytes,
+      int width,
+      int height,
+    ) async {
+      final ui.PictureRecorder recorder = ui.PictureRecorder();
+      final Canvas canvas = Canvas(recorder);
+      canvas.drawRect(
+        Rect.fromLTWH(0, 0, width.toDouble(), height.toDouble()),
+        Paint()..color = const Color(0xFFE2E8F0),
+      );
+      final ui.Picture picture = recorder.endRecording();
+      final ui.Image image = picture.toImageSync(width, height);
+      picture.dispose();
+      return image;
+    }
+
+    final _FakeLibraryFfiService fakeFfi = _FakeLibraryFfiService();
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        key: const ValueKey<String>('library-responsive-grid-scope'),
+        overrides: [
+          docIntelFfiProvider.overrideWithValue(fakeFfi),
+          rgbaImageDecoderProvider.overrideWithValue(syncCoverDecoder),
+          fileSelectorBackendProvider.overrideWithValue(
+            _TestFileSelectorBackend(
+              pathA,
+              'alpha.pdf',
+              extraFiles: <XFile>[
+                XFile(pathB, name: 'beta.pdf'),
+                XFile(pathC, name: 'gamma.pdf'),
+              ],
+            ),
+          ),
+          libraryWorkspaceDirOverrideProvider.overrideWithValue(tempDir.path),
+          modelsDirOverrideProvider.overrideWithValue('${tempDir.path}${sep}models'),
+        ],
+        child: const MaterialApp(home: Scaffold(body: LibraryScreen())),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('library-select-document-button')));
+    await tester.pumpAndSettle();
+
+    // Expanded desktop (>=1024px) -> 3 columns + decoded RawImage cover thumbnails + tabular numerals.
+    expect(find.byKey(const Key('library-doc-grid-cols-3')), findsOneWidget);
+    expect(find.byKey(const Key('library-doc-thumb-doc-lib-1')), findsOneWidget);
+    expect(find.byKey(const Key('library-doc-thumb-doc-lib-2')), findsOneWidget);
+    expect(find.byKey(const Key('library-doc-thumb-doc-lib-3')), findsOneWidget);
+
+    final Text indexedSummaryText = tester.widget<Text>(
+      find.text('3 docs · 6 / 6 indexed'),
+    );
+    expect(
+      indexedSummaryText.style?.fontFeatures,
+      contains(const ui.FontFeature.tabularFigures()),
+    );
+    expect(tester.takeException(), isNull);
+
+    // Medium tablet viewport (800x800) -> 2 columns.
+    tester.view.physicalSize = const Size(800, 800);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('library-doc-grid-cols-2')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // Compact mobile viewport (420x800) -> 1 column.
+    tester.view.physicalSize = const Size(420, 800);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('library-doc-grid-cols-1')), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

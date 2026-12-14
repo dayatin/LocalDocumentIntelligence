@@ -110,6 +110,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  FfiWorkspaceSettings dco_decode_box_autoadd_ffi_workspace_settings(
+    dynamic raw,
+  );
+
+  @protected
   int dco_decode_box_autoadd_u_32(dynamic raw);
 
   @protected
@@ -351,6 +356,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FfiStageTimingsReport dco_decode_ffi_stage_timings_report(dynamic raw);
 
   @protected
+  FfiStorageCacheStats dco_decode_ffi_storage_cache_stats(dynamic raw);
+
+  @protected
   FfiSubsystemInfo dco_decode_ffi_subsystem_info(dynamic raw);
 
   @protected
@@ -376,6 +384,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FfiViewportTileBatch dco_decode_ffi_viewport_tile_batch(dynamic raw);
+
+  @protected
+  FfiWorkspaceSettings dco_decode_ffi_workspace_settings(dynamic raw);
 
   @protected
   int dco_decode_i_32(dynamic raw);
@@ -652,6 +663,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FfiTranslationReport sse_decode_box_autoadd_ffi_translation_report(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiWorkspaceSettings sse_decode_box_autoadd_ffi_workspace_settings(
     SseDeserializer deserializer,
   );
 
@@ -989,6 +1005,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  FfiStorageCacheStats sse_decode_ffi_storage_cache_stats(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   FfiSubsystemInfo sse_decode_ffi_subsystem_info(SseDeserializer deserializer);
 
   @protected
@@ -1028,6 +1049,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FfiViewportTileBatch sse_decode_ffi_viewport_tile_batch(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiWorkspaceSettings sse_decode_ffi_workspace_settings(
     SseDeserializer deserializer,
   );
 
@@ -1360,6 +1386,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_ffi_translation_report(
     FfiTranslationReport self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_ffi_workspace_settings(
+    FfiWorkspaceSettings self,
     SseSerializer serializer,
   );
 
@@ -1787,6 +1819,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_ffi_storage_cache_stats(
+    FfiStorageCacheStats self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_ffi_subsystem_info(
     FfiSubsystemInfo self,
     SseSerializer serializer,
@@ -1837,6 +1875,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_ffi_viewport_tile_batch(
     FfiViewportTileBatch self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_workspace_settings(
+    FfiWorkspaceSettings self,
     SseSerializer serializer,
   );
 
