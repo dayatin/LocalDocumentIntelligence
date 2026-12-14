@@ -65,3 +65,7 @@
 ## 2026-12-14 — Subphase `v2-2.2.1`
 
 - [x] `[V2-P0-4]` Fully resolved (`v2-2.1.1` + `v2-2.2.1`): wired `Run OCR`, live streaming progress/cancel (`library-ocr-progress-card`), `Searchable PDF` save-path export, and accurate `X / N indexed · P pending OCR` badge in `LibraryScreen`/`LibraryController`, plus single-page OCR (`OCR Page`), full-document streaming OCR (`OCR All`), `Searchable PDF`, missing-model diagnostics, and recovered OCR text + FTS5 card in `DocumentViewerScreen`/`DocumentViewerController`.
+
+## 2026-12-14 — Subphase `v2-3.1.1`
+
+- [ ] `[V2-P0-5]` Partial milestone (`v2-3.1.1` Model onboarding & EP status completed; `v2-3.2.1`..`v2-4.2.1` remaining): exposed `probe_hardware_capabilities`, `list_curated_starter_packs`, `compute_file_sha256`, and `stream_download_verified_model_bundle` (with `StreamSink::add_error` forwarding and `cancel_job` support) via `docintel-ffi` + FRB v2, and redesigned `ModelsController`/`ModelsScreen` to surface live `DeviceTier` / EP / OCR readiness, curated starter packs with `Recommended` / `Installed` indicators, live streaming HTTPS download progress & cancel controls, and auto-hashed single-`.onnx` import with `FfiModelPackageKind` selection.

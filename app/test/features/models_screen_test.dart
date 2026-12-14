@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:docintel_app/core/ffi/docintel_ffi_service.dart';
@@ -12,9 +13,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _TestFileSelectorBackend implements FileSelectorBackend {
-  _TestFileSelectorBackend(this.pickedPath);
+  _TestFileSelectorBackend(this.pickedPath, {this.pickedName = 'manifest.json'});
 
   final String pickedPath;
+  final String pickedName;
 
   @override
   Future<FileSaveLocation?> getSaveLocation({
@@ -27,13 +29,112 @@ class _TestFileSelectorBackend implements FileSelectorBackend {
   Future<List<XFile>> openFiles({
     required List<XTypeGroup> acceptedTypeGroups,
   }) async {
-    return <XFile>[XFile(pickedPath, name: 'manifest.json')];
+    return <XFile>[XFile(pickedPath, name: pickedName)];
   }
 }
 
 class _FakeModelsFfiService extends DocIntelFfiService {
   final List<FfiInstalledModelRecord> _installed = <FfiInstalledModelRecord>[];
   bool lastDownloadCalled = false;
+  FfiModelPackageKind? lastSingleImportKind;
+  String? lastCancelledJobId;
+  bool holdDownloadForCancel = false;
+  Completer<void>? _cancelGate;
+
+  @override
+  Future<FfiHardwareCapabilityReport> probeHardwareCapabilities() async {
+    return FfiHardwareCapabilityReport(
+      deviceTier: FfiDeviceTier.standardMobileOrLaptop,
+      recommendedModelTier: FfiModelPackageTier.standard,
+      os: 'windows',
+      arch: 'x86_64',
+      logicalCores: 8,
+      physicalCoresEst: 4,
+      totalRamMb: BigInt.from(8192),
+      availableRamMb: BigInt.from(4096),
+      memoryLoadPct: 50,
+      simdFeatures: const <String>['avx2'],
+      hasFastSimd: true,
+      directmlSupported: true,
+      coremlSupported: false,
+      xnnpackSupported: true,
+      npuDetected: false,
+      availableProviders: const <String>['DirectML', 'XNNPACK', 'CPU'],
+      adapterLabels: const <String>['Integrated GPU'],
+      ortAvailable: true,
+      ortLibraryPath: '/fake/onnxruntime.dll',
+      peakRssBudgetMb: 900,
+      tileCacheBudgetMb: 256,
+      recommendedWorkers: 4,
+      classificationReason: 'Test desktop profile',
+    );
+  }
+
+  @override
+  Future<FfiOcrEngineStatus> getOcrEngineStatus({
+    required String modelsDir,
+  }) async {
+    final List<String> readyIds = _installed
+        .map((FfiInstalledModelRecord r) => r.packageId)
+        .toList();
+    return FfiOcrEngineStatus(
+      ready: readyIds.isNotEmpty,
+      ortAvailable: true,
+      ortLibraryPath: '/fake/onnxruntime.dll',
+      tesseractAvailable: false,
+      tesseractBinaryPath: null,
+      readyPackIds: readyIds,
+      supportedLanguages: readyIds.isNotEmpty ? const <String>['en'] : const <String>[],
+      activeBackend: readyIds.isNotEmpty ? 'paddle_ort_v1' : 'unavailable',
+      diagnosticMessage: readyIds.isEmpty
+          ? 'Install an OCR bundle to enable offline recognition.'
+          : null,
+    );
+  }
+
+  @override
+  Future<List<FfiCuratedStarterPack>> listCuratedStarterPacks() async {
+    return const <FfiCuratedStarterPack>[
+      FfiCuratedStarterPack(
+        packageId: 'ppocr-v4-en-tiny',
+        displayName: 'PaddleOCR v4 English (Compact INT8)',
+        description: 'Fast offline English OCR.',
+        version: '4.0.0',
+        kind: FfiModelPackageKind.ocrBundle,
+        tier: FfiModelPackageTier.tiny,
+        license: 'Apache-2.0',
+        languages: <String>['en', 'latin'],
+        estimatedSizeMb: 12,
+        manifestUrl: 'https://models.example.org/ppocr-v4-en-tiny/manifest.json',
+      ),
+      FfiCuratedStarterPack(
+        packageId: 'ppocr-v4-multi-standard',
+        displayName: 'PaddleOCR v4 Multilingual (Standard)',
+        description: 'Balanced multilingual OCR pack.',
+        version: '4.1.0',
+        kind: FfiModelPackageKind.ocrBundle,
+        tier: FfiModelPackageTier.standard,
+        license: 'Apache-2.0',
+        languages: <String>['en', 'de', 'fr'],
+        estimatedSizeMb: 28,
+        manifestUrl: 'https://models.example.org/ppocr-v4-multi-standard/manifest.json',
+      ),
+    ];
+  }
+
+  @override
+  Future<String> computeFileSha256({required String path}) async {
+    return '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+  }
+
+  @override
+  Future<bool> cancelJob(String jobId) async {
+    lastCancelledJobId = jobId;
+    if (_cancelGate != null && !_cancelGate!.isCompleted) {
+      _cancelGate!.complete();
+    }
+    return true;
+  }
 
   @override
   Future<List<FfiInstalledModelRecord>> listInstalledModels({
@@ -113,13 +214,59 @@ class _FakeModelsFfiService extends DocIntelFfiService {
   }
 
   @override
-  Future<FfiInstalledModelRecord> downloadVerifiedModelBundle({
+  Future<FfiInstalledModelRecord> importOfflineModelFile({
+    required String modelsDir,
+    required String packageId,
+    required String version,
+    required String license,
+    required FfiModelPackageKind kind,
+    required FfiModelPackageTier tier,
+    required String onnxPath,
+    required String expectedSha256,
+  }) async {
+    lastSingleImportKind = kind;
+    final FfiInstalledModelRecord rec = FfiInstalledModelRecord(
+      packageId: packageId,
+      version: version,
+      kind: kind,
+      tier: tier,
+      license: license,
+      languages: const <String>['en'],
+      installDir: '$modelsDir/packages/$packageId/$version',
+      source: FfiModelInstallSource.offlineLocalFile,
+      totalBytes: BigInt.from(1024),
+      verifiedSha256: expectedSha256,
+      signerKeyId: null,
+      signatureVerified: false,
+      installedAtEpochSecs: BigInt.from(1700000002),
+    );
+    _installed.add(rec);
+    return rec;
+  }
+
+  @override
+  Stream<FfiModelDownloadEvent> streamDownloadVerifiedModelBundle({
+    required String jobId,
     required String modelsDir,
     required String manifestUrl,
     required bool offlineLockEnabled,
     required bool userOptInConfirmed,
-  }) async {
+  }) async* {
     lastDownloadCalled = true;
+    yield FfiModelDownloadEvent.started(jobId: jobId, manifestUrl: manifestUrl);
+    yield FfiModelDownloadEvent.progress(
+      jobId: jobId,
+      packageId: 'dl-pack-standard',
+      fileRelPath: 'det.onnx',
+      bytesDownloaded: BigInt.from(2048),
+      totalBytes: BigInt.from(4096),
+      resumedFromBytes: BigInt.zero,
+    );
+    if (holdDownloadForCancel) {
+      _cancelGate = Completer<void>();
+      await _cancelGate!.future;
+      throw StateError('Cancelled download job $jobId');
+    }
     final FfiInstalledModelRecord rec = FfiInstalledModelRecord(
       packageId: 'dl-pack-standard',
       version: '1.1.0',
@@ -136,7 +283,7 @@ class _FakeModelsFfiService extends DocIntelFfiService {
       installedAtEpochSecs: BigInt.from(1700000001),
     );
     _installed.add(rec);
-    return rec;
+    yield FfiModelDownloadEvent.finished(jobId: jobId, record: rec);
   }
 }
 
@@ -216,7 +363,13 @@ void main() {
       find.byKey(const Key('model-item-ppocr-v4-latin-tiny')),
       findsOneWidget,
     );
-    expect(find.textContaining('Apache-2.0'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('model-item-ppocr-v4-latin-tiny')),
+        matching: find.textContaining('Apache-2.0'),
+      ),
+      findsOneWidget,
+    );
 
     // Verify action works and emits status banner.
     final Finder verifyBtn =
@@ -282,23 +435,151 @@ void main() {
     await tester.pumpAndSettle();
 
     // Enter HTTPS URL and check opt-in consent box.
+    final Finder urlFieldFinder =
+        find.byKey(const Key('models-manifest-url-field'));
+    await tester.ensureVisible(urlFieldFinder);
+    await tester.pumpAndSettle();
     await tester.enterText(
-      find.byKey(const Key('models-manifest-url-field')),
+      urlFieldFinder,
       'https://models.example.org/manifest.json',
     );
-    await tester.tap(find.byKey(const Key('models-optin-checkbox')));
+    final Finder optInFinder = find.byKey(const Key('models-optin-checkbox'));
+    await tester.ensureVisible(optInFinder);
+    await tester.pumpAndSettle();
+    await tester.tap(optInFinder);
     await tester.pumpAndSettle();
 
-    final FilledButton dlBtn = tester.widget<FilledButton>(
-      find.byKey(const Key('models-download-button')),
-    );
+    final Finder dlBtnFinder = find.byKey(const Key('models-download-button'));
+    await tester.ensureVisible(dlBtnFinder);
+    await tester.pumpAndSettle();
+    final FilledButton dlBtn = tester.widget<FilledButton>(dlBtnFinder);
     expect(dlBtn.onPressed, isNotNull);
 
-    await tester.tap(find.byKey(const Key('models-download-button')));
+    await tester.tap(dlBtnFinder);
     await tester.pumpAndSettle();
 
     expect(fakeFfi.lastDownloadCalled, isTrue);
     expect(find.byKey(const Key('model-item-dl-pack-standard')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'ModelsScreen renders hardware readiness, curated starter packs, streaming progress cancel, and kind/auto-SHA import',
+      (WidgetTester tester) async {
+    final Directory tmpRoot =
+        Directory.systemTemp.createTempSync('docintel_models_v2_');
+    addTearDown(() {
+      if (tmpRoot.existsSync()) {
+        tmpRoot.deleteSync(recursive: true);
+      }
+    });
+
+    final AppPaths testPaths = _syncTestPaths(tmpRoot);
+    final File dummyOnnx =
+        File('${tmpRoot.path}${Platform.pathSeparator}table_rec.onnx')
+          ..writeAsBytesSync(<int>[1, 2, 3, 4]);
+    final _FakeModelsFfiService fakeFfi = _FakeModelsFfiService();
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          docIntelFfiProvider.overrideWithValue(fakeFfi),
+          appPathsProvider.overrideWith((Ref ref) async => testPaths),
+          fileSelectorBackendProvider.overrideWithValue(
+            _TestFileSelectorBackend(
+              dummyOnnx.path,
+              pickedName: 'table_rec.onnx',
+            ),
+          ),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: const Scaffold(body: ModelsScreen()),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 1. Hardware capability summary & curated starter packs rendered.
+    expect(find.byKey(const Key('models-hardware-summary')), findsOneWidget);
+    expect(find.byKey(const Key('models-device-tier-chip')), findsOneWidget);
+    expect(find.textContaining('DirectML, XNNPACK, CPU'), findsOneWidget);
+    expect(find.byKey(const Key('models-ocr-readiness-chip')), findsOneWidget);
+    expect(find.byKey(const Key('models-starter-packs-card')), findsOneWidget);
+    expect(find.text('Recommended'), findsOneWidget);
+
+    // 2. Staging a curated pack manifest populates the HTTPS URL field.
+    final Finder useUrlFinder =
+        find.byKey(const Key('starter-pack-use-ppocr-v4-multi-standard'));
+    await tester.ensureVisible(useUrlFinder);
+    await tester.pumpAndSettle();
+    await tester.tap(useUrlFinder);
+    await tester.pumpAndSettle();
+    final Finder urlFieldFinder =
+        find.byKey(const Key('models-manifest-url-field'));
+    await tester.ensureVisible(urlFieldFinder);
+    await tester.pumpAndSettle();
+    final TextField urlField = tester.widget<TextField>(urlFieldFinder);
+    expect(
+      urlField.controller?.text,
+      contains('ppocr-v4-multi-standard/manifest.json'),
+    );
+
+    // 3. Single ONNX import auto-populates SHA-256 and respects Package Kind selection.
+    final Finder importBtnFinder =
+        find.byKey(const Key('models-import-offline-button'));
+    await tester.ensureVisible(importBtnFinder);
+    await tester.pumpAndSettle();
+    await tester.tap(importBtnFinder);
+    await tester.pumpAndSettle();
+    expect(find.text('Offline Model Verification'), findsOneWidget);
+    final TextField shaField = tester.widget<TextField>(
+      find.widgetWithText(TextField, 'Expected SHA-256 (64 hex)'),
+    );
+    expect(shaField.controller?.text.length, 64);
+
+    await tester.tap(find.byKey(const Key('single-import-kind-dropdown')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('layoutOrTable').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Import'));
+    await tester.pumpAndSettle();
+    expect(fakeFfi.lastSingleImportKind, FfiModelPackageKind.layoutOrTable);
+
+    // 4. Streaming HTTPS download displays live progress bar and supports cooperative cancel.
+    final BuildContext ctx = tester.element(find.byType(ModelsScreen));
+    ProviderScope.containerOf(ctx)
+        .read(appSettingsProvider.notifier)
+        .setOfflineLock(false);
+    await tester.pumpAndSettle();
+
+    final Finder optInBox = find.byKey(const Key('models-optin-checkbox'));
+    await tester.ensureVisible(optInBox);
+    await tester.pumpAndSettle();
+    await tester.tap(optInBox);
+    await tester.pumpAndSettle();
+
+    fakeFfi.holdDownloadForCancel = true;
+    final Finder dlBtn = find.byKey(const Key('models-download-button'));
+    await tester.ensureVisible(dlBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(dlBtn);
+    await tester.pump();
+    await tester.pump();
+
+    expect(
+      find.byKey(const Key('models-download-progress-card')),
+      findsOneWidget,
+    );
+    expect(find.textContaining('2.0 KiB / 4.0 KiB'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('models-download-cancel-button')));
+    await tester.pumpAndSettle();
+    expect(fakeFfi.lastCancelledJobId, isNotNull);
+    expect(
+      find.byKey(const Key('models-download-progress-card')),
+      findsNothing,
+    );
     expect(tester.takeException(), isNull);
   });
 }

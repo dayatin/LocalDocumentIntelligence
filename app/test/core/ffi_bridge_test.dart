@@ -1096,6 +1096,55 @@ void main() {
     );
     expect(inspected.recoveredDirectCount, greaterThanOrEqualTo(1));
   });
+
+  test(
+      'hardware capability probe, curated starter packs, SHA-256, and offline-blocked download stream work via FFI (v2-3.1.1)',
+      () async {
+    final ProviderContainer container = ProviderContainer();
+    addTearDown(container.dispose);
+
+    final DocIntelFfiService service = container.read(docIntelFfiProvider);
+    await service.ensureInitialized();
+
+    final FfiHardwareCapabilityReport hw =
+        await service.probeHardwareCapabilities();
+    expect(hw.logicalCores, greaterThanOrEqualTo(1));
+    expect(hw.totalRamMb, greaterThan(BigInt.zero));
+    expect(hw.availableProviders, contains('CPU'));
+    expect(hw.peakRssBudgetMb, greaterThan(0));
+
+    final List<FfiCuratedStarterPack> packs =
+        await service.listCuratedStarterPacks();
+    expect(packs.length, greaterThanOrEqualTo(3));
+    expect(packs.any((FfiCuratedStarterPack p) => p.packageId == 'ppocr-v4-en-tiny'), isTrue);
+
+    final Directory tmp =
+        Directory.systemTemp.createTempSync('docintel_ffi_models_v2_');
+    addTearDown(() {
+      if (tmp.existsSync()) {
+        tmp.deleteSync(recursive: true);
+      }
+    });
+    final File sampleWeight =
+        File('${tmp.path}${Platform.pathSeparator}weight.onnx')
+          ..writeAsBytesSync('offline-weights'.codeUnits);
+    final String digest =
+        await service.computeFileSha256(path: sampleWeight.path);
+    expect(digest, equals(_sha256Hex('offline-weights'.codeUnits)));
+
+    await expectLater(
+      service
+          .streamDownloadVerifiedModelBundle(
+            jobId: 'dart-dl-blocked-1',
+            modelsDir: '${tmp.path}${Platform.pathSeparator}models',
+            manifestUrl: 'https://models.example.org/manifest.json',
+            offlineLockEnabled: true,
+            userOptInConfirmed: true,
+          )
+          .toList(),
+      throwsA(anything),
+    );
+  });
 }
 
 void _pbVarint(int n, List<int> out) {

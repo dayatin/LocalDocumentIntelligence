@@ -301,6 +301,75 @@ class _MutableModelsFfi extends DocIntelFfiService {
   }
 
   @override
+  Future<FfiHardwareCapabilityReport> probeHardwareCapabilities() async {
+    return FfiHardwareCapabilityReport(
+      deviceTier: FfiDeviceTier.standardMobileOrLaptop,
+      recommendedModelTier: FfiModelPackageTier.standard,
+      os: 'linux',
+      arch: 'x86_64',
+      logicalCores: 4,
+      physicalCoresEst: 2,
+      totalRamMb: BigInt.from(4096),
+      availableRamMb: BigInt.from(2048),
+      memoryLoadPct: 50,
+      simdFeatures: const <String>['avx2'],
+      hasFastSimd: true,
+      directmlSupported: false,
+      coremlSupported: false,
+      xnnpackSupported: true,
+      npuDetected: false,
+      availableProviders: const <String>['XNNPACK', 'CPU'],
+      adapterLabels: const <String>[],
+      ortAvailable: true,
+      ortLibraryPath: null,
+      peakRssBudgetMb: 900,
+      tileCacheBudgetMb: 256,
+      recommendedWorkers: 2,
+      classificationReason: 'Mutable fake hardware profile',
+    );
+  }
+
+  @override
+  Future<FfiOcrEngineStatus> getOcrEngineStatus({
+    required String modelsDir,
+  }) async {
+    return FfiOcrEngineStatus(
+      ready: models.isNotEmpty,
+      ortAvailable: true,
+      ortLibraryPath: null,
+      tesseractAvailable: false,
+      tesseractBinaryPath: null,
+      readyPackIds: models.map((FfiInstalledModelRecord m) => m.packageId).toList(),
+      supportedLanguages: const <String>['en'],
+      activeBackend: models.isNotEmpty ? 'paddle_ort_v1' : 'unavailable',
+      diagnosticMessage: null,
+    );
+  }
+
+  @override
+  Future<List<FfiCuratedStarterPack>> listCuratedStarterPacks() async {
+    return const <FfiCuratedStarterPack>[];
+  }
+
+  @override
+  Future<String> computeFileSha256({required String path}) async {
+    return '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+  }
+
+  @override
+  Stream<FfiModelDownloadEvent> streamDownloadVerifiedModelBundle({
+    required String jobId,
+    required String modelsDir,
+    required String manifestUrl,
+    required bool offlineLockEnabled,
+    required bool userOptInConfirmed,
+  }) async* {
+    if (throwOnNextCall) _fail('streamDownloadVerifiedModelBundle');
+    yield FfiModelDownloadEvent.started(jobId: jobId, manifestUrl: manifestUrl);
+    yield FfiModelDownloadEvent.finished(jobId: jobId, record: models.first);
+  }
+
+  @override
   Future<FfiInstalledModelRecord> downloadVerifiedModelBundle({
     required String modelsDir,
     required String manifestUrl,

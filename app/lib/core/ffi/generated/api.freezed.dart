@@ -1335,6 +1335,426 @@ String toString() {
 
 
 /// @nodoc
+mixin _$FfiModelDownloadEvent {
+
+/// Active cancellable job identifier.
+ String get jobId;
+/// Create a copy of FfiModelDownloadEvent
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$FfiModelDownloadEventCopyWith<FfiModelDownloadEvent> get copyWith => _$FfiModelDownloadEventCopyWithImpl<FfiModelDownloadEvent>(this as FfiModelDownloadEvent, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is FfiModelDownloadEvent&&(identical(other.jobId, jobId) || other.jobId == jobId));
+}
+
+
+@override
+int get hashCode => Object.hash(runtimeType,jobId);
+
+@override
+String toString() {
+  return 'FfiModelDownloadEvent(jobId: $jobId)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $FfiModelDownloadEventCopyWith<$Res>  {
+  factory $FfiModelDownloadEventCopyWith(FfiModelDownloadEvent value, $Res Function(FfiModelDownloadEvent) _then) = _$FfiModelDownloadEventCopyWithImpl;
+@useResult
+$Res call({
+ String jobId
+});
+
+
+
+
+}
+/// @nodoc
+class _$FfiModelDownloadEventCopyWithImpl<$Res>
+    implements $FfiModelDownloadEventCopyWith<$Res> {
+  _$FfiModelDownloadEventCopyWithImpl(this._self, this._then);
+
+  final FfiModelDownloadEvent _self;
+  final $Res Function(FfiModelDownloadEvent) _then;
+
+/// Create a copy of FfiModelDownloadEvent
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') @override $Res call({Object? jobId = null,}) {
+  return _then(_self.copyWith(
+jobId: null == jobId ? _self.jobId : jobId // ignore: cast_nullable_to_non_nullable
+as String,
+  ));
+}
+
+}
+
+
+/// Adds pattern-matching-related methods to [FfiModelDownloadEvent].
+extension FfiModelDownloadEventPatterns on FfiModelDownloadEvent {
+/// A variant of `map` that fallback to returning `orElse`.
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case final Subclass value:
+///     return ...;
+///   case _:
+///     return orElse();
+/// }
+/// ```
+
+@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( FfiModelDownloadEvent_Started value)?  started,TResult Function( FfiModelDownloadEvent_Progress value)?  progress,TResult Function( FfiModelDownloadEvent_Finished value)?  finished,required TResult orElse(),}){
+final _that = this;
+switch (_that) {
+case FfiModelDownloadEvent_Started() when started != null:
+return started(_that);case FfiModelDownloadEvent_Progress() when progress != null:
+return progress(_that);case FfiModelDownloadEvent_Finished() when finished != null:
+return finished(_that);case _:
+  return orElse();
+
+}
+}
+/// A `switch`-like method, using callbacks.
+///
+/// Callbacks receives the raw object, upcasted.
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case final Subclass value:
+///     return ...;
+///   case final Subclass2 value:
+///     return ...;
+/// }
+/// ```
+
+@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( FfiModelDownloadEvent_Started value)  started,required TResult Function( FfiModelDownloadEvent_Progress value)  progress,required TResult Function( FfiModelDownloadEvent_Finished value)  finished,}){
+final _that = this;
+switch (_that) {
+case FfiModelDownloadEvent_Started():
+return started(_that);case FfiModelDownloadEvent_Progress():
+return progress(_that);case FfiModelDownloadEvent_Finished():
+return finished(_that);}
+}
+/// A variant of `map` that fallback to returning `null`.
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case final Subclass value:
+///     return ...;
+///   case _:
+///     return null;
+/// }
+/// ```
+
+@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( FfiModelDownloadEvent_Started value)?  started,TResult? Function( FfiModelDownloadEvent_Progress value)?  progress,TResult? Function( FfiModelDownloadEvent_Finished value)?  finished,}){
+final _that = this;
+switch (_that) {
+case FfiModelDownloadEvent_Started() when started != null:
+return started(_that);case FfiModelDownloadEvent_Progress() when progress != null:
+return progress(_that);case FfiModelDownloadEvent_Finished() when finished != null:
+return finished(_that);case _:
+  return null;
+
+}
+}
+/// A variant of `when` that fallback to an `orElse` callback.
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case Subclass(:final field):
+///     return ...;
+///   case _:
+///     return orElse();
+/// }
+/// ```
+
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( String jobId,  String manifestUrl)?  started,TResult Function( String jobId,  String packageId,  String fileRelPath,  BigInt bytesDownloaded,  BigInt? totalBytes,  BigInt resumedFromBytes)?  progress,TResult Function( String jobId,  FfiInstalledModelRecord record)?  finished,required TResult orElse(),}) {final _that = this;
+switch (_that) {
+case FfiModelDownloadEvent_Started() when started != null:
+return started(_that.jobId,_that.manifestUrl);case FfiModelDownloadEvent_Progress() when progress != null:
+return progress(_that.jobId,_that.packageId,_that.fileRelPath,_that.bytesDownloaded,_that.totalBytes,_that.resumedFromBytes);case FfiModelDownloadEvent_Finished() when finished != null:
+return finished(_that.jobId,_that.record);case _:
+  return orElse();
+
+}
+}
+/// A `switch`-like method, using callbacks.
+///
+/// As opposed to `map`, this offers destructuring.
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case Subclass(:final field):
+///     return ...;
+///   case Subclass2(:final field2):
+///     return ...;
+/// }
+/// ```
+
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( String jobId,  String manifestUrl)  started,required TResult Function( String jobId,  String packageId,  String fileRelPath,  BigInt bytesDownloaded,  BigInt? totalBytes,  BigInt resumedFromBytes)  progress,required TResult Function( String jobId,  FfiInstalledModelRecord record)  finished,}) {final _that = this;
+switch (_that) {
+case FfiModelDownloadEvent_Started():
+return started(_that.jobId,_that.manifestUrl);case FfiModelDownloadEvent_Progress():
+return progress(_that.jobId,_that.packageId,_that.fileRelPath,_that.bytesDownloaded,_that.totalBytes,_that.resumedFromBytes);case FfiModelDownloadEvent_Finished():
+return finished(_that.jobId,_that.record);}
+}
+/// A variant of `when` that fallback to returning `null`
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case Subclass(:final field):
+///     return ...;
+///   case _:
+///     return null;
+/// }
+/// ```
+
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( String jobId,  String manifestUrl)?  started,TResult? Function( String jobId,  String packageId,  String fileRelPath,  BigInt bytesDownloaded,  BigInt? totalBytes,  BigInt resumedFromBytes)?  progress,TResult? Function( String jobId,  FfiInstalledModelRecord record)?  finished,}) {final _that = this;
+switch (_that) {
+case FfiModelDownloadEvent_Started() when started != null:
+return started(_that.jobId,_that.manifestUrl);case FfiModelDownloadEvent_Progress() when progress != null:
+return progress(_that.jobId,_that.packageId,_that.fileRelPath,_that.bytesDownloaded,_that.totalBytes,_that.resumedFromBytes);case FfiModelDownloadEvent_Finished() when finished != null:
+return finished(_that.jobId,_that.record);case _:
+  return null;
+
+}
+}
+
+}
+
+/// @nodoc
+
+
+class FfiModelDownloadEvent_Started extends FfiModelDownloadEvent {
+  const FfiModelDownloadEvent_Started({required this.jobId, required this.manifestUrl}): super._();
+  
+
+/// Active cancellable job identifier.
+@override final  String jobId;
+/// Manifest URL being fetched.
+ final  String manifestUrl;
+
+/// Create a copy of FfiModelDownloadEvent
+/// with the given fields replaced by the non-null parameter values.
+@override @JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$FfiModelDownloadEvent_StartedCopyWith<FfiModelDownloadEvent_Started> get copyWith => _$FfiModelDownloadEvent_StartedCopyWithImpl<FfiModelDownloadEvent_Started>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is FfiModelDownloadEvent_Started&&(identical(other.jobId, jobId) || other.jobId == jobId)&&(identical(other.manifestUrl, manifestUrl) || other.manifestUrl == manifestUrl));
+}
+
+
+@override
+int get hashCode => Object.hash(runtimeType,jobId,manifestUrl);
+
+@override
+String toString() {
+  return 'FfiModelDownloadEvent.started(jobId: $jobId, manifestUrl: $manifestUrl)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $FfiModelDownloadEvent_StartedCopyWith<$Res> implements $FfiModelDownloadEventCopyWith<$Res> {
+  factory $FfiModelDownloadEvent_StartedCopyWith(FfiModelDownloadEvent_Started value, $Res Function(FfiModelDownloadEvent_Started) _then) = _$FfiModelDownloadEvent_StartedCopyWithImpl;
+@override @useResult
+$Res call({
+ String jobId, String manifestUrl
+});
+
+
+
+
+}
+/// @nodoc
+class _$FfiModelDownloadEvent_StartedCopyWithImpl<$Res>
+    implements $FfiModelDownloadEvent_StartedCopyWith<$Res> {
+  _$FfiModelDownloadEvent_StartedCopyWithImpl(this._self, this._then);
+
+  final FfiModelDownloadEvent_Started _self;
+  final $Res Function(FfiModelDownloadEvent_Started) _then;
+
+/// Create a copy of FfiModelDownloadEvent
+/// with the given fields replaced by the non-null parameter values.
+@override @pragma('vm:prefer-inline') $Res call({Object? jobId = null,Object? manifestUrl = null,}) {
+  return _then(FfiModelDownloadEvent_Started(
+jobId: null == jobId ? _self.jobId : jobId // ignore: cast_nullable_to_non_nullable
+as String,manifestUrl: null == manifestUrl ? _self.manifestUrl : manifestUrl // ignore: cast_nullable_to_non_nullable
+as String,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class FfiModelDownloadEvent_Progress extends FfiModelDownloadEvent {
+  const FfiModelDownloadEvent_Progress({required this.jobId, required this.packageId, required this.fileRelPath, required this.bytesDownloaded, this.totalBytes, required this.resumedFromBytes}): super._();
+  
+
+/// Active cancellable job identifier.
+@override final  String jobId;
+/// Target package identifier.
+ final  String packageId;
+/// Artifact path inside package.
+ final  String fileRelPath;
+/// Verified cumulative bytes transferred for this artifact so far.
+ final  BigInt bytesDownloaded;
+/// Total artifact size in bytes if known.
+ final  BigInt? totalBytes;
+/// Resumed offset in bytes (`0` for fresh downloads).
+ final  BigInt resumedFromBytes;
+
+/// Create a copy of FfiModelDownloadEvent
+/// with the given fields replaced by the non-null parameter values.
+@override @JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$FfiModelDownloadEvent_ProgressCopyWith<FfiModelDownloadEvent_Progress> get copyWith => _$FfiModelDownloadEvent_ProgressCopyWithImpl<FfiModelDownloadEvent_Progress>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is FfiModelDownloadEvent_Progress&&(identical(other.jobId, jobId) || other.jobId == jobId)&&(identical(other.packageId, packageId) || other.packageId == packageId)&&(identical(other.fileRelPath, fileRelPath) || other.fileRelPath == fileRelPath)&&(identical(other.bytesDownloaded, bytesDownloaded) || other.bytesDownloaded == bytesDownloaded)&&(identical(other.totalBytes, totalBytes) || other.totalBytes == totalBytes)&&(identical(other.resumedFromBytes, resumedFromBytes) || other.resumedFromBytes == resumedFromBytes));
+}
+
+
+@override
+int get hashCode => Object.hash(runtimeType,jobId,packageId,fileRelPath,bytesDownloaded,totalBytes,resumedFromBytes);
+
+@override
+String toString() {
+  return 'FfiModelDownloadEvent.progress(jobId: $jobId, packageId: $packageId, fileRelPath: $fileRelPath, bytesDownloaded: $bytesDownloaded, totalBytes: $totalBytes, resumedFromBytes: $resumedFromBytes)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $FfiModelDownloadEvent_ProgressCopyWith<$Res> implements $FfiModelDownloadEventCopyWith<$Res> {
+  factory $FfiModelDownloadEvent_ProgressCopyWith(FfiModelDownloadEvent_Progress value, $Res Function(FfiModelDownloadEvent_Progress) _then) = _$FfiModelDownloadEvent_ProgressCopyWithImpl;
+@override @useResult
+$Res call({
+ String jobId, String packageId, String fileRelPath, BigInt bytesDownloaded, BigInt? totalBytes, BigInt resumedFromBytes
+});
+
+
+
+
+}
+/// @nodoc
+class _$FfiModelDownloadEvent_ProgressCopyWithImpl<$Res>
+    implements $FfiModelDownloadEvent_ProgressCopyWith<$Res> {
+  _$FfiModelDownloadEvent_ProgressCopyWithImpl(this._self, this._then);
+
+  final FfiModelDownloadEvent_Progress _self;
+  final $Res Function(FfiModelDownloadEvent_Progress) _then;
+
+/// Create a copy of FfiModelDownloadEvent
+/// with the given fields replaced by the non-null parameter values.
+@override @pragma('vm:prefer-inline') $Res call({Object? jobId = null,Object? packageId = null,Object? fileRelPath = null,Object? bytesDownloaded = null,Object? totalBytes = freezed,Object? resumedFromBytes = null,}) {
+  return _then(FfiModelDownloadEvent_Progress(
+jobId: null == jobId ? _self.jobId : jobId // ignore: cast_nullable_to_non_nullable
+as String,packageId: null == packageId ? _self.packageId : packageId // ignore: cast_nullable_to_non_nullable
+as String,fileRelPath: null == fileRelPath ? _self.fileRelPath : fileRelPath // ignore: cast_nullable_to_non_nullable
+as String,bytesDownloaded: null == bytesDownloaded ? _self.bytesDownloaded : bytesDownloaded // ignore: cast_nullable_to_non_nullable
+as BigInt,totalBytes: freezed == totalBytes ? _self.totalBytes : totalBytes // ignore: cast_nullable_to_non_nullable
+as BigInt?,resumedFromBytes: null == resumedFromBytes ? _self.resumedFromBytes : resumedFromBytes // ignore: cast_nullable_to_non_nullable
+as BigInt,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class FfiModelDownloadEvent_Finished extends FfiModelDownloadEvent {
+  const FfiModelDownloadEvent_Finished({required this.jobId, required this.record}): super._();
+  
+
+/// Active cancellable job identifier.
+@override final  String jobId;
+/// Newly installed verified model record.
+ final  FfiInstalledModelRecord record;
+
+/// Create a copy of FfiModelDownloadEvent
+/// with the given fields replaced by the non-null parameter values.
+@override @JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$FfiModelDownloadEvent_FinishedCopyWith<FfiModelDownloadEvent_Finished> get copyWith => _$FfiModelDownloadEvent_FinishedCopyWithImpl<FfiModelDownloadEvent_Finished>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is FfiModelDownloadEvent_Finished&&(identical(other.jobId, jobId) || other.jobId == jobId)&&(identical(other.record, record) || other.record == record));
+}
+
+
+@override
+int get hashCode => Object.hash(runtimeType,jobId,record);
+
+@override
+String toString() {
+  return 'FfiModelDownloadEvent.finished(jobId: $jobId, record: $record)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $FfiModelDownloadEvent_FinishedCopyWith<$Res> implements $FfiModelDownloadEventCopyWith<$Res> {
+  factory $FfiModelDownloadEvent_FinishedCopyWith(FfiModelDownloadEvent_Finished value, $Res Function(FfiModelDownloadEvent_Finished) _then) = _$FfiModelDownloadEvent_FinishedCopyWithImpl;
+@override @useResult
+$Res call({
+ String jobId, FfiInstalledModelRecord record
+});
+
+
+
+
+}
+/// @nodoc
+class _$FfiModelDownloadEvent_FinishedCopyWithImpl<$Res>
+    implements $FfiModelDownloadEvent_FinishedCopyWith<$Res> {
+  _$FfiModelDownloadEvent_FinishedCopyWithImpl(this._self, this._then);
+
+  final FfiModelDownloadEvent_Finished _self;
+  final $Res Function(FfiModelDownloadEvent_Finished) _then;
+
+/// Create a copy of FfiModelDownloadEvent
+/// with the given fields replaced by the non-null parameter values.
+@override @pragma('vm:prefer-inline') $Res call({Object? jobId = null,Object? record = null,}) {
+  return _then(FfiModelDownloadEvent_Finished(
+jobId: null == jobId ? _self.jobId : jobId // ignore: cast_nullable_to_non_nullable
+as String,record: null == record ? _self.record : record // ignore: cast_nullable_to_non_nullable
+as FfiInstalledModelRecord,
+  ));
+}
+
+
+}
+
+/// @nodoc
 mixin _$FfiOcrStreamEvent {
 
 

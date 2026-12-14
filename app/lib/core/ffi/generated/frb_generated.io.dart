@@ -31,6 +31,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  RustStreamSink<FfiModelDownloadEvent>
+  dco_decode_StreamSink_ffi_model_download_event_Sse(dynamic raw);
+
+  @protected
   RustStreamSink<FfiOcrStreamEvent>
   dco_decode_StreamSink_ffi_ocr_stream_event_Sse(dynamic raw);
 
@@ -57,6 +61,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   dco_decode_box_autoadd_ffi_comparison_quality_metrics(dynamic raw);
 
   @protected
+  FfiInstalledModelRecord dco_decode_box_autoadd_ffi_installed_model_record(
+    dynamic raw,
+  );
+
+  @protected
   FfiOcrDocumentSummary dco_decode_box_autoadd_ffi_ocr_document_summary(
     dynamic raw,
   );
@@ -81,6 +90,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int dco_decode_box_autoadd_u_32(dynamic raw);
+
+  @protected
+  BigInt dco_decode_box_autoadd_u_64(dynamic raw);
 
   @protected
   double dco_decode_f_32(dynamic raw);
@@ -114,10 +126,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  FfiCuratedStarterPack dco_decode_ffi_curated_starter_pack(dynamic raw);
+
+  @protected
   FfiDeviceTier dco_decode_ffi_device_tier(dynamic raw);
 
   @protected
   FfiExportedFile dco_decode_ffi_exported_file(dynamic raw);
+
+  @protected
+  FfiHardwareCapabilityReport dco_decode_ffi_hardware_capability_report(
+    dynamic raw,
+  );
 
   @protected
   FfiImageComparisonResult dco_decode_ffi_image_comparison_result(dynamic raw);
@@ -150,6 +170,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FfiMetadataFieldPatch dco_decode_ffi_metadata_field_patch(dynamic raw);
+
+  @protected
+  FfiModelDownloadEvent dco_decode_ffi_model_download_event(dynamic raw);
 
   @protected
   FfiModelInstallSource dco_decode_ffi_model_install_source(dynamic raw);
@@ -290,6 +313,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<FfiBatchImageSpec> dco_decode_list_ffi_batch_image_spec(dynamic raw);
 
   @protected
+  List<FfiCuratedStarterPack> dco_decode_list_ffi_curated_starter_pack(
+    dynamic raw,
+  );
+
+  @protected
   List<FfiExportedFile> dco_decode_list_ffi_exported_file(dynamic raw);
 
   @protected
@@ -369,6 +397,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int? dco_decode_opt_box_autoadd_u_32(dynamic raw);
 
   @protected
+  BigInt? dco_decode_opt_box_autoadd_u_64(dynamic raw);
+
+  @protected
   Uint32List? dco_decode_opt_list_prim_u_32_strict(dynamic raw);
 
   @protected
@@ -397,6 +428,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   RustStreamSink<FfiJobEvent> sse_decode_StreamSink_ffi_job_event_Sse(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  RustStreamSink<FfiModelDownloadEvent>
+  sse_decode_StreamSink_ffi_model_download_event_Sse(
     SseDeserializer deserializer,
   );
 
@@ -433,6 +470,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  FfiInstalledModelRecord sse_decode_box_autoadd_ffi_installed_model_record(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   FfiOcrDocumentSummary sse_decode_box_autoadd_ffi_ocr_document_summary(
     SseDeserializer deserializer,
   );
@@ -459,6 +501,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int sse_decode_box_autoadd_u_32(SseDeserializer deserializer);
+
+  @protected
+  BigInt sse_decode_box_autoadd_u_64(SseDeserializer deserializer);
 
   @protected
   double sse_decode_f_32(SseDeserializer deserializer);
@@ -498,10 +543,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  FfiCuratedStarterPack sse_decode_ffi_curated_starter_pack(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   FfiDeviceTier sse_decode_ffi_device_tier(SseDeserializer deserializer);
 
   @protected
   FfiExportedFile sse_decode_ffi_exported_file(SseDeserializer deserializer);
+
+  @protected
+  FfiHardwareCapabilityReport sse_decode_ffi_hardware_capability_report(
+    SseDeserializer deserializer,
+  );
 
   @protected
   FfiImageComparisonResult sse_decode_ffi_image_comparison_result(
@@ -548,6 +603,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FfiMetadataFieldPatch sse_decode_ffi_metadata_field_patch(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiModelDownloadEvent sse_decode_ffi_model_download_event(
     SseDeserializer deserializer,
   );
 
@@ -746,6 +806,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<FfiCuratedStarterPack> sse_decode_list_ffi_curated_starter_pack(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<FfiExportedFile> sse_decode_list_ffi_exported_file(
     SseDeserializer deserializer,
   );
@@ -851,6 +916,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer);
 
   @protected
+  BigInt? sse_decode_opt_box_autoadd_u_64(SseDeserializer deserializer);
+
+  @protected
   Uint32List? sse_decode_opt_list_prim_u_32_strict(
     SseDeserializer deserializer,
   );
@@ -885,6 +953,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_StreamSink_ffi_job_event_Sse(
     RustStreamSink<FfiJobEvent> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_StreamSink_ffi_model_download_event_Sse(
+    RustStreamSink<FfiModelDownloadEvent> self,
     SseSerializer serializer,
   );
 
@@ -925,6 +999,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_ffi_installed_model_record(
+    FfiInstalledModelRecord self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_ffi_ocr_document_summary(
     FfiOcrDocumentSummary self,
     SseSerializer serializer,
@@ -956,6 +1036,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_u_64(BigInt self, SseSerializer serializer);
 
   @protected
   void sse_encode_f_32(double self, SseSerializer serializer);
@@ -1003,11 +1086,23 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_ffi_curated_starter_pack(
+    FfiCuratedStarterPack self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_ffi_device_tier(FfiDeviceTier self, SseSerializer serializer);
 
   @protected
   void sse_encode_ffi_exported_file(
     FfiExportedFile self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_hardware_capability_report(
+    FfiHardwareCapabilityReport self,
     SseSerializer serializer,
   );
 
@@ -1065,6 +1160,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_ffi_metadata_field_patch(
     FfiMetadataFieldPatch self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_model_download_event(
+    FfiModelDownloadEvent self,
     SseSerializer serializer,
   );
 
@@ -1318,6 +1419,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_ffi_curated_starter_pack(
+    List<FfiCuratedStarterPack> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_ffi_exported_file(
     List<FfiExportedFile> self,
     SseSerializer serializer,
@@ -1451,6 +1558,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_u_64(BigInt? self, SseSerializer serializer);
 
   @protected
   void sse_encode_opt_list_prim_u_32_strict(

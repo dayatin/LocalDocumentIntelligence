@@ -32,8 +32,8 @@ use docintel_core::reconstruct::{
     PageIrSource, ReconstructTextConfig,
 };
 use docintel_core::storage::{
-    encode_tags_json, normalize_tags, parse_tags_json, BlobStore, DocumentRecord, LocalDatabase,
-    PageRecord,
+    encode_tags_json, normalize_tags, parse_tags_json, sha256_file, BlobStore, DocumentRecord,
+    LocalDatabase, PageRecord,
 };
 use docintel_core::{add_ocr_text_layer_to_existing_pdf, index_ocr_pages_into_fts5};
 use docintel_models::{
@@ -2988,6 +2988,380 @@ pub fn download_verified_model_bundle(
             &mut |_| {},
         )?;
         Ok(rec.into())
+    })
+}
+
+/// Live streaming events emitted while downloading and verifying a signed model package (`v2-3.1.1`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FfiModelDownloadEvent {
+    /// Emitted once opt-in/offline-lock checks pass and manifest transfer starts.
+    Started {
+        /// Active cancellable job identifier.
+        job_id: String,
+        /// Manifest URL being fetched.
+        manifest_url: String,
+    },
+    /// Emitted incrementally as bytes transfer or resume from `.part` staging files.
+    Progress {
+        /// Active cancellable job identifier.
+        job_id: String,
+        /// Target package identifier.
+        package_id: String,
+        /// Artifact path inside package.
+        file_rel_path: String,
+        /// Verified cumulative bytes transferred for this artifact so far.
+        bytes_downloaded: u64,
+        /// Total artifact size in bytes if known.
+        total_bytes: Option<u64>,
+        /// Resumed offset in bytes (`0` for fresh downloads).
+        resumed_from_bytes: u64,
+    },
+    /// Terminal event emitted after Ed25519 + SHA-256 verification and atomic promotion.
+    Finished {
+        /// Active cancellable job identifier.
+        job_id: String,
+        /// Newly installed verified model record.
+        record: FfiInstalledModelRecord,
+    },
+}
+
+fn run_streaming_model_download_core(
+    job_id: &str,
+    models_dir: &str,
+    manifest_url: &str,
+    offline_lock_enabled: bool,
+    user_opt_in_confirmed: bool,
+    cancel: &CancelToken,
+    emit: &(dyn Fn(FfiModelDownloadEvent) -> Result<(), DocIntelError> + Sync),
+) -> Result<FfiInstalledModelRecord, DocIntelError> {
+    let trimmed_url = manifest_url.trim();
+    let policy = DownloadPolicy {
+        offline_lock_enabled,
+        user_opt_in_confirmed,
+        require_https: true,
+        ..DownloadPolicy::default()
+    };
+    OptInHttpsDownloader::ensure_download_permitted(trimmed_url, &policy)?;
+    let catalog = LocalModelCatalog::open(Path::new(models_dir.trim()))?;
+    emit(FfiModelDownloadEvent::Started {
+        job_id: job_id.to_string(),
+        manifest_url: trimmed_url.to_string(),
+    })?;
+
+    let downloader = OptInHttpsDownloader::new(&policy);
+    let rec = downloader.download_manifest_and_package(
+        &catalog,
+        trimmed_url,
+        &policy,
+        cancel,
+        &mut |p| {
+            let _ = emit(FfiModelDownloadEvent::Progress {
+                job_id: job_id.to_string(),
+                package_id: p.package_id,
+                file_rel_path: p.file_rel_path,
+                bytes_downloaded: p.bytes_downloaded,
+                total_bytes: p.total_bytes,
+                resumed_from_bytes: p.resumed_from_bytes,
+            });
+        },
+    )?;
+    let ffi_rec: FfiInstalledModelRecord = rec.into();
+    emit(FfiModelDownloadEvent::Finished {
+        job_id: job_id.to_string(),
+        record: ffi_rec.clone(),
+    })?;
+    Ok(ffi_rec)
+}
+
+/// Streams real-time byte-level progress and supports cooperative `cancel_job` during an
+/// opt-in, resumable HTTPS signed model download (`v2-3.1.1`, `REQ-AI-005`).
+pub fn stream_download_verified_model_bundle(
+    job_id: String,
+    models_dir: String,
+    manifest_url: String,
+    offline_lock_enabled: bool,
+    user_opt_in_confirmed: bool,
+    sink: StreamSink<FfiModelDownloadEvent>,
+) -> Result<(), String> {
+    ffi_boundary("models", || {
+        let jid = job_id.trim().to_string();
+        if jid.is_empty() {
+            return Err(DocIntelError::invalid_input(
+                "EMPTY_JOB_ID",
+                "job_id must not be empty",
+            ));
+        }
+        let (_reg_guard, cancel) = JobRegistrationGuard::register(&jid)?;
+        let sink_mutex = Mutex::new(sink);
+        if let Err(err) = run_streaming_model_download_core(
+            &jid,
+            &models_dir,
+            &manifest_url,
+            offline_lock_enabled,
+            user_opt_in_confirmed,
+            &cancel,
+            &|ev| {
+                let guard = sink_mutex
+                    .lock()
+                    .map_err(|_| DocIntelError::EngineFailure {
+                        subsystem: "ffi".to_string(),
+                        code: "STREAM_SINK_LOCK_POISONED".to_string(),
+                        detail: "model download stream sink lock poisoned".to_string(),
+                    })?;
+                guard.add(ev).map_err(|_| DocIntelError::EngineFailure {
+                    subsystem: "ffi".to_string(),
+                    code: "STREAM_CLOSED".to_string(),
+                    detail: "Dart stream listener closed before download completion".to_string(),
+                })
+            },
+        ) {
+            if let Ok(guard) = sink_mutex.lock() {
+                let _ = guard.add_error(format!("{err}"));
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Computes lowercase hex SHA-256 digest of a local file using streaming 64 KiB buffered I/O (`v2-3.1.1`).
+pub fn compute_file_sha256(path: String) -> Result<String, String> {
+    ffi_boundary("models", || {
+        let trimmed = path.trim();
+        if trimmed.is_empty() {
+            return Err(DocIntelError::invalid_input(
+                "EMPTY_FILE_PATH",
+                "file path must not be empty",
+            ));
+        }
+        let p = Path::new(trimmed);
+        if !p.is_file() {
+            return Err(DocIntelError::invalid_input(
+                "FILE_NOT_FOUND",
+                "selected local model file does not exist",
+            ));
+        }
+        sha256_file(p)
+    })
+}
+
+/// Live device hardware, RAM, SIMD, and ONNX Execution Provider readiness report (`v2-3.1.1`, `REQ-AI-002`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FfiHardwareCapabilityReport {
+    /// Classified device capability tier (`LowResourceMobile`, `StandardMobileOrLaptop`, `HighSpecDesktop`).
+    pub device_tier: FfiDeviceTier,
+    /// Recommended model footprint tier derived from RAM + CPU profile.
+    pub recommended_model_tier: FfiModelPackageTier,
+    /// Target OS name (`"windows"`, `"linux"`, `"android"`, `"macos"`, `"ios"`).
+    pub os: String,
+    /// Target CPU architecture (`"x86_64"`, `"aarch64"`, etc.).
+    pub arch: String,
+    /// Detected logical CPU thread count.
+    pub logical_cores: u32,
+    /// Estimated physical core count.
+    pub physical_cores_est: u32,
+    /// Total installed physical RAM (MiB).
+    pub total_ram_mb: u64,
+    /// Available reclaimable RAM (MiB).
+    pub available_ram_mb: u64,
+    /// System memory load percentage (`0..=100`).
+    pub memory_load_pct: u8,
+    /// Detected SIMD vector ISA extensions (e.g. `avx2`, `neon`).
+    pub simd_features: Vec<String>,
+    /// True when wide SIMD acceleration (`avx2`, `avx512f`, `neon`) is present.
+    pub has_fast_simd: bool,
+    /// True when DirectML GPU/NPU acceleration is supported on this host.
+    pub directml_supported: bool,
+    /// True when Apple CoreML ANE/GPU acceleration is supported on this host.
+    pub coreml_supported: bool,
+    /// True when XNNPACK CPU/SIMD acceleration is supported on this host.
+    pub xnnpack_supported: bool,
+    /// True when a dedicated NPU signal is detected.
+    pub npu_detected: bool,
+    /// Priority-ordered execution providers (`["DirectML", "XNNPACK", "CPU"]`, etc.).
+    pub available_providers: Vec<String>,
+    /// Redacted adapter display labels.
+    pub adapter_labels: Vec<String>,
+    /// True when native ONNX Runtime shared library was discovered cleanly on disk.
+    pub ort_available: bool,
+    /// Resolved ONNX Runtime shared library path when found.
+    pub ort_library_path: Option<String>,
+    /// Recommended peak process RSS budget (MiB).
+    pub peak_rss_budget_mb: u32,
+    /// Recommended PDF tile cache budget (MiB).
+    pub tile_cache_budget_mb: u32,
+    /// Recommended bounded concurrency worker count.
+    pub recommended_workers: u32,
+    /// Concise classification rationale.
+    pub classification_reason: String,
+}
+
+/// Offline-probed device tier, memory headroom, SIMD, GPU/NPU, and ONNX Execution Providers (`v2-3.1.1`).
+pub fn probe_hardware_capabilities() -> Result<FfiHardwareCapabilityReport, String> {
+    ffi_boundary("ai", || {
+        let profile = docintel_core::ai::probe_hardware(&CancelToken::new())?;
+        let ort_lib = docintel_core::ai::OrtRuntime::locate_library(None);
+        let ort_available = ort_lib.is_some();
+        let recommended_model_tier = match profile.recommended_model_tier {
+            docintel_core::ai::ModelTierPref::Tiny => FfiModelPackageTier::Tiny,
+            docintel_core::ai::ModelTierPref::Standard => FfiModelPackageTier::Standard,
+            docintel_core::ai::ModelTierPref::Accurate => FfiModelPackageTier::Accurate,
+        };
+        let available_providers = profile
+            .available_providers
+            .iter()
+            .map(|ep| match ep {
+                docintel_core::ai::ExecutionProviderKind::Cpu => "CPU".to_string(),
+                docintel_core::ai::ExecutionProviderKind::DirectML => "DirectML".to_string(),
+                docintel_core::ai::ExecutionProviderKind::CoreML => "CoreML".to_string(),
+                docintel_core::ai::ExecutionProviderKind::Xnnpack => "XNNPACK".to_string(),
+            })
+            .collect();
+
+        Ok(FfiHardwareCapabilityReport {
+            device_tier: profile.device_tier.into(),
+            recommended_model_tier,
+            os: profile.cpu.os,
+            arch: profile.cpu.arch,
+            logical_cores: profile.cpu.logical_cores,
+            physical_cores_est: profile.cpu.physical_cores_est,
+            total_ram_mb: profile.memory.total_ram_mb,
+            available_ram_mb: profile.memory.available_ram_mb,
+            memory_load_pct: profile.memory.memory_load_pct,
+            simd_features: profile.cpu.simd_features,
+            has_fast_simd: profile.cpu.has_fast_simd,
+            directml_supported: profile.accelerators.directml_supported,
+            coreml_supported: profile.accelerators.coreml_supported,
+            xnnpack_supported: profile.accelerators.xnnpack_supported,
+            npu_detected: profile.accelerators.npu_detected,
+            available_providers,
+            adapter_labels: profile.accelerators.adapter_labels,
+            ort_available,
+            ort_library_path: ort_lib.map(|p| p.to_string_lossy().to_string()),
+            peak_rss_budget_mb: profile.peak_rss_budget_mb,
+            tile_cache_budget_mb: profile.tile_cache_budget_mb,
+            recommended_workers: profile.recommended_workers,
+            classification_reason: profile.classification_reason,
+        })
+    })
+}
+
+/// Curated offline descriptor for a recommended starter OCR, layout, or intelligence pack (`v2-3.1.1`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FfiCuratedStarterPack {
+    /// Canonical package identifier.
+    pub package_id: String,
+    /// Human-friendly title.
+    pub display_name: String,
+    /// Concise offline capability summary.
+    pub description: String,
+    /// Target version string.
+    pub version: String,
+    /// Package functional category.
+    pub kind: FfiModelPackageKind,
+    /// Device footprint tier.
+    pub tier: FfiModelPackageTier,
+    /// Tier-1 permissive SPDX license expression.
+    pub license: String,
+    /// Supported BCP-47 / ISO-639 language tags.
+    pub languages: Vec<String>,
+    /// Approximate download/storage footprint (MiB).
+    pub estimated_size_mb: u32,
+    /// Signed manifest HTTPS template URL for opt-in verification/download.
+    pub manifest_url: String,
+}
+
+/// Lists curated starter model & language pack descriptors (offline metadata, zero network calls).
+pub fn list_curated_starter_packs() -> Result<Vec<FfiCuratedStarterPack>, String> {
+    ffi_boundary("models", || {
+        Ok(vec![
+            FfiCuratedStarterPack {
+                package_id: "ppocr-v4-en-tiny".to_string(),
+                display_name: "PaddleOCR v4 English (Compact INT8)".to_string(),
+                description:
+                    "Fast offline English/Latin text detection, recognition, and angle classification optimized for Tier A mobile & low-RAM devices."
+                        .to_string(),
+                version: "4.0.0".to_string(),
+                kind: FfiModelPackageKind::OcrBundle,
+                tier: FfiModelPackageTier::Tiny,
+                license: "Apache-2.0".to_string(),
+                languages: vec!["en".to_string(), "latin".to_string()],
+                estimated_size_mb: 12,
+                manifest_url:
+                    "https://github.com/dayatin/LocalDocumentIntelligence/releases/download/models-v1/ppocr-v4-en-tiny/manifest.json"
+                        .to_string(),
+            },
+            FfiCuratedStarterPack {
+                package_id: "ppocr-v4-en-standard".to_string(),
+                display_name: "PaddleOCR v4 English (Balanced)".to_string(),
+                description:
+                    "Higher-precision English/Latin DBNet + SVTR ONNX bundle recommended for Tier B laptops and tablets."
+                        .to_string(),
+                version: "4.0.0".to_string(),
+                kind: FfiModelPackageKind::OcrBundle,
+                tier: FfiModelPackageTier::Standard,
+                license: "Apache-2.0".to_string(),
+                languages: vec!["en".to_string(), "latin".to_string()],
+                estimated_size_mb: 28,
+                manifest_url:
+                    "https://github.com/dayatin/LocalDocumentIntelligence/releases/download/models-v1/ppocr-v4-en-standard/manifest.json"
+                        .to_string(),
+            },
+            FfiCuratedStarterPack {
+                package_id: "ppocr-v4-multi-accurate".to_string(),
+                display_name: "PaddleOCR v4 Multilingual Script Pack".to_string(),
+                description:
+                    "Multilingual recognition weights covering Latin, CJK, Devanagari, and Arabic scripts with Unicode/RTL normalization."
+                        .to_string(),
+                version: "4.0.0".to_string(),
+                kind: FfiModelPackageKind::LanguagePack,
+                tier: FfiModelPackageTier::Accurate,
+                license: "Apache-2.0".to_string(),
+                languages: vec![
+                    "en".to_string(),
+                    "zh".to_string(),
+                    "ja".to_string(),
+                    "ko".to_string(),
+                    "hi".to_string(),
+                    "ar".to_string(),
+                ],
+                estimated_size_mb: 64,
+                manifest_url:
+                    "https://github.com/dayatin/LocalDocumentIntelligence/releases/download/models-v1/ppocr-v4-multi-accurate/manifest.json"
+                        .to_string(),
+            },
+            FfiCuratedStarterPack {
+                package_id: "docintel-layout-table-tiny".to_string(),
+                display_name: "Document Layout & Table Pack".to_string(),
+                description:
+                    "Lightweight ONNX region layout & table cell structure accelerator complementing pure-Rust geometric table extraction."
+                        .to_string(),
+                version: "1.0.0".to_string(),
+                kind: FfiModelPackageKind::LayoutOrTable,
+                tier: FfiModelPackageTier::Tiny,
+                license: "Apache-2.0".to_string(),
+                languages: vec!["en".to_string()],
+                estimated_size_mb: 22,
+                manifest_url:
+                    "https://github.com/dayatin/LocalDocumentIntelligence/releases/download/models-v1/docintel-layout-table-tiny/manifest.json"
+                        .to_string(),
+            },
+            FfiCuratedStarterPack {
+                package_id: "docintel-summary-tiny".to_string(),
+                display_name: "Local Document Summary & Genre Classifier".to_string(),
+                description:
+                    "Offline encoder weights for zero-egress classification, key-value field ranking, and extractive summarization."
+                        .to_string(),
+                version: "1.0.0".to_string(),
+                kind: FfiModelPackageKind::Summarization,
+                tier: FfiModelPackageTier::Tiny,
+                license: "MIT".to_string(),
+                languages: vec!["en".to_string()],
+                estimated_size_mb: 30,
+                manifest_url:
+                    "https://github.com/dayatin/LocalDocumentIntelligence/releases/download/models-v1/docintel-summary-tiny/manifest.json"
+                        .to_string(),
+            },
+        ])
     })
 }
 
@@ -6266,6 +6640,63 @@ mod tests {
             assert_eq!(summary.failed_pages, 0);
             assert_eq!(summary.indexed_page_count, 1);
         }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hardware_capability_probe_sha256_curated_packs_and_download_gate_work() {
+        let report = probe_hardware_capabilities();
+        assert!(report.is_ok(), "hardware probe failed: {report:?}");
+        if let Ok(hw) = report {
+            assert!(hw.logical_cores >= 1);
+            assert!(hw.total_ram_mb > 0);
+            assert!(hw.available_providers.iter().any(|p| p == "CPU"));
+            assert!(hw.ort_available, "expected local onnxruntime.dll");
+            assert!(hw.peak_rss_budget_mb >= 450);
+            assert!(hw.tile_cache_budget_mb >= 96);
+        }
+
+        let packs = list_curated_starter_packs();
+        assert!(packs.is_ok());
+        if let Ok(list) = packs {
+            assert!(list.len() >= 4);
+            assert!(list
+                .iter()
+                .all(|p| p.manifest_url.starts_with("https://") && !p.license.is_empty()));
+        }
+
+        let dir = std::env::temp_dir().join(format!("docintel_v2_311_sha_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(std::fs::create_dir_all(&dir).is_ok());
+        let sample = dir.join("model.onnx");
+        let payload = b"onnx-sha256-streaming-test-payload";
+        assert!(std::fs::write(&sample, payload).is_ok());
+        let computed = compute_file_sha256(sample.to_string_lossy().to_string());
+        assert_eq!(computed, Ok(docintel_core::ocr::sha256_hex(payload)));
+
+        // Streaming model download strictly enforces Offline Lock & opt-in confirmation BEFORE network.
+        let blocked_offline = run_streaming_model_download_core(
+            "dl-blocked-1",
+            &dir.to_string_lossy(),
+            "https://example.invalid/manifest.json",
+            true,
+            true,
+            &CancelToken::new(),
+            &|_| Ok(()),
+        );
+        assert!(blocked_offline.is_err());
+
+        let blocked_opt_in = run_streaming_model_download_core(
+            "dl-blocked-2",
+            &dir.to_string_lossy(),
+            "https://example.invalid/manifest.json",
+            false,
+            false,
+            &CancelToken::new(),
+            &|_| Ok(()),
+        );
+        assert!(blocked_opt_in.is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

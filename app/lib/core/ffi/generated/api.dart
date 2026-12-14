@@ -8,9 +8,9 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'api.freezed.dart';
 
-// These functions are ignored because they are not marked as `pub`: `boxes_overlap`, `canonicalize_best_effort`, `clone_pdf_session`, `emit_event`, `fnv1a_hash`, `invalidate_cached_pdf_path`, `is_paused`, `new`, `normalize_theme_mode`, `now_epoch_secs_i64`, `ocr_block_kind_label`, `open_library_stores`, `open_or_reuse_pdf_for_path`, `page_ocr_to_ffi`, `probed_host_device_tier`, `register`, `run_streaming_batch_core`, `set_paused`, `to_ffi_library_doc`, `wait_while_paused`, `wake`, `with_pdf_runtime`
+// These functions are ignored because they are not marked as `pub`: `boxes_overlap`, `canonicalize_best_effort`, `clone_pdf_session`, `emit_event`, `fnv1a_hash`, `invalidate_cached_pdf_path`, `is_paused`, `new`, `normalize_theme_mode`, `now_epoch_secs_i64`, `ocr_block_kind_label`, `open_library_stores`, `open_or_reuse_pdf_for_path`, `page_ocr_to_ffi`, `probed_host_device_tier`, `register`, `run_streaming_batch_core`, `run_streaming_model_download_core`, `run_streaming_ocr_core`, `set_paused`, `to_ffi_library_doc`, `wait_while_paused`, `wake`, `with_pdf_runtime`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `JobPauseSignal`, `JobRegistrationGuard`, `PdfSessionEntry`, `PdfSessionRuntime`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`
 
 /// Returns workspace runtime topology confirming offline isolation outside `docintel-models`.
 Future<List<FfiSubsystemInfo>> getRuntimeTopology() =>
@@ -422,6 +422,34 @@ Future<FfiInstalledModelRecord> downloadVerifiedModelBundle({
   offlineLockEnabled: offlineLockEnabled,
   userOptInConfirmed: userOptInConfirmed,
 );
+
+/// Streams real-time byte-level progress and supports cooperative `cancel_job` during an
+/// opt-in, resumable HTTPS signed model download (`v2-3.1.1`, `REQ-AI-005`).
+Stream<FfiModelDownloadEvent> streamDownloadVerifiedModelBundle({
+  required String jobId,
+  required String modelsDir,
+  required String manifestUrl,
+  required bool offlineLockEnabled,
+  required bool userOptInConfirmed,
+}) => RustLib.instance.api.crateApiStreamDownloadVerifiedModelBundle(
+  jobId: jobId,
+  modelsDir: modelsDir,
+  manifestUrl: manifestUrl,
+  offlineLockEnabled: offlineLockEnabled,
+  userOptInConfirmed: userOptInConfirmed,
+);
+
+/// Computes lowercase hex SHA-256 digest of a local file using streaming 64 KiB buffered I/O (`v2-3.1.1`).
+Future<String> computeFileSha256({required String path}) =>
+    RustLib.instance.api.crateApiComputeFileSha256(path: path);
+
+/// Offline-probed device tier, memory headroom, SIMD, GPU/NPU, and ONNX Execution Providers (`v2-3.1.1`).
+Future<FfiHardwareCapabilityReport> probeHardwareCapabilities() =>
+    RustLib.instance.api.crateApiProbeHardwareCapabilities();
+
+/// Lists curated starter model & language pack descriptors (offline metadata, zero network calls).
+Future<List<FfiCuratedStarterPack>> listCuratedStarterPacks() =>
+    RustLib.instance.api.crateApiListCuratedStarterPacks();
 
 /// Lists persisted library documents, normalized tags, and FTS5 index coverage from `workspace_dir`.
 Future<FfiLibraryWorkspaceOverview> getLibraryWorkspace({
@@ -924,6 +952,81 @@ class FfiComparisonQualityMetrics {
           foregroundInkRatio == other.foregroundInkRatio;
 }
 
+/// Curated offline descriptor for a recommended starter OCR, layout, or intelligence pack (`v2-3.1.1`).
+class FfiCuratedStarterPack {
+  /// Canonical package identifier.
+  final String packageId;
+
+  /// Human-friendly title.
+  final String displayName;
+
+  /// Concise offline capability summary.
+  final String description;
+
+  /// Target version string.
+  final String version;
+
+  /// Package functional category.
+  final FfiModelPackageKind kind;
+
+  /// Device footprint tier.
+  final FfiModelPackageTier tier;
+
+  /// Tier-1 permissive SPDX license expression.
+  final String license;
+
+  /// Supported BCP-47 / ISO-639 language tags.
+  final List<String> languages;
+
+  /// Approximate download/storage footprint (MiB).
+  final int estimatedSizeMb;
+
+  /// Signed manifest HTTPS template URL for opt-in verification/download.
+  final String manifestUrl;
+
+  const FfiCuratedStarterPack({
+    required this.packageId,
+    required this.displayName,
+    required this.description,
+    required this.version,
+    required this.kind,
+    required this.tier,
+    required this.license,
+    required this.languages,
+    required this.estimatedSizeMb,
+    required this.manifestUrl,
+  });
+
+  @override
+  int get hashCode =>
+      packageId.hashCode ^
+      displayName.hashCode ^
+      description.hashCode ^
+      version.hashCode ^
+      kind.hashCode ^
+      tier.hashCode ^
+      license.hashCode ^
+      languages.hashCode ^
+      estimatedSizeMb.hashCode ^
+      manifestUrl.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiCuratedStarterPack &&
+          runtimeType == other.runtimeType &&
+          packageId == other.packageId &&
+          displayName == other.displayName &&
+          description == other.description &&
+          version == other.version &&
+          kind == other.kind &&
+          tier == other.tier &&
+          license == other.license &&
+          languages == other.languages &&
+          estimatedSizeMb == other.estimatedSizeMb &&
+          manifestUrl == other.manifestUrl;
+}
+
 /// FFI-safe device hardware tier selector.
 enum FfiDeviceTier {
   /// Tier A: Low-resource mobile (<= 450 MB RSS).
@@ -985,6 +1088,159 @@ class FfiExportedFile {
           byteLen == other.byteLen &&
           widthPx == other.widthPx &&
           heightPx == other.heightPx;
+}
+
+/// Live device hardware, RAM, SIMD, and ONNX Execution Provider readiness report (`v2-3.1.1`, `REQ-AI-002`).
+class FfiHardwareCapabilityReport {
+  /// Classified device capability tier (`LowResourceMobile`, `StandardMobileOrLaptop`, `HighSpecDesktop`).
+  final FfiDeviceTier deviceTier;
+
+  /// Recommended model footprint tier derived from RAM + CPU profile.
+  final FfiModelPackageTier recommendedModelTier;
+
+  /// Target OS name (`"windows"`, `"linux"`, `"android"`, `"macos"`, `"ios"`).
+  final String os;
+
+  /// Target CPU architecture (`"x86_64"`, `"aarch64"`, etc.).
+  final String arch;
+
+  /// Detected logical CPU thread count.
+  final int logicalCores;
+
+  /// Estimated physical core count.
+  final int physicalCoresEst;
+
+  /// Total installed physical RAM (MiB).
+  final BigInt totalRamMb;
+
+  /// Available reclaimable RAM (MiB).
+  final BigInt availableRamMb;
+
+  /// System memory load percentage (`0..=100`).
+  final int memoryLoadPct;
+
+  /// Detected SIMD vector ISA extensions (e.g. `avx2`, `neon`).
+  final List<String> simdFeatures;
+
+  /// True when wide SIMD acceleration (`avx2`, `avx512f`, `neon`) is present.
+  final bool hasFastSimd;
+
+  /// True when DirectML GPU/NPU acceleration is supported on this host.
+  final bool directmlSupported;
+
+  /// True when Apple CoreML ANE/GPU acceleration is supported on this host.
+  final bool coremlSupported;
+
+  /// True when XNNPACK CPU/SIMD acceleration is supported on this host.
+  final bool xnnpackSupported;
+
+  /// True when a dedicated NPU signal is detected.
+  final bool npuDetected;
+
+  /// Priority-ordered execution providers (`["DirectML", "XNNPACK", "CPU"]`, etc.).
+  final List<String> availableProviders;
+
+  /// Redacted adapter display labels.
+  final List<String> adapterLabels;
+
+  /// True when native ONNX Runtime shared library was discovered cleanly on disk.
+  final bool ortAvailable;
+
+  /// Resolved ONNX Runtime shared library path when found.
+  final String? ortLibraryPath;
+
+  /// Recommended peak process RSS budget (MiB).
+  final int peakRssBudgetMb;
+
+  /// Recommended PDF tile cache budget (MiB).
+  final int tileCacheBudgetMb;
+
+  /// Recommended bounded concurrency worker count.
+  final int recommendedWorkers;
+
+  /// Concise classification rationale.
+  final String classificationReason;
+
+  const FfiHardwareCapabilityReport({
+    required this.deviceTier,
+    required this.recommendedModelTier,
+    required this.os,
+    required this.arch,
+    required this.logicalCores,
+    required this.physicalCoresEst,
+    required this.totalRamMb,
+    required this.availableRamMb,
+    required this.memoryLoadPct,
+    required this.simdFeatures,
+    required this.hasFastSimd,
+    required this.directmlSupported,
+    required this.coremlSupported,
+    required this.xnnpackSupported,
+    required this.npuDetected,
+    required this.availableProviders,
+    required this.adapterLabels,
+    required this.ortAvailable,
+    this.ortLibraryPath,
+    required this.peakRssBudgetMb,
+    required this.tileCacheBudgetMb,
+    required this.recommendedWorkers,
+    required this.classificationReason,
+  });
+
+  @override
+  int get hashCode =>
+      deviceTier.hashCode ^
+      recommendedModelTier.hashCode ^
+      os.hashCode ^
+      arch.hashCode ^
+      logicalCores.hashCode ^
+      physicalCoresEst.hashCode ^
+      totalRamMb.hashCode ^
+      availableRamMb.hashCode ^
+      memoryLoadPct.hashCode ^
+      simdFeatures.hashCode ^
+      hasFastSimd.hashCode ^
+      directmlSupported.hashCode ^
+      coremlSupported.hashCode ^
+      xnnpackSupported.hashCode ^
+      npuDetected.hashCode ^
+      availableProviders.hashCode ^
+      adapterLabels.hashCode ^
+      ortAvailable.hashCode ^
+      ortLibraryPath.hashCode ^
+      peakRssBudgetMb.hashCode ^
+      tileCacheBudgetMb.hashCode ^
+      recommendedWorkers.hashCode ^
+      classificationReason.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiHardwareCapabilityReport &&
+          runtimeType == other.runtimeType &&
+          deviceTier == other.deviceTier &&
+          recommendedModelTier == other.recommendedModelTier &&
+          os == other.os &&
+          arch == other.arch &&
+          logicalCores == other.logicalCores &&
+          physicalCoresEst == other.physicalCoresEst &&
+          totalRamMb == other.totalRamMb &&
+          availableRamMb == other.availableRamMb &&
+          memoryLoadPct == other.memoryLoadPct &&
+          simdFeatures == other.simdFeatures &&
+          hasFastSimd == other.hasFastSimd &&
+          directmlSupported == other.directmlSupported &&
+          coremlSupported == other.coremlSupported &&
+          xnnpackSupported == other.xnnpackSupported &&
+          npuDetected == other.npuDetected &&
+          availableProviders == other.availableProviders &&
+          adapterLabels == other.adapterLabels &&
+          ortAvailable == other.ortAvailable &&
+          ortLibraryPath == other.ortLibraryPath &&
+          peakRssBudgetMb == other.peakRssBudgetMb &&
+          tileCacheBudgetMb == other.tileCacheBudgetMb &&
+          recommendedWorkers == other.recommendedWorkers &&
+          classificationReason == other.classificationReason;
 }
 
 /// Aligned RGBA8888 before/after comparison buffers, metrics, and optional saved output info.
@@ -1478,6 +1734,50 @@ sealed class FfiMetadataFieldPatch with _$FfiMetadataFieldPatch {
 
   /// Remove the property completely.
   const factory FfiMetadataFieldPatch.clear() = FfiMetadataFieldPatch_Clear;
+}
+
+@freezed
+sealed class FfiModelDownloadEvent with _$FfiModelDownloadEvent {
+  const FfiModelDownloadEvent._();
+
+  /// Emitted once opt-in/offline-lock checks pass and manifest transfer starts.
+  const factory FfiModelDownloadEvent.started({
+    /// Active cancellable job identifier.
+    required String jobId,
+
+    /// Manifest URL being fetched.
+    required String manifestUrl,
+  }) = FfiModelDownloadEvent_Started;
+
+  /// Emitted incrementally as bytes transfer or resume from `.part` staging files.
+  const factory FfiModelDownloadEvent.progress({
+    /// Active cancellable job identifier.
+    required String jobId,
+
+    /// Target package identifier.
+    required String packageId,
+
+    /// Artifact path inside package.
+    required String fileRelPath,
+
+    /// Verified cumulative bytes transferred for this artifact so far.
+    required BigInt bytesDownloaded,
+
+    /// Total artifact size in bytes if known.
+    BigInt? totalBytes,
+
+    /// Resumed offset in bytes (`0` for fresh downloads).
+    required BigInt resumedFromBytes,
+  }) = FfiModelDownloadEvent_Progress;
+
+  /// Terminal event emitted after Ed25519 + SHA-256 verification and atomic promotion.
+  const factory FfiModelDownloadEvent.finished({
+    /// Active cancellable job identifier.
+    required String jobId,
+
+    /// Newly installed verified model record.
+    required FfiInstalledModelRecord record,
+  }) = FfiModelDownloadEvent_Finished;
 }
 
 /// FFI-safe provenance source for an installed model package.

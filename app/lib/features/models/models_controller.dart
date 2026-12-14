@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -6,13 +7,22 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/ffi/docintel_ffi_service.dart';
 import '../../core/platform/app_paths.dart';
 import '../../core/platform/file_picker_service.dart';
+import '../library/library_controller.dart';
 
-/// Immutable UI state for [`ModelsController`] (`REQ-AI-005`).
+/// Immutable UI state for [`ModelsController`] (`REQ-AI-005`, `v2-3.1.1`).
 @immutable
 class ModelsState {
   const ModelsState({
     this.models = const <FfiInstalledModelRecord>[],
     this.modelsDirPath = '',
+    this.hardwareReport,
+    this.ocrEngineStatus,
+    this.curatedPacks = const <FfiCuratedStarterPack>[],
+    this.activeDownloadJobId,
+    this.downloadPackageId,
+    this.downloadFileRelPath,
+    this.downloadedBytes = 0,
+    this.downloadTotalBytes,
     this.isLoading = false,
     this.isBusy = false,
     this.statusMessage,
@@ -21,6 +31,14 @@ class ModelsState {
 
   final List<FfiInstalledModelRecord> models;
   final String modelsDirPath;
+  final FfiHardwareCapabilityReport? hardwareReport;
+  final FfiOcrEngineStatus? ocrEngineStatus;
+  final List<FfiCuratedStarterPack> curatedPacks;
+  final String? activeDownloadJobId;
+  final String? downloadPackageId;
+  final String? downloadFileRelPath;
+  final int downloadedBytes;
+  final int? downloadTotalBytes;
   final bool isLoading;
   final bool isBusy;
   final String? statusMessage;
@@ -29,6 +47,16 @@ class ModelsState {
   ModelsState copyWith({
     List<FfiInstalledModelRecord>? models,
     String? modelsDirPath,
+    FfiHardwareCapabilityReport? hardwareReport,
+    FfiOcrEngineStatus? ocrEngineStatus,
+    List<FfiCuratedStarterPack>? curatedPacks,
+    String? activeDownloadJobId,
+    String? downloadPackageId,
+    String? downloadFileRelPath,
+    int? downloadedBytes,
+    int? downloadTotalBytes,
+    bool clearDownloadTotal = false,
+    bool clearActiveDownload = false,
     bool? isLoading,
     bool? isBusy,
     String? statusMessage,
@@ -38,6 +66,20 @@ class ModelsState {
     return ModelsState(
       models: models ?? this.models,
       modelsDirPath: modelsDirPath ?? this.modelsDirPath,
+      hardwareReport: hardwareReport ?? this.hardwareReport,
+      ocrEngineStatus: ocrEngineStatus ?? this.ocrEngineStatus,
+      curatedPacks: curatedPacks ?? this.curatedPacks,
+      activeDownloadJobId:
+          clearActiveDownload ? null : (activeDownloadJobId ?? this.activeDownloadJobId),
+      downloadPackageId:
+          clearActiveDownload ? null : (downloadPackageId ?? this.downloadPackageId),
+      downloadFileRelPath:
+          clearActiveDownload ? null : (downloadFileRelPath ?? this.downloadFileRelPath),
+      downloadedBytes:
+          clearActiveDownload ? 0 : (downloadedBytes ?? this.downloadedBytes),
+      downloadTotalBytes: clearActiveDownload || clearDownloadTotal
+          ? null
+          : (downloadTotalBytes ?? this.downloadTotalBytes),
       isLoading: isLoading ?? this.isLoading,
       isBusy: isBusy ?? this.isBusy,
       statusMessage:
@@ -51,37 +93,87 @@ class ModelsState {
 /// Coordinates local offline model import, opt-in HTTPS fetch, verification, and removal
 /// strictly via `docintel-ffi` -> `docintel-models`.
 class ModelsController extends Notifier<ModelsState> {
+  StreamSubscription<FfiModelDownloadEvent>? _downloadSub;
+  bool _disposed = false;
+
   @override
-  ModelsState build() => const ModelsState();
+  ModelsState build() {
+    _disposed = false;
+    ref.onDispose(() {
+      _disposed = true;
+      unawaited(_downloadSub?.cancel());
+      _downloadSub = null;
+    });
+    return const ModelsState();
+  }
 
   Future<String> _ensureModelsDir() async {
     if (state.modelsDirPath.isNotEmpty) {
       return state.modelsDirPath;
     }
+    final String? override = ref.read(modelsDirOverrideProvider);
+    if (override != null && override.trim().isNotEmpty) {
+      return override.trim();
+    }
     final AppPaths paths = await ref.read(appPathsProvider.future);
     return paths.modelsDir.path;
   }
 
-  /// Loads or refreshes installed local models from the app-private registry.
+  /// Loads or refreshes installed models, hardware/EP profile, OCR readiness, and starter packs.
   Future<void> refresh({bool quiet = false}) async {
     if (!quiet) {
       state = state.copyWith(isLoading: true, clearMessages: true);
     }
     try {
       final String modelsDir = await _ensureModelsDir();
+      if (_disposed) {
+        return;
+      }
       final DocIntelFfiService ffi = ref.read(docIntelFfiProvider);
       final List<FfiInstalledModelRecord> list =
           await ffi.listInstalledModels(modelsDir: modelsDir);
+      if (_disposed) {
+        return;
+      }
+      FfiHardwareCapabilityReport? hw = state.hardwareReport;
+      FfiOcrEngineStatus? ocrStatus = state.ocrEngineStatus;
+      List<FfiCuratedStarterPack> packs = state.curatedPacks;
+      try {
+        hw = await ffi.probeHardwareCapabilities();
+      } catch (_) {}
+      try {
+        ocrStatus = await ffi.getOcrEngineStatus(modelsDir: modelsDir);
+      } catch (_) {}
+      try {
+        packs = await ffi.listCuratedStarterPacks();
+      } catch (_) {}
+      if (_disposed) {
+        return;
+      }
       state = state.copyWith(
         modelsDirPath: modelsDir,
         models: list,
+        hardwareReport: hw,
+        ocrEngineStatus: ocrStatus,
+        curatedPacks: packs,
         isLoading: false,
       );
     } catch (err) {
-      state = state.copyWith(
-        isLoading: false,
-        errorMessage: quiet ? null : 'Failed to load model catalog: $err',
-      );
+      if (!_disposed) {
+        state = state.copyWith(
+          isLoading: false,
+          errorMessage: quiet ? null : 'Failed to load model catalog: $err',
+        );
+      }
+    }
+  }
+
+  /// Computes local SHA-256 hex digest of [filePath] offline via native Rust FFI.
+  Future<String?> computeFileSha256(String filePath) async {
+    try {
+      return await ref.read(docIntelFfiProvider).computeFileSha256(path: filePath);
+    } catch (_) {
+      return null;
     }
   }
 
@@ -236,36 +328,135 @@ class ModelsController extends Notifier<ModelsState> {
     }
   }
 
-  /// Performs an opt-in HTTPS manifest + model bundle download when Offline Lock is disabled.
+  /// Performs a streaming opt-in HTTPS manifest + model bundle download when Offline Lock is disabled.
   Future<void> downloadVerifiedBundle({
     required String manifestUrl,
     required bool offlineLockEnabled,
     required bool userOptInConfirmed,
   }) async {
-    state = state.copyWith(isBusy: true, clearMessages: true);
+    if (state.activeDownloadJobId != null) {
+      return;
+    }
+    final String jobId = 'model-dl-${DateTime.now().microsecondsSinceEpoch}';
+    state = state.copyWith(
+      isBusy: true,
+      activeDownloadJobId: jobId,
+      downloadedBytes: 0,
+      clearDownloadTotal: true,
+      clearMessages: true,
+    );
     try {
       final String modelsDir = await _ensureModelsDir();
+      if (_disposed) {
+        return;
+      }
       final DocIntelFfiService ffi = ref.read(docIntelFfiProvider);
-      final FfiInstalledModelRecord rec = await ffi.downloadVerifiedModelBundle(
-        modelsDir: modelsDir,
-        manifestUrl: manifestUrl,
-        offlineLockEnabled: offlineLockEnabled,
-        userOptInConfirmed: userOptInConfirmed,
-      );
+      final Completer<void> done = Completer<void>();
+      FfiInstalledModelRecord? finishedRec;
+      Object? streamErr;
+
+      _downloadSub = ffi
+          .streamDownloadVerifiedModelBundle(
+            jobId: jobId,
+            modelsDir: modelsDir,
+            manifestUrl: manifestUrl,
+            offlineLockEnabled: offlineLockEnabled,
+            userOptInConfirmed: userOptInConfirmed,
+          )
+          .listen(
+            (FfiModelDownloadEvent ev) {
+              if (_disposed) {
+                return;
+              }
+              switch (ev) {
+                case FfiModelDownloadEvent_Started():
+                  break;
+                case FfiModelDownloadEvent_Progress(
+                    :final String packageId,
+                    :final String fileRelPath,
+                    :final BigInt bytesDownloaded,
+                    :final BigInt? totalBytes,
+                  ):
+                  state = state.copyWith(
+                    downloadPackageId: packageId,
+                    downloadFileRelPath: fileRelPath,
+                    downloadedBytes: bytesDownloaded.toInt(),
+                    downloadTotalBytes: totalBytes?.toInt(),
+                    clearDownloadTotal: totalBytes == null,
+                  );
+                case FfiModelDownloadEvent_Finished(:final FfiInstalledModelRecord record):
+                  finishedRec = record;
+              }
+            },
+            onError: (Object err) {
+              _downloadSub = null;
+              streamErr = err;
+              if (!done.isCompleted) {
+                done.complete();
+              }
+            },
+            onDone: () {
+              _downloadSub = null;
+              if (!done.isCompleted) {
+                done.complete();
+              }
+            },
+          );
+
+      await done.future;
+      if (_disposed) {
+        return;
+      }
+      if (streamErr != null) {
+        state = state.copyWith(
+          isBusy: false,
+          clearActiveDownload: true,
+          errorMessage: 'Model download blocked or failed: $streamErr',
+        );
+        return;
+      }
+
       final List<FfiInstalledModelRecord> updated =
           await ffi.listInstalledModels(modelsDir: modelsDir);
+      FfiOcrEngineStatus? ocrStatus = state.ocrEngineStatus;
+      try {
+        ocrStatus = await ffi.getOcrEngineStatus(modelsDir: modelsDir);
+      } catch (_) {}
+      if (_disposed) {
+        return;
+      }
+      final FfiInstalledModelRecord? rec = finishedRec;
       state = state.copyWith(
         modelsDirPath: modelsDir,
         models: updated,
+        ocrEngineStatus: ocrStatus,
         isBusy: false,
-        statusMessage:
-            'Downloaded & verified ${rec.packageId} (${rec.version}).',
+        clearActiveDownload: true,
+        statusMessage: rec != null
+            ? 'Downloaded & verified ${rec.packageId} (${rec.version}).'
+            : 'Model download completed.',
       );
     } catch (err) {
-      state = state.copyWith(
-        isBusy: false,
-        errorMessage: 'Model download blocked or failed: $err',
-      );
+      if (!_disposed) {
+        state = state.copyWith(
+          isBusy: false,
+          clearActiveDownload: true,
+          errorMessage: 'Model download blocked or failed: $err',
+        );
+      }
+    }
+  }
+
+  /// Requests cooperative cancellation of an active streaming model download.
+  Future<void> cancelActiveDownload() async {
+    final String? jobId = state.activeDownloadJobId;
+    if (jobId == null || jobId.isEmpty) {
+      return;
+    }
+    try {
+      await ref.read(docIntelFfiProvider).cancelJob(jobId);
+    } catch (_) {
+      // Cooperative cancel best-effort.
     }
   }
 }

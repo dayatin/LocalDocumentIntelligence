@@ -62,8 +62,11 @@ class _ModelsScreenState extends ConsumerState<ModelsScreen> {
     final _OfflineFileMetadata? meta =
         await showDialog<_OfflineFileMetadata>(
       context: context,
-      builder: (BuildContext ctx) =>
-          _SingleFileImportDialog(defaultName: picked.name),
+      builder: (BuildContext ctx) => _SingleFileImportDialog(
+        defaultName: picked.name,
+        filePath: picked.path,
+        computeSha256: controller.computeFileSha256,
+      ),
     );
     if (meta == null || !mounted) {
       return;
@@ -73,7 +76,7 @@ class _ModelsScreenState extends ConsumerState<ModelsScreen> {
       packageId: meta.packageId,
       version: meta.version,
       license: meta.license,
-      kind: FfiModelPackageKind.ocrBundle,
+      kind: meta.kind,
       tier: meta.tier,
       onnxPath: picked.path,
       expectedSha256: meta.expectedSha256,
@@ -124,6 +127,11 @@ class _ModelsScreenState extends ConsumerState<ModelsScreen> {
                             icon: const Icon(Icons.refresh),
                           ),
                         ],
+                      ),
+                      const SizedBox(height: AppTokens.spaceSm),
+                      _HardwareCapabilitySummary(
+                        report: modelState.hardwareReport,
+                        ocrStatus: modelState.ocrEngineStatus,
                       ),
                       const SizedBox(height: AppTokens.spaceSm),
                       Text(
@@ -181,6 +189,76 @@ class _ModelsScreenState extends ConsumerState<ModelsScreen> {
                   ),
                 ),
               ),
+              if (modelState.curatedPacks.isNotEmpty) ...<Widget>[
+                const SizedBox(height: AppTokens.spaceMd),
+                Card(
+                  key: const Key('models-starter-packs-card'),
+                  child: Padding(
+                    padding: const EdgeInsets.all(AppTokens.spaceLg),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Row(
+                          children: <Widget>[
+                            Icon(
+                              Icons.auto_awesome_outlined,
+                              color: colors.primary,
+                            ),
+                            const SizedBox(width: AppTokens.spaceSm),
+                            Expanded(
+                              child: Text(
+                                'Curated Starter Packs',
+                                style: text.titleMedium,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: AppTokens.spaceXs),
+                        Text(
+                          'Verified Apache-2.0 / MIT offline packs tailored to your probed device tier. Stage manifest URLs or download when Offline Lock is disabled.',
+                          style: text.bodySmall?.copyWith(
+                            color: colors.onSurfaceVariant,
+                          ),
+                        ),
+                        const SizedBox(height: AppTokens.spaceMd),
+                        for (final FfiCuratedStarterPack pack
+                            in modelState.curatedPacks) ...<Widget>[
+                          _StarterPackTile(
+                            pack: pack,
+                            isRecommended: modelState.hardwareReport != null &&
+                                pack.tier ==
+                                    modelState
+                                        .hardwareReport!.recommendedModelTier,
+                            isInstalled: modelState.models.any(
+                              (FfiInstalledModelRecord m) =>
+                                  m.packageId == pack.packageId,
+                            ),
+                            canDirectDownload: !settings.offlineLockEnabled &&
+                                _optInConfirmed &&
+                                !modelState.isBusy,
+                            onUseUrl: () {
+                              _urlController.text = pack.manifestUrl;
+                              setState(() {});
+                            },
+                            onDownload: () {
+                              _urlController.text = pack.manifestUrl;
+                              setState(() {});
+                              controller.downloadVerifiedBundle(
+                                manifestUrl: pack.manifestUrl,
+                                offlineLockEnabled:
+                                    settings.offlineLockEnabled,
+                                userOptInConfirmed: _optInConfirmed,
+                              );
+                            },
+                          ),
+                          if (pack != modelState.curatedPacks.last)
+                            const Divider(height: AppTokens.spaceMd),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              ],
               const SizedBox(height: AppTokens.spaceMd),
               Card(
                 child: Padding(
@@ -221,21 +299,80 @@ class _ModelsScreenState extends ConsumerState<ModelsScreen> {
                               },
                       ),
                       const SizedBox(height: AppTokens.spaceSm),
-                      FilledButton.tonalIcon(
-                        key: const Key('models-download-button'),
-                        onPressed: canStartHttpsDownload
-                            ? () {
-                                controller.downloadVerifiedBundle(
-                                  manifestUrl: _urlController.text.trim(),
-                                  offlineLockEnabled:
-                                      settings.offlineLockEnabled,
-                                  userOptInConfirmed: _optInConfirmed,
-                                );
-                              }
-                            : null,
-                        icon: const Icon(Icons.cloud_download_outlined),
-                        label: const Text('Download Verified Model'),
+                      Wrap(
+                        spacing: AppTokens.spaceSm,
+                        runSpacing: AppTokens.spaceSm,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: <Widget>[
+                          FilledButton.tonalIcon(
+                            key: const Key('models-download-button'),
+                            onPressed: canStartHttpsDownload &&
+                                    modelState.activeDownloadJobId == null
+                                ? () {
+                                    controller.downloadVerifiedBundle(
+                                      manifestUrl: _urlController.text.trim(),
+                                      offlineLockEnabled:
+                                          settings.offlineLockEnabled,
+                                      userOptInConfirmed: _optInConfirmed,
+                                    );
+                                  }
+                                : null,
+                            icon: const Icon(Icons.cloud_download_outlined),
+                            label: const Text('Download Verified Model'),
+                          ),
+                          if (modelState.activeDownloadJobId != null)
+                            OutlinedButton.icon(
+                              key: const Key('models-download-cancel-button'),
+                              onPressed: controller.cancelActiveDownload,
+                              icon: const Icon(Icons.cancel_outlined),
+                              label: const Text('Cancel Download'),
+                            ),
+                        ],
                       ),
+                      if (modelState.activeDownloadJobId != null) ...<Widget>[
+                        const SizedBox(height: AppTokens.spaceMd),
+                        Container(
+                          key: const Key('models-download-progress-card'),
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(AppTokens.spaceMd),
+                          decoration: BoxDecoration(
+                            color: colors.surfaceContainerHighest,
+                            borderRadius: BorderRadius.circular(
+                              AppTokens.radiusSm,
+                            ),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
+                              Text(
+                                modelState.downloadPackageId != null
+                                    ? 'Downloading ${modelState.downloadPackageId} (${modelState.downloadFileRelPath ?? "manifest"})'
+                                    : 'Connecting to verified manifest...',
+                                style: text.labelLarge,
+                              ),
+                              const SizedBox(height: AppTokens.spaceXs),
+                              LinearProgressIndicator(
+                                value: (modelState.downloadTotalBytes != null &&
+                                        modelState.downloadTotalBytes! > 0)
+                                    ? (modelState.downloadedBytes /
+                                            modelState.downloadTotalBytes!)
+                                        .clamp(0.0, 1.0)
+                                    : null,
+                              ),
+                              const SizedBox(height: AppTokens.spaceXs),
+                              Text(
+                                modelState.downloadTotalBytes != null &&
+                                        modelState.downloadTotalBytes! > 0
+                                    ? '${_formatBytes(modelState.downloadedBytes)} / ${_formatBytes(modelState.downloadTotalBytes!)}'
+                                    : '${_formatBytes(modelState.downloadedBytes)} received',
+                                style: text.bodySmall?.copyWith(
+                                  color: colors.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -326,11 +463,193 @@ class _ModelsScreenState extends ConsumerState<ModelsScreen> {
   }
 }
 
+class _HardwareCapabilitySummary extends StatelessWidget {
+  const _HardwareCapabilitySummary({
+    required this.report,
+    required this.ocrStatus,
+  });
+
+  final FfiHardwareCapabilityReport? report;
+  final FfiOcrEngineStatus? ocrStatus;
+
+  String _tierLabel(FfiDeviceTier tier) {
+    switch (tier) {
+      case FfiDeviceTier.lowResourceMobile:
+        return 'Tier A · Low-Resource';
+      case FfiDeviceTier.standardMobileOrLaptop:
+        return 'Tier B · Standard';
+      case FfiDeviceTier.highSpecDesktop:
+        return 'Tier C · High-Spec';
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    final TextTheme text = Theme.of(context).textTheme;
+    final FfiHardwareCapabilityReport? hw = report;
+    final FfiOcrEngineStatus? ocr = ocrStatus;
+
+    if (hw == null && ocr == null) {
+      return const SizedBox.shrink();
+    }
+
+    return Container(
+      key: const Key('models-hardware-summary'),
+      width: double.infinity,
+      padding: const EdgeInsets.all(AppTokens.spaceMd),
+      decoration: BoxDecoration(
+        color: colors.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(AppTokens.radiusSm),
+        border: Border.all(color: colors.outlineVariant),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Wrap(
+            spacing: AppTokens.spaceSm,
+            runSpacing: AppTokens.spaceXs,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: <Widget>[
+              if (hw != null)
+                Chip(
+                  key: const Key('models-device-tier-chip'),
+                  avatar: const Icon(Icons.memory_outlined, size: 16),
+                  label: Text(
+                    '${_tierLabel(hw.deviceTier)} · Rec: ${hw.recommendedModelTier.name.toUpperCase()}',
+                  ),
+                ),
+              if (ocr != null)
+                Chip(
+                  key: const Key('models-ocr-readiness-chip'),
+                  avatar: Icon(
+                    ocr.ready
+                        ? Icons.check_circle_outline
+                        : Icons.pending_outlined,
+                    size: 16,
+                    color: ocr.ready ? colors.primary : colors.onSurfaceVariant,
+                  ),
+                  label: Text(
+                    ocr.ready
+                        ? 'OCR Ready (${ocr.activeBackend})'
+                        : 'OCR Needs Bundle',
+                  ),
+                ),
+            ],
+          ),
+          if (hw != null) ...<Widget>[
+            const SizedBox(height: AppTokens.spaceXs),
+            Text(
+              '${hw.os}/${hw.arch} · ${hw.logicalCores} threads · ${hw.availableRamMb}/${hw.totalRamMb} MiB free · EPs: ${hw.availableProviders.join(", ")} · Budget: ${hw.peakRssBudgetMb} MiB RSS / ${hw.tileCacheBudgetMb} MiB cache',
+              style: text.bodySmall?.copyWith(color: colors.onSurfaceVariant),
+            ),
+          ],
+          if (ocr?.diagnosticMessage != null) ...<Widget>[
+            const SizedBox(height: AppTokens.spaceXs),
+            Text(
+              ocr!.diagnosticMessage!,
+              style: text.bodySmall?.copyWith(color: colors.onSurfaceVariant),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _StarterPackTile extends StatelessWidget {
+  const _StarterPackTile({
+    required this.pack,
+    required this.isRecommended,
+    required this.isInstalled,
+    required this.canDirectDownload,
+    required this.onUseUrl,
+    required this.onDownload,
+  });
+
+  final FfiCuratedStarterPack pack;
+  final bool isRecommended;
+  final bool isInstalled;
+  final bool canDirectDownload;
+  final VoidCallback onUseUrl;
+  final VoidCallback onDownload;
+
+  @override
+  Widget build(BuildContext context) {
+    final TextTheme text = Theme.of(context).textTheme;
+    final ColorScheme colors = Theme.of(context).colorScheme;
+
+    return Padding(
+      key: Key('starter-pack-${pack.packageId}'),
+      padding: const EdgeInsets.symmetric(vertical: AppTokens.spaceXs),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(pack.displayName, style: text.titleSmall),
+          const SizedBox(height: AppTokens.spaceXs),
+          Wrap(
+            spacing: AppTokens.spaceSm,
+            runSpacing: AppTokens.spaceXs,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: <Widget>[
+              Chip(
+                label: Text('${pack.tier.name.toUpperCase()} · ${pack.estimatedSizeMb} MiB'),
+                visualDensity: VisualDensity.compact,
+              ),
+              Chip(
+                label: Text(pack.license),
+                visualDensity: VisualDensity.compact,
+              ),
+              if (isRecommended)
+                Chip(
+                  avatar: Icon(Icons.star_outline, size: 16, color: colors.primary),
+                  label: const Text('Recommended'),
+                  visualDensity: VisualDensity.compact,
+                ),
+              if (isInstalled)
+                Chip(
+                  avatar: Icon(Icons.check_circle_outline, size: 16, color: colors.primary),
+                  label: const Text('Installed'),
+                  visualDensity: VisualDensity.compact,
+                ),
+            ],
+          ),
+          const SizedBox(height: AppTokens.spaceXs),
+          Text(
+            '${pack.description} Languages: ${pack.languages.join(", ")}',
+            style: text.bodySmall?.copyWith(color: colors.onSurfaceVariant),
+          ),
+          const SizedBox(height: AppTokens.spaceSm),
+          Wrap(
+            spacing: AppTokens.spaceSm,
+            runSpacing: AppTokens.spaceXs,
+            children: <Widget>[
+              OutlinedButton.icon(
+                key: Key('starter-pack-use-${pack.packageId}'),
+                onPressed: onUseUrl,
+                icon: const Icon(Icons.link_outlined),
+                label: const Text('Use Manifest URL'),
+              ),
+              FilledButton.tonalIcon(
+                key: Key('starter-pack-download-${pack.packageId}'),
+                onPressed: canDirectDownload ? onDownload : null,
+                icon: const Icon(Icons.cloud_download_outlined),
+                label: const Text('Download'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _OfflineFileMetadata {
   const _OfflineFileMetadata({
     required this.packageId,
     required this.version,
     required this.license,
+    required this.kind,
     required this.tier,
     required this.expectedSha256,
   });
@@ -338,14 +657,21 @@ class _OfflineFileMetadata {
   final String packageId;
   final String version;
   final String license;
+  final FfiModelPackageKind kind;
   final FfiModelPackageTier tier;
   final String expectedSha256;
 }
 
 class _SingleFileImportDialog extends StatefulWidget {
-  const _SingleFileImportDialog({required this.defaultName});
+  const _SingleFileImportDialog({
+    required this.defaultName,
+    required this.filePath,
+    required this.computeSha256,
+  });
 
   final String defaultName;
+  final String filePath;
+  final Future<String?> Function(String path) computeSha256;
 
   @override
   State<_SingleFileImportDialog> createState() =>
@@ -359,7 +685,9 @@ class _SingleFileImportDialogState extends State<_SingleFileImportDialog> {
   final TextEditingController _licenseCtrl =
       TextEditingController(text: 'Apache-2.0');
   final TextEditingController _shaCtrl = TextEditingController();
+  FfiModelPackageKind _kind = FfiModelPackageKind.ocrBundle;
   FfiModelPackageTier _tier = FfiModelPackageTier.tiny;
+  bool _computingSha = true;
 
   @override
   void initState() {
@@ -368,6 +696,20 @@ class _SingleFileImportDialogState extends State<_SingleFileImportDialog> {
         .replaceAll('.onnx', '')
         .replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '-');
     _idCtrl = TextEditingController(text: base.isEmpty ? 'local-model' : base);
+    _populateLocalSha256();
+  }
+
+  Future<void> _populateLocalSha256() async {
+    final String? digest = await widget.computeSha256(widget.filePath);
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _computingSha = false;
+      if (digest != null && digest.isNotEmpty && _shaCtrl.text.trim().isEmpty) {
+        _shaCtrl.text = digest;
+      }
+    });
   }
 
   @override
@@ -384,46 +726,78 @@ class _SingleFileImportDialogState extends State<_SingleFileImportDialog> {
     return AlertDialog(
       title: const Text('Offline Model Verification'),
       content: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            TextField(
-              controller: _idCtrl,
-              decoration: const InputDecoration(labelText: 'Package ID'),
-            ),
-            TextField(
-              controller: _versionCtrl,
-              decoration: const InputDecoration(labelText: 'Version'),
-            ),
-            TextField(
-              controller: _licenseCtrl,
-              decoration: const InputDecoration(labelText: 'SPDX License'),
-            ),
-            TextField(
-              controller: _shaCtrl,
-              decoration:
-                  const InputDecoration(labelText: 'Expected SHA-256 (64 hex)'),
-            ),
-            const SizedBox(height: AppTokens.spaceSm),
-            DropdownButtonFormField<FfiModelPackageTier>(
-              initialValue: _tier,
-              decoration: const InputDecoration(labelText: 'Target Tier'),
-              items: FfiModelPackageTier.values
-                  .map(
-                    (FfiModelPackageTier t) =>
-                        DropdownMenuItem<FfiModelPackageTier>(
-                      value: t,
-                      child: Text(t.name.toUpperCase()),
-                    ),
-                  )
-                  .toList(),
-              onChanged: (FfiModelPackageTier? v) {
-                if (v != null) {
-                  setState(() => _tier = v);
-                }
-              },
-            ),
-          ],
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              TextField(
+                controller: _idCtrl,
+                decoration: const InputDecoration(labelText: 'Package ID'),
+              ),
+              TextField(
+                controller: _versionCtrl,
+                decoration: const InputDecoration(labelText: 'Version'),
+              ),
+              TextField(
+                controller: _licenseCtrl,
+                decoration: const InputDecoration(labelText: 'SPDX License'),
+              ),
+              const SizedBox(height: AppTokens.spaceSm),
+              DropdownButtonFormField<FfiModelPackageKind>(
+                key: const Key('single-import-kind-dropdown'),
+                initialValue: _kind,
+                decoration: const InputDecoration(labelText: 'Package Kind'),
+                items: FfiModelPackageKind.values
+                    .where(
+                      (FfiModelPackageKind k) =>
+                          k != FfiModelPackageKind.appUpdate,
+                    )
+                    .map(
+                      (FfiModelPackageKind k) =>
+                          DropdownMenuItem<FfiModelPackageKind>(
+                        value: k,
+                        child: Text(k.name),
+                      ),
+                    )
+                    .toList(),
+                onChanged: (FfiModelPackageKind? v) {
+                  if (v != null) {
+                    setState(() => _kind = v);
+                  }
+                },
+              ),
+              const SizedBox(height: AppTokens.spaceSm),
+              DropdownButtonFormField<FfiModelPackageTier>(
+                initialValue: _tier,
+                decoration: const InputDecoration(labelText: 'Target Tier'),
+                items: FfiModelPackageTier.values
+                    .map(
+                      (FfiModelPackageTier t) =>
+                          DropdownMenuItem<FfiModelPackageTier>(
+                        value: t,
+                        child: Text(t.name.toUpperCase()),
+                      ),
+                    )
+                    .toList(),
+                onChanged: (FfiModelPackageTier? v) {
+                  if (v != null) {
+                    setState(() => _tier = v);
+                  }
+                },
+              ),
+              const SizedBox(height: AppTokens.spaceSm),
+              TextField(
+                controller: _shaCtrl,
+                decoration: InputDecoration(
+                  labelText: 'Expected SHA-256 (64 hex)',
+                  helperText: _computingSha
+                      ? 'Computing local file SHA-256...'
+                      : 'Verify against upstream checksum before confirming.',
+                ),
+              ),
+            ],
+          ),
         ),
       ),
       actions: <Widget>[
@@ -438,6 +812,7 @@ class _SingleFileImportDialogState extends State<_SingleFileImportDialog> {
                 packageId: _idCtrl.text.trim(),
                 version: _versionCtrl.text.trim(),
                 license: _licenseCtrl.text.trim(),
+                kind: _kind,
                 tier: _tier,
                 expectedSha256: _shaCtrl.text.trim(),
               ),
@@ -448,4 +823,14 @@ class _SingleFileImportDialogState extends State<_SingleFileImportDialog> {
       ],
     );
   }
+}
+
+String _formatBytes(int bytes) {
+  if (bytes >= 1024 * 1024) {
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MiB';
+  }
+  if (bytes >= 1024) {
+    return '${(bytes / 1024).toStringAsFixed(1)} KiB';
+  }
+  return '$bytes B';
 }

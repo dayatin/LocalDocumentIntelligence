@@ -20,8 +20,10 @@ export 'generated/api.dart'
         FfiBatchStreamEvent_Started,
         FfiBufferEcho,
         FfiComparisonQualityMetrics,
+        FfiCuratedStarterPack,
         FfiDeviceTier,
         FfiExportedFile,
+        FfiHardwareCapabilityReport,
         FfiImageComparisonResult,
         FfiInstalledModelRecord,
         FfiInspectorBlockKind,
@@ -39,6 +41,10 @@ export 'generated/api.dart'
         FfiMetadataFieldPatch_Clear,
         FfiMetadataFieldPatch_Preserve,
         FfiMetadataFieldPatch_Set,
+        FfiModelDownloadEvent,
+        FfiModelDownloadEvent_Finished,
+        FfiModelDownloadEvent_Progress,
+        FfiModelDownloadEvent_Started,
         FfiModelInstallSource,
         FfiModelPackageKind,
         FfiModelPackageTier,
@@ -792,6 +798,38 @@ class DocIntelFfiService {
       dpi: dpi,
       pageIndices: pageIndices == null ? null : Uint32List.fromList(pageIndices),
       tier: tier ?? effectiveDeviceTier,
+    );
+  }
+
+  Future<ffi_api.FfiHardwareCapabilityReport> probeHardwareCapabilities() async {
+    await ensureInitialized();
+    return ffi_api.probeHardwareCapabilities();
+  }
+
+  Future<List<ffi_api.FfiCuratedStarterPack>> listCuratedStarterPacks() async {
+    await ensureInitialized();
+    return ffi_api.listCuratedStarterPacks();
+  }
+
+  Future<String> computeFileSha256({required String path}) async {
+    await ensureInitialized();
+    return ffi_api.computeFileSha256(path: path);
+  }
+
+  Stream<ffi_api.FfiModelDownloadEvent> streamDownloadVerifiedModelBundle({
+    required String jobId,
+    required String modelsDir,
+    required String manifestUrl,
+    required bool offlineLockEnabled,
+    required bool userOptInConfirmed,
+  }) async* {
+    await ensureInitialized();
+    yield* ffi_api.streamDownloadVerifiedModelBundle(
+      jobId: jobId,
+      modelsDir: modelsDir,
+      manifestUrl: manifestUrl,
+      offlineLockEnabled: offlineLockEnabled,
+      userOptInConfirmed: userOptInConfirmed,
     );
   }
 }
