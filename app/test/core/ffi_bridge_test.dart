@@ -1617,6 +1617,31 @@ void main() {
     expect(finished.summary.cancelled, isFalse);
     expect(finished.summary.indexedPageCount, greaterThanOrEqualTo(2));
   });
+
+  test('Live FFI runEpMicroBenchmark measures CPU vs host EPs within ~1s and verifies parity (v1.1-2.3.1)', () async {
+    final ProviderContainer container = ProviderContainer();
+    addTearDown(container.dispose);
+    final DocIntelFfiService service = container.read(docIntelFfiProvider);
+    await service.ensureInitialized();
+
+    final FfiEpBenchmarkReport report =
+        await service.runEpMicroBenchmark(preferredEp: 'auto');
+    expect(report.requestedEp, equals('auto'));
+    expect(report.ortAvailable, isTrue);
+    expect(report.cpuMedianUs.toInt(), greaterThanOrEqualTo(1));
+    expect(report.totalElapsedMs, lessThan(2500.0));
+    expect(report.candidates.length, equals(4));
+    expect(
+      report.candidates.any((FfiEpBenchmarkEntry c) =>
+          c.provider == 'CPU' && c.executed && c.parityPassed),
+      isTrue,
+    );
+    expect(
+      report.candidates.any((FfiEpBenchmarkEntry c) =>
+          c.provider == report.bestEp && c.selected && c.parityPassed),
+      isTrue,
+    );
+  });
 }
 
 Uint8List _buildDartSinglePageTextPdf(String stream) {

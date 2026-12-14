@@ -38,7 +38,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.12.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1602826163;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1819093900;
 
 // Section: executor
 
@@ -2173,6 +2173,39 @@ fn wire__crate__api__run_cancellable_probe_stream_impl(
         },
     )
 }
+fn wire__crate__api__run_ep_micro_benchmark_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "run_ep_micro_benchmark",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_preferred_ep = <Option<String>>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, String>((move || {
+                    let output_ok = crate::api::run_ep_micro_benchmark(api_preferred_ep)?;
+                    Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
 fn wire__crate__api__run_image_batch_restoration_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -3286,6 +3319,60 @@ impl SseDecode for crate::api::FfiDocumentSearchHit {
             page_index: var_pageIndex,
             match_count: var_matchCount,
             snippet: var_snippet,
+        };
+    }
+}
+
+impl SseDecode for crate::api::FfiEpBenchmarkEntry {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_provider = <String>::sse_decode(deserializer);
+        let mut var_prefSlug = <String>::sse_decode(deserializer);
+        let mut var_availableOnHost = <bool>::sse_decode(deserializer);
+        let mut var_executed = <bool>::sse_decode(deserializer);
+        let mut var_selected = <bool>::sse_decode(deserializer);
+        let mut var_medianUs = <u64>::sse_decode(deserializer);
+        let mut var_speedupVsCpu = <f32>::sse_decode(deserializer);
+        let mut var_parityPassed = <bool>::sse_decode(deserializer);
+        let mut var_maxAbsDiff = <f32>::sse_decode(deserializer);
+        let mut var_statusNote = <String>::sse_decode(deserializer);
+        return crate::api::FfiEpBenchmarkEntry {
+            provider: var_provider,
+            pref_slug: var_prefSlug,
+            available_on_host: var_availableOnHost,
+            executed: var_executed,
+            selected: var_selected,
+            median_us: var_medianUs,
+            speedup_vs_cpu: var_speedupVsCpu,
+            parity_passed: var_parityPassed,
+            max_abs_diff: var_maxAbsDiff,
+            status_note: var_statusNote,
+        };
+    }
+}
+
+impl SseDecode for crate::api::FfiEpBenchmarkReport {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_requestedEp = <String>::sse_decode(deserializer);
+        let mut var_bestEp = <String>::sse_decode(deserializer);
+        let mut var_recommendedEpPref = <String>::sse_decode(deserializer);
+        let mut var_ortAvailable = <bool>::sse_decode(deserializer);
+        let mut var_cpuMedianUs = <u64>::sse_decode(deserializer);
+        let mut var_totalElapsedMs = <f64>::sse_decode(deserializer);
+        let mut var_warmupRuns = <u32>::sse_decode(deserializer);
+        let mut var_benchRuns = <u32>::sse_decode(deserializer);
+        let mut var_candidates = <Vec<crate::api::FfiEpBenchmarkEntry>>::sse_decode(deserializer);
+        return crate::api::FfiEpBenchmarkReport {
+            requested_ep: var_requestedEp,
+            best_ep: var_bestEp,
+            recommended_ep_pref: var_recommendedEpPref,
+            ort_available: var_ortAvailable,
+            cpu_median_us: var_cpuMedianUs,
+            total_elapsed_ms: var_totalElapsedMs,
+            warmup_runs: var_warmupRuns,
+            bench_runs: var_benchRuns,
+            candidates: var_candidates,
         };
     }
 }
@@ -5028,6 +5115,18 @@ impl SseDecode for Vec<crate::api::FfiDocumentSearchHit> {
     }
 }
 
+impl SseDecode for Vec<crate::api::FfiEpBenchmarkEntry> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::api::FfiEpBenchmarkEntry>::sse_decode(deserializer));
+        }
+        return ans_;
+    }
+}
+
 impl SseDecode for Vec<crate::api::FfiExportedFile> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -5577,44 +5676,45 @@ fn pde_ffi_dispatcher_primary_impl(
         55 => {
             wire__crate__api__run_cancellable_probe_stream_impl(port, ptr, rust_vec_len, data_len)
         }
-        56 => wire__crate__api__run_image_batch_restoration_impl(port, ptr, rust_vec_len, data_len),
-        57 => wire__crate__api__save_app_settings_impl(port, ptr, rust_vec_len, data_len),
-        58 => wire__crate__api__save_workspace_settings_impl(port, ptr, rust_vec_len, data_len),
-        59 => wire__crate__api__search_library_fts_impl(port, ptr, rust_vec_len, data_len),
-        60 => wire__crate__api__search_pdf_document_text_impl(port, ptr, rust_vec_len, data_len),
-        61 => wire__crate__api__split_pdf_document_ffi_impl(port, ptr, rust_vec_len, data_len),
-        62 => wire__crate__api__stream_batch_ocr_library_documents_impl(
+        56 => wire__crate__api__run_ep_micro_benchmark_impl(port, ptr, rust_vec_len, data_len),
+        57 => wire__crate__api__run_image_batch_restoration_impl(port, ptr, rust_vec_len, data_len),
+        58 => wire__crate__api__save_app_settings_impl(port, ptr, rust_vec_len, data_len),
+        59 => wire__crate__api__save_workspace_settings_impl(port, ptr, rust_vec_len, data_len),
+        60 => wire__crate__api__search_library_fts_impl(port, ptr, rust_vec_len, data_len),
+        61 => wire__crate__api__search_pdf_document_text_impl(port, ptr, rust_vec_len, data_len),
+        62 => wire__crate__api__split_pdf_document_ffi_impl(port, ptr, rust_vec_len, data_len),
+        63 => wire__crate__api__stream_batch_ocr_library_documents_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        63 => wire__crate__api__stream_download_verified_model_bundle_impl(
+        64 => wire__crate__api__stream_download_verified_model_bundle_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        64 => {
+        65 => {
             wire__crate__api__stream_image_batch_restoration_impl(port, ptr, rust_vec_len, data_len)
         }
-        65 => wire__crate__api__stream_image_batch_restoration_tuned_impl(
+        66 => wire__crate__api__stream_image_batch_restoration_tuned_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        66 => wire__crate__api__stream_ocr_library_document_impl(port, ptr, rust_vec_len, data_len),
-        67 => wire__crate__api__strip_pdf_metadata_impl(port, ptr, rust_vec_len, data_len),
-        68 => {
+        67 => wire__crate__api__stream_ocr_library_document_impl(port, ptr, rust_vec_len, data_len),
+        68 => wire__crate__api__strip_pdf_metadata_impl(port, ptr, rust_vec_len, data_len),
+        69 => {
             wire__crate__api__update_library_document_tags_impl(port, ptr, rust_vec_len, data_len)
         }
-        69 => wire__crate__api__update_pdf_metadata_impl(port, ptr, rust_vec_len, data_len),
-        70 => {
+        70 => wire__crate__api__update_pdf_metadata_impl(port, ptr, rust_vec_len, data_len),
+        71 => {
             wire__crate__api__validate_image_dimensions_ffi_impl(port, ptr, rust_vec_len, data_len)
         }
-        71 => wire__crate__api__validate_relative_path_ffi_impl(port, ptr, rust_vec_len, data_len),
-        72 => wire__crate__api__verify_installed_model_impl(port, ptr, rust_vec_len, data_len),
+        72 => wire__crate__api__validate_relative_path_ffi_impl(port, ptr, rust_vec_len, data_len),
+        73 => wire__crate__api__verify_installed_model_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -6015,6 +6115,63 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::FfiDocumentSearchHit>
     for crate::api::FfiDocumentSearchHit
 {
     fn into_into_dart(self) -> crate::api::FfiDocumentSearchHit {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::FfiEpBenchmarkEntry {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.provider.into_into_dart().into_dart(),
+            self.pref_slug.into_into_dart().into_dart(),
+            self.available_on_host.into_into_dart().into_dart(),
+            self.executed.into_into_dart().into_dart(),
+            self.selected.into_into_dart().into_dart(),
+            self.median_us.into_into_dart().into_dart(),
+            self.speedup_vs_cpu.into_into_dart().into_dart(),
+            self.parity_passed.into_into_dart().into_dart(),
+            self.max_abs_diff.into_into_dart().into_dart(),
+            self.status_note.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::FfiEpBenchmarkEntry
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::FfiEpBenchmarkEntry>
+    for crate::api::FfiEpBenchmarkEntry
+{
+    fn into_into_dart(self) -> crate::api::FfiEpBenchmarkEntry {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::FfiEpBenchmarkReport {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.requested_ep.into_into_dart().into_dart(),
+            self.best_ep.into_into_dart().into_dart(),
+            self.recommended_ep_pref.into_into_dart().into_dart(),
+            self.ort_available.into_into_dart().into_dart(),
+            self.cpu_median_us.into_into_dart().into_dart(),
+            self.total_elapsed_ms.into_into_dart().into_dart(),
+            self.warmup_runs.into_into_dart().into_dart(),
+            self.bench_runs.into_into_dart().into_dart(),
+            self.candidates.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::FfiEpBenchmarkReport
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::FfiEpBenchmarkReport>
+    for crate::api::FfiEpBenchmarkReport
+{
+    fn into_into_dart(self) -> crate::api::FfiEpBenchmarkReport {
         self
     }
 }
@@ -8265,6 +8422,37 @@ impl SseEncode for crate::api::FfiDocumentSearchHit {
     }
 }
 
+impl SseEncode for crate::api::FfiEpBenchmarkEntry {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.provider, serializer);
+        <String>::sse_encode(self.pref_slug, serializer);
+        <bool>::sse_encode(self.available_on_host, serializer);
+        <bool>::sse_encode(self.executed, serializer);
+        <bool>::sse_encode(self.selected, serializer);
+        <u64>::sse_encode(self.median_us, serializer);
+        <f32>::sse_encode(self.speedup_vs_cpu, serializer);
+        <bool>::sse_encode(self.parity_passed, serializer);
+        <f32>::sse_encode(self.max_abs_diff, serializer);
+        <String>::sse_encode(self.status_note, serializer);
+    }
+}
+
+impl SseEncode for crate::api::FfiEpBenchmarkReport {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.requested_ep, serializer);
+        <String>::sse_encode(self.best_ep, serializer);
+        <String>::sse_encode(self.recommended_ep_pref, serializer);
+        <bool>::sse_encode(self.ort_available, serializer);
+        <u64>::sse_encode(self.cpu_median_us, serializer);
+        <f64>::sse_encode(self.total_elapsed_ms, serializer);
+        <u32>::sse_encode(self.warmup_runs, serializer);
+        <u32>::sse_encode(self.bench_runs, serializer);
+        <Vec<crate::api::FfiEpBenchmarkEntry>>::sse_encode(self.candidates, serializer);
+    }
+}
+
 impl SseEncode for crate::api::FfiExportedFile {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -9467,6 +9655,16 @@ impl SseEncode for Vec<crate::api::FfiDocumentSearchHit> {
         <i32>::sse_encode(self.len() as _, serializer);
         for item in self {
             <crate::api::FfiDocumentSearchHit>::sse_encode(item, serializer);
+        }
+    }
+}
+
+impl SseEncode for Vec<crate::api::FfiEpBenchmarkEntry> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::api::FfiEpBenchmarkEntry>::sse_encode(item, serializer);
         }
     }
 }

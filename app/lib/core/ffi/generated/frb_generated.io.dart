@@ -180,6 +180,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FfiDocumentSearchHit dco_decode_ffi_document_search_hit(dynamic raw);
 
   @protected
+  FfiEpBenchmarkEntry dco_decode_ffi_ep_benchmark_entry(dynamic raw);
+
+  @protected
+  FfiEpBenchmarkReport dco_decode_ffi_ep_benchmark_report(dynamic raw);
+
+  @protected
   FfiExportedFile dco_decode_ffi_exported_file(dynamic raw);
 
   @protected
@@ -439,6 +445,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<FfiDocumentSearchHit> dco_decode_list_ffi_document_search_hit(
     dynamic raw,
   );
+
+  @protected
+  List<FfiEpBenchmarkEntry> dco_decode_list_ffi_ep_benchmark_entry(dynamic raw);
 
   @protected
   List<FfiExportedFile> dco_decode_list_ffi_exported_file(dynamic raw);
@@ -779,6 +788,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FfiDocumentSearchHit sse_decode_ffi_document_search_hit(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiEpBenchmarkEntry sse_decode_ffi_ep_benchmark_entry(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiEpBenchmarkReport sse_decode_ffi_ep_benchmark_report(
     SseDeserializer deserializer,
   );
 
@@ -1150,6 +1169,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<FfiDocumentSearchHit> sse_decode_list_ffi_document_search_hit(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<FfiEpBenchmarkEntry> sse_decode_list_ffi_ep_benchmark_entry(
     SseDeserializer deserializer,
   );
 
@@ -1561,6 +1585,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_ffi_document_search_hit(
     FfiDocumentSearchHit self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_ep_benchmark_entry(
+    FfiEpBenchmarkEntry self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_ep_benchmark_report(
+    FfiEpBenchmarkReport self,
     SseSerializer serializer,
   );
 
@@ -2029,6 +2065,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_ffi_document_search_hit(
     List<FfiDocumentSearchHit> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_ffi_ep_benchmark_entry(
+    List<FfiEpBenchmarkEntry> self,
     SseSerializer serializer,
   );
 

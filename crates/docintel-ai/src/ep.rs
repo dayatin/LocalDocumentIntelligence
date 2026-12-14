@@ -299,7 +299,10 @@ pub fn plan_ep_candidates(
     }
 }
 
-const fn hardware_supports_ep(profile: &HardwareProfile, ep: ExecutionProviderKind) -> bool {
+pub(crate) const fn hardware_supports_ep(
+    profile: &HardwareProfile,
+    ep: ExecutionProviderKind,
+) -> bool {
     match ep {
         ExecutionProviderKind::Cpu => true,
         ExecutionProviderKind::DirectML => {

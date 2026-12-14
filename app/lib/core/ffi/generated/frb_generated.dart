@@ -66,7 +66,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.12.0';
 
   @override
-  int get rustContentHash => -1602826163;
+  int get rustContentHash => -1819093900;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -395,6 +395,10 @@ abstract class RustLibApi extends BaseApi {
     required String jobId,
     required int totalSteps,
     required int stepDelayMs,
+  });
+
+  Future<FfiEpBenchmarkReport> crateApiRunEpMicroBenchmark({
+    String? preferredEp,
   });
 
   Future<FfiBatchRestorationSummary> crateApiRunImageBatchRestoration({
@@ -2682,6 +2686,39 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<FfiEpBenchmarkReport> crateApiRunEpMicroBenchmark({
+    String? preferredEp,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_opt_String(preferredEp, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 56,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_ffi_ep_benchmark_report,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiRunEpMicroBenchmarkConstMeta,
+        argValues: [preferredEp],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiRunEpMicroBenchmarkConstMeta =>
+      const TaskConstMeta(
+        debugName: "run_ep_micro_benchmark",
+        argNames: ["preferredEp"],
+      );
+
+  @override
   Future<FfiBatchRestorationSummary> crateApiRunImageBatchRestoration({
     String? jobId,
     required List<FfiBatchImageSpec> items,
@@ -2699,7 +2736,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 56,
+            funcId: 57,
             port: port_,
           );
         },
@@ -2734,7 +2771,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 57,
+            funcId: 58,
             port: port_,
           );
         },
@@ -2768,7 +2805,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 58,
+            funcId: 59,
             port: port_,
           );
         },
@@ -2807,7 +2844,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 59,
+            funcId: 60,
             port: port_,
           );
         },
@@ -2849,7 +2886,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 60,
+            funcId: 61,
             port: port_,
           );
         },
@@ -2897,7 +2934,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 61,
+            funcId: 62,
             port: port_,
           );
         },
@@ -2950,7 +2987,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             pdeCallFfi(
               generalizedFrbRustBinding,
               serializer,
-              funcId: 62,
+              funcId: 63,
               port: port_,
             );
           },
@@ -3019,7 +3056,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             pdeCallFfi(
               generalizedFrbRustBinding,
               serializer,
-              funcId: 63,
+              funcId: 64,
               port: port_,
             );
           },
@@ -3077,7 +3114,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             pdeCallFfi(
               generalizedFrbRustBinding,
               serializer,
-              funcId: 64,
+              funcId: 65,
               port: port_,
             );
           },
@@ -3126,7 +3163,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             pdeCallFfi(
               generalizedFrbRustBinding,
               serializer,
-              funcId: 65,
+              funcId: 66,
               port: port_,
             );
           },
@@ -3178,7 +3215,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             pdeCallFfi(
               generalizedFrbRustBinding,
               serializer,
-              funcId: 66,
+              funcId: 67,
               port: port_,
             );
           },
@@ -3237,7 +3274,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 67,
+            funcId: 68,
             port: port_,
           );
         },
@@ -3273,7 +3310,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 68,
+            funcId: 69,
             port: port_,
           );
         },
@@ -3312,7 +3349,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 69,
+            funcId: 70,
             port: port_,
           );
         },
@@ -3348,7 +3385,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 70,
+            funcId: 71,
             port: port_,
           );
         },
@@ -3379,7 +3416,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 71,
+            funcId: 72,
             port: port_,
           );
         },
@@ -3414,7 +3451,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 72,
+            funcId: 73,
             port: port_,
           );
         },
@@ -3883,6 +3920,45 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       pageIndex: dco_decode_u_32(arr[0]),
       matchCount: dco_decode_u_32(arr[1]),
       snippet: dco_decode_String(arr[2]),
+    );
+  }
+
+  @protected
+  FfiEpBenchmarkEntry dco_decode_ffi_ep_benchmark_entry(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 10)
+      throw Exception('unexpected arr length: expect 10 but see ${arr.length}');
+    return FfiEpBenchmarkEntry(
+      provider: dco_decode_String(arr[0]),
+      prefSlug: dco_decode_String(arr[1]),
+      availableOnHost: dco_decode_bool(arr[2]),
+      executed: dco_decode_bool(arr[3]),
+      selected: dco_decode_bool(arr[4]),
+      medianUs: dco_decode_u_64(arr[5]),
+      speedupVsCpu: dco_decode_f_32(arr[6]),
+      parityPassed: dco_decode_bool(arr[7]),
+      maxAbsDiff: dco_decode_f_32(arr[8]),
+      statusNote: dco_decode_String(arr[9]),
+    );
+  }
+
+  @protected
+  FfiEpBenchmarkReport dco_decode_ffi_ep_benchmark_report(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 9)
+      throw Exception('unexpected arr length: expect 9 but see ${arr.length}');
+    return FfiEpBenchmarkReport(
+      requestedEp: dco_decode_String(arr[0]),
+      bestEp: dco_decode_String(arr[1]),
+      recommendedEpPref: dco_decode_String(arr[2]),
+      ortAvailable: dco_decode_bool(arr[3]),
+      cpuMedianUs: dco_decode_u_64(arr[4]),
+      totalElapsedMs: dco_decode_f_64(arr[5]),
+      warmupRuns: dco_decode_u_32(arr[6]),
+      benchRuns: dco_decode_u_32(arr[7]),
+      candidates: dco_decode_list_ffi_ep_benchmark_entry(arr[8]),
     );
   }
 
@@ -5146,6 +5222,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<FfiEpBenchmarkEntry> dco_decode_list_ffi_ep_benchmark_entry(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>)
+        .map(dco_decode_ffi_ep_benchmark_entry)
+        .toList();
+  }
+
+  @protected
   List<FfiExportedFile> dco_decode_list_ffi_exported_file(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_ffi_exported_file).toList();
@@ -6003,6 +6089,62 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       pageIndex: var_pageIndex,
       matchCount: var_matchCount,
       snippet: var_snippet,
+    );
+  }
+
+  @protected
+  FfiEpBenchmarkEntry sse_decode_ffi_ep_benchmark_entry(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_provider = sse_decode_String(deserializer);
+    var var_prefSlug = sse_decode_String(deserializer);
+    var var_availableOnHost = sse_decode_bool(deserializer);
+    var var_executed = sse_decode_bool(deserializer);
+    var var_selected = sse_decode_bool(deserializer);
+    var var_medianUs = sse_decode_u_64(deserializer);
+    var var_speedupVsCpu = sse_decode_f_32(deserializer);
+    var var_parityPassed = sse_decode_bool(deserializer);
+    var var_maxAbsDiff = sse_decode_f_32(deserializer);
+    var var_statusNote = sse_decode_String(deserializer);
+    return FfiEpBenchmarkEntry(
+      provider: var_provider,
+      prefSlug: var_prefSlug,
+      availableOnHost: var_availableOnHost,
+      executed: var_executed,
+      selected: var_selected,
+      medianUs: var_medianUs,
+      speedupVsCpu: var_speedupVsCpu,
+      parityPassed: var_parityPassed,
+      maxAbsDiff: var_maxAbsDiff,
+      statusNote: var_statusNote,
+    );
+  }
+
+  @protected
+  FfiEpBenchmarkReport sse_decode_ffi_ep_benchmark_report(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_requestedEp = sse_decode_String(deserializer);
+    var var_bestEp = sse_decode_String(deserializer);
+    var var_recommendedEpPref = sse_decode_String(deserializer);
+    var var_ortAvailable = sse_decode_bool(deserializer);
+    var var_cpuMedianUs = sse_decode_u_64(deserializer);
+    var var_totalElapsedMs = sse_decode_f_64(deserializer);
+    var var_warmupRuns = sse_decode_u_32(deserializer);
+    var var_benchRuns = sse_decode_u_32(deserializer);
+    var var_candidates = sse_decode_list_ffi_ep_benchmark_entry(deserializer);
+    return FfiEpBenchmarkReport(
+      requestedEp: var_requestedEp,
+      bestEp: var_bestEp,
+      recommendedEpPref: var_recommendedEpPref,
+      ortAvailable: var_ortAvailable,
+      cpuMedianUs: var_cpuMedianUs,
+      totalElapsedMs: var_totalElapsedMs,
+      warmupRuns: var_warmupRuns,
+      benchRuns: var_benchRuns,
+      candidates: var_candidates,
     );
   }
 
@@ -7714,6 +7856,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<FfiEpBenchmarkEntry> sse_decode_list_ffi_ep_benchmark_entry(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <FfiEpBenchmarkEntry>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_ffi_ep_benchmark_entry(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
   List<FfiExportedFile> sse_decode_list_ffi_exported_file(
     SseDeserializer deserializer,
   ) {
@@ -8763,6 +8919,41 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_u_32(self.pageIndex, serializer);
     sse_encode_u_32(self.matchCount, serializer);
     sse_encode_String(self.snippet, serializer);
+  }
+
+  @protected
+  void sse_encode_ffi_ep_benchmark_entry(
+    FfiEpBenchmarkEntry self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.provider, serializer);
+    sse_encode_String(self.prefSlug, serializer);
+    sse_encode_bool(self.availableOnHost, serializer);
+    sse_encode_bool(self.executed, serializer);
+    sse_encode_bool(self.selected, serializer);
+    sse_encode_u_64(self.medianUs, serializer);
+    sse_encode_f_32(self.speedupVsCpu, serializer);
+    sse_encode_bool(self.parityPassed, serializer);
+    sse_encode_f_32(self.maxAbsDiff, serializer);
+    sse_encode_String(self.statusNote, serializer);
+  }
+
+  @protected
+  void sse_encode_ffi_ep_benchmark_report(
+    FfiEpBenchmarkReport self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.requestedEp, serializer);
+    sse_encode_String(self.bestEp, serializer);
+    sse_encode_String(self.recommendedEpPref, serializer);
+    sse_encode_bool(self.ortAvailable, serializer);
+    sse_encode_u_64(self.cpuMedianUs, serializer);
+    sse_encode_f_64(self.totalElapsedMs, serializer);
+    sse_encode_u_32(self.warmupRuns, serializer);
+    sse_encode_u_32(self.benchRuns, serializer);
+    sse_encode_list_ffi_ep_benchmark_entry(self.candidates, serializer);
   }
 
   @protected
@@ -9976,6 +10167,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_i_32(self.length, serializer);
     for (final item in self) {
       sse_encode_ffi_document_search_hit(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_ffi_ep_benchmark_entry(
+    List<FfiEpBenchmarkEntry> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_ffi_ep_benchmark_entry(item, serializer);
     }
   }
 

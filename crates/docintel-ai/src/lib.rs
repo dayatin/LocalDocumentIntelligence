@@ -47,7 +47,7 @@ pub use pruning::{
     validate_model_against_allowed_ops, OnnxGraphSummary, OnnxOpsetId, OrtOptimizedGraphReport,
     OrtPruningConfigReport, FULL_ORT_CATALOG_OPERATOR_COUNT,
 };
-pub use runtime::{InferenceRuntime, OrtRuntime};
+pub use runtime::{EpMicroBenchmarkEntry, EpMicroBenchmarkReport, InferenceRuntime, OrtRuntime};
 pub use types::{
     ExecutionProviderKind, ExecutionProviderPref, HardwareProfile, ModelTierPref,
     OrtSessionOptions, SessionDescriptor, SessionId, TensorDataType, TensorMap, TensorSpec,

@@ -9,15 +9,17 @@ use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use docintel_types::{CancelToken, DocIntelError, DocIntelResult};
 use ort::environment::Environment;
 use ort::session::Session;
 use ort::value::{Outlet, TensorElementType, ValueType};
+use serde::{Deserialize, Serialize};
 
 use crate::ep::{
     benchmark_session_median_ns, commit_session_for_ep, evaluate_parity_and_speed_gate,
-    plan_ep_candidates, probe_loaded_ort_providers, run_session_once,
+    hardware_supports_ep, plan_ep_candidates, probe_loaded_ort_providers, run_session_once,
     validate_inputs_against_specs, EpAttemptRecord, EpFallbackReason, EpLoadOutcome,
     EpParityReport, EpWarmupSpec, RuntimeProviderSupport,
 };
@@ -29,7 +31,7 @@ use crate::model_selector::{
 use crate::types::{
     ExecutionProviderKind, ExecutionProviderPref, HardwareProfile, ModelTierPref,
     OrtSessionOptions, SessionDescriptor, SessionId, TensorDataType, TensorMap, TensorSpec,
-    VerifiedModelRef,
+    TensorValue, VerifiedModelRef,
 };
 
 static ORT_ENV_SINGLETON: OnceLock<Environment> = OnceLock::new();
@@ -772,6 +774,298 @@ impl OrtRuntime {
         self.sessions.lock().map(|g| g.len()).unwrap_or(0)
     }
 
+    /// Executes a ~1-second hardware Execution Provider micro-benchmark comparing deterministic CPU
+    /// execution against host-supported accelerators (`DirectML`, `CoreML`, `XNNPACK`) via
+    /// [`EpWarmupSpec`] latency & parity verification (`v1.1-2.3.1`, `REQ-AI-003`, `REQ-PERF-003`).
+    pub fn run_ep_micro_benchmark(
+        &self,
+        requested_ep: ExecutionProviderPref,
+        warmup_override: Option<&EpWarmupSpec>,
+        cancel: &CancelToken,
+    ) -> DocIntelResult<EpMicroBenchmarkReport> {
+        cancel.check("ep_micro_bench_start")?;
+        let started_at = Instant::now();
+        const SOFT_BUDGET_MS: u128 = 900;
+
+        const PROBE_ROWS: usize = 128;
+        const PROBE_INNER: usize = 256;
+        const PROBE_COLS: usize = 256;
+
+        let default_spec;
+        let warmup = match warmup_override {
+            Some(custom) => {
+                custom.validate()?;
+                custom
+            }
+            None => {
+                let mut ref_inputs = TensorMap::new();
+                let x_vals: Vec<f32> = (0..(PROBE_ROWS * PROBE_INNER))
+                    .map(|idx| ((idx % 29) as f32 - 14.0) * 0.03125)
+                    .collect();
+                ref_inputs.insert(
+                    "X".to_string(),
+                    TensorValue::from_f32(&[PROBE_ROWS, PROBE_INNER], x_vals)?,
+                );
+                default_spec = EpWarmupSpec {
+                    reference_inputs: ref_inputs,
+                    warmup_runs: 2,
+                    bench_runs: 10,
+                    max_abs_diff_f32: 1e-3,
+                    max_slowdown_ratio: 1.05,
+                };
+                &default_spec
+            }
+        };
+
+        let onnx_bytes = build_ep_micro_probe_onnx(PROBE_ROWS, PROBE_INNER, PROBE_COLS);
+        let probe_file = TempProbeOnnxFile::write_unique(&onnx_bytes)?;
+        let model_path = probe_file.path();
+
+        let intra_threads = self
+            .profile
+            .device_tier
+            .max_page_workers(self.profile.logical_cores) as usize;
+
+        let mut cpu_session = commit_session_for_ep(
+            &self.env,
+            model_path,
+            ExecutionProviderKind::Cpu,
+            &self.profile,
+            intra_threads,
+            &self.default_options,
+        )?;
+        let cpu_in: Vec<TensorSpec> = cpu_session.inputs().iter().map(outlet_to_spec).collect();
+        let cpu_out: Vec<TensorSpec> = cpu_session.outputs().iter().map(outlet_to_spec).collect();
+        let (cpu_outputs, cpu_ns) = benchmark_session_median_ns(
+            &mut cpu_session,
+            &cpu_in,
+            &cpu_out,
+            &warmup.reference_inputs,
+            warmup.warmup_runs,
+            warmup.bench_runs,
+            cancel,
+        )?;
+        drop(cpu_session);
+
+        let cpu_us = (cpu_ns / 1_000).max(1);
+        let mut candidates = vec![EpMicroBenchmarkEntry {
+            provider: ExecutionProviderKind::Cpu,
+            available_on_host: true,
+            executed: true,
+            selected: false,
+            median_ns: cpu_ns,
+            median_us: cpu_us,
+            speedup_vs_cpu: 1.0,
+            parity_passed: true,
+            max_abs_diff: 0.0,
+            status_note: "Deterministic CPU reference baseline".to_string(),
+        }];
+
+        let disabled_now: Vec<ExecutionProviderKind> = self
+            .disabled_providers
+            .lock()
+            .map(|g| g.keys().copied().collect())
+            .unwrap_or_default();
+
+        for ep in [
+            ExecutionProviderKind::DirectML,
+            ExecutionProviderKind::CoreML,
+            ExecutionProviderKind::Xnnpack,
+        ] {
+            cancel.check("ep_micro_bench_candidate")?;
+            let host_ok = hardware_supports_ep(&self.profile, ep);
+            let ort_ok = self.provider_support.supports(ep);
+
+            if !host_ok {
+                candidates.push(EpMicroBenchmarkEntry {
+                    provider: ep,
+                    available_on_host: false,
+                    executed: false,
+                    selected: false,
+                    median_ns: 0,
+                    median_us: 0,
+                    speedup_vs_cpu: 0.0,
+                    parity_passed: true,
+                    max_abs_diff: 0.0,
+                    status_note: format!(
+                        "Skipped: {} not supported on host OS/hardware",
+                        ep.as_label()
+                    ),
+                });
+                continue;
+            }
+            if !ort_ok {
+                candidates.push(EpMicroBenchmarkEntry {
+                    provider: ep,
+                    available_on_host: false,
+                    executed: false,
+                    selected: false,
+                    median_ns: 0,
+                    median_us: 0,
+                    speedup_vs_cpu: 0.0,
+                    parity_passed: true,
+                    max_abs_diff: 0.0,
+                    status_note: format!(
+                        "Skipped: {} backend absent in bundled ORT runtime",
+                        ep.as_label()
+                    ),
+                });
+                continue;
+            }
+            if disabled_now.contains(&ep) {
+                candidates.push(EpMicroBenchmarkEntry {
+                    provider: ep,
+                    available_on_host: true,
+                    executed: false,
+                    selected: false,
+                    median_ns: 0,
+                    median_us: 0,
+                    speedup_vs_cpu: 0.0,
+                    parity_passed: false,
+                    max_abs_diff: 0.0,
+                    status_note: format!(
+                        "Skipped: {} auto-disabled in current session",
+                        ep.as_label()
+                    ),
+                });
+                continue;
+            }
+            if started_at.elapsed().as_millis() >= SOFT_BUDGET_MS {
+                candidates.push(EpMicroBenchmarkEntry {
+                    provider: ep,
+                    available_on_host: true,
+                    executed: false,
+                    selected: false,
+                    median_ns: 0,
+                    median_us: 0,
+                    speedup_vs_cpu: 0.0,
+                    parity_passed: true,
+                    max_abs_diff: 0.0,
+                    status_note: "Skipped: 1-second micro-benchmark wall budget reached"
+                        .to_string(),
+                });
+                continue;
+            }
+
+            match commit_session_for_ep(
+                &self.env,
+                model_path,
+                ep,
+                &self.profile,
+                intra_threads,
+                &self.default_options,
+            ) {
+                Ok(mut cand_session) => {
+                    let cand_in: Vec<TensorSpec> =
+                        cand_session.inputs().iter().map(outlet_to_spec).collect();
+                    let cand_out: Vec<TensorSpec> =
+                        cand_session.outputs().iter().map(outlet_to_spec).collect();
+                    let bench_res = benchmark_session_median_ns(
+                        &mut cand_session,
+                        &cand_in,
+                        &cand_out,
+                        &warmup.reference_inputs,
+                        warmup.warmup_runs,
+                        warmup.bench_runs,
+                        cancel,
+                    );
+                    drop(cand_session);
+                    match bench_res {
+                        Ok((cand_outputs, cand_ns)) => {
+                            let parity = evaluate_parity_and_speed_gate(
+                                ep,
+                                &cand_outputs,
+                                &cpu_outputs,
+                                cand_ns,
+                                cpu_ns,
+                                warmup.max_abs_diff_f32,
+                                warmup.max_slowdown_ratio,
+                            )?;
+                            let note = if !parity.parity_passed {
+                                format!(
+                                    "Parity drift (max diff {:.2e}); CPU preferred",
+                                    parity.max_abs_diff
+                                )
+                            } else if parity.speedup_vs_cpu >= 1.0 {
+                                format!("{:.2}x vs CPU · parity OK", parity.speedup_vs_cpu)
+                            } else {
+                                format!(
+                                    "{:.2}x vs CPU (CPU faster for micro-op)",
+                                    parity.speedup_vs_cpu
+                                )
+                            };
+                            candidates.push(EpMicroBenchmarkEntry {
+                                provider: ep,
+                                available_on_host: true,
+                                executed: true,
+                                selected: false,
+                                median_ns: cand_ns,
+                                median_us: (cand_ns / 1_000).max(1),
+                                speedup_vs_cpu: parity.speedup_vs_cpu,
+                                parity_passed: parity.parity_passed,
+                                max_abs_diff: parity.max_abs_diff,
+                                status_note: note,
+                            });
+                        }
+                        Err(err) => {
+                            candidates.push(EpMicroBenchmarkEntry {
+                                provider: ep,
+                                available_on_host: true,
+                                executed: false,
+                                selected: false,
+                                median_ns: 0,
+                                median_us: 0,
+                                speedup_vs_cpu: 0.0,
+                                parity_passed: false,
+                                max_abs_diff: 0.0,
+                                status_note: format!(
+                                    "Execution failed ({err}); CPU fallback active"
+                                ),
+                            });
+                        }
+                    }
+                }
+                Err(err) => {
+                    candidates.push(EpMicroBenchmarkEntry {
+                        provider: ep,
+                        available_on_host: true,
+                        executed: false,
+                        selected: false,
+                        median_ns: 0,
+                        median_us: 0,
+                        speedup_vs_cpu: 0.0,
+                        parity_passed: false,
+                        max_abs_diff: 0.0,
+                        status_note: format!("Init unavailable ({err}); CPU fallback active"),
+                    });
+                }
+            }
+        }
+
+        let mut best_ep = ExecutionProviderKind::Cpu;
+        let mut best_ns = cpu_ns;
+        for entry in &candidates {
+            if entry.executed && entry.parity_passed && entry.median_ns < best_ns {
+                best_ns = entry.median_ns;
+                best_ep = entry.provider;
+            }
+        }
+        for entry in &mut candidates {
+            entry.selected = entry.provider == best_ep && entry.executed;
+        }
+
+        Ok(EpMicroBenchmarkReport {
+            requested_ep,
+            best_ep,
+            cpu_median_ns: cpu_ns,
+            cpu_median_us: cpu_us,
+            total_elapsed_ms: started_at.elapsed().as_secs_f64() * 1000.0,
+            warmup_runs: warmup.warmup_runs,
+            bench_runs: warmup.bench_runs,
+            candidates,
+        })
+    }
+
     fn get_session_arc(&self, session_id: SessionId) -> DocIntelResult<Arc<Mutex<ActiveSession>>> {
         let guard = self
             .sessions
@@ -954,6 +1248,213 @@ const fn platform_native_subdir() -> &'static str {
     }
 }
 
+/// Per-EP micro-benchmark latency & parity entry (`v1.1-2.3.1`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EpMicroBenchmarkEntry {
+    /// Execution provider evaluated (`CPU`, `DirectML`, `CoreML`, `XNNPACK`).
+    pub provider: ExecutionProviderKind,
+    /// True when both host hardware/OS and bundled ORT binary support this EP.
+    pub available_on_host: bool,
+    /// True when a real ONNX warmup + timed pass executed cleanly.
+    pub executed: bool,
+    /// True when this EP produced the fastest parity-validated latency.
+    pub selected: bool,
+    /// Median inference pass duration (`ns`), or `0` if skipped.
+    pub median_ns: u64,
+    /// Median inference pass duration (`us`, rounded/min `1` when executed).
+    pub median_us: u64,
+    /// Measured speedup multiplier vs CPU (`1.0` for CPU).
+    pub speedup_vs_cpu: f32,
+    /// Numerical parity status vs deterministic CPU execution.
+    pub parity_passed: bool,
+    /// Maximum float32 element-wise drift vs CPU (`0.0` when identical/skipped).
+    pub max_abs_diff: f32,
+    /// Concise human-readable status / fallback explanation.
+    pub status_note: String,
+}
+
+/// Complete 1-second hardware Execution Provider micro-benchmark result (`v1.1-2.3.1`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EpMicroBenchmarkReport {
+    /// Active preference configured before the benchmark ran.
+    pub requested_ep: ExecutionProviderPref,
+    /// Fastest parity-validated Execution Provider on this host.
+    pub best_ep: ExecutionProviderKind,
+    /// Reference CPU median latency (`ns`).
+    pub cpu_median_ns: u64,
+    /// Reference CPU median latency (`us`).
+    pub cpu_median_us: u64,
+    /// Total wall-clock elapsed time (`ms`).
+    pub total_elapsed_ms: f64,
+    /// Warmup passes executed per EP.
+    pub warmup_runs: usize,
+    /// Timed passes executed per EP.
+    pub bench_runs: usize,
+    /// Ordered candidate EP measurements (`CPU`, `DirectML`, `CoreML`, `XNNPACK`).
+    pub candidates: Vec<EpMicroBenchmarkEntry>,
+}
+
+struct TempProbeOnnxFile(PathBuf);
+
+impl TempProbeOnnxFile {
+    fn write_unique(bytes: &[u8]) -> DocIntelResult<Self> {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let path = std::env::temp_dir().join(format!(
+            "docintel_ep_probe_{}_{nanos}.onnx",
+            std::process::id()
+        ));
+        fs::write(&path, bytes).map_err(|e| {
+            ai_err(
+                "EP_PROBE_WRITE_FAILED",
+                format!("cannot write temporary ONNX probe: {e}"),
+            )
+        })?;
+        Ok(Self(path))
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempProbeOnnxFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+impl ExecutionProviderKind {
+    /// Human-readable canonical provider label (`CPU`, `DirectML`, `CoreML`, `XNNPACK`).
+    pub const fn as_label(self) -> &'static str {
+        match self {
+            Self::Cpu => "CPU",
+            Self::DirectML => "DirectML",
+            Self::CoreML => "CoreML",
+            Self::Xnnpack => "XNNPACK",
+        }
+    }
+
+    /// Settings preference slug (`cpu`, `directml`, `coreml`, `xnnpack`).
+    pub const fn as_pref_slug(self) -> &'static str {
+        match self {
+            Self::Cpu => "cpu",
+            Self::DirectML => "directml",
+            Self::CoreML => "coreml",
+            Self::Xnnpack => "xnnpack",
+        }
+    }
+}
+
+fn encode_varint(buf: &mut Vec<u8>, mut val: u64) {
+    loop {
+        let byte = (val & 0x7f) as u8;
+        val >>= 7;
+        if val == 0 {
+            buf.push(byte);
+            break;
+        }
+        buf.push(byte | 0x80);
+    }
+}
+
+fn encode_bytes_field(buf: &mut Vec<u8>, field: u32, bytes: &[u8]) {
+    encode_varint(buf, u64::from((field << 3) | 2));
+    encode_varint(buf, bytes.len() as u64);
+    buf.extend_from_slice(bytes);
+}
+
+fn encode_varint_field(buf: &mut Vec<u8>, field: u32, val: u64) {
+    encode_varint(buf, u64::from(field << 3));
+    encode_varint(buf, val);
+}
+
+fn encode_f32_tensor_proto(name: &str, dims: &[u64], values: &[f32]) -> Vec<u8> {
+    let mut msg = Vec::new();
+    for &d in dims {
+        encode_varint_field(&mut msg, 1, d);
+    }
+    encode_varint_field(&mut msg, 2, 1); // FLOAT
+    let mut raw = Vec::with_capacity(values.len() * 4);
+    for &v in values {
+        raw.extend_from_slice(&v.to_le_bytes());
+    }
+    encode_bytes_field(&mut msg, 8, name.as_bytes());
+    encode_bytes_field(&mut msg, 9, &raw);
+    msg
+}
+
+fn encode_value_info_f32(name: &str, dims: &[u64]) -> Vec<u8> {
+    let mut shape = Vec::new();
+    for &d in dims {
+        let mut dim_msg = Vec::new();
+        encode_varint_field(&mut dim_msg, 1, d);
+        encode_bytes_field(&mut shape, 1, &dim_msg);
+    }
+    let mut tensor_type = Vec::new();
+    encode_varint_field(&mut tensor_type, 1, 1); // FLOAT
+    encode_bytes_field(&mut tensor_type, 2, &shape);
+
+    let mut type_proto = Vec::new();
+    encode_bytes_field(&mut type_proto, 1, &tensor_type);
+
+    let mut vi = Vec::new();
+    encode_bytes_field(&mut vi, 1, name.as_bytes());
+    encode_bytes_field(&mut vi, 2, &type_proto);
+    vi
+}
+
+fn encode_node(inputs: &[&str], outputs: &[&str], op_type: &str) -> Vec<u8> {
+    let mut node = Vec::new();
+    for &inp in inputs {
+        encode_bytes_field(&mut node, 1, inp.as_bytes());
+    }
+    for &out in outputs {
+        encode_bytes_field(&mut node, 2, out.as_bytes());
+    }
+    encode_bytes_field(&mut node, 4, op_type.as_bytes());
+    node
+}
+
+/// Builds a pure-Rust deterministic opset-17 `MatMul -> Add` ONNX benchmark graph (`Y = X * W + B`).
+fn build_ep_micro_probe_onnx(rows: usize, inner: usize, cols: usize) -> Vec<u8> {
+    let matmul_node = encode_node(&["X", "W"], &["MM"], "MatMul");
+    let add_node = encode_node(&["MM", "B"], &["Y"], "Add");
+
+    let w_vals: Vec<f32> = (0..(inner * cols))
+        .map(|i| (((i % 23) as f32) - 11.0) * 0.0078125)
+        .collect();
+    let b_vals: Vec<f32> = (0..cols)
+        .map(|i| (((i % 13) as f32) - 6.0) * 0.015625)
+        .collect();
+
+    let w_init = encode_f32_tensor_proto("W", &[inner as u64, cols as u64], &w_vals);
+    let b_init = encode_f32_tensor_proto("B", &[1, cols as u64], &b_vals);
+    let x_vi = encode_value_info_f32("X", &[rows as u64, inner as u64]);
+    let y_vi = encode_value_info_f32("Y", &[rows as u64, cols as u64]);
+
+    let mut graph = Vec::new();
+    encode_bytes_field(&mut graph, 1, &matmul_node);
+    encode_bytes_field(&mut graph, 1, &add_node);
+    encode_bytes_field(&mut graph, 2, b"docintel_ep_micro_probe");
+    encode_bytes_field(&mut graph, 5, &w_init);
+    encode_bytes_field(&mut graph, 5, &b_init);
+    encode_bytes_field(&mut graph, 11, &x_vi);
+    encode_bytes_field(&mut graph, 12, &y_vi);
+
+    let mut opset = Vec::new();
+    encode_bytes_field(&mut opset, 1, b"");
+    encode_varint_field(&mut opset, 2, 17);
+
+    let mut model = Vec::new();
+    encode_varint_field(&mut model, 1, 8);
+    encode_bytes_field(&mut model, 8, &opset);
+    encode_bytes_field(&mut model, 7, &graph);
+    model
+}
+
 fn ai_err(code: &str, detail: impl Into<String>) -> DocIntelError {
     DocIntelError::EngineFailure {
         subsystem: "ai".to_string(),
@@ -965,82 +1466,8 @@ fn ai_err(code: &str, detail: impl Into<String>) -> DocIntelError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{ModelTierPref, TensorValue};
+    use crate::types::ModelTierPref;
     use tempfile::tempdir;
-
-    // Minimal deterministic ONNX Protobuf encoder generating a genuine opset-17 `Mul -> Add`
-    // affine graph (`Y = X * [2.0, -3.0] + [1.5, 4.0]`) without Python or external blobs.
-    fn encode_varint(buf: &mut Vec<u8>, mut val: u64) {
-        loop {
-            let byte = (val & 0x7f) as u8;
-            val >>= 7;
-            if val == 0 {
-                buf.push(byte);
-                break;
-            }
-            buf.push(byte | 0x80);
-        }
-    }
-
-    fn encode_bytes_field(buf: &mut Vec<u8>, field: u32, bytes: &[u8]) {
-        encode_varint(buf, u64::from((field << 3) | 2));
-        encode_varint(buf, bytes.len() as u64);
-        buf.extend_from_slice(bytes);
-    }
-
-    fn encode_varint_field(buf: &mut Vec<u8>, field: u32, val: u64) {
-        encode_varint(buf, u64::from(field << 3));
-        encode_varint(buf, val);
-    }
-
-    fn encode_f32_tensor_proto(name: &str, dims: &[u64], values: &[f32]) -> Vec<u8> {
-        let mut msg = Vec::new();
-        for &d in dims {
-            encode_varint_field(&mut msg, 1, d);
-        }
-        // data_type = 1 (FLOAT)
-        encode_varint_field(&mut msg, 2, 1);
-        // float_data packed? Protobuf v3 allows repeated scalar field 4 or raw_data field 9.
-        let mut raw = Vec::with_capacity(values.len() * 4);
-        for &v in values {
-            raw.extend_from_slice(&v.to_le_bytes());
-        }
-        encode_bytes_field(&mut msg, 8, name.as_bytes());
-        encode_bytes_field(&mut msg, 9, &raw);
-        msg
-    }
-
-    fn encode_value_info_f32(name: &str, dims: &[u64]) -> Vec<u8> {
-        let mut shape = Vec::new();
-        for &d in dims {
-            let mut dim_msg = Vec::new();
-            encode_varint_field(&mut dim_msg, 1, d);
-            encode_bytes_field(&mut shape, 1, &dim_msg);
-        }
-        let mut tensor_type = Vec::new();
-        encode_varint_field(&mut tensor_type, 1, 1); // FLOAT
-        encode_bytes_field(&mut tensor_type, 2, &shape);
-
-        let mut type_proto = Vec::new();
-        encode_bytes_field(&mut type_proto, 1, &tensor_type);
-
-        let mut vi = Vec::new();
-        encode_bytes_field(&mut vi, 1, name.as_bytes());
-        encode_bytes_field(&mut vi, 2, &type_proto);
-        vi
-    }
-
-    fn encode_node(inputs: &[&str], outputs: &[&str], op_type: &str) -> Vec<u8> {
-        let mut node = Vec::new();
-        for &inp in inputs {
-            encode_bytes_field(&mut node, 1, inp.as_bytes());
-        }
-        for &out in outputs {
-            encode_bytes_field(&mut node, 2, out.as_bytes());
-        }
-        encode_bytes_field(&mut node, 4, op_type.as_bytes());
-        node
-    }
 
     fn build_affine_mul_add_onnx() -> Vec<u8> {
         let mul_node = encode_node(&["X", "W"], &["T"], "Mul");
@@ -1654,6 +2081,45 @@ mod tests {
         .into_iter()
         .find(|p| p.is_file());
         assert_eq!(found_ios.as_deref(), Some(ios_ort_bin.as_path()));
+        Ok(())
+    }
+
+    #[test]
+    fn ort_runtime_runs_1s_ep_micro_benchmark_and_reports_latency_parity() -> DocIntelResult<()> {
+        let runtime = OrtRuntime::discover()?;
+        let cancel = CancelToken::new();
+        let report = runtime.run_ep_micro_benchmark(ExecutionProviderPref::Auto, None, &cancel)?;
+
+        assert_eq!(report.requested_ep, ExecutionProviderPref::Auto);
+        assert!(report.cpu_median_ns > 0);
+        assert!(report.cpu_median_us >= 1);
+        assert!(report.warmup_runs >= 2);
+        assert!(report.bench_runs >= 10);
+        assert!(
+            report.total_elapsed_ms < 2500.0,
+            "micro-benchmark took {:.1} ms",
+            report.total_elapsed_ms
+        );
+        assert_eq!(report.candidates.len(), 4);
+
+        let cpu = report
+            .candidates
+            .iter()
+            .find(|c| c.provider == ExecutionProviderKind::Cpu);
+        assert!(cpu.is_some());
+        if let Some(cpu_entry) = cpu {
+            assert!(cpu_entry.available_on_host);
+            assert!(cpu_entry.executed);
+            assert!(cpu_entry.parity_passed);
+            assert!((cpu_entry.speedup_vs_cpu - 1.0).abs() < 1e-4);
+        }
+
+        let selected_count = report.candidates.iter().filter(|c| c.selected).count();
+        assert_eq!(selected_count, 1);
+        assert!(report
+            .candidates
+            .iter()
+            .any(|c| c.provider == report.best_ep && c.selected && c.parity_passed));
         Ok(())
     }
 }

@@ -21,6 +21,10 @@ abstract class AppSettingsStore {
       settings;
   Future<FfiStorageCacheStats?> loadStorageStats() async => null;
   Future<FfiTileCacheStats?> clearRuntimeCaches() async => null;
+  Future<FfiEpBenchmarkReport?> runEpMicroBenchmark({
+    String? preferredEp,
+  }) async =>
+      null;
 }
 
 /// Production SQLite-backed store delegating to `docintel-ffi` -> `docintel-storage`.
@@ -95,6 +99,15 @@ class FfiAppSettingsStore implements AppSettingsStore {
   Future<FfiTileCacheStats?> clearRuntimeCaches() async {
     return _ref.read(docIntelFfiProvider).clearRuntimeCaches();
   }
+
+  @override
+  Future<FfiEpBenchmarkReport?> runEpMicroBenchmark({
+    String? preferredEp,
+  }) async {
+    return _ref
+        .read(docIntelFfiProvider)
+        .runEpMicroBenchmark(preferredEp: preferredEp);
+  }
 }
 
 final Provider<AppSettingsStore> appSettingsStoreProvider =
@@ -130,6 +143,9 @@ class AppSettingsState {
     this.storageStats,
     this.isClearingCaches = false,
     this.settingsStatusMessage,
+    this.epBenchmarkReport,
+    this.isRunningEpBenchmark = false,
+    this.epBenchmarkError,
   });
 
   /// When true, even optional model/language-pack HTTPS downloads are blocked;
@@ -154,6 +170,9 @@ class AppSettingsState {
   final FfiStorageCacheStats? storageStats;
   final bool isClearingCaches;
   final String? settingsStatusMessage;
+  final FfiEpBenchmarkReport? epBenchmarkReport;
+  final bool isRunningEpBenchmark;
+  final String? epBenchmarkError;
 
   AppSettingsState copyWith({
     bool? offlineLockEnabled,
@@ -170,6 +189,10 @@ class AppSettingsState {
     bool? isClearingCaches,
     String? settingsStatusMessage,
     bool clearStatusMessage = false,
+    FfiEpBenchmarkReport? epBenchmarkReport,
+    bool? isRunningEpBenchmark,
+    String? epBenchmarkError,
+    bool clearEpBenchmarkError = false,
   }) {
     return AppSettingsState(
       offlineLockEnabled: offlineLockEnabled ?? this.offlineLockEnabled,
@@ -188,6 +211,12 @@ class AppSettingsState {
       settingsStatusMessage: clearStatusMessage
           ? null
           : (settingsStatusMessage ?? this.settingsStatusMessage),
+      epBenchmarkReport: epBenchmarkReport ?? this.epBenchmarkReport,
+      isRunningEpBenchmark:
+          isRunningEpBenchmark ?? this.isRunningEpBenchmark,
+      epBenchmarkError: clearEpBenchmarkError
+          ? null
+          : (epBenchmarkError ?? this.epBenchmarkError),
     );
   }
 
@@ -205,6 +234,9 @@ class AppSettingsState {
         other.offlineSubsystemCount == offlineSubsystemCount &&
         other.isClearingCaches == isClearingCaches &&
         other.settingsStatusMessage == settingsStatusMessage &&
+        other.epBenchmarkReport == epBenchmarkReport &&
+        other.isRunningEpBenchmark == isRunningEpBenchmark &&
+        other.epBenchmarkError == epBenchmarkError &&
         other.storageStats == storageStats &&
         _stringListsEqual(other.defaultOcrLanguages, defaultOcrLanguages);
   }
@@ -222,6 +254,9 @@ class AppSettingsState {
         offlineSubsystemCount,
         isClearingCaches,
         settingsStatusMessage,
+        epBenchmarkReport,
+        isRunningEpBenchmark,
+        epBenchmarkError,
         storageStats,
         Object.hashAll(defaultOcrLanguages),
       );
@@ -423,6 +458,43 @@ class AppSettingsController extends Notifier<AppSettingsState> {
         state = state.copyWith(
           isClearingCaches: false,
           settingsStatusMessage: 'Cache clear failed: $err',
+        );
+      }
+    }
+  }
+
+  /// Runs a ~1-second hardware EP micro-benchmark via `docintel-ai`'s `EpWarmupSpec` (`v1.1-2.3.1`).
+  Future<void> runEpMicroBenchmark() async {
+    if (state.isRunningEpBenchmark) {
+      return;
+    }
+    state = state.copyWith(
+      isRunningEpBenchmark: true,
+      clearEpBenchmarkError: true,
+    );
+    try {
+      final FfiEpBenchmarkReport? report = await ref
+          .read(appSettingsStoreProvider)
+          .runEpMicroBenchmark(preferredEp: state.preferredEp);
+      if (!ref.mounted) {
+        return;
+      }
+      if (report == null) {
+        state = state.copyWith(
+          isRunningEpBenchmark: false,
+          epBenchmarkError: 'ONNX Runtime EP benchmark unavailable in current host harness.',
+        );
+        return;
+      }
+      state = state.copyWith(
+        isRunningEpBenchmark: false,
+        epBenchmarkReport: report,
+      );
+    } catch (err) {
+      if (ref.mounted) {
+        state = state.copyWith(
+          isRunningEpBenchmark: false,
+          epBenchmarkError: 'EP micro-benchmark failed: $err',
         );
       }
     }

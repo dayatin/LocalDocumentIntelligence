@@ -10,7 +10,7 @@ part 'api.freezed.dart';
 
 // These functions are ignored because they are not marked as `pub`: `apply_restoration_tuning`, `boxes_overlap`, `build_search_snippet`, `build_tuned_restoration_config`, `canonicalize_best_effort`, `clone_pdf_session`, `dir_bytes_and_files`, `emit_event`, `finalize_comparison_and_persist`, `fnv1a_hash`, `format_diff_reason_label`, `format_provenance_label`, `invalidate_cached_pdf_path`, `is_paused`, `new`, `normalize_export_format`, `normalize_preferred_ep`, `normalize_theme_mode`, `now_epoch_secs_i64`, `ocr_block_kind_label`, `open_library_stores`, `open_or_reuse_pdf_for_path`, `page_ocr_to_ffi`, `parse_execution_provider_pref`, `probed_host_device_tier`, `register`, `resolve_workspace_ep_pref`, `run_streaming_batch_core`, `run_streaming_model_download_core`, `run_streaming_ocr_core`, `set_paused`, `to_ffi_library_doc`, `to_ffi_reconstruct_report`, `to_run_config`, `verify_offline_subsystems`, `wait_while_paused`, `wake`, `with_pdf_runtime`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `JobPauseSignal`, `JobRegistrationGuard`, `PdfSessionEntry`, `PdfSessionRuntime`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`
 
 /// Returns workspace runtime topology confirming offline isolation outside `docintel-models`.
 Future<List<FfiSubsystemInfo>> getRuntimeTopology() =>
@@ -527,6 +527,11 @@ Future<String> computeFileSha256({required String path}) =>
 /// Offline-probed device tier, memory headroom, SIMD, GPU/NPU, and ONNX Execution Providers (`v2-3.1.1`).
 Future<FfiHardwareCapabilityReport> probeHardwareCapabilities() =>
     RustLib.instance.api.crateApiProbeHardwareCapabilities();
+
+/// Runs an offline ~1-second hardware Execution Provider micro-benchmark via `docintel-ai`'s
+/// `EpWarmupSpec` measuring CPU vs host accelerator latency, speedup, and numerical parity (`v1.1-2.3.1`).
+Future<FfiEpBenchmarkReport> runEpMicroBenchmark({String? preferredEp}) =>
+    RustLib.instance.api.crateApiRunEpMicroBenchmark(preferredEp: preferredEp);
 
 /// Lists curated starter model & language pack descriptors (offline metadata, zero network calls).
 Future<List<FfiCuratedStarterPack>> listCuratedStarterPacks() =>
@@ -1473,6 +1478,150 @@ class FfiDocumentSearchHit {
           pageIndex == other.pageIndex &&
           matchCount == other.matchCount &&
           snippet == other.snippet;
+}
+
+/// FFI-safe per-provider measurement from the 1-second hardware EP micro-benchmark (`v1.1-2.3.1`).
+class FfiEpBenchmarkEntry {
+  /// Human-readable EP name (`CPU`, `DirectML`, `CoreML`, `XNNPACK`).
+  final String provider;
+
+  /// Settings preference slug (`cpu`, `directml`, `coreml`, `xnnpack`).
+  final String prefSlug;
+
+  /// True when host OS/hardware and loaded ORT runtime both support this EP.
+  final bool availableOnHost;
+
+  /// True when real ONNX inference executed on this EP during the benchmark.
+  final bool executed;
+
+  /// True when this EP delivered the fastest parity-validated latency.
+  final bool selected;
+
+  /// Median inference latency (`us`), or `0` if skipped.
+  final BigInt medianUs;
+
+  /// Measured speedup vs CPU baseline (`1.0` for CPU).
+  final double speedupVsCpu;
+
+  /// True when float outputs matched deterministic CPU output within tolerance.
+  final bool parityPassed;
+
+  /// Maximum float32 element-wise drift vs CPU.
+  final double maxAbsDiff;
+
+  /// Concise status / fallback explanation.
+  final String statusNote;
+
+  const FfiEpBenchmarkEntry({
+    required this.provider,
+    required this.prefSlug,
+    required this.availableOnHost,
+    required this.executed,
+    required this.selected,
+    required this.medianUs,
+    required this.speedupVsCpu,
+    required this.parityPassed,
+    required this.maxAbsDiff,
+    required this.statusNote,
+  });
+
+  @override
+  int get hashCode =>
+      provider.hashCode ^
+      prefSlug.hashCode ^
+      availableOnHost.hashCode ^
+      executed.hashCode ^
+      selected.hashCode ^
+      medianUs.hashCode ^
+      speedupVsCpu.hashCode ^
+      parityPassed.hashCode ^
+      maxAbsDiff.hashCode ^
+      statusNote.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiEpBenchmarkEntry &&
+          runtimeType == other.runtimeType &&
+          provider == other.provider &&
+          prefSlug == other.prefSlug &&
+          availableOnHost == other.availableOnHost &&
+          executed == other.executed &&
+          selected == other.selected &&
+          medianUs == other.medianUs &&
+          speedupVsCpu == other.speedupVsCpu &&
+          parityPassed == other.parityPassed &&
+          maxAbsDiff == other.maxAbsDiff &&
+          statusNote == other.statusNote;
+}
+
+/// FFI-safe summary of the 1-second hardware Execution Provider micro-benchmark (`v1.1-2.3.1`).
+class FfiEpBenchmarkReport {
+  /// Echoed requested preference (`auto`, `cpu`, `directml`, `coreml`, `xnnpack`).
+  final String requestedEp;
+
+  /// Fastest parity-validated EP label (`CPU`, `DirectML`, `CoreML`, `XNNPACK`).
+  final String bestEp;
+
+  /// Recommended Settings EP slug corresponding to `best_ep`.
+  final String recommendedEpPref;
+
+  /// True when dynamic ONNX Runtime shared library is loaded and benchmarked.
+  final bool ortAvailable;
+
+  /// Deterministic CPU reference median latency (`us`).
+  final BigInt cpuMedianUs;
+
+  /// Total micro-benchmark elapsed wall-clock time (`ms`).
+  final double totalElapsedMs;
+
+  /// Warmup passes executed per candidate EP.
+  final int warmupRuns;
+
+  /// Timed passes executed per candidate EP.
+  final int benchRuns;
+
+  /// Ordered candidate EP measurements (`CPU`, `DirectML`, `CoreML`, `XNNPACK`).
+  final List<FfiEpBenchmarkEntry> candidates;
+
+  const FfiEpBenchmarkReport({
+    required this.requestedEp,
+    required this.bestEp,
+    required this.recommendedEpPref,
+    required this.ortAvailable,
+    required this.cpuMedianUs,
+    required this.totalElapsedMs,
+    required this.warmupRuns,
+    required this.benchRuns,
+    required this.candidates,
+  });
+
+  @override
+  int get hashCode =>
+      requestedEp.hashCode ^
+      bestEp.hashCode ^
+      recommendedEpPref.hashCode ^
+      ortAvailable.hashCode ^
+      cpuMedianUs.hashCode ^
+      totalElapsedMs.hashCode ^
+      warmupRuns.hashCode ^
+      benchRuns.hashCode ^
+      candidates.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiEpBenchmarkReport &&
+          runtimeType == other.runtimeType &&
+          requestedEp == other.requestedEp &&
+          bestEp == other.bestEp &&
+          recommendedEpPref == other.recommendedEpPref &&
+          ortAvailable == other.ortAvailable &&
+          cpuMedianUs == other.cpuMedianUs &&
+          totalElapsedMs == other.totalElapsedMs &&
+          warmupRuns == other.warmupRuns &&
+          benchRuns == other.benchRuns &&
+          candidates == other.candidates;
 }
 
 /// Metadata summary for a locally written export file.

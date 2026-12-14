@@ -204,6 +204,66 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                             ),
                         ],
                       ),
+                      const SizedBox(height: AppTokens.spaceSm),
+                      Wrap(
+                        spacing: AppTokens.spaceXs,
+                        runSpacing: AppTokens.spaceXs,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: <Widget>[
+                          FilledButton.tonalIcon(
+                            key: const Key('settings-run-ep-bench-button'),
+                            onPressed: settings.isRunningEpBenchmark
+                                ? null
+                                : ctrl.runEpMicroBenchmark,
+                            icon: settings.isRunningEpBenchmark
+                                ? const SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : const Icon(Icons.speed_outlined, size: 18),
+                            label: Text(
+                              settings.isRunningEpBenchmark
+                                  ? 'Running 1s Benchmark...'
+                                  : 'Run 1-Second EP Benchmark',
+                            ),
+                          ),
+                          if (settings.epBenchmarkReport != null &&
+                              settings.epBenchmarkReport!.recommendedEpPref !=
+                                  settings.preferredEp)
+                            OutlinedButton.icon(
+                              key: const Key('settings-apply-best-ep-button'),
+                              onPressed: () => ctrl.setPreferredEp(
+                                settings.epBenchmarkReport!.recommendedEpPref,
+                              ),
+                              icon: const Icon(
+                                Icons.auto_fix_high_outlined,
+                                size: 16,
+                              ),
+                              label: Text(
+                                'Use Fastest (${settings.epBenchmarkReport!.bestEp})',
+                              ),
+                            ),
+                        ],
+                      ),
+                      if (settings.epBenchmarkError != null) ...<Widget>[
+                        const SizedBox(height: AppTokens.spaceXs),
+                        Text(
+                          settings.epBenchmarkError!,
+                          key: const Key('settings-ep-benchmark-error'),
+                          style: text.bodySmall?.copyWith(color: colors.error),
+                        ),
+                      ],
+                      if (settings.epBenchmarkReport != null) ...<Widget>[
+                        const SizedBox(height: AppTokens.spaceSm),
+                        _EpMicroBenchmarkPanel(
+                          report: settings.epBenchmarkReport!,
+                          tabular: tabular,
+                          semantic: semantic,
+                        ),
+                      ],
                       const SizedBox(height: AppTokens.spaceMd),
                       Text('Default OCR Resolution (DPI)', style: text.labelLarge),
                       const SizedBox(height: AppTokens.spaceXs),
@@ -425,6 +485,133 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _EpMicroBenchmarkPanel extends StatelessWidget {
+  const _EpMicroBenchmarkPanel({
+    required this.report,
+    required this.tabular,
+    required this.semantic,
+  });
+
+  final FfiEpBenchmarkReport report;
+  final List<FontFeature> tabular;
+  final DocIntelSemanticColors semantic;
+
+  String _formatLatency(BigInt us) {
+    final int val = us.toInt();
+    if (val >= 1000) {
+      return '${(val / 1000.0).toStringAsFixed(2)} ms';
+    }
+    return '$val µs';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    final TextTheme text = Theme.of(context).textTheme;
+
+    return Container(
+      key: const Key('settings-ep-benchmark-results'),
+      padding: const EdgeInsets.all(AppTokens.spaceSm),
+      decoration: BoxDecoration(
+        color: colors.surfaceContainerHighest.withValues(alpha: 0.45),
+        borderRadius: BorderRadius.circular(AppTokens.radiusMd),
+        border: Border.all(color: colors.outlineVariant),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Wrap(
+            spacing: AppTokens.spaceSm,
+            runSpacing: 4,
+            alignment: WrapAlignment.spaceBetween,
+            children: <Widget>[
+              Text(
+                'Hardware EP Micro-Benchmark (${report.warmupRuns} warmup + ${report.benchRuns} timed runs)',
+                style: text.labelLarge,
+              ),
+              Text(
+                'Fastest: ${report.bestEp} · CPU: ${_formatLatency(report.cpuMedianUs)} · Total: ${report.totalElapsedMs.toStringAsFixed(0)} ms',
+                key: const Key('settings-ep-benchmark-summary'),
+                style: text.bodySmall?.copyWith(
+                  color: semantic.offlineVerified,
+                  fontWeight: FontWeight.w600,
+                  fontFeatures: tabular,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: AppTokens.spaceXs),
+          for (final FfiEpBenchmarkEntry entry in report.candidates)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Container(
+                key: Key('settings-ep-bench-row-${entry.prefSlug}'),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 8,
+                ),
+                decoration: BoxDecoration(
+                  color: entry.selected
+                      ? colors.primaryContainer.withValues(alpha: 0.55)
+                      : colors.surface,
+                  borderRadius: BorderRadius.circular(AppTokens.radiusSm),
+                  border: Border.all(
+                    color: entry.selected
+                        ? colors.primary
+                        : colors.outlineVariant,
+                  ),
+                ),
+                child: Wrap(
+                  spacing: 10,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: <Widget>[
+                    Text(
+                      entry.provider,
+                      style: text.labelLarge?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    if (entry.selected)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: colors.primary,
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                        child: Text(
+                          'Fastest',
+                          style: text.labelSmall?.copyWith(
+                            color: colors.onPrimary,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    if (entry.executed)
+                      Text(
+                        '${_formatLatency(entry.medianUs)} · ${entry.speedupVsCpu.toStringAsFixed(2)}x vs CPU · ${entry.parityPassed ? 'Parity OK' : 'Parity Drift'} (diff ${entry.maxAbsDiff.toStringAsExponential(1)})',
+                        style: text.bodySmall?.copyWith(fontFeatures: tabular),
+                      )
+                    else
+                      Text(
+                        entry.statusNote,
+                        style: text.bodySmall?.copyWith(
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }

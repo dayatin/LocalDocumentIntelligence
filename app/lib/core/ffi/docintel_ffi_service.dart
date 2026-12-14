@@ -25,6 +25,8 @@ export 'generated/api.dart'
         FfiCuratedStarterPack,
         FfiDeviceTier,
         FfiDocumentSearchHit,
+        FfiEpBenchmarkEntry,
+        FfiEpBenchmarkReport,
         FfiExportedFile,
         FfiExtractedKeyValue,
         FfiHardwareCapabilityReport,
@@ -1121,6 +1123,14 @@ class DocIntelFfiService {
   Future<ffi_api.FfiHardwareCapabilityReport> probeHardwareCapabilities() async {
     await ensureInitialized();
     return ffi_api.probeHardwareCapabilities();
+  }
+
+  /// Runs a bounded ~1-second hardware Execution Provider micro-benchmark offline (`v1.1-2.3.1`).
+  Future<ffi_api.FfiEpBenchmarkReport> runEpMicroBenchmark({
+    String? preferredEp,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.runEpMicroBenchmark(preferredEp: preferredEp);
   }
 
   Future<ffi_api.FfiWorkspaceSettings> getWorkspaceSettings({

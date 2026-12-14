@@ -3676,6 +3676,103 @@ pub fn probe_hardware_capabilities() -> Result<FfiHardwareCapabilityReport, Stri
     })
 }
 
+/// FFI-safe per-provider measurement from the 1-second hardware EP micro-benchmark (`v1.1-2.3.1`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FfiEpBenchmarkEntry {
+    /// Human-readable EP name (`CPU`, `DirectML`, `CoreML`, `XNNPACK`).
+    pub provider: String,
+    /// Settings preference slug (`cpu`, `directml`, `coreml`, `xnnpack`).
+    pub pref_slug: String,
+    /// True when host OS/hardware and loaded ORT runtime both support this EP.
+    pub available_on_host: bool,
+    /// True when real ONNX inference executed on this EP during the benchmark.
+    pub executed: bool,
+    /// True when this EP delivered the fastest parity-validated latency.
+    pub selected: bool,
+    /// Median inference latency (`us`), or `0` if skipped.
+    pub median_us: u64,
+    /// Measured speedup vs CPU baseline (`1.0` for CPU).
+    pub speedup_vs_cpu: f32,
+    /// True when float outputs matched deterministic CPU output within tolerance.
+    pub parity_passed: bool,
+    /// Maximum float32 element-wise drift vs CPU.
+    pub max_abs_diff: f32,
+    /// Concise status / fallback explanation.
+    pub status_note: String,
+}
+
+/// FFI-safe summary of the 1-second hardware Execution Provider micro-benchmark (`v1.1-2.3.1`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FfiEpBenchmarkReport {
+    /// Echoed requested preference (`auto`, `cpu`, `directml`, `coreml`, `xnnpack`).
+    pub requested_ep: String,
+    /// Fastest parity-validated EP label (`CPU`, `DirectML`, `CoreML`, `XNNPACK`).
+    pub best_ep: String,
+    /// Recommended Settings EP slug corresponding to `best_ep`.
+    pub recommended_ep_pref: String,
+    /// True when dynamic ONNX Runtime shared library is loaded and benchmarked.
+    pub ort_available: bool,
+    /// Deterministic CPU reference median latency (`us`).
+    pub cpu_median_us: u64,
+    /// Total micro-benchmark elapsed wall-clock time (`ms`).
+    pub total_elapsed_ms: f64,
+    /// Warmup passes executed per candidate EP.
+    pub warmup_runs: u32,
+    /// Timed passes executed per candidate EP.
+    pub bench_runs: u32,
+    /// Ordered candidate EP measurements (`CPU`, `DirectML`, `CoreML`, `XNNPACK`).
+    pub candidates: Vec<FfiEpBenchmarkEntry>,
+}
+
+/// Runs an offline ~1-second hardware Execution Provider micro-benchmark via `docintel-ai`'s
+/// `EpWarmupSpec` measuring CPU vs host accelerator latency, speedup, and numerical parity (`v1.1-2.3.1`).
+pub fn run_ep_micro_benchmark(
+    preferred_ep: Option<String>,
+) -> Result<FfiEpBenchmarkReport, String> {
+    ffi_boundary("ai", || {
+        let raw_pref = preferred_ep.as_deref().unwrap_or("auto");
+        let parsed_pref = parse_execution_provider_pref(raw_pref);
+        let runtime = docintel_core::ai::OrtRuntime::discover()?;
+        let cancel = CancelToken::new();
+        let report = runtime.run_ep_micro_benchmark(parsed_pref, None, &cancel)?;
+        let requested_ep_str = match report.requested_ep {
+            docintel_core::ai::ExecutionProviderPref::CpuOnly => "cpu",
+            docintel_core::ai::ExecutionProviderPref::DirectML => "directml",
+            docintel_core::ai::ExecutionProviderPref::CoreML => "coreml",
+            docintel_core::ai::ExecutionProviderPref::Xnnpack => "xnnpack",
+            docintel_core::ai::ExecutionProviderPref::Auto => "auto",
+        }
+        .to_string();
+
+        Ok(FfiEpBenchmarkReport {
+            requested_ep: requested_ep_str,
+            best_ep: report.best_ep.as_label().to_string(),
+            recommended_ep_pref: report.best_ep.as_pref_slug().to_string(),
+            ort_available: true,
+            cpu_median_us: report.cpu_median_us,
+            total_elapsed_ms: report.total_elapsed_ms,
+            warmup_runs: u32::try_from(report.warmup_runs).unwrap_or(u32::MAX),
+            bench_runs: u32::try_from(report.bench_runs).unwrap_or(u32::MAX),
+            candidates: report
+                .candidates
+                .into_iter()
+                .map(|c| FfiEpBenchmarkEntry {
+                    provider: c.provider.as_label().to_string(),
+                    pref_slug: c.provider.as_pref_slug().to_string(),
+                    available_on_host: c.available_on_host,
+                    executed: c.executed,
+                    selected: c.selected,
+                    median_us: c.median_us,
+                    speedup_vs_cpu: c.speedup_vs_cpu,
+                    parity_passed: c.parity_passed,
+                    max_abs_diff: c.max_abs_diff,
+                    status_note: c.status_note,
+                })
+                .collect(),
+        })
+    })
+}
+
 /// Curated offline descriptor for a recommended starter OCR, layout, or intelligence pack (`v2-3.1.1`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FfiCuratedStarterPack {
@@ -9263,5 +9360,26 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn run_ep_micro_benchmark_ffi_executes_under_budget_and_verifies_parity() {
+        let res = run_ep_micro_benchmark(Some("directml".to_string()));
+        assert!(res.is_ok(), "run_ep_micro_benchmark failed: {res:?}");
+        if let Ok(rep) = res {
+            assert_eq!(rep.requested_ep, "directml");
+            assert!(rep.ort_available);
+            assert!(rep.cpu_median_us >= 1);
+            assert!(rep.total_elapsed_ms < 2500.0);
+            assert_eq!(rep.candidates.len(), 4);
+            assert!(rep
+                .candidates
+                .iter()
+                .any(|c| c.provider == "CPU" && c.executed));
+            assert!(rep
+                .candidates
+                .iter()
+                .any(|c| c.provider == rep.best_ep && c.selected && c.parity_passed));
+        }
     }
 }

@@ -38,6 +38,8 @@ class _InMemoryDurableStore extends AppSettingsStore {
   int saveCalls = 0;
   int workspaceSaveCalls = 0;
   int clearCacheCalls = 0;
+  int epBenchCalls = 0;
+  bool returnNullEpBench = false;
 
   @override
   Future<FfiAppSettings> load() async => _persisted;
@@ -86,6 +88,76 @@ class _InMemoryDurableStore extends AppSettingsStore {
       hits: BigInt.zero,
       misses: BigInt.zero,
       evictions: BigInt.zero,
+    );
+  }
+
+  @override
+  Future<FfiEpBenchmarkReport?> runEpMicroBenchmark({
+    String? preferredEp,
+  }) async {
+    epBenchCalls += 1;
+    if (returnNullEpBench) {
+      return null;
+    }
+    return FfiEpBenchmarkReport(
+      requestedEp: preferredEp ?? 'auto',
+      bestEp: 'XNNPACK',
+      recommendedEpPref: 'xnnpack',
+      ortAvailable: true,
+      cpuMedianUs: BigInt.from(900),
+      totalElapsedMs: 142.5,
+      warmupRuns: 2,
+      benchRuns: 10,
+      candidates: <FfiEpBenchmarkEntry>[
+        FfiEpBenchmarkEntry(
+          provider: 'CPU',
+          prefSlug: 'cpu',
+          availableOnHost: true,
+          executed: true,
+          selected: false,
+          medianUs: BigInt.from(900),
+          speedupVsCpu: 1.0,
+          parityPassed: true,
+          maxAbsDiff: 0.0,
+          statusNote: 'Deterministic CPU reference baseline',
+        ),
+        FfiEpBenchmarkEntry(
+          provider: 'DirectML',
+          prefSlug: 'directml',
+          availableOnHost: false,
+          executed: false,
+          selected: false,
+          medianUs: BigInt.zero,
+          speedupVsCpu: 0.0,
+          parityPassed: true,
+          maxAbsDiff: 0.0,
+          statusNote: 'Skipped: DirectML not supported on host OS/hardware',
+        ),
+        FfiEpBenchmarkEntry(
+          provider: 'CoreML',
+          prefSlug: 'coreml',
+          availableOnHost: false,
+          executed: false,
+          selected: false,
+          medianUs: BigInt.zero,
+          speedupVsCpu: 0.0,
+          parityPassed: true,
+          maxAbsDiff: 0.0,
+          statusNote: 'Skipped: CoreML not supported on host OS/hardware',
+        ),
+        FfiEpBenchmarkEntry(
+          provider: 'XNNPACK',
+          prefSlug: 'xnnpack',
+          availableOnHost: true,
+          executed: true,
+          selected: true,
+          medianUs: BigInt.from(420),
+          speedupVsCpu: 2.14,
+          parityPassed: true,
+          maxAbsDiff: 0.000012,
+          statusNote: '2.14x vs CPU · parity OK',
+        ),
+      ],
     );
   }
 }
@@ -317,6 +389,95 @@ void main() {
     expect(
       tester.widget<ChoiceChip>(find.byKey(const Key('settings-export-fmt-docx'))).selected,
       isTrue,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'SettingsScreen 1-second EP Micro-Benchmark compares latency/parity, applies fastest EP, and handles errors cleanly (v1.1-2.3.1)',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final Directory tmpDir =
+        Directory.systemTemp.createTempSync('docintel_settings_ep_bench_');
+    addTearDown(() {
+      if (tmpDir.existsSync()) {
+        tmpDir.deleteSync(recursive: true);
+      }
+    });
+
+    final _InMemoryDurableStore durableStore = _InMemoryDurableStore();
+
+    await tester.pumpWidget(
+      ProviderScope(
+        key: const ValueKey<String>('settings-ep-bench-scope'),
+        overrides: [
+          docIntelFfiProvider.overrideWithValue(_OfflineSafeMockFfi()),
+          libraryWorkspaceDirOverrideProvider.overrideWithValue(tmpDir.path),
+          appSettingsStoreProvider.overrideWithValue(durableStore),
+        ],
+        child: const DocIntelApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Settings'));
+    await tester.pumpAndSettle();
+
+    // Unavailable error diagnostic surfaced when benchmark store returns null.
+    durableStore.returnNullEpBench = true;
+    final Finder benchBtn =
+        find.byKey(const Key('settings-run-ep-bench-button'));
+    await tester.ensureVisible(benchBtn);
+    await tester.tap(benchBtn);
+    await tester.pumpAndSettle();
+    expect(durableStore.epBenchCalls, equals(1));
+    expect(find.byKey(const Key('settings-ep-benchmark-error')), findsOneWidget);
+
+    // Live benchmark pass renders CPU vs accelerator latency, speedup, parity, and applies fastest EP.
+    durableStore.returnNullEpBench = false;
+    await tester.tap(benchBtn);
+    await tester.pumpAndSettle();
+
+    expect(durableStore.epBenchCalls, equals(2));
+    expect(find.byKey(const Key('settings-ep-benchmark-error')), findsNothing);
+    expect(
+      find.byKey(const Key('settings-ep-benchmark-results')),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining('Fastest: XNNPACK'),
+      findsOneWidget,
+    );
+    expect(find.byKey(const Key('settings-ep-bench-row-cpu')), findsOneWidget);
+    expect(
+      find.byKey(const Key('settings-ep-bench-row-xnnpack')),
+      findsOneWidget,
+    );
+    expect(find.textContaining('2.14x vs CPU'), findsOneWidget);
+
+    final Finder applyBtn =
+        find.byKey(const Key('settings-apply-best-ep-button'));
+    await tester.ensureVisible(applyBtn);
+    await tester.tap(applyBtn);
+    await tester.pumpAndSettle();
+
+    expect(
+      tester
+          .widget<ChoiceChip>(find.byKey(const Key('settings-ep-xnnpack')))
+          .selected,
+      isTrue,
+    );
+    expect(find.byKey(const Key('settings-apply-best-ep-button')), findsNothing);
+
+    // Verify compact mobile width renders benchmark panel without overflow.
+    tester.view.physicalSize = const Size(390, 844);
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const Key('settings-ep-benchmark-results')),
+      findsOneWidget,
     );
     expect(tester.takeException(), isNull);
   });
