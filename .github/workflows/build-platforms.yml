@@ -386,12 +386,26 @@ jobs:
             "OutputBaseFilename=docintel-$ver-windows-x64-setup",
             "Compression=lzma2",
             "SolidCompression=yes",
+            "ChangesAssociations=yes",
             "ArchitecturesAllowed=x64compatible",
             "ArchitecturesInstallIn64BitMode=x64compatible",
+            "[Tasks]",
+            'Name: "associatefiles"; Description: "Register DocIntel for Open With (.pdf, .png, .jpg, .tiff, .webp)"; GroupDescription: "File Associations:"',
             "[Files]",
             "Source: `"$bundleDir\*`"; DestDir: `"{app}`"; Flags: ignoreversion recursesubdirs createallsubdirs",
             "[Icons]",
-            "Name: `"{group}\DocIntel`"; Filename: `"{app}\docintel_app.exe`""
+            "Name: `"{group}\DocIntel`"; Filename: `"{app}\docintel_app.exe`"",
+            "[Registry]",
+            'Root: HKA; Subkey: "Software\Classes\DocIntel.Document"; ValueType: string; ValueName: ""; ValueData: "DocIntel Document"; Flags: uninsdeletekey; Tasks: associatefiles',
+            'Root: HKA; Subkey: "Software\Classes\DocIntel.Document\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\docintel_app.exe,0"; Tasks: associatefiles',
+            'Root: HKA; Subkey: "Software\Classes\DocIntel.Document\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\docintel_app.exe"" ""%1"""; Tasks: associatefiles',
+            'Root: HKA; Subkey: "Software\Classes\.pdf\OpenWithProgids"; ValueType: string; ValueName: "DocIntel.Document"; ValueData: ""; Flags: uninsdeletevalue; Tasks: associatefiles',
+            'Root: HKA; Subkey: "Software\Classes\.png\OpenWithProgids"; ValueType: string; ValueName: "DocIntel.Document"; ValueData: ""; Flags: uninsdeletevalue; Tasks: associatefiles',
+            'Root: HKA; Subkey: "Software\Classes\.jpg\OpenWithProgids"; ValueType: string; ValueName: "DocIntel.Document"; ValueData: ""; Flags: uninsdeletevalue; Tasks: associatefiles',
+            'Root: HKA; Subkey: "Software\Classes\.jpeg\OpenWithProgids"; ValueType: string; ValueName: "DocIntel.Document"; ValueData: ""; Flags: uninsdeletevalue; Tasks: associatefiles',
+            'Root: HKA; Subkey: "Software\Classes\.tif\OpenWithProgids"; ValueType: string; ValueName: "DocIntel.Document"; ValueData: ""; Flags: uninsdeletevalue; Tasks: associatefiles',
+            'Root: HKA; Subkey: "Software\Classes\.tiff\OpenWithProgids"; ValueType: string; ValueName: "DocIntel.Document"; ValueData: ""; Flags: uninsdeletevalue; Tasks: associatefiles',
+            'Root: HKA; Subkey: "Software\Classes\.webp\OpenWithProgids"; ValueType: string; ValueName: "DocIntel.Document"; ValueData: ""; Flags: uninsdeletevalue; Tasks: associatefiles'
           )
           Set-Content -Path dist/docintel.iss -Value $issLines -Encoding UTF8
           iscc dist/docintel.iss
@@ -502,7 +516,10 @@ jobs:
             "[Desktop Entry]" \
             "Type=Application" \
             "Name=DocIntel" \
-            "Exec=/opt/docintel/docintel_app" \
+            "Comment=Local-First Cross-Platform Document Intelligence Platform" \
+            "Exec=/opt/docintel/docintel_app %F" \
+            "MimeType=application/pdf;image/png;image/jpeg;image/tiff;image/webp;" \
+            "Keywords=PDF;OCR;Document;Scanner;Offline;" \
             "Categories=Office;Utility;" \
             > "$PKG/usr/share/applications/docintel.desktop"
           dpkg-deb --build "$PKG" "dist/linux/docintel-${DEB_VER}-linux-x64.deb"

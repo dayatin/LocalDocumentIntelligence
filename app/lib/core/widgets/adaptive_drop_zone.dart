@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../platform/file_open_service.dart';
 import '../platform/file_picker_service.dart';
 import '../theme/app_tokens.dart';
 
@@ -41,13 +42,10 @@ class DesktopFileDropBridge {
     final List<String> normalizedPaths = <String>[];
     final Set<String> seen = <String>{};
     for (final String raw in rawPaths) {
-      final String? cleanPath = _normalizeDroppedPath(raw);
-      if (cleanPath == null) {
+      final String? canonical = normalizeLocalFilePath(raw);
+      if (canonical == null) {
         continue;
       }
-      final String canonical = Platform.isWindows
-          ? cleanPath.replaceAll('/', '\\')
-          : cleanPath;
       final String dedupKey =
           Platform.isWindows ? canonical.toLowerCase() : canonical;
       if (!seen.add(dedupKey)) {
@@ -90,28 +88,6 @@ class DesktopFileDropBridge {
       }
     }
     return 0;
-  }
-
-  static String? _normalizeDroppedPath(String raw) {
-    final String trimmed = raw.trim();
-    if (trimmed.isEmpty) {
-      return null;
-    }
-    if (trimmed.toLowerCase().startsWith('file://')) {
-      final Uri? uri = Uri.tryParse(trimmed);
-      if (uri == null ||
-          uri.scheme.toLowerCase() != 'file' ||
-          uri.host.isNotEmpty) {
-        return null;
-      }
-      try {
-        final String decoded = uri.toFilePath();
-        return decoded.trim().isEmpty ? null : decoded;
-      } on UnsupportedError {
-        return null;
-      }
-    }
-    return trimmed;
   }
 
   static void _register(_DropRegistration reg) {

@@ -347,8 +347,9 @@ class LibraryController extends Notifier<LibraryState> {
     }
   }
 
-  /// Imports a single document from `srcPath` with optional title and tags.
-  Future<void> importFilePath(
+  /// Imports a single document from `srcPath` with optional title and tags,
+  /// returning the persisted [FfiLibraryDocument] on success.
+  Future<FfiLibraryDocument?> importFilePath(
     String srcPath, {
     String? title,
     List<String> tags = const <String>[],
@@ -375,11 +376,13 @@ class LibraryController extends Notifier<LibraryState> {
         isBusy: false,
         statusMessage: 'Indexed "${imported.title}" (${imported.pageCount} pages).',
       );
+      return imported;
     } catch (err) {
       state = state.copyWith(
         isBusy: false,
         errorMessage: 'Import failed: $err',
       );
+      return null;
     }
   }
 

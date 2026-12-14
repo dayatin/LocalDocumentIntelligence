@@ -80,6 +80,12 @@ def main() -> int:
         and "on_drag_data_received" in lin_app,
         "Linux runner missing GTK native OS file drop sender",
     )
+    check(
+        '"dev.docintel/file_open"' in lin_app
+        and "G_APPLICATION_HANDLES_OPEN" in lin_app
+        and "my_application_open" in lin_app,
+        "Linux runner missing GApplication open / deep-link handler",
+    )
 
     # 5. macOS (REQ-PLAT-005)
     mac_rel_ent = read_text("app/macos/Runner/Release.entitlements")
@@ -87,6 +93,8 @@ def main() -> int:
     mac_info = read_text("app/macos/Runner/Configs/AppInfo.xcconfig")
     mac_pbx = read_text("app/macos/Runner.xcodeproj/project.pbxproj")
     mac_win = read_text("app/macos/Runner/MainFlutterWindow.swift")
+    mac_plist = read_text("app/macos/Runner/Info.plist")
+    mac_app = read_text("app/macos/Runner/AppDelegate.swift")
     stage_sh = read_text("scripts/stage_apple_frameworks.sh")
     check("com.apple.security.app-sandbox" in mac_rel_ent, "macOS Release missing App Sandbox")
     check("com.apple.security.files.user-selected.read-write" in mac_rel_ent, "macOS Release missing user-selected file rw")
@@ -98,8 +106,21 @@ def main() -> int:
     check(
         '"dev.docintel/file_drop"' in mac_win
         and "NSDraggingDestination" in mac_win
-        and "performDragOperation" in mac_win,
-        "macOS runner missing NSDraggingDestination file drop sender",
+        and "performDragOperation" in mac_win
+        and '"dev.docintel/file_open"' in mac_win,
+        "macOS runner missing NSDraggingDestination file drop or file_open handler",
+    )
+    check(
+        "CFBundleDocumentTypes" in mac_plist
+        and "com.adobe.pdf" in mac_plist
+        and "public.png" in mac_plist
+        and "public.tiff" in mac_plist
+        and "org.webmproject.webp" in mac_plist,
+        "macOS Info.plist missing Open With CFBundleDocumentTypes PDF/image associations",
+    )
+    check(
+        "open urls: [URL]" in mac_app and "takePendingOpenPaths" in mac_app,
+        "macOS AppDelegate.swift missing application(_:open:) deep-link queuing",
     )
 
     # 6. Native deps lockfile & Rust path discovery
@@ -142,6 +163,14 @@ def main() -> int:
     check("1.0.0" in sbom_md and "384" in sbom_md, "SBOM.md inventory stale vs 1.0.0")
     check("--build-name=" in build_wf and "--build-number=" in build_wf, "build-platforms.yml missing --build-name/--build-number propagation")
     check("onnxruntime_providers_shared.dll" in build_wf and "libonnxruntime_providers_shared.so" in build_wf, "CI missing ORT sidecar presence assertions")
+    check(
+        "ChangesAssociations=yes" in build_wf
+        and "DocIntel.Document" in build_wf
+        and ".pdf\\OpenWithProgids" in build_wf
+        and "Exec=/opt/docintel/docintel_app %F" in build_wf
+        and "MimeType=application/pdf;image/png;image/jpeg;image/tiff;image/webp;" in build_wf,
+        "build-platforms.yml missing Windows Inno .iss or Linux .desktop file associations",
+    )
     check("version = \"1.0.0\"" in cargo_toml, "Cargo.toml workspace version != 1.0.0")
     check("version: 1.0.0+1" in pubspec, "app/pubspec.yaml version != 1.0.0+1")
     check("version = '1.0.0'" in app_info, "app/lib/core/config/app_info.dart version != 1.0.0")
