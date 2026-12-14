@@ -93,3 +93,8 @@
 ## 2026-12-14 — Subphase `v2-5.2.1`
 
 - [x] `[V2-P1-1]` Fully resolved (`v2-5.1.1`..`v2-5.2.1`, completing Stage `v2-5`): added `FfiWorkspaceSettings`, `FfiStorageCacheStats`, `get_workspace_settings`, `save_workspace_settings`, `get_storage_and_cache_stats`, `clear_runtime_caches`, and `render_document_cover_thumbnail` over `docintel-ffi` + FRB v2; implemented responsive `AdaptiveLayout.gridColumns` (1/2/3 cols) Library grid with cached `ui.Image` cover thumbnails and `FontFeature.tabularFigures()` metrics across Library & Viewer; and expanded `AppSettingsController`/`SettingsScreen` with persisted AI EP, OCR DPI/language, export defaults, storage/TileCache stats + Clear action, and verifiable 8-subsystem zero-egress badge.
+
+
+## 2026-12-14 — Subphase `v2-6.1.1`
+
+- [x] `[V2-P0-6]` Resolved in Subphase `v2-6.1.1`: added executable-relative `Frameworks`/`../Frameworks` + `.framework` binary discovery in `crates/docintel-pdf/src/engine.rs`, `crates/docintel-ai/src/runtime.rs`, and `app/lib/core/ffi/docintel_ffi_service.dart` (with `ExternalLibrary.process(iKnowHowToUseIt: true)` static iOS fallback), created `scripts/stage_apple_frameworks.sh` (`libdocintel_ffi.dylib`, `libpdfium.dylib`, `libonnxruntime*.dylib` on macOS; `pdfium.framework` + `@rpath` Mach-O IDs on iOS), wired Xcode `Stage Apple Native Frameworks` phases and iOS `-force_load libdocintel_ffi.a` + `-framework Security -framework CoreFoundation -lc++` into `app/{macos,ios}` configs, and added CI archive/FFI verification in `.github/workflows/build-platforms.yml` & `scripts/verify_platform_matrix.py`.

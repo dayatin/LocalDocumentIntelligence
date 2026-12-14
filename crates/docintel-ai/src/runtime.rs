@@ -87,54 +87,87 @@ pub struct OrtRuntime {
     library_path: PathBuf,
 }
 
+fn collect_ort_library_candidates(
+    explicit_dir: Option<&Path>,
+    env_paths: &[PathBuf],
+    exe_dir: Option<&Path>,
+    lib_name: &str,
+    platform_subdir: &str,
+) -> Vec<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+
+    if let Some(dir) = explicit_dir {
+        candidates.push(dir.join(lib_name));
+    }
+
+    for p in env_paths {
+        if p.is_file() {
+            candidates.push(p.clone());
+        } else {
+            candidates.push(p.join(lib_name));
+        }
+    }
+
+    if let Some(exe_dir) = exe_dir {
+        candidates.push(exe_dir.join(lib_name));
+        candidates.push(exe_dir.join("lib").join(lib_name));
+        // iOS/macOS Frameworks bundles (`Runner.app/Frameworks` & `.app/Contents/Frameworks`).
+        candidates.push(exe_dir.join("Frameworks").join(lib_name));
+        candidates.push(
+            exe_dir
+                .join("Frameworks")
+                .join("onnxruntime.framework")
+                .join("onnxruntime"),
+        );
+        candidates.push(exe_dir.join("../Frameworks").join(lib_name));
+        candidates.push(
+            exe_dir
+                .join("../Frameworks")
+                .join("onnxruntime.framework")
+                .join("onnxruntime"),
+        );
+    }
+
+    for prefix in [
+        Path::new("."),
+        Path::new(".."),
+        Path::new("../.."),
+        Path::new("../../.."),
+    ] {
+        candidates.push(prefix.join(lib_name));
+        candidates.push(
+            prefix
+                .join("native_libs")
+                .join(platform_subdir)
+                .join(lib_name),
+        );
+    }
+
+    candidates
+}
+
 impl OrtRuntime {
-    /// Locates the platform ONNX Runtime shared library (`onnxruntime.dll` / `libonnxruntime.so` / `libonnxruntime.dylib`).
+    /// Locates the platform ONNX Runtime shared library (`onnxruntime.dll` / `libonnxruntime.so` / `libonnxruntime.dylib` / `onnxruntime.framework`).
     pub fn locate_library(explicit_dir: Option<&Path>) -> Option<PathBuf> {
         let lib_name = platform_ort_library_name();
-        let mut candidates: Vec<PathBuf> = Vec::new();
-
-        if let Some(dir) = explicit_dir {
-            candidates.push(dir.join(lib_name));
-        }
-
-        for env_key in ["DOCINTEL_ORT_PATH", "ORT_DYLIB_PATH"] {
-            if let Ok(env_val) = std::env::var(env_key) {
-                let trimmed = env_val.trim();
-                if !trimmed.is_empty() {
-                    let p = PathBuf::from(trimmed);
-                    if p.is_file() {
-                        candidates.push(p);
-                    } else {
-                        candidates.push(p.join(lib_name));
-                    }
-                }
-            }
-        }
-
-        if let Ok(exe_path) = std::env::current_exe() {
-            if let Some(exe_dir) = exe_path.parent() {
-                candidates.push(exe_dir.join(lib_name));
-                candidates.push(exe_dir.join("lib").join(lib_name));
-            }
-        }
-
-        let platform_subdir = platform_native_subdir();
-        for prefix in [
-            Path::new("."),
-            Path::new(".."),
-            Path::new("../.."),
-            Path::new("../../.."),
-        ] {
-            candidates.push(prefix.join(lib_name));
-            candidates.push(
-                prefix
-                    .join("native_libs")
-                    .join(platform_subdir)
-                    .join(lib_name),
-            );
-        }
-
-        candidates.into_iter().find(|p| p.is_file())
+        let env_paths: Vec<PathBuf> = ["DOCINTEL_ORT_PATH", "ORT_DYLIB_PATH"]
+            .into_iter()
+            .filter_map(|env_key| std::env::var(env_key).ok())
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .collect();
+        let exe_path = std::env::current_exe().ok();
+        let exe_dir = exe_path.as_deref().and_then(|p| p.parent());
+        collect_ort_library_candidates(
+            explicit_dir,
+            &env_paths,
+            exe_dir,
+            lib_name,
+            platform_native_subdir(),
+        )
+        .into_iter()
+        .find(|p| p.is_file())
     }
 
     /// Discovers ONNX Runtime in standard app/native locations and initializes the global runtime.
@@ -1564,6 +1597,63 @@ mod tests {
         assert!(pruning_report.operator_reduction_pct > 95.0);
 
         runtime.unload_session(outcome.session_id)?;
+        Ok(())
+    }
+
+    #[test]
+    fn locate_library_resolves_macos_and_ios_frameworks_bundles(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let mac_exe_dir = dir
+            .path()
+            .join("docintel_app.app")
+            .join("Contents")
+            .join("MacOS");
+        let mac_fw_dir = dir
+            .path()
+            .join("docintel_app.app")
+            .join("Contents")
+            .join("Frameworks");
+        std::fs::create_dir_all(&mac_exe_dir)?;
+        std::fs::create_dir_all(&mac_fw_dir)?;
+        let mac_ort = mac_fw_dir.join("libonnxruntime.dylib");
+        std::fs::write(&mac_ort, b"macho-ort-stub")?;
+
+        let found_mac = collect_ort_library_candidates(
+            None,
+            &[],
+            Some(&mac_exe_dir),
+            "libonnxruntime.dylib",
+            "macos-universal",
+        )
+        .into_iter()
+        .find(|p| p.is_file());
+        assert_eq!(
+            found_mac.as_deref().and_then(|p| p.canonicalize().ok()),
+            mac_ort.canonicalize().ok()
+        );
+
+        let ios_exe_dir = dir.path().join("Runner.app");
+        let ios_ort_bin = ios_exe_dir
+            .join("Frameworks")
+            .join("onnxruntime.framework")
+            .join("onnxruntime");
+        let ios_ort_parent = ios_ort_bin
+            .parent()
+            .ok_or("missing ios ort framework parent dir")?;
+        std::fs::create_dir_all(ios_ort_parent)?;
+        std::fs::write(&ios_ort_bin, b"ios-ort-stub")?;
+
+        let found_ios = collect_ort_library_candidates(
+            None,
+            &[],
+            Some(&ios_exe_dir),
+            "libonnxruntime.dylib",
+            "ios-arm64",
+        )
+        .into_iter()
+        .find(|p| p.is_file());
+        assert_eq!(found_ios.as_deref(), Some(ios_ort_bin.as_path()));
         Ok(())
     }
 }

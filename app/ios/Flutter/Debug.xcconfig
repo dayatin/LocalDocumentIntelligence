@@ -1,3 +1,5 @@
 #include "Generated.xcconfig"
 IPHONEOS_DEPLOYMENT_TARGET=15.0
-LIBRARY_SEARCH_PATHS=$(inherited) "$(PROJECT_DIR)/../../target/aarch64-apple-ios/release" "$(PROJECT_DIR)/../../target/aarch64-apple-ios-sim/debug"
+LIBRARY_SEARCH_PATHS=$(inherited) "$(PROJECT_DIR)/../../target/aarch64-apple-ios/debug" "$(PROJECT_DIR)/../../target/aarch64-apple-ios/release" "$(PROJECT_DIR)/../../target/aarch64-apple-ios-sim/debug"
+OTHER_LDFLAGS[sdk=iphoneos*]=$(inherited) -force_load "$(PROJECT_DIR)/../../target/aarch64-apple-ios/debug/libdocintel_ffi.a" -framework Security -framework CoreFoundation -lc++
+OTHER_LDFLAGS[sdk=iphonesimulator*]=$(inherited) -force_load "$(PROJECT_DIR)/../../target/aarch64-apple-ios-sim/debug/libdocintel_ffi.a" -framework Security -framework CoreFoundation -lc++

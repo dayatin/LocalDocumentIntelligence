@@ -434,49 +434,83 @@ pub struct PdfiumEngine {
     pdfium: Arc<Pdfium>,
 }
 
+fn collect_pdfium_library_candidates(
+    explicit_dir: Option<&Path>,
+    env_override: Option<&Path>,
+    exe_dir: Option<&Path>,
+    lib_name: &std::ffi::OsStr,
+    platform_subdir: &str,
+) -> Vec<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+
+    if let Some(dir) = explicit_dir {
+        candidates.push(dir.join(lib_name));
+    }
+
+    if let Some(p) = env_override {
+        if p.is_file() {
+            candidates.push(p.to_path_buf());
+        } else {
+            candidates.push(p.join(lib_name));
+        }
+    }
+
+    if let Some(exe_dir) = exe_dir {
+        candidates.push(exe_dir.join(lib_name));
+        candidates.push(exe_dir.join("lib").join(lib_name));
+        // iOS/macOS Frameworks bundles (`Runner.app/Frameworks` & `.app/Contents/Frameworks`).
+        candidates.push(exe_dir.join("Frameworks").join(lib_name));
+        candidates.push(
+            exe_dir
+                .join("Frameworks")
+                .join("pdfium.framework")
+                .join("pdfium"),
+        );
+        candidates.push(exe_dir.join("../Frameworks").join(lib_name));
+        candidates.push(
+            exe_dir
+                .join("../Frameworks")
+                .join("pdfium.framework")
+                .join("pdfium"),
+        );
+    }
+
+    for prefix in [
+        Path::new("."),
+        Path::new(".."),
+        Path::new("../.."),
+        Path::new("../../.."),
+    ] {
+        candidates.push(prefix.join(lib_name));
+        candidates.push(
+            prefix
+                .join("native_libs")
+                .join(platform_subdir)
+                .join(lib_name),
+        );
+    }
+
+    candidates
+}
+
 impl PdfiumEngine {
-    /// Locates the platform PDFium shared library (`pdfium.dll` / `libpdfium.so` / `libpdfium.dylib`).
+    /// Locates the platform PDFium shared library (`pdfium.dll` / `libpdfium.so` / `libpdfium.dylib` / `pdfium.framework`).
     pub fn locate_library(explicit_dir: Option<&Path>) -> Option<PathBuf> {
         let lib_name = Pdfium::pdfium_platform_library_name();
-        let mut candidates: Vec<PathBuf> = Vec::new();
-
-        if let Some(dir) = explicit_dir {
-            candidates.push(dir.join(&lib_name));
-        }
-
-        if let Ok(env_path) = std::env::var("DOCINTEL_PDFIUM_PATH") {
-            let p = PathBuf::from(env_path);
-            if p.is_file() {
-                candidates.push(p);
-            } else {
-                candidates.push(p.join(&lib_name));
-            }
-        }
-
-        if let Ok(exe_path) = std::env::current_exe() {
-            if let Some(exe_dir) = exe_path.parent() {
-                candidates.push(exe_dir.join(&lib_name));
-                candidates.push(exe_dir.join("lib").join(&lib_name));
-            }
-        }
-
-        let platform_subdir = platform_native_subdir();
-        for prefix in [
-            Path::new("."),
-            Path::new(".."),
-            Path::new("../.."),
-            Path::new("../../.."),
-        ] {
-            candidates.push(prefix.join(&lib_name));
-            candidates.push(
-                prefix
-                    .join("native_libs")
-                    .join(platform_subdir)
-                    .join(&lib_name),
-            );
-        }
-
-        candidates.into_iter().find(|p| p.is_file())
+        let env_path = std::env::var("DOCINTEL_PDFIUM_PATH")
+            .ok()
+            .map(PathBuf::from);
+        let exe_path = std::env::current_exe().ok();
+        let exe_dir = exe_path.as_deref().and_then(|p| p.parent());
+        collect_pdfium_library_candidates(
+            explicit_dir,
+            env_path.as_deref(),
+            exe_dir,
+            &lib_name,
+            platform_native_subdir(),
+        )
+        .into_iter()
+        .find(|p| p.is_file())
     }
 
     /// Initializes [`PdfiumEngine`] by loading PDFium from `library_path` (once per process).
@@ -1140,6 +1174,63 @@ mod tests {
         assert!(!pool.docs.contains_key(&key_b));
         assert!(pool.evict(key_a));
         assert!(!pool.evict(key_a));
+        Ok(())
+    }
+
+    #[test]
+    fn locate_library_resolves_macos_and_ios_frameworks_bundles(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let mac_exe_dir = dir
+            .path()
+            .join("docintel_app.app")
+            .join("Contents")
+            .join("MacOS");
+        let mac_fw_dir = dir
+            .path()
+            .join("docintel_app.app")
+            .join("Contents")
+            .join("Frameworks");
+        std::fs::create_dir_all(&mac_exe_dir)?;
+        std::fs::create_dir_all(&mac_fw_dir)?;
+        let mac_dylib = mac_fw_dir.join("libpdfium.dylib");
+        std::fs::write(&mac_dylib, b"macho-stub")?;
+
+        let found_mac = collect_pdfium_library_candidates(
+            None,
+            None,
+            Some(&mac_exe_dir),
+            std::ffi::OsStr::new("libpdfium.dylib"),
+            "macos-universal",
+        )
+        .into_iter()
+        .find(|p| p.is_file());
+        assert_eq!(
+            found_mac.as_deref().and_then(|p| p.canonicalize().ok()),
+            mac_dylib.canonicalize().ok()
+        );
+
+        let ios_exe_dir = dir.path().join("Runner.app");
+        let ios_fw_bin = ios_exe_dir
+            .join("Frameworks")
+            .join("pdfium.framework")
+            .join("pdfium");
+        let ios_fw_parent = ios_fw_bin
+            .parent()
+            .ok_or("missing ios framework parent dir")?;
+        std::fs::create_dir_all(ios_fw_parent)?;
+        std::fs::write(&ios_fw_bin, b"ios-fw-stub")?;
+
+        let found_ios = collect_pdfium_library_candidates(
+            None,
+            None,
+            Some(&ios_exe_dir),
+            std::ffi::OsStr::new("libpdfium.dylib"),
+            "ios-arm64",
+        )
+        .into_iter()
+        .find(|p| p.is_file());
+        assert_eq!(found_ios.as_deref(), Some(ios_fw_bin.as_path()));
         Ok(())
     }
 }

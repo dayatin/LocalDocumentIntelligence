@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
@@ -153,33 +154,81 @@ class DocIntelFfiService {
     }
   }
 
-  /// Resolves the local dynamic library when running from a packaged desktop bundle
-  /// or local Cargo build directory. Returns `null` on iOS/Android where FRB handles loading.
-  static ExternalLibrary? _resolveDefaultLibrary() {
-    if (Platform.isAndroid || Platform.isIOS) {
-      return null;
+  /// Computes ordered native FFI library candidate paths for the active OS (`v2-6.1.1`).
+  @visibleForTesting
+  static List<String> libraryCandidatePaths({
+    required String operatingSystem,
+    required String resolvedExecutablePath,
+  }) {
+    if (operatingSystem == 'android') {
+      return const <String>[];
     }
-    final String libFile = switch (Platform.operatingSystem) {
+
+    final String sep = operatingSystem == 'windows' ? '\\' : '/';
+    final int slashIdx = resolvedExecutablePath.lastIndexOf(RegExp(r'[/\\]'));
+    final String? exeDir =
+        slashIdx > 0 ? resolvedExecutablePath.substring(0, slashIdx) : null;
+
+    if (operatingSystem == 'ios') {
+      return <String>[
+        if (exeDir != null) ...<String>[
+          '$exeDir/Frameworks/docintel_ffi.framework/docintel_ffi',
+          '$exeDir/Frameworks/libdocintel_ffi.dylib',
+        ],
+      ];
+    }
+
+    final String libFile = switch (operatingSystem) {
       'windows' => 'docintel_ffi.dll',
       'macos' => 'libdocintel_ffi.dylib',
       'linux' => 'libdocintel_ffi.so',
       _ => '',
     };
     if (libFile.isEmpty) {
+      return const <String>[];
+    }
+
+    final List<String> candidates = <String>[];
+    if (exeDir != null && exeDir.isNotEmpty) {
+      if (operatingSystem == 'macos') {
+        candidates.add('$exeDir/../Frameworks/$libFile');
+        candidates.add(
+          '$exeDir/../Frameworks/docintel_ffi.framework/docintel_ffi',
+        );
+      }
+      candidates.add('$exeDir$sep$libFile');
+      candidates.add('$exeDir${sep}lib$sep$libFile');
+    }
+
+    candidates.addAll(<String>[
+      libFile,
+      'lib$sep$libFile',
+      'target${sep}release$sep$libFile',
+      'target${sep}debug$sep$libFile',
+      '..${sep}target${sep}release$sep$libFile',
+      '..${sep}target${sep}debug$sep$libFile',
+    ]);
+    return candidates;
+  }
+
+  /// Resolves the local dynamic/process library when running from a packaged desktop/iOS
+  /// bundle or local Cargo build directory. Returns `null` on Android where FRB uses `jniLibs`.
+  static ExternalLibrary? _resolveDefaultLibrary() {
+    if (Platform.isAndroid) {
       return null;
     }
-    final List<String> candidates = <String>[
-      libFile,
-      'lib/$libFile',
-      'target/release/$libFile',
-      'target/debug/$libFile',
-      '../target/release/$libFile',
-      '../target/debug/$libFile',
-    ];
+    final List<String> candidates = libraryCandidatePaths(
+      operatingSystem: Platform.operatingSystem,
+      resolvedExecutablePath: Platform.resolvedExecutable,
+    );
     for (final String candidate in candidates) {
       if (File(candidate).existsSync()) {
         return ExternalLibrary.open(candidate);
       }
+    }
+    if (Platform.isIOS) {
+      // Statically linked `libdocintel_ffi.a` via `-force_load` resolves symbols from the main process image.
+      return ExternalLibrary.process(iKnowHowToUseIt: true);
     }
     return null;
   }

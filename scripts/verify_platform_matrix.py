@@ -45,10 +45,14 @@ def main() -> int:
     # 2. iOS / iPadOS (REQ-PLAT-002)
     ios_plist = read_text("app/ios/Runner/Info.plist")
     ios_rel = read_text("app/ios/Flutter/Release.xcconfig")
+    ios_pbx = read_text("app/ios/Runner.xcodeproj/project.pbxproj")
     check("LSSupportsOpeningDocumentsInPlace" in ios_plist, "iOS missing LSSupportsOpeningDocumentsInPlace")
     check("BGTaskSchedulerPermittedIdentifiers" in ios_plist, "iOS missing BGTaskSchedulerPermittedIdentifiers")
     check("ITSAppUsesNonExemptEncryption" in ios_plist, "iOS missing ITSAppUsesNonExemptEncryption")
     check("IPHONEOS_DEPLOYMENT_TARGET=15.0" in ios_rel, "iOS Release target != 15.0")
+    check("-force_load" in ios_rel and "libdocintel_ffi.a" in ios_rel, "iOS Release xcconfig missing -force_load libdocintel_ffi.a")
+    check("-framework Security" in ios_rel and "-framework CoreFoundation" in ios_rel, "iOS Release xcconfig missing Apple system frameworks")
+    check("stage_apple_frameworks.sh" in ios_pbx, "iOS project.pbxproj missing Stage Apple Native Frameworks build phase")
 
     # 3. Windows (REQ-PLAT-003)
     win_cmake = read_text("app/windows/CMakeLists.txt")
@@ -65,11 +69,15 @@ def main() -> int:
     mac_rel_ent = read_text("app/macos/Runner/Release.entitlements")
     mac_dbg_ent = read_text("app/macos/Runner/DebugProfile.entitlements")
     mac_info = read_text("app/macos/Runner/Configs/AppInfo.xcconfig")
+    mac_pbx = read_text("app/macos/Runner.xcodeproj/project.pbxproj")
+    stage_sh = read_text("scripts/stage_apple_frameworks.sh")
     check("com.apple.security.app-sandbox" in mac_rel_ent, "macOS Release missing App Sandbox")
     check("com.apple.security.files.user-selected.read-write" in mac_rel_ent, "macOS Release missing user-selected file rw")
     check("com.apple.security.network.client" not in mac_rel_ent, "macOS Release must not request outbound network client entitlement")
     check("com.apple.security.network.client" not in mac_dbg_ent, "macOS Debug must not request outbound network client entitlement")
     check("PRODUCT_NAME = docintel_app" in mac_info, "macOS PRODUCT_NAME mismatch")
+    check("stage_apple_frameworks.sh" in mac_pbx, "macOS project.pbxproj missing Stage Apple Native Frameworks build phase")
+    check("Contents/Frameworks" in stage_sh and "pdfium.framework" in stage_sh, "stage_apple_frameworks.sh missing macOS/iOS Frameworks bundling")
 
     # 6. Native deps lockfile & Rust path discovery
     lock = json.loads(read_text("native_deps.lock.json"))
@@ -82,9 +90,13 @@ def main() -> int:
 
     ai_rt = read_text("crates/docintel-ai/src/runtime.rs")
     pdf_eng = read_text("crates/docintel-pdf/src/engine.rs")
+    dart_ffi = read_text("app/lib/core/ffi/docintel_ffi_service.dart")
     for subdir in ("windows-x86_64", "linux-x86_64", "macos-universal", "android-arm64-v8a", "ios-arm64"):
         check(subdir in ai_rt, f"docintel-ai runtime missing platform subdir `{subdir}`")
         check(subdir in pdf_eng, f"docintel-pdf engine missing platform subdir `{subdir}`")
+    check("../Frameworks" in ai_rt and "onnxruntime.framework" in ai_rt, "docintel-ai runtime missing Apple Frameworks discovery")
+    check("../Frameworks" in pdf_eng and "pdfium.framework" in pdf_eng, "docintel-pdf engine missing Apple Frameworks discovery")
+    check("../Frameworks" in dart_ffi and "ExternalLibrary.process" in dart_ffi, "docintel_ffi_service.dart missing macOS Frameworks & iOS process loader")
 
     # 7. CI + release packaging coverage
     build_wf = read_text(".github/workflows/build-platforms.yml")

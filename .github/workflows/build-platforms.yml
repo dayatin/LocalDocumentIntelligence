@@ -294,6 +294,7 @@ jobs:
               -archivePath "../dist/ios/docintel-${VER}-ios-arm64.xcarchive" \
               CODE_SIGNING_ALLOWED=NO archive
           fi
+          bash ../scripts/stage_apple_frameworks.sh --verify-ios-archive "../dist/ios/docintel-${VER}-ios-arm64.xcarchive"
           ls -lh ../dist/ios
 
       - name: Cleanup ephemeral iOS signing keychain & provisioning profile
@@ -584,9 +585,9 @@ jobs:
           cd ..
           APP_PATH="app/build/macos/Build/Products/Release/docintel_app.app"
           test -d "$APP_PATH"
-          mkdir -p "$APP_PATH/Contents/Frameworks"
-          cp target/release/libdocintel_ffi.dylib "$APP_PATH/Contents/Frameworks/"
-          cp native_libs/macos-universal/*.dylib "$APP_PATH/Contents/Frameworks/"
+          bash scripts/stage_apple_frameworks.sh --platform macos --app-bundle "$APP_PATH" --configuration release --strict
+          test -f "$APP_PATH/Contents/Frameworks/libdocintel_ffi.dylib"
+          test -f "$APP_PATH/Contents/Frameworks/libpdfium.dylib"
           mkdir -p dist/macos
           DMG_PATH="dist/macos/docintel-${VER}-macos-arm64.dmg"
 
@@ -600,6 +601,9 @@ jobs:
             security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PASS" build-macos.keychain-db
             SIGN_ID="$(security find-identity -v -p codesigning build-macos.keychain-db | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -n 1)"
             test -n "$SIGN_ID"
+            for fw_bin in "$APP_PATH/Contents/Frameworks/"*.dylib; do
+              [ -f "$fw_bin" ] && codesign --force --options runtime --timestamp --sign "$SIGN_ID" "$fw_bin"
+            done
             codesign --force --options runtime --timestamp --deep --sign "$SIGN_ID" "$APP_PATH"
             codesign --verify --deep --strict "$APP_PATH"
             hdiutil create -volname "DocIntel" -srcfolder "$APP_PATH" -ov -format UDZO "$DMG_PATH"
@@ -614,6 +618,9 @@ jobs:
             fi
           else
             echo "UNSIGNED_FALLBACK: macOS Developer ID secrets absent; creating ad-hoc signed .dmg."
+            for fw_bin in "$APP_PATH/Contents/Frameworks/"*.dylib; do
+              [ -f "$fw_bin" ] && codesign --force --sign - "$fw_bin"
+            done
             codesign --force --deep --sign - "$APP_PATH"
             hdiutil create -volname "DocIntel" -srcfolder "$APP_PATH" -ov -format UDZO "$DMG_PATH"
           fi

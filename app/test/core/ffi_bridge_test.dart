@@ -1480,6 +1480,54 @@ void main() {
     expect(cleared.entryCount.toInt(), equals(0));
     expect(cleared.residentBytes.toInt(), equals(0));
   });
+
+  test('DocIntelFfiService.libraryCandidatePaths prioritizes Apple Frameworks & OS executable dirs (v2-6.1.1)', () {
+    final List<String> macPaths = DocIntelFfiService.libraryCandidatePaths(
+      operatingSystem: 'macos',
+      resolvedExecutablePath: '/Applications/docintel_app.app/Contents/MacOS/docintel_app',
+    );
+    expect(
+      macPaths.first,
+      equals('/Applications/docintel_app.app/Contents/MacOS/../Frameworks/libdocintel_ffi.dylib'),
+    );
+    expect(
+      macPaths,
+      contains('/Applications/docintel_app.app/Contents/MacOS/../Frameworks/docintel_ffi.framework/docintel_ffi'),
+    );
+
+    final List<String> iosPaths = DocIntelFfiService.libraryCandidatePaths(
+      operatingSystem: 'ios',
+      resolvedExecutablePath: '/var/containers/Bundle/Application/Runner.app/Runner',
+    );
+    expect(
+      iosPaths,
+      equals(<String>[
+        '/var/containers/Bundle/Application/Runner.app/Frameworks/docintel_ffi.framework/docintel_ffi',
+        '/var/containers/Bundle/Application/Runner.app/Frameworks/libdocintel_ffi.dylib',
+      ]),
+    );
+
+    final List<String> winPaths = DocIntelFfiService.libraryCandidatePaths(
+      operatingSystem: 'windows',
+      resolvedExecutablePath: r'C:\Program Files\DocIntel\docintel_app.exe',
+    );
+    expect(winPaths.first, equals(r'C:\Program Files\DocIntel\docintel_ffi.dll'));
+
+    final List<String> linuxPaths = DocIntelFfiService.libraryCandidatePaths(
+      operatingSystem: 'linux',
+      resolvedExecutablePath: '/opt/docintel/docintel_app',
+    );
+    expect(linuxPaths.first, equals('/opt/docintel/libdocintel_ffi.so'));
+    expect(linuxPaths[1], equals('/opt/docintel/lib/libdocintel_ffi.so'));
+
+    expect(
+      DocIntelFfiService.libraryCandidatePaths(
+        operatingSystem: 'android',
+        resolvedExecutablePath: '/data/app/libdocintel_app.so',
+      ),
+      isEmpty,
+    );
+  });
 }
 
 Uint8List _buildDartSinglePageTextPdf(String stream) {
