@@ -793,7 +793,10 @@ fn regression_cross_platform_os_parsers_and_five_target_manifests(
     let hw = probe_hardware(&cancel)?;
     assert!(hw.logical_cores >= 1 && hw.memory.total_ram_mb >= 512);
     let power_snap = probe_device_power_snapshot();
+    #[cfg(target_os = "windows")]
     assert!(power_snap.battery.os_probe_verified);
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    assert!(power_snap.process_rss_bytes.is_some_and(|rss| rss > 0));
 
     // 2. Linux / Android `/proc/self/status` & sysfs thermal/battery parser regression.
     let vm_rss = parse_proc_status_vm_rss_bytes("Name:\tdocintel\nVmRSS:\t  184320 kB\n")

@@ -613,3 +613,6 @@
 
 ## [2026-12-14 — CI `cargo-ndk` Flag Fix (`v1.0.0-rc.5`)]
 - **`.github/workflows/build-platforms.yml` (`build-android`):** Updated `cargo ndk` invocation from `-p 28` (which `cargo-ndk v4.1.2` interprets as Cargo package `"28"`) to `-P 28 --manifest-path crates/docintel-ffi/Cargo.toml build -p docintel-ffi --release --locked`, and set matching `ANDROID_NDK_ROOT` + `ANDROID_NDK_HOME`.
+
+## [2026-12-14 — Linux VM Power Probe Regression Fix (`v1.0.0-rc.6`)]
+- **`crates/docintel-core/tests/cross_platform_regression.rs` (`regression_cross_platform_os_parsers_and_five_target_manifests`):** Guarded host `power_snap.battery.os_probe_verified` with `#[cfg(target_os = "windows")]` (headless Linux/macOS CI VMs lack `/sys/class/power_supply/*`) while asserting `power_snap.process_rss_bytes.is_some_and(|rss| rss > 0)` on Windows & Linux and preserving full `parse_sysfs_power_and_thermal` validation.
