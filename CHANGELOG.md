@@ -582,3 +582,17 @@
   - `python -m py_compile scripts/generate_sbom.py` ok; `python scripts/generate_sbom.py --out-dir dist/sbom --check-policy --check-notices` (`0` violations across `382` components, `THIRD_PARTY_NOTICES.md` matches lockfiles).
   - Repo-wide markdown link audit (`0` broken links), `verify_requirements_traceability.py` (`87/87` `APPROVED`), `verify_platform_matrix.py` (`5/5`), `verify_signing_workflow.py` ok, and Independent Docs Reviewer findings resolved.
   - `cargo fmt --all -- --check` ok, `cargo clippy --workspace --all-targets -- -D warnings` ok, `cargo deny --offline check --hide-inclusion-graph` ok, `cargo test --workspace` (`190/190` passed across `27` suites), `cargo build -p docintel-ffi` ok, `flutter analyze` (`0` issues), and `flutter test --timeout 30s` (`65/65` passed).
+
+
+## [Subphase 10.8.1] - Release Candidate (`v1.0.0-rc.1`) & Final Production Approval (VERIFIED — Completes Stage 10)
+- **Objective:** Build release artifacts, stage and verify the `v1.0.0-rc.1` release candidate compliance/checksum bundle, pass all workspace quality/security/traceability/offline gates with Independent Reviewer sign-off, and create the annotated Git tag `v1.0.0-rc.1`.
+- **Changes:**
+  - `PROJECT_STATUS.md`: Promoted `10.7.1` (`830be25`) to `APPROVED`, cleaned stale Stage 6–10 roadmap index rows into an accurate Stage 0–10 rollup, and recorded `10.8.1` (`VERIFIED`, Stage 10 exit).
+  - Local staging (`gitignored` `dist/rc-v1.0.0-rc.1/`): Staged CycloneDX `1.5` (`sbom.cdx.json`), SPDX `2.3` (`sbom.spdx.json`), `THIRD_PARTY_NOTICES.md`, `SHA256SUMS.txt`, and `RELEASE_NOTES.md` via `scripts/prepare_release_assets.py`.
+  - Git tag: Created annotated local release candidate tag `v1.0.0-rc.1` on the `10.8.1` commit (`git remote` remains unconfigured per `[GOV-001]`, so remote CI workflow trigger & cross-OS GitHub Release upload are transparently flagged `CI_REQUIRED`).
+- **Verification:**
+  - `cargo build --release -p docintel-ffi` ok; `python scripts/verify_release_install.py --test-local-clean-env` ok (clean Windows env `docintel_ffi.dll` + `pdfium.dll` + `onnxruntime.dll`).
+  - `python scripts/generate_sbom.py --out-dir dist/sbom --check-policy --check-notices` (`382` components, `0` violations), `prepare_release_assets.py` + `verify_release_install.py --verify-dir dist/rc-v1.0.0-rc.1` ok (`SHA256SUMS.txt` + SBOMs + notices).
+  - `scripts/verify_offline_isolation.ps1` (`cargo deny --offline` + `2/2` Win32 PID zero-socket E2E), `verify_requirements_traceability.py` (`87/87` `APPROVED`), `verify_platform_matrix.py` (`5/5`), `verify_signing_workflow.py` (`5` jobs / `18` secrets), repo-wide markdown links (`54` files, `0` broken).
+  - `cargo fmt --all -- --check` ok, `cargo clippy --workspace --all-targets -- -D warnings` ok, `cargo test --workspace` (`190/190` passed across `27` suites), `flutter analyze` (`0` issues), `flutter test --timeout 30s` (`65/65` passed), and Independent Final Release Review (`Verdict: PASS`).
+  - `.github/workflows/release.yml`: Fixed `on.push.tags` filter from regex `+` to valid GitHub Actions glob `'v[0-9]*.[0-9]*.[0-9]*'` and added strict semver validation (`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`) inside `preflight-gates` so `v1.0.0-rc.1` triggers automated releases reliably.

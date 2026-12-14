@@ -3,7 +3,7 @@ name: GitHub Release Automation
 on:
   push:
     tags:
-      - 'v[0-9]+.[0-9]+.[0-9]+*'
+      - 'v[0-9]*.[0-9]*.[0-9]*'
   workflow_dispatch:
     inputs:
       version_label:
@@ -53,6 +53,10 @@ jobs:
             RAW="${{ inputs.version_label }}"
           fi
           CLEAN="${RAW#v}"
+          if [[ ! "v${CLEAN}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid semver release tag/version: $RAW" >&2
+            exit 1
+          fi
           echo "version=${CLEAN}" >> "$GITHUB_OUTPUT"
           echo "tag=v${CLEAN}" >> "$GITHUB_OUTPUT"
 
