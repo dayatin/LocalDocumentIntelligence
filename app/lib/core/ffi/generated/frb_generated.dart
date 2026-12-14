@@ -66,7 +66,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.12.0';
 
   @override
-  int get rustContentHash => -890415976;
+  int get rustContentHash => 1220787218;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -149,10 +149,25 @@ abstract class RustLibApi extends BaseApi {
     required double viewportY1,
   });
 
+  Future<FfiImageComparisonResult> crateApiRestoreImagePreview({
+    required String srcPath,
+    String? dstPath,
+    required FfiRestorationConfig config,
+    required int maxPreviewEdgePx,
+    required FfiDeviceTier tier,
+  });
+
   Stream<FfiJobEvent> crateApiRunCancellableProbeStream({
     required String jobId,
     required int totalSteps,
     required int stepDelayMs,
+  });
+
+  Future<FfiBatchRestorationSummary> crateApiRunImageBatchRestoration({
+    String? jobId,
+    required List<FfiBatchImageSpec> items,
+    required FfiRestorationConfig config,
+    required FfiDeviceTier tier,
   });
 
   Future<FfiPdfMetadata> crateApiStripPdfMetadata({
@@ -708,6 +723,47 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<FfiImageComparisonResult> crateApiRestoreImagePreview({
+    required String srcPath,
+    String? dstPath,
+    required FfiRestorationConfig config,
+    required int maxPreviewEdgePx,
+    required FfiDeviceTier tier,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(srcPath, serializer);
+          sse_encode_opt_String(dstPath, serializer);
+          sse_encode_box_autoadd_ffi_restoration_config(config, serializer);
+          sse_encode_u_32(maxPreviewEdgePx, serializer);
+          sse_encode_ffi_device_tier(tier, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 16,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_ffi_image_comparison_result,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiRestoreImagePreviewConstMeta,
+        argValues: [srcPath, dstPath, config, maxPreviewEdgePx, tier],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiRestoreImagePreviewConstMeta =>
+      const TaskConstMeta(
+        debugName: "restore_image_preview",
+        argNames: ["srcPath", "dstPath", "config", "maxPreviewEdgePx", "tier"],
+      );
+
+  @override
   Stream<FfiJobEvent> crateApiRunCancellableProbeStream({
     required String jobId,
     required int totalSteps,
@@ -726,7 +782,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             pdeCallFfi(
               generalizedFrbRustBinding,
               serializer,
-              funcId: 16,
+              funcId: 17,
               port: port_,
             );
           },
@@ -750,6 +806,45 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<FfiBatchRestorationSummary> crateApiRunImageBatchRestoration({
+    String? jobId,
+    required List<FfiBatchImageSpec> items,
+    required FfiRestorationConfig config,
+    required FfiDeviceTier tier,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_opt_String(jobId, serializer);
+          sse_encode_list_ffi_batch_image_spec(items, serializer);
+          sse_encode_box_autoadd_ffi_restoration_config(config, serializer);
+          sse_encode_ffi_device_tier(tier, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 18,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_ffi_batch_restoration_summary,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiRunImageBatchRestorationConstMeta,
+        argValues: [jobId, items, config, tier],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiRunImageBatchRestorationConstMeta =>
+      const TaskConstMeta(
+        debugName: "run_image_batch_restoration",
+        argNames: ["jobId", "items", "config", "tier"],
+      );
+
+  @override
   Future<FfiPdfMetadata> crateApiStripPdfMetadata({
     required String srcPath,
     required String dstPath,
@@ -765,7 +860,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 17,
+            funcId: 19,
             port: port_,
           );
         },
@@ -803,7 +898,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 18,
+            funcId: 20,
             port: port_,
           );
         },
@@ -839,7 +934,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 19,
+            funcId: 21,
             port: port_,
           );
         },
@@ -870,7 +965,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 20,
+            funcId: 22,
             port: port_,
           );
         },
@@ -918,6 +1013,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  FfiComparisonQualityMetrics
+  dco_decode_box_autoadd_ffi_comparison_quality_metrics(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_ffi_comparison_quality_metrics(raw);
+  }
+
+  @protected
   FfiPdfExportOptions dco_decode_box_autoadd_ffi_pdf_export_options(
     dynamic raw,
   ) {
@@ -934,6 +1036,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  FfiRestorationConfig dco_decode_box_autoadd_ffi_restoration_config(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_ffi_restoration_config(raw);
+  }
+
+  @protected
   int dco_decode_box_autoadd_u_32(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw as int;
@@ -946,6 +1056,66 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  double dco_decode_f_64(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw as double;
+  }
+
+  @protected
+  FfiBatchImageOutcome dco_decode_ffi_batch_image_outcome(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 10)
+      throw Exception('unexpected arr length: expect 10 but see ${arr.length}');
+    return FfiBatchImageOutcome(
+      id: dco_decode_String(arr[0]),
+      inputPath: dco_decode_String(arr[1]),
+      outputPath: dco_decode_String(arr[2]),
+      succeeded: dco_decode_bool(arr[3]),
+      errorMessage: dco_decode_opt_String(arr[4]),
+      widthPx: dco_decode_u_32(arr[5]),
+      heightPx: dco_decode_u_32(arr[6]),
+      outputBytes: dco_decode_u_64(arr[7]),
+      metrics: dco_decode_opt_box_autoadd_ffi_comparison_quality_metrics(
+        arr[8],
+      ),
+      elapsedMs: dco_decode_f_64(arr[9]),
+    );
+  }
+
+  @protected
+  FfiBatchImageSpec dco_decode_ffi_batch_image_spec(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 3)
+      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    return FfiBatchImageSpec(
+      id: dco_decode_String(arr[0]),
+      inputPath: dco_decode_String(arr[1]),
+      outputPath: dco_decode_String(arr[2]),
+    );
+  }
+
+  @protected
+  FfiBatchRestorationSummary dco_decode_ffi_batch_restoration_summary(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 7)
+      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
+    return FfiBatchRestorationSummary(
+      total: dco_decode_u_32(arr[0]),
+      succeededCount: dco_decode_u_32(arr[1]),
+      failedCount: dco_decode_u_32(arr[2]),
+      cancelled: dco_decode_bool(arr[3]),
+      effectiveWorkers: dco_decode_u_32(arr[4]),
+      totalElapsedMs: dco_decode_f_64(arr[5]),
+      outcomes: dco_decode_list_ffi_batch_image_outcome(arr[6]),
+    );
+  }
+
+  @protected
   FfiBufferEcho dco_decode_ffi_buffer_echo(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
@@ -955,6 +1125,28 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       byteLen: dco_decode_u_64(arr[0]),
       fnv1A64: dco_decode_u_64(arr[1]),
       bytes: dco_decode_list_prim_u_8_strict(arr[2]),
+    );
+  }
+
+  @protected
+  FfiComparisonQualityMetrics dco_decode_ffi_comparison_quality_metrics(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 10)
+      throw Exception('unexpected arr length: expect 10 but see ${arr.length}');
+    return FfiComparisonQualityMetrics(
+      psnrDb: dco_decode_f_64(arr[0]),
+      ssim: dco_decode_f_64(arr[1]),
+      contrastSpanBefore: dco_decode_f_64(arr[2]),
+      contrastSpanAfter: dco_decode_f_64(arr[3]),
+      bgUniformityStddevBefore: dco_decode_f_64(arr[4]),
+      bgUniformityStddevAfter: dco_decode_f_64(arr[5]),
+      edgeGradientBefore: dco_decode_f_64(arr[6]),
+      edgeGradientAfter: dco_decode_f_64(arr[7]),
+      detectedSkewDeg: dco_decode_f_32(arr[8]),
+      foregroundInkRatio: dco_decode_f_64(arr[9]),
     );
   }
 
@@ -977,6 +1169,24 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       byteLen: dco_decode_u_64(arr[3]),
       widthPx: dco_decode_opt_box_autoadd_u_32(arr[4]),
       heightPx: dco_decode_opt_box_autoadd_u_32(arr[5]),
+    );
+  }
+
+  @protected
+  FfiImageComparisonResult dco_decode_ffi_image_comparison_result(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 8)
+      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
+    return FfiImageComparisonResult(
+      widthPx: dco_decode_u_32(arr[0]),
+      heightPx: dco_decode_u_32(arr[1]),
+      beforeRgbaBytes: dco_decode_list_prim_u_8_strict(arr[2]),
+      afterRgbaBytes: dco_decode_list_prim_u_8_strict(arr[3]),
+      metrics: dco_decode_ffi_comparison_quality_metrics(arr[4]),
+      timings: dco_decode_ffi_stage_timings_report(arr[5]),
+      savedOutputPath: dco_decode_opt_String(arr[6]),
+      savedOutputBytes: dco_decode_u_64(arr[7]),
     );
   }
 
@@ -1271,6 +1481,46 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  FfiRestorationConfig dco_decode_ffi_restoration_config(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 7)
+      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
+    return FfiRestorationConfig(
+      preset: dco_decode_ffi_restoration_preset(arr[0]),
+      enableAutoCrop: dco_decode_bool(arr[1]),
+      enableDeskew: dco_decode_bool(arr[2]),
+      enableDenoise: dco_decode_bool(arr[3]),
+      enableShadowRemoval: dco_decode_bool(arr[4]),
+      enableSharpen: dco_decode_bool(arr[5]),
+      jpegQuality: dco_decode_u_8(arr[6]),
+    );
+  }
+
+  @protected
+  FfiRestorationPreset dco_decode_ffi_restoration_preset(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return FfiRestorationPreset.values[raw as int];
+  }
+
+  @protected
+  FfiStageTimingsReport dco_decode_ffi_stage_timings_report(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 7)
+      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
+    return FfiStageTimingsReport(
+      cropMs: dco_decode_f_64(arr[0]),
+      geometryMs: dco_decode_f_64(arr[1]),
+      denoiseMs: dco_decode_f_64(arr[2]),
+      illuminationMs: dco_decode_f_64(arr[3]),
+      toneMs: dco_decode_f_64(arr[4]),
+      sharpenScaleMs: dco_decode_f_64(arr[5]),
+      totalMs: dco_decode_f_64(arr[6]),
+    );
+  }
+
+  @protected
   FfiSubsystemInfo dco_decode_ffi_subsystem_info(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
@@ -1315,6 +1565,22 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   int dco_decode_i_32(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw as int;
+  }
+
+  @protected
+  List<FfiBatchImageOutcome> dco_decode_list_ffi_batch_image_outcome(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>)
+        .map(dco_decode_ffi_batch_image_outcome)
+        .toList();
+  }
+
+  @protected
+  List<FfiBatchImageSpec> dco_decode_list_ffi_batch_image_spec(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_ffi_batch_image_spec).toList();
   }
 
   @protected
@@ -1402,6 +1668,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  FfiComparisonQualityMetrics?
+  dco_decode_opt_box_autoadd_ffi_comparison_quality_metrics(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null
+        ? null
+        : dco_decode_box_autoadd_ffi_comparison_quality_metrics(raw);
+  }
+
+  @protected
   int? dco_decode_opt_box_autoadd_u_32(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_box_autoadd_u_32(raw);
@@ -1472,6 +1747,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  FfiComparisonQualityMetrics
+  sse_decode_box_autoadd_ffi_comparison_quality_metrics(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_ffi_comparison_quality_metrics(deserializer));
+  }
+
+  @protected
   FfiPdfExportOptions sse_decode_box_autoadd_ffi_pdf_export_options(
     SseDeserializer deserializer,
   ) {
@@ -1488,6 +1772,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  FfiRestorationConfig sse_decode_box_autoadd_ffi_restoration_config(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_ffi_restoration_config(deserializer));
+  }
+
+  @protected
   int sse_decode_box_autoadd_u_32(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_u_32(deserializer));
@@ -1500,6 +1792,81 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  double sse_decode_f_64(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return deserializer.buffer.getFloat64();
+  }
+
+  @protected
+  FfiBatchImageOutcome sse_decode_ffi_batch_image_outcome(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_id = sse_decode_String(deserializer);
+    var var_inputPath = sse_decode_String(deserializer);
+    var var_outputPath = sse_decode_String(deserializer);
+    var var_succeeded = sse_decode_bool(deserializer);
+    var var_errorMessage = sse_decode_opt_String(deserializer);
+    var var_widthPx = sse_decode_u_32(deserializer);
+    var var_heightPx = sse_decode_u_32(deserializer);
+    var var_outputBytes = sse_decode_u_64(deserializer);
+    var var_metrics = sse_decode_opt_box_autoadd_ffi_comparison_quality_metrics(
+      deserializer,
+    );
+    var var_elapsedMs = sse_decode_f_64(deserializer);
+    return FfiBatchImageOutcome(
+      id: var_id,
+      inputPath: var_inputPath,
+      outputPath: var_outputPath,
+      succeeded: var_succeeded,
+      errorMessage: var_errorMessage,
+      widthPx: var_widthPx,
+      heightPx: var_heightPx,
+      outputBytes: var_outputBytes,
+      metrics: var_metrics,
+      elapsedMs: var_elapsedMs,
+    );
+  }
+
+  @protected
+  FfiBatchImageSpec sse_decode_ffi_batch_image_spec(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_id = sse_decode_String(deserializer);
+    var var_inputPath = sse_decode_String(deserializer);
+    var var_outputPath = sse_decode_String(deserializer);
+    return FfiBatchImageSpec(
+      id: var_id,
+      inputPath: var_inputPath,
+      outputPath: var_outputPath,
+    );
+  }
+
+  @protected
+  FfiBatchRestorationSummary sse_decode_ffi_batch_restoration_summary(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_total = sse_decode_u_32(deserializer);
+    var var_succeededCount = sse_decode_u_32(deserializer);
+    var var_failedCount = sse_decode_u_32(deserializer);
+    var var_cancelled = sse_decode_bool(deserializer);
+    var var_effectiveWorkers = sse_decode_u_32(deserializer);
+    var var_totalElapsedMs = sse_decode_f_64(deserializer);
+    var var_outcomes = sse_decode_list_ffi_batch_image_outcome(deserializer);
+    return FfiBatchRestorationSummary(
+      total: var_total,
+      succeededCount: var_succeededCount,
+      failedCount: var_failedCount,
+      cancelled: var_cancelled,
+      effectiveWorkers: var_effectiveWorkers,
+      totalElapsedMs: var_totalElapsedMs,
+      outcomes: var_outcomes,
+    );
+  }
+
+  @protected
   FfiBufferEcho sse_decode_ffi_buffer_echo(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_byteLen = sse_decode_u_64(deserializer);
@@ -1509,6 +1876,35 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       byteLen: var_byteLen,
       fnv1A64: var_fnv1A64,
       bytes: var_bytes,
+    );
+  }
+
+  @protected
+  FfiComparisonQualityMetrics sse_decode_ffi_comparison_quality_metrics(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_psnrDb = sse_decode_f_64(deserializer);
+    var var_ssim = sse_decode_f_64(deserializer);
+    var var_contrastSpanBefore = sse_decode_f_64(deserializer);
+    var var_contrastSpanAfter = sse_decode_f_64(deserializer);
+    var var_bgUniformityStddevBefore = sse_decode_f_64(deserializer);
+    var var_bgUniformityStddevAfter = sse_decode_f_64(deserializer);
+    var var_edgeGradientBefore = sse_decode_f_64(deserializer);
+    var var_edgeGradientAfter = sse_decode_f_64(deserializer);
+    var var_detectedSkewDeg = sse_decode_f_32(deserializer);
+    var var_foregroundInkRatio = sse_decode_f_64(deserializer);
+    return FfiComparisonQualityMetrics(
+      psnrDb: var_psnrDb,
+      ssim: var_ssim,
+      contrastSpanBefore: var_contrastSpanBefore,
+      contrastSpanAfter: var_contrastSpanAfter,
+      bgUniformityStddevBefore: var_bgUniformityStddevBefore,
+      bgUniformityStddevAfter: var_bgUniformityStddevAfter,
+      edgeGradientBefore: var_edgeGradientBefore,
+      edgeGradientAfter: var_edgeGradientAfter,
+      detectedSkewDeg: var_detectedSkewDeg,
+      foregroundInkRatio: var_foregroundInkRatio,
     );
   }
 
@@ -1535,6 +1931,31 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       byteLen: var_byteLen,
       widthPx: var_widthPx,
       heightPx: var_heightPx,
+    );
+  }
+
+  @protected
+  FfiImageComparisonResult sse_decode_ffi_image_comparison_result(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_widthPx = sse_decode_u_32(deserializer);
+    var var_heightPx = sse_decode_u_32(deserializer);
+    var var_beforeRgbaBytes = sse_decode_list_prim_u_8_strict(deserializer);
+    var var_afterRgbaBytes = sse_decode_list_prim_u_8_strict(deserializer);
+    var var_metrics = sse_decode_ffi_comparison_quality_metrics(deserializer);
+    var var_timings = sse_decode_ffi_stage_timings_report(deserializer);
+    var var_savedOutputPath = sse_decode_opt_String(deserializer);
+    var var_savedOutputBytes = sse_decode_u_64(deserializer);
+    return FfiImageComparisonResult(
+      widthPx: var_widthPx,
+      heightPx: var_heightPx,
+      beforeRgbaBytes: var_beforeRgbaBytes,
+      afterRgbaBytes: var_afterRgbaBytes,
+      metrics: var_metrics,
+      timings: var_timings,
+      savedOutputPath: var_savedOutputPath,
+      savedOutputBytes: var_savedOutputBytes,
     );
   }
 
@@ -1900,6 +2321,61 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  FfiRestorationConfig sse_decode_ffi_restoration_config(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_preset = sse_decode_ffi_restoration_preset(deserializer);
+    var var_enableAutoCrop = sse_decode_bool(deserializer);
+    var var_enableDeskew = sse_decode_bool(deserializer);
+    var var_enableDenoise = sse_decode_bool(deserializer);
+    var var_enableShadowRemoval = sse_decode_bool(deserializer);
+    var var_enableSharpen = sse_decode_bool(deserializer);
+    var var_jpegQuality = sse_decode_u_8(deserializer);
+    return FfiRestorationConfig(
+      preset: var_preset,
+      enableAutoCrop: var_enableAutoCrop,
+      enableDeskew: var_enableDeskew,
+      enableDenoise: var_enableDenoise,
+      enableShadowRemoval: var_enableShadowRemoval,
+      enableSharpen: var_enableSharpen,
+      jpegQuality: var_jpegQuality,
+    );
+  }
+
+  @protected
+  FfiRestorationPreset sse_decode_ffi_restoration_preset(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var inner = sse_decode_i_32(deserializer);
+    return FfiRestorationPreset.values[inner];
+  }
+
+  @protected
+  FfiStageTimingsReport sse_decode_ffi_stage_timings_report(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_cropMs = sse_decode_f_64(deserializer);
+    var var_geometryMs = sse_decode_f_64(deserializer);
+    var var_denoiseMs = sse_decode_f_64(deserializer);
+    var var_illuminationMs = sse_decode_f_64(deserializer);
+    var var_toneMs = sse_decode_f_64(deserializer);
+    var var_sharpenScaleMs = sse_decode_f_64(deserializer);
+    var var_totalMs = sse_decode_f_64(deserializer);
+    return FfiStageTimingsReport(
+      cropMs: var_cropMs,
+      geometryMs: var_geometryMs,
+      denoiseMs: var_denoiseMs,
+      illuminationMs: var_illuminationMs,
+      toneMs: var_toneMs,
+      sharpenScaleMs: var_sharpenScaleMs,
+      totalMs: var_totalMs,
+    );
+  }
+
+  @protected
   FfiSubsystemInfo sse_decode_ffi_subsystem_info(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_name = sse_decode_String(deserializer);
@@ -1947,6 +2423,34 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   int sse_decode_i_32(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return deserializer.buffer.getInt32();
+  }
+
+  @protected
+  List<FfiBatchImageOutcome> sse_decode_list_ffi_batch_image_outcome(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <FfiBatchImageOutcome>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_ffi_batch_image_outcome(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<FfiBatchImageSpec> sse_decode_list_ffi_batch_image_spec(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <FfiBatchImageSpec>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_ffi_batch_image_spec(deserializer));
+    }
+    return ans_;
   }
 
   @protected
@@ -2108,6 +2612,22 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  FfiComparisonQualityMetrics?
+  sse_decode_opt_box_autoadd_ffi_comparison_quality_metrics(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_ffi_comparison_quality_metrics(
+        deserializer,
+      ));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
   int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
 
@@ -2199,6 +2719,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_box_autoadd_ffi_comparison_quality_metrics(
+    FfiComparisonQualityMetrics self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_ffi_comparison_quality_metrics(self, serializer);
+  }
+
+  @protected
   void sse_encode_box_autoadd_ffi_pdf_export_options(
     FfiPdfExportOptions self,
     SseSerializer serializer,
@@ -2217,6 +2746,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_box_autoadd_ffi_restoration_config(
+    FfiRestorationConfig self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_ffi_restoration_config(self, serializer);
+  }
+
+  @protected
   void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_u_32(self, serializer);
@@ -2229,6 +2767,59 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_f_64(double self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    serializer.buffer.putFloat64(self);
+  }
+
+  @protected
+  void sse_encode_ffi_batch_image_outcome(
+    FfiBatchImageOutcome self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.id, serializer);
+    sse_encode_String(self.inputPath, serializer);
+    sse_encode_String(self.outputPath, serializer);
+    sse_encode_bool(self.succeeded, serializer);
+    sse_encode_opt_String(self.errorMessage, serializer);
+    sse_encode_u_32(self.widthPx, serializer);
+    sse_encode_u_32(self.heightPx, serializer);
+    sse_encode_u_64(self.outputBytes, serializer);
+    sse_encode_opt_box_autoadd_ffi_comparison_quality_metrics(
+      self.metrics,
+      serializer,
+    );
+    sse_encode_f_64(self.elapsedMs, serializer);
+  }
+
+  @protected
+  void sse_encode_ffi_batch_image_spec(
+    FfiBatchImageSpec self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.id, serializer);
+    sse_encode_String(self.inputPath, serializer);
+    sse_encode_String(self.outputPath, serializer);
+  }
+
+  @protected
+  void sse_encode_ffi_batch_restoration_summary(
+    FfiBatchRestorationSummary self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_u_32(self.total, serializer);
+    sse_encode_u_32(self.succeededCount, serializer);
+    sse_encode_u_32(self.failedCount, serializer);
+    sse_encode_bool(self.cancelled, serializer);
+    sse_encode_u_32(self.effectiveWorkers, serializer);
+    sse_encode_f_64(self.totalElapsedMs, serializer);
+    sse_encode_list_ffi_batch_image_outcome(self.outcomes, serializer);
+  }
+
+  @protected
   void sse_encode_ffi_buffer_echo(
     FfiBufferEcho self,
     SseSerializer serializer,
@@ -2237,6 +2828,24 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_u_64(self.byteLen, serializer);
     sse_encode_u_64(self.fnv1A64, serializer);
     sse_encode_list_prim_u_8_strict(self.bytes, serializer);
+  }
+
+  @protected
+  void sse_encode_ffi_comparison_quality_metrics(
+    FfiComparisonQualityMetrics self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_f_64(self.psnrDb, serializer);
+    sse_encode_f_64(self.ssim, serializer);
+    sse_encode_f_64(self.contrastSpanBefore, serializer);
+    sse_encode_f_64(self.contrastSpanAfter, serializer);
+    sse_encode_f_64(self.bgUniformityStddevBefore, serializer);
+    sse_encode_f_64(self.bgUniformityStddevAfter, serializer);
+    sse_encode_f_64(self.edgeGradientBefore, serializer);
+    sse_encode_f_64(self.edgeGradientAfter, serializer);
+    sse_encode_f_32(self.detectedSkewDeg, serializer);
+    sse_encode_f_64(self.foregroundInkRatio, serializer);
   }
 
   @protected
@@ -2260,6 +2869,22 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_u_64(self.byteLen, serializer);
     sse_encode_opt_box_autoadd_u_32(self.widthPx, serializer);
     sse_encode_opt_box_autoadd_u_32(self.heightPx, serializer);
+  }
+
+  @protected
+  void sse_encode_ffi_image_comparison_result(
+    FfiImageComparisonResult self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_u_32(self.widthPx, serializer);
+    sse_encode_u_32(self.heightPx, serializer);
+    sse_encode_list_prim_u_8_strict(self.beforeRgbaBytes, serializer);
+    sse_encode_list_prim_u_8_strict(self.afterRgbaBytes, serializer);
+    sse_encode_ffi_comparison_quality_metrics(self.metrics, serializer);
+    sse_encode_ffi_stage_timings_report(self.timings, serializer);
+    sse_encode_opt_String(self.savedOutputPath, serializer);
+    sse_encode_u_64(self.savedOutputBytes, serializer);
   }
 
   @protected
@@ -2538,6 +3163,45 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_ffi_restoration_config(
+    FfiRestorationConfig self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_ffi_restoration_preset(self.preset, serializer);
+    sse_encode_bool(self.enableAutoCrop, serializer);
+    sse_encode_bool(self.enableDeskew, serializer);
+    sse_encode_bool(self.enableDenoise, serializer);
+    sse_encode_bool(self.enableShadowRemoval, serializer);
+    sse_encode_bool(self.enableSharpen, serializer);
+    sse_encode_u_8(self.jpegQuality, serializer);
+  }
+
+  @protected
+  void sse_encode_ffi_restoration_preset(
+    FfiRestorationPreset self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.index, serializer);
+  }
+
+  @protected
+  void sse_encode_ffi_stage_timings_report(
+    FfiStageTimingsReport self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_f_64(self.cropMs, serializer);
+    sse_encode_f_64(self.geometryMs, serializer);
+    sse_encode_f_64(self.denoiseMs, serializer);
+    sse_encode_f_64(self.illuminationMs, serializer);
+    sse_encode_f_64(self.toneMs, serializer);
+    sse_encode_f_64(self.sharpenScaleMs, serializer);
+    sse_encode_f_64(self.totalMs, serializer);
+  }
+
+  @protected
   void sse_encode_ffi_subsystem_info(
     FfiSubsystemInfo self,
     SseSerializer serializer,
@@ -2576,6 +3240,30 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   void sse_encode_i_32(int self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     serializer.buffer.putInt32(self);
+  }
+
+  @protected
+  void sse_encode_list_ffi_batch_image_outcome(
+    List<FfiBatchImageOutcome> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_ffi_batch_image_outcome(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_ffi_batch_image_spec(
+    List<FfiBatchImageSpec> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_ffi_batch_image_spec(item, serializer);
+    }
   }
 
   @protected
@@ -2725,6 +3413,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self != null, serializer);
     if (self != null) {
       sse_encode_String(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_autoadd_ffi_comparison_quality_metrics(
+    FfiComparisonQualityMetrics? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_ffi_comparison_quality_metrics(self, serializer);
     }
   }
 

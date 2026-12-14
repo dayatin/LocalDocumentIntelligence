@@ -8,9 +8,14 @@ import 'generated/frb_generated.dart';
 
 export 'generated/api.dart'
     show
+        FfiBatchImageOutcome,
+        FfiBatchImageSpec,
+        FfiBatchRestorationSummary,
         FfiBufferEcho,
+        FfiComparisonQualityMetrics,
         FfiDeviceTier,
         FfiExportedFile,
+        FfiImageComparisonResult,
         FfiJobEvent,
         FfiJobEvent_Cancelled,
         FfiJobEvent_Completed,
@@ -32,6 +37,9 @@ export 'generated/api.dart'
         FfiRenderedPdfBitmap,
         FfiRenderedPdfTile,
         FfiResourceLimits,
+        FfiRestorationConfig,
+        FfiRestorationPreset,
+        FfiStageTimingsReport,
         FfiSubsystemInfo,
         FfiTileCacheStats,
         FfiViewportTileBatch;
@@ -271,6 +279,38 @@ class DocIntelFfiService {
       dstPathOrDir: dstPathOrDir,
       fileStem: fileStem,
       options: options,
+      tier: tier,
+    );
+  }
+
+  Future<ffi_api.FfiImageComparisonResult> restoreImagePreview({
+    required String srcPath,
+    String? dstPath,
+    required ffi_api.FfiRestorationConfig config,
+    int maxPreviewEdgePx = 1280,
+    ffi_api.FfiDeviceTier tier = ffi_api.FfiDeviceTier.standardMobileOrLaptop,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.restoreImagePreview(
+      srcPath: srcPath,
+      dstPath: dstPath,
+      config: config,
+      maxPreviewEdgePx: maxPreviewEdgePx,
+      tier: tier,
+    );
+  }
+
+  Future<ffi_api.FfiBatchRestorationSummary> runImageBatchRestoration({
+    String? jobId,
+    required List<ffi_api.FfiBatchImageSpec> items,
+    required ffi_api.FfiRestorationConfig config,
+    ffi_api.FfiDeviceTier tier = ffi_api.FfiDeviceTier.standardMobileOrLaptop,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.runImageBatchRestoration(
+      jobId: jobId,
+      items: items,
+      config: config,
       tier: tier,
     );
   }

@@ -10,7 +10,7 @@ part 'api.freezed.dart';
 
 // These functions are ignored because they are not marked as `pub`: `clone_pdf_session`, `emit_event`, `fnv1a_hash`, `register`, `with_pdf_runtime`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `JobRegistrationGuard`, `PdfSessionRuntime`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`
 
 /// Returns workspace runtime topology confirming offline isolation outside `docintel-models`.
 Future<List<FfiSubsystemInfo>> getRuntimeTopology() =>
@@ -173,6 +173,36 @@ Future<List<FfiExportedFile>> exportPdfDocument({
   tier: tier,
 );
 
+/// Restores a local image file (`PNG`, `JPEG`, `TIFF`, `WebP`), optionally persists full-resolution
+/// output to `dst_path`, and returns aligned RGBA8888 before/after comparison buffers plus metrics.
+Future<FfiImageComparisonResult> restoreImagePreview({
+  required String srcPath,
+  String? dstPath,
+  required FfiRestorationConfig config,
+  required int maxPreviewEdgePx,
+  required FfiDeviceTier tier,
+}) => RustLib.instance.api.crateApiRestoreImagePreview(
+  srcPath: srcPath,
+  dstPath: dstPath,
+  config: config,
+  maxPreviewEdgePx: maxPreviewEdgePx,
+  tier: tier,
+);
+
+/// Runs streaming, memory-bounded batch image restoration across `items`, respecting `DeviceTier`
+/// worker limits and optional cooperative cancellation via `job_id` (`cancel_job`).
+Future<FfiBatchRestorationSummary> runImageBatchRestoration({
+  String? jobId,
+  required List<FfiBatchImageSpec> items,
+  required FfiRestorationConfig config,
+  required FfiDeviceTier tier,
+}) => RustLib.instance.api.crateApiRunImageBatchRestoration(
+  jobId: jobId,
+  items: items,
+  config: config,
+  tier: tier,
+);
+
 /// Executes a deterministic cancellable progress stream over `StreamSink<FfiJobEvent>`.
 Stream<FfiJobEvent> runCancellableProbeStream({
   required String jobId,
@@ -183,6 +213,168 @@ Stream<FfiJobEvent> runCancellableProbeStream({
   totalSteps: totalSteps,
   stepDelayMs: stepDelayMs,
 );
+
+/// Per-item outcome returned from [`run_image_batch_restoration`].
+class FfiBatchImageOutcome {
+  /// Item identifier.
+  final String id;
+
+  /// Input path processed.
+  final String inputPath;
+
+  /// Output path written.
+  final String outputPath;
+
+  /// Whether this item succeeded.
+  final bool succeeded;
+
+  /// Error summary if `succeeded` is `false`.
+  final String? errorMessage;
+
+  /// Output pixel width.
+  final int widthPx;
+
+  /// Output pixel height.
+  final int heightPx;
+
+  /// Output file byte count.
+  final BigInt outputBytes;
+
+  /// Quality comparison metrics (`Some` on success).
+  final FfiComparisonQualityMetrics? metrics;
+
+  /// Total execution latency (`ms`).
+  final double elapsedMs;
+
+  const FfiBatchImageOutcome({
+    required this.id,
+    required this.inputPath,
+    required this.outputPath,
+    required this.succeeded,
+    this.errorMessage,
+    required this.widthPx,
+    required this.heightPx,
+    required this.outputBytes,
+    this.metrics,
+    required this.elapsedMs,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      inputPath.hashCode ^
+      outputPath.hashCode ^
+      succeeded.hashCode ^
+      errorMessage.hashCode ^
+      widthPx.hashCode ^
+      heightPx.hashCode ^
+      outputBytes.hashCode ^
+      metrics.hashCode ^
+      elapsedMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiBatchImageOutcome &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          inputPath == other.inputPath &&
+          outputPath == other.outputPath &&
+          succeeded == other.succeeded &&
+          errorMessage == other.errorMessage &&
+          widthPx == other.widthPx &&
+          heightPx == other.heightPx &&
+          outputBytes == other.outputBytes &&
+          metrics == other.metrics &&
+          elapsedMs == other.elapsedMs;
+}
+
+/// One queued input/output image pair in a batch restoration request.
+class FfiBatchImageSpec {
+  /// Caller item identifier.
+  final String id;
+
+  /// Local input image file path.
+  final String inputPath;
+
+  /// Local target output file path.
+  final String outputPath;
+
+  const FfiBatchImageSpec({
+    required this.id,
+    required this.inputPath,
+    required this.outputPath,
+  });
+
+  @override
+  int get hashCode => id.hashCode ^ inputPath.hashCode ^ outputPath.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiBatchImageSpec &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          inputPath == other.inputPath &&
+          outputPath == other.outputPath;
+}
+
+/// Summary of a completed or cancelled streaming batch restoration run.
+class FfiBatchRestorationSummary {
+  /// Total queued items.
+  final int total;
+
+  /// Completed item count.
+  final int succeededCount;
+
+  /// Failed or cancelled item count.
+  final int failedCount;
+
+  /// True if interrupted via cooperative cancellation.
+  final bool cancelled;
+
+  /// Bounded worker thread count used (`1` on Tier A).
+  final int effectiveWorkers;
+
+  /// Total batch wall-clock latency (`ms`).
+  final double totalElapsedMs;
+
+  /// Per-item ordered outcomes.
+  final List<FfiBatchImageOutcome> outcomes;
+
+  const FfiBatchRestorationSummary({
+    required this.total,
+    required this.succeededCount,
+    required this.failedCount,
+    required this.cancelled,
+    required this.effectiveWorkers,
+    required this.totalElapsedMs,
+    required this.outcomes,
+  });
+
+  @override
+  int get hashCode =>
+      total.hashCode ^
+      succeededCount.hashCode ^
+      failedCount.hashCode ^
+      cancelled.hashCode ^
+      effectiveWorkers.hashCode ^
+      totalElapsedMs.hashCode ^
+      outcomes.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiBatchRestorationSummary &&
+          runtimeType == other.runtimeType &&
+          total == other.total &&
+          succeededCount == other.succeededCount &&
+          failedCount == other.failedCount &&
+          cancelled == other.cancelled &&
+          effectiveWorkers == other.effectiveWorkers &&
+          totalElapsedMs == other.totalElapsedMs &&
+          outcomes == other.outcomes;
+}
 
 /// Result of a binary buffer round-trip across the FFI boundary.
 class FfiBufferEcho {
@@ -212,6 +404,81 @@ class FfiBufferEcho {
           byteLen == other.byteLen &&
           fnv1A64 == other.fnv1A64 &&
           bytes == other.bytes;
+}
+
+/// FFI-safe before/after quality metrics computed by the Stage 3 restoration pipeline.
+class FfiComparisonQualityMetrics {
+  /// Aligned Peak Signal-to-Noise Ratio (`dB`).
+  final double psnrDb;
+
+  /// Aligned Structural Similarity Index (`0.0..=1.0`).
+  final double ssim;
+
+  /// Input luminance contrast span before tone restoration.
+  final double contrastSpanBefore;
+
+  /// Restored luminance contrast span after restoration.
+  final double contrastSpanAfter;
+
+  /// Paper background luminance stddev prior to shadow correction.
+  final double bgUniformityStddevBefore;
+
+  /// Paper background luminance stddev after restoration.
+  final double bgUniformityStddevAfter;
+
+  /// Mean edge gradient before restoration.
+  final double edgeGradientBefore;
+
+  /// Mean edge gradient after restoration.
+  final double edgeGradientAfter;
+
+  /// Detected page skew angle corrected (`degrees`).
+  final double detectedSkewDeg;
+
+  /// Foreground dark ink ratio (`0.0..=1.0`).
+  final double foregroundInkRatio;
+
+  const FfiComparisonQualityMetrics({
+    required this.psnrDb,
+    required this.ssim,
+    required this.contrastSpanBefore,
+    required this.contrastSpanAfter,
+    required this.bgUniformityStddevBefore,
+    required this.bgUniformityStddevAfter,
+    required this.edgeGradientBefore,
+    required this.edgeGradientAfter,
+    required this.detectedSkewDeg,
+    required this.foregroundInkRatio,
+  });
+
+  @override
+  int get hashCode =>
+      psnrDb.hashCode ^
+      ssim.hashCode ^
+      contrastSpanBefore.hashCode ^
+      contrastSpanAfter.hashCode ^
+      bgUniformityStddevBefore.hashCode ^
+      bgUniformityStddevAfter.hashCode ^
+      edgeGradientBefore.hashCode ^
+      edgeGradientAfter.hashCode ^
+      detectedSkewDeg.hashCode ^
+      foregroundInkRatio.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiComparisonQualityMetrics &&
+          runtimeType == other.runtimeType &&
+          psnrDb == other.psnrDb &&
+          ssim == other.ssim &&
+          contrastSpanBefore == other.contrastSpanBefore &&
+          contrastSpanAfter == other.contrastSpanAfter &&
+          bgUniformityStddevBefore == other.bgUniformityStddevBefore &&
+          bgUniformityStddevAfter == other.bgUniformityStddevAfter &&
+          edgeGradientBefore == other.edgeGradientBefore &&
+          edgeGradientAfter == other.edgeGradientAfter &&
+          detectedSkewDeg == other.detectedSkewDeg &&
+          foregroundInkRatio == other.foregroundInkRatio;
 }
 
 /// FFI-safe device hardware tier selector.
@@ -275,6 +542,69 @@ class FfiExportedFile {
           byteLen == other.byteLen &&
           widthPx == other.widthPx &&
           heightPx == other.heightPx;
+}
+
+/// Aligned RGBA8888 before/after comparison buffers, metrics, and optional saved output info.
+class FfiImageComparisonResult {
+  /// Preview pixel width.
+  final int widthPx;
+
+  /// Preview pixel height.
+  final int heightPx;
+
+  /// Tightly packed RGBA8888 bytes for geometry-aligned baseline preview.
+  final Uint8List beforeRgbaBytes;
+
+  /// Tightly packed RGBA8888 bytes for restored output preview.
+  final Uint8List afterRgbaBytes;
+
+  /// Quantitative quality comparison metrics.
+  final FfiComparisonQualityMetrics metrics;
+
+  /// Per-stage execution latency breakdown (ms).
+  final FfiStageTimingsReport timings;
+
+  /// Written output path if `dst_path` was supplied.
+  final String? savedOutputPath;
+
+  /// Bytes written to `saved_output_path`.
+  final BigInt savedOutputBytes;
+
+  const FfiImageComparisonResult({
+    required this.widthPx,
+    required this.heightPx,
+    required this.beforeRgbaBytes,
+    required this.afterRgbaBytes,
+    required this.metrics,
+    required this.timings,
+    this.savedOutputPath,
+    required this.savedOutputBytes,
+  });
+
+  @override
+  int get hashCode =>
+      widthPx.hashCode ^
+      heightPx.hashCode ^
+      beforeRgbaBytes.hashCode ^
+      afterRgbaBytes.hashCode ^
+      metrics.hashCode ^
+      timings.hashCode ^
+      savedOutputPath.hashCode ^
+      savedOutputBytes.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiImageComparisonResult &&
+          runtimeType == other.runtimeType &&
+          widthPx == other.widthPx &&
+          heightPx == other.heightPx &&
+          beforeRgbaBytes == other.beforeRgbaBytes &&
+          afterRgbaBytes == other.afterRgbaBytes &&
+          metrics == other.metrics &&
+          timings == other.timings &&
+          savedOutputPath == other.savedOutputPath &&
+          savedOutputBytes == other.savedOutputBytes;
 }
 
 @freezed
@@ -1089,6 +1419,135 @@ class FfiResourceLimits {
           maxPdfPagesPerBatch == other.maxPdfPagesPerBatch &&
           maxPdfObjectNestingDepth == other.maxPdfObjectNestingDepth &&
           maxTempDiskBytes == other.maxTempDiskBytes;
+}
+
+/// FFI-safe configuration for single-image and batch restoration.
+class FfiRestorationConfig {
+  /// Base restoration preset profile.
+  final FfiRestorationPreset preset;
+
+  /// Override whether automatic boundary detection & cropping runs.
+  final bool enableAutoCrop;
+
+  /// Override whether projection-profile fine deskewing runs.
+  final bool enableDeskew;
+
+  /// Override whether noise/bleed-through cleanup runs.
+  final bool enableDenoise;
+
+  /// Override whether uneven shadow/illumination normalization runs.
+  final bool enableShadowRemoval;
+
+  /// Override whether edge-safe sharpening runs (ignored in binarized mode).
+  final bool enableSharpen;
+
+  /// JPEG output quality when persisting `.jpg`/`.jpeg` targets (`1..=100`).
+  final int jpegQuality;
+
+  const FfiRestorationConfig({
+    required this.preset,
+    required this.enableAutoCrop,
+    required this.enableDeskew,
+    required this.enableDenoise,
+    required this.enableShadowRemoval,
+    required this.enableSharpen,
+    required this.jpegQuality,
+  });
+
+  @override
+  int get hashCode =>
+      preset.hashCode ^
+      enableAutoCrop.hashCode ^
+      enableDeskew.hashCode ^
+      enableDenoise.hashCode ^
+      enableShadowRemoval.hashCode ^
+      enableSharpen.hashCode ^
+      jpegQuality.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiRestorationConfig &&
+          runtimeType == other.runtimeType &&
+          preset == other.preset &&
+          enableAutoCrop == other.enableAutoCrop &&
+          enableDeskew == other.enableDeskew &&
+          enableDenoise == other.enableDenoise &&
+          enableShadowRemoval == other.enableShadowRemoval &&
+          enableSharpen == other.enableSharpen &&
+          jpegQuality == other.jpegQuality;
+}
+
+/// FFI-safe predefined document image restoration profile.
+enum FfiRestorationPreset {
+  /// Full cleanup ending in natural white-balanced color restoration.
+  balancedDocument,
+
+  /// Full cleanup ending in local adaptive Sauvola black-and-white output.
+  crispScanBinarized,
+
+  /// Full cleanup ending in high-contrast grayscale archival output.
+  grayscaleArchival,
+
+  /// Low-latency white balance, contrast stretch, and sharpening.
+  fastEnhanceOnly,
+}
+
+/// FFI-safe per-stage execution timings in milliseconds.
+class FfiStageTimingsReport {
+  /// Page detection & cropping duration (ms).
+  final double cropMs;
+
+  /// Deskewing duration (ms).
+  final double geometryMs;
+
+  /// Denoising duration (ms).
+  final double denoiseMs;
+
+  /// Shadow & illumination correction duration (ms).
+  final double illuminationMs;
+
+  /// White-balance, contrast, grayscale/Sauvola duration (ms).
+  final double toneMs;
+
+  /// Sharpening & scaling duration (ms).
+  final double sharpenScaleMs;
+
+  /// Total end-to-end restoration time (ms).
+  final double totalMs;
+
+  const FfiStageTimingsReport({
+    required this.cropMs,
+    required this.geometryMs,
+    required this.denoiseMs,
+    required this.illuminationMs,
+    required this.toneMs,
+    required this.sharpenScaleMs,
+    required this.totalMs,
+  });
+
+  @override
+  int get hashCode =>
+      cropMs.hashCode ^
+      geometryMs.hashCode ^
+      denoiseMs.hashCode ^
+      illuminationMs.hashCode ^
+      toneMs.hashCode ^
+      sharpenScaleMs.hashCode ^
+      totalMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiStageTimingsReport &&
+          runtimeType == other.runtimeType &&
+          cropMs == other.cropMs &&
+          geometryMs == other.geometryMs &&
+          denoiseMs == other.denoiseMs &&
+          illuminationMs == other.illuminationMs &&
+          toneMs == other.toneMs &&
+          sharpenScaleMs == other.sharpenScaleMs &&
+          totalMs == other.totalMs;
 }
 
 /// FFI-safe subsystem topology record.

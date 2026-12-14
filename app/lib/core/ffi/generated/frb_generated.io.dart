@@ -33,6 +33,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool dco_decode_bool(dynamic raw);
 
   @protected
+  FfiComparisonQualityMetrics
+  dco_decode_box_autoadd_ffi_comparison_quality_metrics(dynamic raw);
+
+  @protected
   FfiPdfExportOptions dco_decode_box_autoadd_ffi_pdf_export_options(
     dynamic raw,
   );
@@ -43,19 +47,46 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  FfiRestorationConfig dco_decode_box_autoadd_ffi_restoration_config(
+    dynamic raw,
+  );
+
+  @protected
   int dco_decode_box_autoadd_u_32(dynamic raw);
 
   @protected
   double dco_decode_f_32(dynamic raw);
 
   @protected
+  double dco_decode_f_64(dynamic raw);
+
+  @protected
+  FfiBatchImageOutcome dco_decode_ffi_batch_image_outcome(dynamic raw);
+
+  @protected
+  FfiBatchImageSpec dco_decode_ffi_batch_image_spec(dynamic raw);
+
+  @protected
+  FfiBatchRestorationSummary dco_decode_ffi_batch_restoration_summary(
+    dynamic raw,
+  );
+
+  @protected
   FfiBufferEcho dco_decode_ffi_buffer_echo(dynamic raw);
+
+  @protected
+  FfiComparisonQualityMetrics dco_decode_ffi_comparison_quality_metrics(
+    dynamic raw,
+  );
 
   @protected
   FfiDeviceTier dco_decode_ffi_device_tier(dynamic raw);
 
   @protected
   FfiExportedFile dco_decode_ffi_exported_file(dynamic raw);
+
+  @protected
+  FfiImageComparisonResult dco_decode_ffi_image_comparison_result(dynamic raw);
 
   @protected
   FfiJobEvent dco_decode_ffi_job_event(dynamic raw);
@@ -115,6 +146,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FfiResourceLimits dco_decode_ffi_resource_limits(dynamic raw);
 
   @protected
+  FfiRestorationConfig dco_decode_ffi_restoration_config(dynamic raw);
+
+  @protected
+  FfiRestorationPreset dco_decode_ffi_restoration_preset(dynamic raw);
+
+  @protected
+  FfiStageTimingsReport dco_decode_ffi_stage_timings_report(dynamic raw);
+
+  @protected
   FfiSubsystemInfo dco_decode_ffi_subsystem_info(dynamic raw);
 
   @protected
@@ -125,6 +165,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int dco_decode_i_32(dynamic raw);
+
+  @protected
+  List<FfiBatchImageOutcome> dco_decode_list_ffi_batch_image_outcome(
+    dynamic raw,
+  );
+
+  @protected
+  List<FfiBatchImageSpec> dco_decode_list_ffi_batch_image_spec(dynamic raw);
 
   @protected
   List<FfiExportedFile> dco_decode_list_ffi_exported_file(dynamic raw);
@@ -166,6 +214,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String? dco_decode_opt_String(dynamic raw);
 
   @protected
+  FfiComparisonQualityMetrics?
+  dco_decode_opt_box_autoadd_ffi_comparison_quality_metrics(dynamic raw);
+
+  @protected
   int? dco_decode_opt_box_autoadd_u_32(dynamic raw);
 
   @protected
@@ -201,6 +253,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool sse_decode_bool(SseDeserializer deserializer);
 
   @protected
+  FfiComparisonQualityMetrics
+  sse_decode_box_autoadd_ffi_comparison_quality_metrics(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   FfiPdfExportOptions sse_decode_box_autoadd_ffi_pdf_export_options(
     SseDeserializer deserializer,
   );
@@ -211,19 +269,52 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  FfiRestorationConfig sse_decode_box_autoadd_ffi_restoration_config(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   int sse_decode_box_autoadd_u_32(SseDeserializer deserializer);
 
   @protected
   double sse_decode_f_32(SseDeserializer deserializer);
 
   @protected
+  double sse_decode_f_64(SseDeserializer deserializer);
+
+  @protected
+  FfiBatchImageOutcome sse_decode_ffi_batch_image_outcome(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiBatchImageSpec sse_decode_ffi_batch_image_spec(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiBatchRestorationSummary sse_decode_ffi_batch_restoration_summary(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   FfiBufferEcho sse_decode_ffi_buffer_echo(SseDeserializer deserializer);
+
+  @protected
+  FfiComparisonQualityMetrics sse_decode_ffi_comparison_quality_metrics(
+    SseDeserializer deserializer,
+  );
 
   @protected
   FfiDeviceTier sse_decode_ffi_device_tier(SseDeserializer deserializer);
 
   @protected
   FfiExportedFile sse_decode_ffi_exported_file(SseDeserializer deserializer);
+
+  @protected
+  FfiImageComparisonResult sse_decode_ffi_image_comparison_result(
+    SseDeserializer deserializer,
+  );
 
   @protected
   FfiJobEvent sse_decode_ffi_job_event(SseDeserializer deserializer);
@@ -309,6 +400,21 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  FfiRestorationConfig sse_decode_ffi_restoration_config(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiRestorationPreset sse_decode_ffi_restoration_preset(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiStageTimingsReport sse_decode_ffi_stage_timings_report(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   FfiSubsystemInfo sse_decode_ffi_subsystem_info(SseDeserializer deserializer);
 
   @protected
@@ -323,6 +429,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int sse_decode_i_32(SseDeserializer deserializer);
+
+  @protected
+  List<FfiBatchImageOutcome> sse_decode_list_ffi_batch_image_outcome(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<FfiBatchImageSpec> sse_decode_list_ffi_batch_image_spec(
+    SseDeserializer deserializer,
+  );
 
   @protected
   List<FfiExportedFile> sse_decode_list_ffi_exported_file(
@@ -382,6 +498,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String? sse_decode_opt_String(SseDeserializer deserializer);
 
   @protected
+  FfiComparisonQualityMetrics?
+  sse_decode_opt_box_autoadd_ffi_comparison_quality_metrics(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer);
 
   @protected
@@ -423,6 +545,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_bool(bool self, SseSerializer serializer);
 
   @protected
+  void sse_encode_box_autoadd_ffi_comparison_quality_metrics(
+    FfiComparisonQualityMetrics self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_ffi_pdf_export_options(
     FfiPdfExportOptions self,
     SseSerializer serializer,
@@ -435,13 +563,46 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_ffi_restoration_config(
+    FfiRestorationConfig self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer);
 
   @protected
   void sse_encode_f_32(double self, SseSerializer serializer);
 
   @protected
+  void sse_encode_f_64(double self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ffi_batch_image_outcome(
+    FfiBatchImageOutcome self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_batch_image_spec(
+    FfiBatchImageSpec self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_batch_restoration_summary(
+    FfiBatchRestorationSummary self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_ffi_buffer_echo(FfiBufferEcho self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ffi_comparison_quality_metrics(
+    FfiComparisonQualityMetrics self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_ffi_device_tier(FfiDeviceTier self, SseSerializer serializer);
@@ -449,6 +610,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_ffi_exported_file(
     FfiExportedFile self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_image_comparison_result(
+    FfiImageComparisonResult self,
     SseSerializer serializer,
   );
 
@@ -564,6 +731,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_ffi_restoration_config(
+    FfiRestorationConfig self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_restoration_preset(
+    FfiRestorationPreset self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_stage_timings_report(
+    FfiStageTimingsReport self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_ffi_subsystem_info(
     FfiSubsystemInfo self,
     SseSerializer serializer,
@@ -583,6 +768,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_i_32(int self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_ffi_batch_image_outcome(
+    List<FfiBatchImageOutcome> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_ffi_batch_image_spec(
+    List<FfiBatchImageSpec> self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_list_ffi_exported_file(
@@ -655,6 +852,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_opt_String(String? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_ffi_comparison_quality_metrics(
+    FfiComparisonQualityMetrics? self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer);

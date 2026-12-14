@@ -389,5 +389,50 @@ void main() {
     final String jsonBody = await File(jsonOut.first.path).readAsString();
     expect(jsonBody, contains('docintel.pdf_export.v1'));
     expect(jsonBody, contains('Review note from Dart'));
+
+    // Stage 3.8.1 live FFI verification: restore exported PNG preview & run bounded batch.
+    const FfiRestorationConfig restoreCfg = FfiRestorationConfig(
+      preset: FfiRestorationPreset.balancedDocument,
+      enableAutoCrop: false,
+      enableDeskew: true,
+      enableDenoise: true,
+      enableShadowRemoval: true,
+      enableSharpen: true,
+      jpegQuality: 92,
+    );
+    final String singleOut =
+        '${tmpDir.path}${Platform.pathSeparator}single_restored.png';
+    final FfiImageComparisonResult comp = await service.restoreImagePreview(
+      srcPath: pngOut.first.path,
+      dstPath: singleOut,
+      config: restoreCfg,
+      maxPreviewEdgePx: 256,
+    );
+    expect(comp.widthPx, greaterThan(0));
+    expect(comp.heightPx, greaterThan(0));
+    expect(comp.beforeRgbaBytes.length, equals(comp.afterRgbaBytes.length));
+    expect(comp.beforeRgbaBytes.length, equals(comp.widthPx * comp.heightPx * 4));
+    expect(comp.savedOutputBytes, greaterThan(BigInt.zero));
+    expect(File(singleOut).existsSync(), isTrue);
+
+    final String batchOut =
+        '${tmpDir.path}${Platform.pathSeparator}batch_restored_1.png';
+    final FfiBatchRestorationSummary batch =
+        await service.runImageBatchRestoration(
+      jobId: 'dart-ffi-batch-1',
+      items: <FfiBatchImageSpec>[
+        FfiBatchImageSpec(
+          id: 'scan-1',
+          inputPath: pngOut.first.path,
+          outputPath: batchOut,
+        ),
+      ],
+      config: restoreCfg,
+      tier: FfiDeviceTier.lowResourceMobile,
+    );
+    expect(batch.total, 1);
+    expect(batch.succeededCount, 1);
+    expect(batch.effectiveWorkers, 1);
+    expect(File(batchOut).existsSync(), isTrue);
   });
 }

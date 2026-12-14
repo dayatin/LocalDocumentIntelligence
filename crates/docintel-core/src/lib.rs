@@ -5,6 +5,7 @@
 pub mod logging;
 pub mod scheduler;
 
+pub use docintel_image as image;
 pub use docintel_pdf as pdf;
 pub use logging::{
     sanitize_log_message, RedactedLogBuffer, RedactedLogEntry, RedactedPath, RedactedText,

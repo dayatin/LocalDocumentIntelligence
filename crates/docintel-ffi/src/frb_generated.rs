@@ -38,7 +38,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.12.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -890415976;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1220787218;
 
 // Section: executor
 
@@ -598,6 +598,49 @@ fn wire__crate__api__render_pdf_viewport_tiles_impl(
         },
     )
 }
+fn wire__crate__api__restore_image_preview_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "restore_image_preview",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_src_path = <String>::sse_decode(&mut deserializer);
+            let api_dst_path = <Option<String>>::sse_decode(&mut deserializer);
+            let api_config = <crate::api::FfiRestorationConfig>::sse_decode(&mut deserializer);
+            let api_max_preview_edge_px = <u32>::sse_decode(&mut deserializer);
+            let api_tier = <crate::api::FfiDeviceTier>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, String>((move || {
+                    let output_ok = crate::api::restore_image_preview(
+                        api_src_path,
+                        api_dst_path,
+                        api_config,
+                        api_max_preview_edge_px,
+                        api_tier,
+                    )?;
+                    Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
 fn wire__crate__api__run_cancellable_probe_stream_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -635,6 +678,44 @@ fn wire__crate__api__run_cancellable_probe_stream_impl(
                         api_total_steps,
                         api_step_delay_ms,
                         api_sink,
+                    )?;
+                    Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__api__run_image_batch_restoration_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "run_image_batch_restoration",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_job_id = <Option<String>>::sse_decode(&mut deserializer);
+            let api_items = <Vec<crate::api::FfiBatchImageSpec>>::sse_decode(&mut deserializer);
+            let api_config = <crate::api::FfiRestorationConfig>::sse_decode(&mut deserializer);
+            let api_tier = <crate::api::FfiDeviceTier>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, String>((move || {
+                    let output_ok = crate::api::run_image_batch_restoration(
+                        api_job_id, api_items, api_config, api_tier,
                     )?;
                     Ok(output_ok)
                 })())
@@ -831,6 +912,78 @@ impl SseDecode for f32 {
     }
 }
 
+impl SseDecode for f64 {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        deserializer.cursor.read_f64::<NativeEndian>().unwrap()
+    }
+}
+
+impl SseDecode for crate::api::FfiBatchImageOutcome {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_id = <String>::sse_decode(deserializer);
+        let mut var_inputPath = <String>::sse_decode(deserializer);
+        let mut var_outputPath = <String>::sse_decode(deserializer);
+        let mut var_succeeded = <bool>::sse_decode(deserializer);
+        let mut var_errorMessage = <Option<String>>::sse_decode(deserializer);
+        let mut var_widthPx = <u32>::sse_decode(deserializer);
+        let mut var_heightPx = <u32>::sse_decode(deserializer);
+        let mut var_outputBytes = <u64>::sse_decode(deserializer);
+        let mut var_metrics =
+            <Option<crate::api::FfiComparisonQualityMetrics>>::sse_decode(deserializer);
+        let mut var_elapsedMs = <f64>::sse_decode(deserializer);
+        return crate::api::FfiBatchImageOutcome {
+            id: var_id,
+            input_path: var_inputPath,
+            output_path: var_outputPath,
+            succeeded: var_succeeded,
+            error_message: var_errorMessage,
+            width_px: var_widthPx,
+            height_px: var_heightPx,
+            output_bytes: var_outputBytes,
+            metrics: var_metrics,
+            elapsed_ms: var_elapsedMs,
+        };
+    }
+}
+
+impl SseDecode for crate::api::FfiBatchImageSpec {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_id = <String>::sse_decode(deserializer);
+        let mut var_inputPath = <String>::sse_decode(deserializer);
+        let mut var_outputPath = <String>::sse_decode(deserializer);
+        return crate::api::FfiBatchImageSpec {
+            id: var_id,
+            input_path: var_inputPath,
+            output_path: var_outputPath,
+        };
+    }
+}
+
+impl SseDecode for crate::api::FfiBatchRestorationSummary {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_total = <u32>::sse_decode(deserializer);
+        let mut var_succeededCount = <u32>::sse_decode(deserializer);
+        let mut var_failedCount = <u32>::sse_decode(deserializer);
+        let mut var_cancelled = <bool>::sse_decode(deserializer);
+        let mut var_effectiveWorkers = <u32>::sse_decode(deserializer);
+        let mut var_totalElapsedMs = <f64>::sse_decode(deserializer);
+        let mut var_outcomes = <Vec<crate::api::FfiBatchImageOutcome>>::sse_decode(deserializer);
+        return crate::api::FfiBatchRestorationSummary {
+            total: var_total,
+            succeeded_count: var_succeededCount,
+            failed_count: var_failedCount,
+            cancelled: var_cancelled,
+            effective_workers: var_effectiveWorkers,
+            total_elapsed_ms: var_totalElapsedMs,
+            outcomes: var_outcomes,
+        };
+    }
+}
+
 impl SseDecode for crate::api::FfiBufferEcho {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -841,6 +994,34 @@ impl SseDecode for crate::api::FfiBufferEcho {
             byte_len: var_byteLen,
             fnv1a_64: var_fnv1A64,
             bytes: var_bytes,
+        };
+    }
+}
+
+impl SseDecode for crate::api::FfiComparisonQualityMetrics {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_psnrDb = <f64>::sse_decode(deserializer);
+        let mut var_ssim = <f64>::sse_decode(deserializer);
+        let mut var_contrastSpanBefore = <f64>::sse_decode(deserializer);
+        let mut var_contrastSpanAfter = <f64>::sse_decode(deserializer);
+        let mut var_bgUniformityStddevBefore = <f64>::sse_decode(deserializer);
+        let mut var_bgUniformityStddevAfter = <f64>::sse_decode(deserializer);
+        let mut var_edgeGradientBefore = <f64>::sse_decode(deserializer);
+        let mut var_edgeGradientAfter = <f64>::sse_decode(deserializer);
+        let mut var_detectedSkewDeg = <f32>::sse_decode(deserializer);
+        let mut var_foregroundInkRatio = <f64>::sse_decode(deserializer);
+        return crate::api::FfiComparisonQualityMetrics {
+            psnr_db: var_psnrDb,
+            ssim: var_ssim,
+            contrast_span_before: var_contrastSpanBefore,
+            contrast_span_after: var_contrastSpanAfter,
+            bg_uniformity_stddev_before: var_bgUniformityStddevBefore,
+            bg_uniformity_stddev_after: var_bgUniformityStddevAfter,
+            edge_gradient_before: var_edgeGradientBefore,
+            edge_gradient_after: var_edgeGradientAfter,
+            detected_skew_deg: var_detectedSkewDeg,
+            foreground_ink_ratio: var_foregroundInkRatio,
         };
     }
 }
@@ -874,6 +1055,30 @@ impl SseDecode for crate::api::FfiExportedFile {
             byte_len: var_byteLen,
             width_px: var_widthPx,
             height_px: var_heightPx,
+        };
+    }
+}
+
+impl SseDecode for crate::api::FfiImageComparisonResult {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_widthPx = <u32>::sse_decode(deserializer);
+        let mut var_heightPx = <u32>::sse_decode(deserializer);
+        let mut var_beforeRgbaBytes = <Vec<u8>>::sse_decode(deserializer);
+        let mut var_afterRgbaBytes = <Vec<u8>>::sse_decode(deserializer);
+        let mut var_metrics = <crate::api::FfiComparisonQualityMetrics>::sse_decode(deserializer);
+        let mut var_timings = <crate::api::FfiStageTimingsReport>::sse_decode(deserializer);
+        let mut var_savedOutputPath = <Option<String>>::sse_decode(deserializer);
+        let mut var_savedOutputBytes = <u64>::sse_decode(deserializer);
+        return crate::api::FfiImageComparisonResult {
+            width_px: var_widthPx,
+            height_px: var_heightPx,
+            before_rgba_bytes: var_beforeRgbaBytes,
+            after_rgba_bytes: var_afterRgbaBytes,
+            metrics: var_metrics,
+            timings: var_timings,
+            saved_output_path: var_savedOutputPath,
+            saved_output_bytes: var_savedOutputBytes,
         };
     }
 }
@@ -1261,6 +1466,64 @@ impl SseDecode for crate::api::FfiResourceLimits {
     }
 }
 
+impl SseDecode for crate::api::FfiRestorationConfig {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_preset = <crate::api::FfiRestorationPreset>::sse_decode(deserializer);
+        let mut var_enableAutoCrop = <bool>::sse_decode(deserializer);
+        let mut var_enableDeskew = <bool>::sse_decode(deserializer);
+        let mut var_enableDenoise = <bool>::sse_decode(deserializer);
+        let mut var_enableShadowRemoval = <bool>::sse_decode(deserializer);
+        let mut var_enableSharpen = <bool>::sse_decode(deserializer);
+        let mut var_jpegQuality = <u8>::sse_decode(deserializer);
+        return crate::api::FfiRestorationConfig {
+            preset: var_preset,
+            enable_auto_crop: var_enableAutoCrop,
+            enable_deskew: var_enableDeskew,
+            enable_denoise: var_enableDenoise,
+            enable_shadow_removal: var_enableShadowRemoval,
+            enable_sharpen: var_enableSharpen,
+            jpeg_quality: var_jpegQuality,
+        };
+    }
+}
+
+impl SseDecode for crate::api::FfiRestorationPreset {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::api::FfiRestorationPreset::BalancedDocument,
+            1 => crate::api::FfiRestorationPreset::CrispScanBinarized,
+            2 => crate::api::FfiRestorationPreset::GrayscaleArchival,
+            3 => crate::api::FfiRestorationPreset::FastEnhanceOnly,
+            _ => unreachable!("Invalid variant for FfiRestorationPreset: {}", inner),
+        };
+    }
+}
+
+impl SseDecode for crate::api::FfiStageTimingsReport {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_cropMs = <f64>::sse_decode(deserializer);
+        let mut var_geometryMs = <f64>::sse_decode(deserializer);
+        let mut var_denoiseMs = <f64>::sse_decode(deserializer);
+        let mut var_illuminationMs = <f64>::sse_decode(deserializer);
+        let mut var_toneMs = <f64>::sse_decode(deserializer);
+        let mut var_sharpenScaleMs = <f64>::sse_decode(deserializer);
+        let mut var_totalMs = <f64>::sse_decode(deserializer);
+        return crate::api::FfiStageTimingsReport {
+            crop_ms: var_cropMs,
+            geometry_ms: var_geometryMs,
+            denoise_ms: var_denoiseMs,
+            illumination_ms: var_illuminationMs,
+            tone_ms: var_toneMs,
+            sharpen_scale_ms: var_sharpenScaleMs,
+            total_ms: var_totalMs,
+        };
+    }
+}
+
 impl SseDecode for crate::api::FfiSubsystemInfo {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -1311,6 +1574,30 @@ impl SseDecode for i32 {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         deserializer.cursor.read_i32::<NativeEndian>().unwrap()
+    }
+}
+
+impl SseDecode for Vec<crate::api::FfiBatchImageOutcome> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::api::FfiBatchImageOutcome>::sse_decode(deserializer));
+        }
+        return ans_;
+    }
+}
+
+impl SseDecode for Vec<crate::api::FfiBatchImageSpec> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::api::FfiBatchImageSpec>::sse_decode(deserializer));
+        }
+        return ans_;
     }
 }
 
@@ -1457,6 +1744,19 @@ impl SseDecode for Option<String> {
     }
 }
 
+impl SseDecode for Option<crate::api::FfiComparisonQualityMetrics> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::api::FfiComparisonQualityMetrics>::sse_decode(
+                deserializer,
+            ));
+        } else {
+            return None;
+        }
+    }
+}
+
 impl SseDecode for Option<u32> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -1536,15 +1836,17 @@ fn pde_ffi_dispatcher_primary_impl(
         13 => wire__crate__api__open_pdf_document_impl(port, ptr, rust_vec_len, data_len),
         14 => wire__crate__api__render_pdf_page_preview_impl(port, ptr, rust_vec_len, data_len),
         15 => wire__crate__api__render_pdf_viewport_tiles_impl(port, ptr, rust_vec_len, data_len),
-        16 => {
+        16 => wire__crate__api__restore_image_preview_impl(port, ptr, rust_vec_len, data_len),
+        17 => {
             wire__crate__api__run_cancellable_probe_stream_impl(port, ptr, rust_vec_len, data_len)
         }
-        17 => wire__crate__api__strip_pdf_metadata_impl(port, ptr, rust_vec_len, data_len),
-        18 => wire__crate__api__update_pdf_metadata_impl(port, ptr, rust_vec_len, data_len),
-        19 => {
+        18 => wire__crate__api__run_image_batch_restoration_impl(port, ptr, rust_vec_len, data_len),
+        19 => wire__crate__api__strip_pdf_metadata_impl(port, ptr, rust_vec_len, data_len),
+        20 => wire__crate__api__update_pdf_metadata_impl(port, ptr, rust_vec_len, data_len),
+        21 => {
             wire__crate__api__validate_image_dimensions_ffi_impl(port, ptr, rust_vec_len, data_len)
         }
-        20 => wire__crate__api__validate_relative_path_ffi_impl(port, ptr, rust_vec_len, data_len),
+        22 => wire__crate__api__validate_relative_path_ffi_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -1564,6 +1866,80 @@ fn pde_ffi_dispatcher_sync_impl(
 // Section: rust2dart
 
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::FfiBatchImageOutcome {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.id.into_into_dart().into_dart(),
+            self.input_path.into_into_dart().into_dart(),
+            self.output_path.into_into_dart().into_dart(),
+            self.succeeded.into_into_dart().into_dart(),
+            self.error_message.into_into_dart().into_dart(),
+            self.width_px.into_into_dart().into_dart(),
+            self.height_px.into_into_dart().into_dart(),
+            self.output_bytes.into_into_dart().into_dart(),
+            self.metrics.into_into_dart().into_dart(),
+            self.elapsed_ms.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::FfiBatchImageOutcome
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::FfiBatchImageOutcome>
+    for crate::api::FfiBatchImageOutcome
+{
+    fn into_into_dart(self) -> crate::api::FfiBatchImageOutcome {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::FfiBatchImageSpec {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.id.into_into_dart().into_dart(),
+            self.input_path.into_into_dart().into_dart(),
+            self.output_path.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::FfiBatchImageSpec {}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::FfiBatchImageSpec>
+    for crate::api::FfiBatchImageSpec
+{
+    fn into_into_dart(self) -> crate::api::FfiBatchImageSpec {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::FfiBatchRestorationSummary {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.total.into_into_dart().into_dart(),
+            self.succeeded_count.into_into_dart().into_dart(),
+            self.failed_count.into_into_dart().into_dart(),
+            self.cancelled.into_into_dart().into_dart(),
+            self.effective_workers.into_into_dart().into_dart(),
+            self.total_elapsed_ms.into_into_dart().into_dart(),
+            self.outcomes.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::FfiBatchRestorationSummary
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::FfiBatchRestorationSummary>
+    for crate::api::FfiBatchRestorationSummary
+{
+    fn into_into_dart(self) -> crate::api::FfiBatchRestorationSummary {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::api::FfiBufferEcho {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
@@ -1577,6 +1953,37 @@ impl flutter_rust_bridge::IntoDart for crate::api::FfiBufferEcho {
 impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::FfiBufferEcho {}
 impl flutter_rust_bridge::IntoIntoDart<crate::api::FfiBufferEcho> for crate::api::FfiBufferEcho {
     fn into_into_dart(self) -> crate::api::FfiBufferEcho {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::FfiComparisonQualityMetrics {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.psnr_db.into_into_dart().into_dart(),
+            self.ssim.into_into_dart().into_dart(),
+            self.contrast_span_before.into_into_dart().into_dart(),
+            self.contrast_span_after.into_into_dart().into_dart(),
+            self.bg_uniformity_stddev_before
+                .into_into_dart()
+                .into_dart(),
+            self.bg_uniformity_stddev_after.into_into_dart().into_dart(),
+            self.edge_gradient_before.into_into_dart().into_dart(),
+            self.edge_gradient_after.into_into_dart().into_dart(),
+            self.detected_skew_deg.into_into_dart().into_dart(),
+            self.foreground_ink_ratio.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::FfiComparisonQualityMetrics
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::FfiComparisonQualityMetrics>
+    for crate::api::FfiComparisonQualityMetrics
+{
+    fn into_into_dart(self) -> crate::api::FfiComparisonQualityMetrics {
         self
     }
 }
@@ -1616,6 +2023,33 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::FfiExportedFile>
     for crate::api::FfiExportedFile
 {
     fn into_into_dart(self) -> crate::api::FfiExportedFile {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::FfiImageComparisonResult {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.width_px.into_into_dart().into_dart(),
+            self.height_px.into_into_dart().into_dart(),
+            self.before_rgba_bytes.into_into_dart().into_dart(),
+            self.after_rgba_bytes.into_into_dart().into_dart(),
+            self.metrics.into_into_dart().into_dart(),
+            self.timings.into_into_dart().into_dart(),
+            self.saved_output_path.into_into_dart().into_dart(),
+            self.saved_output_bytes.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::FfiImageComparisonResult
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::FfiImageComparisonResult>
+    for crate::api::FfiImageComparisonResult
+{
+    fn into_into_dart(self) -> crate::api::FfiImageComparisonResult {
         self
     }
 }
@@ -2088,6 +2522,81 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::FfiResourceLimits>
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::FfiRestorationConfig {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.preset.into_into_dart().into_dart(),
+            self.enable_auto_crop.into_into_dart().into_dart(),
+            self.enable_deskew.into_into_dart().into_dart(),
+            self.enable_denoise.into_into_dart().into_dart(),
+            self.enable_shadow_removal.into_into_dart().into_dart(),
+            self.enable_sharpen.into_into_dart().into_dart(),
+            self.jpeg_quality.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::FfiRestorationConfig
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::FfiRestorationConfig>
+    for crate::api::FfiRestorationConfig
+{
+    fn into_into_dart(self) -> crate::api::FfiRestorationConfig {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::FfiRestorationPreset {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            Self::BalancedDocument => 0.into_dart(),
+            Self::CrispScanBinarized => 1.into_dart(),
+            Self::GrayscaleArchival => 2.into_dart(),
+            Self::FastEnhanceOnly => 3.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::FfiRestorationPreset
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::FfiRestorationPreset>
+    for crate::api::FfiRestorationPreset
+{
+    fn into_into_dart(self) -> crate::api::FfiRestorationPreset {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::FfiStageTimingsReport {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.crop_ms.into_into_dart().into_dart(),
+            self.geometry_ms.into_into_dart().into_dart(),
+            self.denoise_ms.into_into_dart().into_dart(),
+            self.illumination_ms.into_into_dart().into_dart(),
+            self.tone_ms.into_into_dart().into_dart(),
+            self.sharpen_scale_ms.into_into_dart().into_dart(),
+            self.total_ms.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::FfiStageTimingsReport
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::FfiStageTimingsReport>
+    for crate::api::FfiStageTimingsReport
+{
+    fn into_into_dart(self) -> crate::api::FfiStageTimingsReport {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::api::FfiSubsystemInfo {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
@@ -2187,12 +2696,73 @@ impl SseEncode for f32 {
     }
 }
 
+impl SseEncode for f64 {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        serializer.cursor.write_f64::<NativeEndian>(self).unwrap();
+    }
+}
+
+impl SseEncode for crate::api::FfiBatchImageOutcome {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.id, serializer);
+        <String>::sse_encode(self.input_path, serializer);
+        <String>::sse_encode(self.output_path, serializer);
+        <bool>::sse_encode(self.succeeded, serializer);
+        <Option<String>>::sse_encode(self.error_message, serializer);
+        <u32>::sse_encode(self.width_px, serializer);
+        <u32>::sse_encode(self.height_px, serializer);
+        <u64>::sse_encode(self.output_bytes, serializer);
+        <Option<crate::api::FfiComparisonQualityMetrics>>::sse_encode(self.metrics, serializer);
+        <f64>::sse_encode(self.elapsed_ms, serializer);
+    }
+}
+
+impl SseEncode for crate::api::FfiBatchImageSpec {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.id, serializer);
+        <String>::sse_encode(self.input_path, serializer);
+        <String>::sse_encode(self.output_path, serializer);
+    }
+}
+
+impl SseEncode for crate::api::FfiBatchRestorationSummary {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <u32>::sse_encode(self.total, serializer);
+        <u32>::sse_encode(self.succeeded_count, serializer);
+        <u32>::sse_encode(self.failed_count, serializer);
+        <bool>::sse_encode(self.cancelled, serializer);
+        <u32>::sse_encode(self.effective_workers, serializer);
+        <f64>::sse_encode(self.total_elapsed_ms, serializer);
+        <Vec<crate::api::FfiBatchImageOutcome>>::sse_encode(self.outcomes, serializer);
+    }
+}
+
 impl SseEncode for crate::api::FfiBufferEcho {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <u64>::sse_encode(self.byte_len, serializer);
         <u64>::sse_encode(self.fnv1a_64, serializer);
         <Vec<u8>>::sse_encode(self.bytes, serializer);
+    }
+}
+
+impl SseEncode for crate::api::FfiComparisonQualityMetrics {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <f64>::sse_encode(self.psnr_db, serializer);
+        <f64>::sse_encode(self.ssim, serializer);
+        <f64>::sse_encode(self.contrast_span_before, serializer);
+        <f64>::sse_encode(self.contrast_span_after, serializer);
+        <f64>::sse_encode(self.bg_uniformity_stddev_before, serializer);
+        <f64>::sse_encode(self.bg_uniformity_stddev_after, serializer);
+        <f64>::sse_encode(self.edge_gradient_before, serializer);
+        <f64>::sse_encode(self.edge_gradient_after, serializer);
+        <f32>::sse_encode(self.detected_skew_deg, serializer);
+        <f64>::sse_encode(self.foreground_ink_ratio, serializer);
     }
 }
 
@@ -2222,6 +2792,20 @@ impl SseEncode for crate::api::FfiExportedFile {
         <u64>::sse_encode(self.byte_len, serializer);
         <Option<u32>>::sse_encode(self.width_px, serializer);
         <Option<u32>>::sse_encode(self.height_px, serializer);
+    }
+}
+
+impl SseEncode for crate::api::FfiImageComparisonResult {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <u32>::sse_encode(self.width_px, serializer);
+        <u32>::sse_encode(self.height_px, serializer);
+        <Vec<u8>>::sse_encode(self.before_rgba_bytes, serializer);
+        <Vec<u8>>::sse_encode(self.after_rgba_bytes, serializer);
+        <crate::api::FfiComparisonQualityMetrics>::sse_encode(self.metrics, serializer);
+        <crate::api::FfiStageTimingsReport>::sse_encode(self.timings, serializer);
+        <Option<String>>::sse_encode(self.saved_output_path, serializer);
+        <u64>::sse_encode(self.saved_output_bytes, serializer);
     }
 }
 
@@ -2500,6 +3084,50 @@ impl SseEncode for crate::api::FfiResourceLimits {
     }
 }
 
+impl SseEncode for crate::api::FfiRestorationConfig {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <crate::api::FfiRestorationPreset>::sse_encode(self.preset, serializer);
+        <bool>::sse_encode(self.enable_auto_crop, serializer);
+        <bool>::sse_encode(self.enable_deskew, serializer);
+        <bool>::sse_encode(self.enable_denoise, serializer);
+        <bool>::sse_encode(self.enable_shadow_removal, serializer);
+        <bool>::sse_encode(self.enable_sharpen, serializer);
+        <u8>::sse_encode(self.jpeg_quality, serializer);
+    }
+}
+
+impl SseEncode for crate::api::FfiRestorationPreset {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(
+            match self {
+                crate::api::FfiRestorationPreset::BalancedDocument => 0,
+                crate::api::FfiRestorationPreset::CrispScanBinarized => 1,
+                crate::api::FfiRestorationPreset::GrayscaleArchival => 2,
+                crate::api::FfiRestorationPreset::FastEnhanceOnly => 3,
+                _ => {
+                    unimplemented!("");
+                }
+            },
+            serializer,
+        );
+    }
+}
+
+impl SseEncode for crate::api::FfiStageTimingsReport {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <f64>::sse_encode(self.crop_ms, serializer);
+        <f64>::sse_encode(self.geometry_ms, serializer);
+        <f64>::sse_encode(self.denoise_ms, serializer);
+        <f64>::sse_encode(self.illumination_ms, serializer);
+        <f64>::sse_encode(self.tone_ms, serializer);
+        <f64>::sse_encode(self.sharpen_scale_ms, serializer);
+        <f64>::sse_encode(self.total_ms, serializer);
+    }
+}
+
 impl SseEncode for crate::api::FfiSubsystemInfo {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -2533,6 +3161,26 @@ impl SseEncode for i32 {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         serializer.cursor.write_i32::<NativeEndian>(self).unwrap();
+    }
+}
+
+impl SseEncode for Vec<crate::api::FfiBatchImageOutcome> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::api::FfiBatchImageOutcome>::sse_encode(item, serializer);
+        }
+    }
+}
+
+impl SseEncode for Vec<crate::api::FfiBatchImageSpec> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::api::FfiBatchImageSpec>::sse_encode(item, serializer);
+        }
     }
 }
 
@@ -2652,6 +3300,16 @@ impl SseEncode for Option<String> {
         <bool>::sse_encode(self.is_some(), serializer);
         if let Some(value) = self {
             <String>::sse_encode(value, serializer);
+        }
+    }
+}
+
+impl SseEncode for Option<crate::api::FfiComparisonQualityMetrics> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::api::FfiComparisonQualityMetrics>::sse_encode(value, serializer);
         }
     }
 }

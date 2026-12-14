@@ -1,10 +1,16 @@
 //! Public `flutter_rust_bridge` v2 API surface for `docintel-ffi`.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
+use docintel_core::image::{
+    decode_image_from_file, infer_output_format, persist_image_atomic, restore_document_image,
+    run_batch_restoration, scale_document_image, BatchImageItem, BatchItemOutcome,
+    BatchRestorationConfig, ComparisonQualityMetrics, ImageDecodeOptions, ImageFormatKind,
+    RestorationConfig, RestorationPreset, ScalingConfig, StageTimingsReport,
+};
 use docintel_core::pdf::{
     delete_pdf_annotation_atomic, export_pdf_to_path, read_pdf_annotations_from_file,
     write_pdf_annotations_atomic, write_pdf_with_metadata_atomic, ExportedArtifact,
@@ -1127,6 +1133,367 @@ pub fn export_pdf_document(
     })
 }
 
+/// FFI-safe predefined document image restoration profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FfiRestorationPreset {
+    /// Full cleanup ending in natural white-balanced color restoration.
+    BalancedDocument,
+    /// Full cleanup ending in local adaptive Sauvola black-and-white output.
+    CrispScanBinarized,
+    /// Full cleanup ending in high-contrast grayscale archival output.
+    GrayscaleArchival,
+    /// Low-latency white balance, contrast stretch, and sharpening.
+    FastEnhanceOnly,
+}
+
+impl From<FfiRestorationPreset> for RestorationPreset {
+    fn from(p: FfiRestorationPreset) -> Self {
+        match p {
+            FfiRestorationPreset::BalancedDocument => Self::BalancedDocument,
+            FfiRestorationPreset::CrispScanBinarized => Self::CrispScanBinarized,
+            FfiRestorationPreset::GrayscaleArchival => Self::GrayscaleArchival,
+            FfiRestorationPreset::FastEnhanceOnly => Self::FastEnhanceOnly,
+        }
+    }
+}
+
+/// FFI-safe configuration for single-image and batch restoration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FfiRestorationConfig {
+    /// Base restoration preset profile.
+    pub preset: FfiRestorationPreset,
+    /// Override whether automatic boundary detection & cropping runs.
+    pub enable_auto_crop: bool,
+    /// Override whether projection-profile fine deskewing runs.
+    pub enable_deskew: bool,
+    /// Override whether noise/bleed-through cleanup runs.
+    pub enable_denoise: bool,
+    /// Override whether uneven shadow/illumination normalization runs.
+    pub enable_shadow_removal: bool,
+    /// Override whether edge-safe sharpening runs (ignored in binarized mode).
+    pub enable_sharpen: bool,
+    /// JPEG output quality when persisting `.jpg`/`.jpeg` targets (`1..=100`).
+    pub jpeg_quality: u8,
+}
+
+impl From<FfiRestorationConfig> for RestorationConfig {
+    fn from(cfg: FfiRestorationConfig) -> Self {
+        let mut base = Self::from_preset(cfg.preset.into());
+        base.enable_auto_crop = cfg.enable_auto_crop;
+        base.enable_deskew = cfg.enable_deskew;
+        base.enable_denoise = cfg.enable_denoise;
+        base.enable_shadow_removal = cfg.enable_shadow_removal;
+        base.enable_sharpen = cfg.enable_sharpen;
+        base
+    }
+}
+
+/// FFI-safe before/after quality metrics computed by the Stage 3 restoration pipeline.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FfiComparisonQualityMetrics {
+    /// Aligned Peak Signal-to-Noise Ratio (`dB`).
+    pub psnr_db: f64,
+    /// Aligned Structural Similarity Index (`0.0..=1.0`).
+    pub ssim: f64,
+    /// Input luminance contrast span before tone restoration.
+    pub contrast_span_before: f64,
+    /// Restored luminance contrast span after restoration.
+    pub contrast_span_after: f64,
+    /// Paper background luminance stddev prior to shadow correction.
+    pub bg_uniformity_stddev_before: f64,
+    /// Paper background luminance stddev after restoration.
+    pub bg_uniformity_stddev_after: f64,
+    /// Mean edge gradient before restoration.
+    pub edge_gradient_before: f64,
+    /// Mean edge gradient after restoration.
+    pub edge_gradient_after: f64,
+    /// Detected page skew angle corrected (`degrees`).
+    pub detected_skew_deg: f32,
+    /// Foreground dark ink ratio (`0.0..=1.0`).
+    pub foreground_ink_ratio: f64,
+}
+
+impl From<ComparisonQualityMetrics> for FfiComparisonQualityMetrics {
+    fn from(m: ComparisonQualityMetrics) -> Self {
+        Self {
+            psnr_db: m.psnr_db,
+            ssim: m.ssim,
+            contrast_span_before: m.contrast_span_before,
+            contrast_span_after: m.contrast_span_after,
+            bg_uniformity_stddev_before: m.bg_uniformity_stddev_before,
+            bg_uniformity_stddev_after: m.bg_uniformity_stddev_after,
+            edge_gradient_before: m.edge_gradient_before,
+            edge_gradient_after: m.edge_gradient_after,
+            detected_skew_deg: m.detected_skew_deg,
+            foreground_ink_ratio: m.foreground_ink_ratio,
+        }
+    }
+}
+
+/// FFI-safe per-stage execution timings in milliseconds.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FfiStageTimingsReport {
+    /// Page detection & cropping duration (ms).
+    pub crop_ms: f64,
+    /// Deskewing duration (ms).
+    pub geometry_ms: f64,
+    /// Denoising duration (ms).
+    pub denoise_ms: f64,
+    /// Shadow & illumination correction duration (ms).
+    pub illumination_ms: f64,
+    /// White-balance, contrast, grayscale/Sauvola duration (ms).
+    pub tone_ms: f64,
+    /// Sharpening & scaling duration (ms).
+    pub sharpen_scale_ms: f64,
+    /// Total end-to-end restoration time (ms).
+    pub total_ms: f64,
+}
+
+impl From<StageTimingsReport> for FfiStageTimingsReport {
+    fn from(t: StageTimingsReport) -> Self {
+        Self {
+            crop_ms: t.crop_ms,
+            geometry_ms: t.geometry_ms,
+            denoise_ms: t.denoise_ms,
+            illumination_ms: t.illumination_ms,
+            tone_ms: t.tone_ms,
+            sharpen_scale_ms: t.sharpen_scale_ms,
+            total_ms: t.total_ms,
+        }
+    }
+}
+
+/// Aligned RGBA8888 before/after comparison buffers, metrics, and optional saved output info.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FfiImageComparisonResult {
+    /// Preview pixel width.
+    pub width_px: u32,
+    /// Preview pixel height.
+    pub height_px: u32,
+    /// Tightly packed RGBA8888 bytes for geometry-aligned baseline preview.
+    pub before_rgba_bytes: Vec<u8>,
+    /// Tightly packed RGBA8888 bytes for restored output preview.
+    pub after_rgba_bytes: Vec<u8>,
+    /// Quantitative quality comparison metrics.
+    pub metrics: FfiComparisonQualityMetrics,
+    /// Per-stage execution latency breakdown (ms).
+    pub timings: FfiStageTimingsReport,
+    /// Written output path if `dst_path` was supplied.
+    pub saved_output_path: Option<String>,
+    /// Bytes written to `saved_output_path`.
+    pub saved_output_bytes: u64,
+}
+
+/// One queued input/output image pair in a batch restoration request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FfiBatchImageSpec {
+    /// Caller item identifier.
+    pub id: String,
+    /// Local input image file path.
+    pub input_path: String,
+    /// Local target output file path.
+    pub output_path: String,
+}
+
+/// Per-item outcome returned from [`run_image_batch_restoration`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct FfiBatchImageOutcome {
+    /// Item identifier.
+    pub id: String,
+    /// Input path processed.
+    pub input_path: String,
+    /// Output path written.
+    pub output_path: String,
+    /// Whether this item succeeded.
+    pub succeeded: bool,
+    /// Error summary if `succeeded` is `false`.
+    pub error_message: Option<String>,
+    /// Output pixel width.
+    pub width_px: u32,
+    /// Output pixel height.
+    pub height_px: u32,
+    /// Output file byte count.
+    pub output_bytes: u64,
+    /// Quality comparison metrics (`Some` on success).
+    pub metrics: Option<FfiComparisonQualityMetrics>,
+    /// Total execution latency (`ms`).
+    pub elapsed_ms: f64,
+}
+
+impl From<BatchItemOutcome> for FfiBatchImageOutcome {
+    fn from(o: BatchItemOutcome) -> Self {
+        let elapsed_ms = o.timings.as_ref().map(|t| t.total_ms).unwrap_or(0.0);
+        Self {
+            id: o.id,
+            input_path: o.input_path.to_string_lossy().to_string(),
+            output_path: o.output_path.to_string_lossy().to_string(),
+            succeeded: o.succeeded,
+            error_message: o.error_message,
+            width_px: o.width_px,
+            height_px: o.height_px,
+            output_bytes: o.output_bytes,
+            metrics: o.metrics.map(FfiComparisonQualityMetrics::from),
+            elapsed_ms,
+        }
+    }
+}
+
+/// Summary of a completed or cancelled streaming batch restoration run.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FfiBatchRestorationSummary {
+    /// Total queued items.
+    pub total: u32,
+    /// Completed item count.
+    pub succeeded_count: u32,
+    /// Failed or cancelled item count.
+    pub failed_count: u32,
+    /// True if interrupted via cooperative cancellation.
+    pub cancelled: bool,
+    /// Bounded worker thread count used (`1` on Tier A).
+    pub effective_workers: u32,
+    /// Total batch wall-clock latency (`ms`).
+    pub total_elapsed_ms: f64,
+    /// Per-item ordered outcomes.
+    pub outcomes: Vec<FfiBatchImageOutcome>,
+}
+
+/// Restores a local image file (`PNG`, `JPEG`, `TIFF`, `WebP`), optionally persists full-resolution
+/// output to `dst_path`, and returns aligned RGBA8888 before/after comparison buffers plus metrics.
+pub fn restore_image_preview(
+    src_path: String,
+    dst_path: Option<String>,
+    config: FfiRestorationConfig,
+    max_preview_edge_px: u32,
+    tier: FfiDeviceTier,
+) -> Result<FfiImageComparisonResult, String> {
+    ffi_boundary("image", || {
+        if src_path.trim().is_empty() {
+            return Err(DocIntelError::invalid_input(
+                "EMPTY_IMAGE_PATH",
+                "source image path must not be empty",
+            ));
+        }
+        let limits = ResourceLimits::for_tier(tier.into());
+        let cancel = CancelToken::new();
+        let decoded = decode_image_from_file(
+            Path::new(&src_path),
+            &ImageDecodeOptions::default(),
+            &limits,
+            &cancel,
+        )?;
+        let res = restore_document_image(&decoded, &config.into(), &limits, &cancel)?;
+
+        let (saved_output_path, saved_output_bytes) =
+            match dst_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(out) => {
+                    let out_path = Path::new(out);
+                    let out_fmt = infer_output_format(out_path, ImageFormatKind::Png);
+                    let bytes = persist_image_atomic(
+                        &res.image,
+                        out_path,
+                        out_fmt,
+                        config.jpeg_quality.clamp(1, 100),
+                    )?;
+                    (Some(out.to_string()), bytes)
+                }
+                None => (None, 0),
+            };
+
+        let edge_cap = max_preview_edge_px.clamp(64, 2_048);
+        let max_dim = res.image.width.max(res.image.height).max(1);
+        let (preview_before, preview_after) = if max_dim > edge_cap {
+            let scale = f64::from(edge_cap) / f64::from(max_dim);
+            let pw = (f64::from(res.image.width) * scale).round().max(1.0) as u32;
+            let ph = (f64::from(res.image.height) * scale).round().max(1.0) as u32;
+            let sc = ScalingConfig::lanczos3(pw, ph);
+            let b_scaled = scale_document_image(&res.before_aligned, &sc, &limits, &cancel)?.image;
+            let a_scaled = scale_document_image(&res.image, &sc, &limits, &cancel)?.image;
+            (b_scaled, a_scaled)
+        } else {
+            (res.before_aligned, res.image)
+        };
+
+        Ok(FfiImageComparisonResult {
+            width_px: preview_after.width,
+            height_px: preview_after.height,
+            before_rgba_bytes: preview_before.to_rgba8(),
+            after_rgba_bytes: preview_after.to_rgba8(),
+            metrics: res.metrics.into(),
+            timings: res.timings.into(),
+            saved_output_path,
+            saved_output_bytes,
+        })
+    })
+}
+
+/// Runs streaming, memory-bounded batch image restoration across `items`, respecting `DeviceTier`
+/// worker limits and optional cooperative cancellation via `job_id` (`cancel_job`).
+pub fn run_image_batch_restoration(
+    job_id: Option<String>,
+    items: Vec<FfiBatchImageSpec>,
+    config: FfiRestorationConfig,
+    tier: FfiDeviceTier,
+) -> Result<FfiBatchRestorationSummary, String> {
+    ffi_boundary("image", || {
+        let cancel = CancelToken::new();
+        let active_key = job_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        if let Some(ref key) = active_key {
+            if let Ok(mut map) = ACTIVE_JOBS.lock() {
+                map.insert(key.clone(), cancel.clone());
+            }
+        }
+
+        let batch_items: Vec<BatchImageItem> = items
+            .into_iter()
+            .map(|spec| BatchImageItem {
+                id: spec.id,
+                input_path: PathBuf::from(spec.input_path),
+                output_path: PathBuf::from(spec.output_path),
+                config_override: None,
+            })
+            .collect();
+
+        let rust_tier: DeviceTier = tier.into();
+        let batch_cfg = BatchRestorationConfig {
+            default_config: config.into(),
+            tier: rust_tier,
+            limits: ResourceLimits::for_tier(rust_tier),
+            max_workers: 0,
+            default_output_format: ImageFormatKind::Png,
+            jpeg_quality: config.jpeg_quality.clamp(1, 100),
+            fail_fast: false,
+        };
+
+        let run_result = run_batch_restoration(&batch_items, &batch_cfg, &cancel, None);
+
+        if let Some(ref key) = active_key {
+            if let Ok(mut map) = ACTIVE_JOBS.lock() {
+                map.remove(key);
+            }
+        }
+
+        let summary = run_result?;
+        Ok(FfiBatchRestorationSummary {
+            total: u32::try_from(summary.total).unwrap_or(u32::MAX),
+            succeeded_count: u32::try_from(summary.succeeded_count).unwrap_or(u32::MAX),
+            failed_count: u32::try_from(summary.failed_count).unwrap_or(u32::MAX),
+            cancelled: summary.cancelled,
+            effective_workers: u32::try_from(summary.effective_workers).unwrap_or(1),
+            total_elapsed_ms: summary.total_elapsed_ms,
+            outcomes: summary
+                .outcomes
+                .into_iter()
+                .map(FfiBatchImageOutcome::from)
+                .collect(),
+        })
+    })
+}
+
 /// Executes a deterministic cancellable progress stream over `StreamSink<FfiJobEvent>`.
 pub fn run_cancellable_probe_stream(
     job_id: String,
@@ -1570,6 +1937,97 @@ mod tests {
         if let Ok(body) = json_text {
             assert!(body.contains("docintel.pdf_export.v1"));
             assert!(body.contains("DocIntel Invoice #2026-001"));
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn image_preview_and_batch_restoration_ffi_work() {
+        use docintel_core::image::{ImageBuffer, PixelFormat};
+
+        let dir = std::env::temp_dir().join("docintel_ffi_image_batch_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(std::fs::create_dir_all(&dir).is_ok());
+
+        let w = 120u32;
+        let h = 96u32;
+        let mut raw = Vec::with_capacity((w * h * 3) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let is_text = (26..38).contains(&y) && (20..100).contains(&x) && (x % 8) < 4;
+                if is_text {
+                    raw.extend_from_slice(&[55, 50, 42]);
+                } else {
+                    let shade = 190 + (x % 40) as u8;
+                    raw.extend_from_slice(&[
+                        shade,
+                        shade.saturating_sub(14),
+                        shade.saturating_sub(32),
+                    ]);
+                }
+            }
+        }
+        let Ok(buf) = ImageBuffer::new(w, h, PixelFormat::Rgb8, raw, None) else {
+            return;
+        };
+        let in1 = dir.join("scan1.png");
+        let in2 = dir.join("scan2.png");
+        assert!(persist_image_atomic(&buf, &in1, ImageFormatKind::Png, 95).is_ok());
+        assert!(persist_image_atomic(&buf, &in2, ImageFormatKind::Png, 95).is_ok());
+
+        let cfg = FfiRestorationConfig {
+            preset: FfiRestorationPreset::BalancedDocument,
+            enable_auto_crop: false,
+            enable_deskew: true,
+            enable_denoise: true,
+            enable_shadow_removal: true,
+            enable_sharpen: true,
+            jpeg_quality: 92,
+        };
+        let preview_out = dir.join("preview_out.png");
+        let preview = restore_image_preview(
+            in1.to_string_lossy().to_string(),
+            Some(preview_out.to_string_lossy().to_string()),
+            cfg,
+            64,
+            FfiDeviceTier::StandardMobileOrLaptop,
+        );
+        assert!(preview.is_ok(), "preview failed: {preview:?}");
+        if let Ok(comp) = preview {
+            assert_eq!(comp.width_px, 64);
+            assert_eq!(comp.before_rgba_bytes.len(), comp.after_rgba_bytes.len());
+            assert!(comp.saved_output_bytes > 100);
+            assert!(
+                comp.metrics.bg_uniformity_stddev_after
+                    <= comp.metrics.bg_uniformity_stddev_before + 1.0
+            );
+        }
+
+        let batch = run_image_batch_restoration(
+            Some("batch-test".to_string()),
+            vec![
+                FfiBatchImageSpec {
+                    id: "p1".to_string(),
+                    input_path: in1.to_string_lossy().to_string(),
+                    output_path: dir.join("out_p1.png").to_string_lossy().to_string(),
+                },
+                FfiBatchImageSpec {
+                    id: "p2".to_string(),
+                    input_path: in2.to_string_lossy().to_string(),
+                    output_path: dir.join("out_p2.jpg").to_string_lossy().to_string(),
+                },
+            ],
+            cfg,
+            FfiDeviceTier::LowResourceMobile,
+        );
+        assert!(batch.is_ok(), "batch failed: {batch:?}");
+        if let Ok(sum) = batch {
+            assert_eq!(sum.total, 2);
+            assert_eq!(sum.succeeded_count, 2);
+            assert_eq!(sum.effective_workers, 1);
+            assert!(dir.join("out_p1.png").exists());
+            assert!(dir.join("out_p2.jpg").exists());
         }
 
         let _ = std::fs::remove_dir_all(&dir);

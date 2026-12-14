@@ -1,0 +1,1033 @@
+//! End-to-end document image restoration pipeline, before/after quality metrics,
+//! image encoding/persistence, and streaming memory-bounded multi-page batch
+//! orchestration (`REQ-IMG-008`, `REQ-UX-003`).
+
+use std::fs;
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Mutex;
+use std::time::Instant;
+
+use docintel_types::{CancelToken, DeviceTier, DocIntelError, DocIntelResult, ResourceLimits};
+use image::codecs::jpeg::JpegEncoder;
+use image::{DynamicImage, GrayImage, ImageFormat, RgbImage, RgbaImage};
+
+use crate::crop::{crop_image_by_quad, detect_page_boundary, PageDetectConfig, PageQuad};
+use crate::decode::{decode_image_from_file, ImageDecodeOptions};
+use crate::denoise::{compute_quality_metrics, denoise_document_image, DenoiseConfig};
+use crate::enhance::{restore_document_tone, ToneRestorationConfig, ToneRestorationMode};
+use crate::geometry::{deskew_image, DeskewConfig};
+use crate::illumination::{correct_uneven_illumination, ShadowRemovalConfig};
+use crate::sharpen::{scale_document_image, sharpen_document_image, ScalingConfig, SharpenConfig};
+use crate::types::{ImageBuffer, ImageFormatKind, PixelFormat};
+
+/// Predefined restoration profiles balancing quality, binarization, and speed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RestorationPreset {
+    /// Full geometric normalization, denoising, shadow removal, color restoration, and edge sharpening.
+    BalancedDocument,
+    /// Full cleanup ending in crisp local adaptive Sauvola black-and-white output.
+    CrispScanBinarized,
+    /// Full cleanup ending in high-contrast grayscale with mild sharpening.
+    GrayscaleArchival,
+    /// Skips perspective crop and shadow closing for low-latency white-balance, contrast, and sharpen.
+    FastEnhanceOnly,
+}
+
+/// Unified pipeline configuration across Stages `3.1`–`3.7`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RestorationConfig {
+    /// Detect and crop page quadrilateral automatically (ignored if `manual_quad` is `Some`).
+    pub enable_auto_crop: bool,
+    /// Explicit caller-supplied normalized quad overriding auto boundary detection.
+    pub manual_quad: Option<PageQuad>,
+    /// Automatic boundary detector tuning.
+    pub crop_detect: PageDetectConfig,
+    /// Detect and correct residual page tilt via multi-scale projection profiles.
+    pub enable_deskew: bool,
+    /// Deskew tuning parameters.
+    pub deskew: DeskewConfig,
+    /// Enable stroke-safe impulse, bilateral, and bleed-through denoising.
+    pub enable_denoise: bool,
+    /// Denoising configuration.
+    pub denoise: DenoiseConfig,
+    /// Enable separable morphological closing cast-shadow and vignette normalization.
+    pub enable_shadow_removal: bool,
+    /// Shadow/illumination removal tuning.
+    pub shadow: ShadowRemovalConfig,
+    /// White-balance, contrast, grayscale, or Sauvola tone restoration settings.
+    pub tone: ToneRestorationConfig,
+    /// Enable non-hallucinatory luminance unsharp masking.
+    pub enable_sharpen: bool,
+    /// Edge-aware sharpening settings.
+    pub sharpen: SharpenConfig,
+    /// Optional target output resampling (`None` keeps native post-crop resolution).
+    pub scaling: Option<ScalingConfig>,
+}
+
+impl RestorationConfig {
+    /// Builds a configuration matching `preset`.
+    pub fn from_preset(preset: RestorationPreset) -> Self {
+        match preset {
+            RestorationPreset::BalancedDocument => Self::default(),
+            RestorationPreset::CrispScanBinarized => Self {
+                tone: ToneRestorationConfig {
+                    mode: ToneRestorationMode::SauvolaBinarized,
+                    ..ToneRestorationConfig::default()
+                },
+                enable_sharpen: false,
+                ..Self::default()
+            },
+            RestorationPreset::GrayscaleArchival => Self {
+                tone: ToneRestorationConfig {
+                    mode: ToneRestorationMode::GrayscaleEnhanced,
+                    ..ToneRestorationConfig::default()
+                },
+                ..Self::default()
+            },
+            RestorationPreset::FastEnhanceOnly => Self {
+                enable_auto_crop: false,
+                enable_deskew: false,
+                enable_denoise: false,
+                enable_shadow_removal: false,
+                ..Self::default()
+            },
+        }
+    }
+}
+
+impl Default for RestorationConfig {
+    fn default() -> Self {
+        Self {
+            enable_auto_crop: true,
+            manual_quad: None,
+            crop_detect: PageDetectConfig::default(),
+            enable_deskew: true,
+            deskew: DeskewConfig::default(),
+            enable_denoise: true,
+            denoise: DenoiseConfig::default(),
+            enable_shadow_removal: true,
+            shadow: ShadowRemovalConfig::default(),
+            tone: ToneRestorationConfig {
+                mode: ToneRestorationMode::ColorRestored,
+                ..ToneRestorationConfig::default()
+            },
+            enable_sharpen: true,
+            sharpen: SharpenConfig::default(),
+            scaling: None,
+        }
+    }
+}
+
+/// Stage-by-stage timing breakdown in milliseconds.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct StageTimingsReport {
+    /// Page detection & cropping duration (ms).
+    pub crop_ms: f64,
+    /// Fine deskewing duration (ms).
+    pub geometry_ms: f64,
+    /// Noise, speckle & bleed-through duration (ms).
+    pub denoise_ms: f64,
+    /// Cast-shadow & illumination duration (ms).
+    pub illumination_ms: f64,
+    /// White-balance, contrast, grayscale/Sauvola duration (ms).
+    pub tone_ms: f64,
+    /// Scaling & edge-safe sharpening duration (ms).
+    pub sharpen_scale_ms: f64,
+    /// End-to-end restoration latency (ms).
+    pub total_ms: f64,
+}
+
+/// Quantitative before-and-after comparison metrics produced by restoration.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ComparisonQualityMetrics {
+    /// Peak Signal-to-Noise Ratio (`dB`) between geometry-aligned baseline and restored output.
+    pub psnr_db: f64,
+    /// Mean structural similarity index (`0.0..=1.0`) on aligned frames.
+    pub ssim: f64,
+    /// Luminance contrast span `[P_high - P_low]` before tone normalization.
+    pub contrast_span_before: f64,
+    /// Luminance contrast span `[P_high - P_low]` after restoration.
+    pub contrast_span_after: f64,
+    /// Background luminance standard deviation before shadow/illumination normalization.
+    pub bg_uniformity_stddev_before: f64,
+    /// Background luminance standard deviation after restoration.
+    pub bg_uniformity_stddev_after: f64,
+    /// Mean active edge gradient prior to sharpening.
+    pub edge_gradient_before: f64,
+    /// Mean active edge gradient after restoration.
+    pub edge_gradient_after: f64,
+    /// Detected page tilt angle corrected during deskewing (`degrees`).
+    pub detected_skew_deg: f32,
+    /// Fraction of dark pixels (`luma < 128`) in the restored page (`0.0..=1.0`).
+    pub foreground_ink_ratio: f64,
+    /// Page boundary detection confidence (`0.0..=1.0`, `1.0` when `manual_quad` supplied).
+    pub crop_confidence: f32,
+}
+
+/// Complete output from single-page [`restore_document_image`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct RestorationResult {
+    /// Geometry-aligned baseline image matching `image` dimensions for direct split-view comparison.
+    pub before_aligned: ImageBuffer,
+    /// Fully restored document image.
+    pub image: ImageBuffer,
+    /// Quantitative before/after restoration quality metrics.
+    pub metrics: ComparisonQualityMetrics,
+    /// Stage timing diagnostics.
+    pub timings: StageTimingsReport,
+    /// Detected or applied crop quad, if cropping occurred.
+    pub detected_quad: Option<PageQuad>,
+    /// Skew rotation applied during geometry correction (`degrees`).
+    pub applied_deskew_deg: f32,
+}
+
+/// Trait contract implemented by [`DocumentImagePipeline`] (`docs/architecture/0.2.3`).
+pub trait ImagePipeline: Send + Sync {
+    /// Safely decodes a local image file enforcing `limits` and `cancel`.
+    fn decode(
+        &self,
+        path: &Path,
+        limits: &ResourceLimits,
+        cancel: &CancelToken,
+    ) -> DocIntelResult<ImageBuffer>;
+
+    /// Executes the configured restoration stages on an in-memory [`ImageBuffer`].
+    fn execute(
+        &self,
+        input: &ImageBuffer,
+        config: &RestorationConfig,
+        limits: &ResourceLimits,
+        cancel: &CancelToken,
+    ) -> DocIntelResult<RestorationResult>;
+
+    /// Computes full-reference quality metrics comparing two same-dimension buffers.
+    fn quality_metrics(
+        &self,
+        before: &ImageBuffer,
+        after: &ImageBuffer,
+    ) -> DocIntelResult<(f64, f64)>;
+}
+
+/// Default pure-Rust Stage 3 [`ImagePipeline`] implementation.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DocumentImagePipeline;
+
+impl ImagePipeline for DocumentImagePipeline {
+    fn decode(
+        &self,
+        path: &Path,
+        limits: &ResourceLimits,
+        cancel: &CancelToken,
+    ) -> DocIntelResult<ImageBuffer> {
+        let opts = ImageDecodeOptions::default();
+        decode_image_from_file(path, &opts, limits, cancel)
+    }
+
+    fn execute(
+        &self,
+        input: &ImageBuffer,
+        config: &RestorationConfig,
+        limits: &ResourceLimits,
+        cancel: &CancelToken,
+    ) -> DocIntelResult<RestorationResult> {
+        restore_document_image(input, config, limits, cancel)
+    }
+
+    fn quality_metrics(
+        &self,
+        before: &ImageBuffer,
+        after: &ImageBuffer,
+    ) -> DocIntelResult<(f64, f64)> {
+        let metrics = compute_quality_metrics(before, after)?;
+        Ok((metrics.psnr_db, metrics.ssim))
+    }
+}
+
+/// Executes the full Stage `3.1`–`3.7` document image restoration pipeline on `input`
+/// with cooperative cancellation checkpoints between stages and aligned before/after metrics.
+pub fn restore_document_image(
+    input: &ImageBuffer,
+    config: &RestorationConfig,
+    limits: &ResourceLimits,
+    cancel: &CancelToken,
+) -> DocIntelResult<RestorationResult> {
+    let total_start = Instant::now();
+    cancel.check("pipeline_start")?;
+    limits.validate_image_dimensions(input.width, input.height)?;
+
+    // Stage 3.2: Page boundary detection & crop.
+    let crop_t0 = Instant::now();
+    let (cropped, detected_quad, crop_confidence) = if let Some(quad) = config.manual_quad {
+        let buf = crop_image_by_quad(input, &quad, 0.0, cancel)?;
+        (buf, Some(quad), 1.0_f32)
+    } else if config.enable_auto_crop {
+        let det = detect_page_boundary(input, &config.crop_detect, cancel)?;
+        let area = det.quad.area();
+        if det.confidence >= 0.45 && !det.is_full_frame_fallback && area > 0.08 && area < 0.96 {
+            let buf = crop_image_by_quad(input, &det.quad, 0.0, cancel)?;
+            (buf, Some(det.quad), det.confidence)
+        } else {
+            (input.clone(), Some(det.quad), det.confidence)
+        }
+    } else {
+        (input.clone(), None, 0.0)
+    };
+    let crop_ms = crop_t0.elapsed().as_secs_f64() * 1000.0;
+
+    // Stage 3.3: Fine deskewing.
+    cancel.check("pipeline_geometry")?;
+    let geom_t0 = Instant::now();
+    let (deskewed, detected_skew_deg, applied_deskew_deg) = if config.enable_deskew {
+        let dr = deskew_image(&cropped, &config.deskew, limits, cancel)?;
+        let applied = if dr.applied_rotation {
+            dr.estimate.skew_angle_deg
+        } else {
+            0.0
+        };
+        (dr.image, dr.estimate.skew_angle_deg, applied)
+    } else {
+        (cropped, 0.0, 0.0)
+    };
+    let geometry_ms = geom_t0.elapsed().as_secs_f64() * 1000.0;
+
+    // Geometry-aligned baseline preserved prior to photometric enhancements.
+    let mut before_aligned = deskewed.clone();
+    let initial_gray = before_aligned.to_gray8();
+    let initial_edge = mean_edge_grad(
+        &initial_gray,
+        before_aligned.width as usize,
+        before_aligned.height as usize,
+    );
+    let initial_bg_std = estimate_paper_luma_stddev(&initial_gray);
+
+    // Stage 3.4: Denoising.
+    cancel.check("pipeline_denoise")?;
+    let den_t0 = Instant::now();
+    let denoised = if config.enable_denoise {
+        denoise_document_image(&deskewed, &config.denoise, cancel)?.image
+    } else {
+        deskewed
+    };
+    let denoise_ms = den_t0.elapsed().as_secs_f64() * 1000.0;
+
+    // Stage 3.5: Cast-shadow & illumination correction.
+    cancel.check("pipeline_illumination")?;
+    let ill_t0 = Instant::now();
+    let (illum_corrected, bg_stddev_before, mut bg_stddev_after) = if config.enable_shadow_removal {
+        let ir = correct_uneven_illumination(&denoised, &config.shadow, cancel)?;
+        (
+            ir.image,
+            ir.report.bg_luma_stddev_before,
+            ir.report.bg_luma_stddev_after,
+        )
+    } else {
+        (denoised, initial_bg_std, initial_bg_std)
+    };
+    let illumination_ms = ill_t0.elapsed().as_secs_f64() * 1000.0;
+
+    // Stage 3.6: White-balance, contrast, grayscale, and/or Sauvola binarization.
+    cancel.check("pipeline_tone")?;
+    let tone_t0 = Instant::now();
+    let tone_res = restore_document_tone(&illum_corrected, &config.tone, cancel)?;
+    let tone_ms = tone_t0.elapsed().as_secs_f64() * 1000.0;
+
+    // Stage 3.7: Scaling & edge-safe sharpening.
+    cancel.check("pipeline_sharpen_scale")?;
+    let ss_t0 = Instant::now();
+    let scaled = match config.scaling {
+        Some(sc) => {
+            let sr = scale_document_image(&tone_res.image, &sc, limits, cancel)?;
+            if before_aligned.width != sr.image.width || before_aligned.height != sr.image.height {
+                before_aligned = scale_document_image(&before_aligned, &sc, limits, cancel)?.image;
+            }
+            sr.image
+        }
+        None => tone_res.image,
+    };
+
+    let (final_image, edge_grad_before, edge_grad_after) = if config.enable_sharpen
+        && config.tone.mode != ToneRestorationMode::SauvolaBinarized
+    {
+        let sh = sharpen_document_image(&scaled, &config.sharpen, cancel)?;
+        let out_gray = sh.image.to_gray8();
+        let after_g = mean_edge_grad(&out_gray, sh.image.width as usize, sh.image.height as usize);
+        (sh.image, initial_edge, after_g)
+    } else {
+        let out_gray = scaled.to_gray8();
+        let after_g = mean_edge_grad(&out_gray, scaled.width as usize, scaled.height as usize);
+        (scaled, initial_edge, after_g)
+    };
+    let sharpen_scale_ms = ss_t0.elapsed().as_secs_f64() * 1000.0;
+
+    if config.tone.mode == ToneRestorationMode::SauvolaBinarized {
+        let out_gray = final_image.to_gray8();
+        bg_stddev_after = estimate_paper_luma_stddev(&out_gray);
+    }
+
+    let qm = compute_quality_metrics(&before_aligned, &final_image)?;
+    let out_gray = final_image.to_gray8();
+    let dark_count = out_gray.iter().filter(|&&v| v < 128).count();
+    let foreground_ink_ratio = if out_gray.is_empty() {
+        0.0
+    } else {
+        (dark_count as f64) / (out_gray.len() as f64)
+    };
+
+    let total_ms = total_start.elapsed().as_secs_f64() * 1000.0;
+    Ok(RestorationResult {
+        before_aligned,
+        image: final_image,
+        metrics: ComparisonQualityMetrics {
+            psnr_db: qm.psnr_db,
+            ssim: qm.ssim,
+            contrast_span_before: tone_res.stats.contrast_span_before,
+            contrast_span_after: tone_res.stats.contrast_span_after,
+            bg_uniformity_stddev_before: bg_stddev_before,
+            bg_uniformity_stddev_after: bg_stddev_after,
+            edge_gradient_before: edge_grad_before,
+            edge_gradient_after: edge_grad_after,
+            detected_skew_deg,
+            foreground_ink_ratio,
+            crop_confidence,
+        },
+        timings: StageTimingsReport {
+            crop_ms,
+            geometry_ms,
+            denoise_ms,
+            illumination_ms,
+            tone_ms,
+            sharpen_scale_ms,
+            total_ms,
+        },
+        detected_quad,
+        applied_deskew_deg,
+    })
+}
+
+/// Encodes an [`ImageBuffer`] into compressed local image bytes (`Png`, `Jpeg`, `Tiff`, or `Webp`).
+pub fn encode_image_bytes(
+    image: &ImageBuffer,
+    format: ImageFormatKind,
+    jpeg_quality: u8,
+) -> DocIntelResult<Vec<u8>> {
+    let dyn_img = to_dynamic_image(image)?;
+    let mut cursor = Cursor::new(Vec::new());
+    match format {
+        ImageFormatKind::Png => dyn_img
+            .write_to(&mut cursor, ImageFormat::Png)
+            .map_err(|err| image_err("PNG_ENCODE_FAILED", format!("PNG encode failed: {err}"))),
+        ImageFormatKind::Jpeg => {
+            let quality = jpeg_quality.clamp(1, 100);
+            let rgb = dyn_img.to_rgb8();
+            let mut encoder = JpegEncoder::new_with_quality(&mut cursor, quality);
+            encoder.encode_image(&rgb).map_err(|err| {
+                image_err("JPEG_ENCODE_FAILED", format!("JPEG encode failed: {err}"))
+            })
+        }
+        ImageFormatKind::Tiff => dyn_img
+            .write_to(&mut cursor, ImageFormat::Tiff)
+            .map_err(|err| image_err("TIFF_ENCODE_FAILED", format!("TIFF encode failed: {err}"))),
+        ImageFormatKind::WebP => dyn_img
+            .write_to(&mut cursor, ImageFormat::WebP)
+            .map_err(|err| image_err("WEBP_ENCODE_FAILED", format!("WebP encode failed: {err}"))),
+    }?;
+    Ok(cursor.into_inner())
+}
+
+/// Atomically encodes and writes an [`ImageBuffer`] to `dst_path` using write-temp-then-rename.
+pub fn persist_image_atomic(
+    image: &ImageBuffer,
+    dst_path: &Path,
+    format: ImageFormatKind,
+    jpeg_quality: u8,
+) -> DocIntelResult<u64> {
+    if let Some(parent) = dst_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent).map_err(|err| {
+            image_err(
+                "IO_CREATE_DIR",
+                format!("failed creating output parent directory: {err}"),
+            )
+        })?;
+    }
+    let bytes = encode_image_bytes(image, format, jpeg_quality)?;
+    let byte_len = bytes.len() as u64;
+
+    let file_name = dst_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("restored");
+    let tmp_path = dst_path.with_file_name(format!(".{file_name}.docintel_tmp"));
+
+    if let Err(err) = fs::write(&tmp_path, &bytes) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(image_err(
+            "IO_WRITE_TEMP",
+            format!("failed writing temp image output: {err}"),
+        ));
+    }
+    if dst_path.exists() {
+        let _ = fs::remove_file(dst_path);
+    }
+    if let Err(err) = fs::rename(&tmp_path, dst_path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(image_err(
+            "IO_RENAME",
+            format!("failed atomic rename for image output: {err}"),
+        ));
+    }
+    Ok(byte_len)
+}
+
+/// Infers target [`ImageFormatKind`] from a file extension, defaulting to [`ImageFormatKind::Png`].
+pub fn infer_output_format(path: &Path, fallback: ImageFormatKind) -> ImageFormatKind {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("png") => ImageFormatKind::Png,
+        Some("jpg" | "jpeg") => ImageFormatKind::Jpeg,
+        Some("tif" | "tiff") => ImageFormatKind::Tiff,
+        Some("webp") => ImageFormatKind::WebP,
+        _ => fallback,
+    }
+}
+
+/// One work item inside a streaming [`run_batch_restoration`] run.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BatchImageItem {
+    /// Caller-assigned stable item identifier.
+    pub id: String,
+    /// Local input image file path (`PNG`, `JPEG`, `TIFF`, `WebP`).
+    pub input_path: PathBuf,
+    /// Target restored image file path.
+    pub output_path: PathBuf,
+    /// Optional per-item override replacing [`BatchRestorationConfig::default_config`].
+    pub config_override: Option<RestorationConfig>,
+}
+
+/// Configuration for streaming multi-page batch restoration.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BatchRestorationConfig {
+    /// Default Stage `3.1`–`3.7` pipeline config used unless `config_override` is set.
+    pub default_config: RestorationConfig,
+    /// Active hardware tier controlling memory & worker concurrency ceilings.
+    pub tier: DeviceTier,
+    /// Anti-DoS decoder & scaler pixel limits.
+    pub limits: ResourceLimits,
+    /// Optional explicit worker limit (`0` = automatic `tier.max_page_workers(cores)`).
+    pub max_workers: usize,
+    /// Default output format when an item's output extension does not specify one.
+    pub default_output_format: ImageFormatKind,
+    /// JPEG encoder quality (`1..=100`, default `92`).
+    pub jpeg_quality: u8,
+    /// Stop scheduling queued items immediately after any item returns an error.
+    pub fail_fast: bool,
+}
+
+impl Default for BatchRestorationConfig {
+    fn default() -> Self {
+        let tier = DeviceTier::StandardMobileOrLaptop;
+        Self {
+            default_config: RestorationConfig::default(),
+            tier,
+            limits: ResourceLimits::for_tier(tier),
+            max_workers: 0,
+            default_output_format: ImageFormatKind::Png,
+            jpeg_quality: 92,
+            fail_fast: false,
+        }
+    }
+}
+
+/// Per-item execution outcome returned inside [`BatchRestorationSummary`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct BatchItemOutcome {
+    /// Item identifier matching [`BatchImageItem::id`].
+    pub id: String,
+    /// Input path processed.
+    pub input_path: PathBuf,
+    /// Output path written when `succeeded` is `true`.
+    pub output_path: PathBuf,
+    /// Whether this item completed restoration and persistence cleanly.
+    pub succeeded: bool,
+    /// Failure / cancellation summary when `succeeded` is `false`.
+    pub error_message: Option<String>,
+    /// Output image width (`0` if failed prior to restoration).
+    pub width_px: u32,
+    /// Output image height (`0` if failed prior to restoration).
+    pub height_px: u32,
+    /// Persisted compressed output byte size.
+    pub output_bytes: u64,
+    /// Quantitative before/after metrics (`Some` on success).
+    pub metrics: Option<ComparisonQualityMetrics>,
+    /// Stage timing diagnostics (`Some` on success).
+    pub timings: Option<StageTimingsReport>,
+}
+
+/// Progress notification delivered after each batch item completes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BatchRestorationProgress {
+    /// Number of items finished so far.
+    pub completed: usize,
+    /// Total items in the batch.
+    pub total: usize,
+    /// Identifier of the item just finished.
+    pub last_item_id: String,
+    /// Whether that item succeeded.
+    pub succeeded: bool,
+}
+
+/// Aggregate result across all items in a [`run_batch_restoration`] invocation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BatchRestorationSummary {
+    /// Total queued items.
+    pub total: usize,
+    /// Number of succeeded items.
+    pub succeeded_count: usize,
+    /// Number of failed or skipped items.
+    pub failed_count: usize,
+    /// Whether execution terminated early due to `CancelToken`.
+    pub cancelled: bool,
+    /// Actual worker thread concurrency used (`1` on Tier A).
+    pub effective_workers: usize,
+    /// End-to-end wall-clock execution latency (ms).
+    pub total_elapsed_ms: f64,
+    /// Per-item results ordered identically to input `items`.
+    pub outcomes: Vec<BatchItemOutcome>,
+}
+
+/// Runs streaming, memory-bounded batch restoration across `items`.
+///
+/// Each worker decodes one page at a time under `config.limits`, executes Stages `3.1`–`3.7`,
+/// atomically writes the output, and drops intermediate pixel buffers immediately before picking
+/// up the next item, bounding peak memory to `O(effective_workers * single_page_bytes)`.
+pub fn run_batch_restoration(
+    items: &[BatchImageItem],
+    config: &BatchRestorationConfig,
+    cancel: &CancelToken,
+    on_progress: Option<&(dyn Fn(BatchRestorationProgress) + Sync)>,
+) -> DocIntelResult<BatchRestorationSummary> {
+    let start = Instant::now();
+    if items.is_empty() {
+        return Ok(BatchRestorationSummary {
+            total: 0,
+            succeeded_count: 0,
+            failed_count: 0,
+            cancelled: cancel.is_cancelled(),
+            effective_workers: 0,
+            total_elapsed_ms: 0.0,
+            outcomes: Vec::new(),
+        });
+    }
+
+    let logical_cores = std::thread::available_parallelism()
+        .map(|n| n.get() as u32)
+        .unwrap_or(2);
+    let tier_cap = config.tier.max_page_workers(logical_cores).max(1) as usize;
+    let configured_cap = if config.max_workers == 0 {
+        tier_cap
+    } else {
+        config.max_workers.min(tier_cap)
+    };
+    let effective_workers = configured_cap.min(items.len()).max(1);
+
+    let total = items.len();
+    let next_idx = AtomicUsize::new(0);
+    let completed_count = AtomicUsize::new(0);
+    let halt_early = AtomicBool::new(false);
+    let slots: Vec<Mutex<Option<BatchItemOutcome>>> =
+        (0..total).map(|_| Mutex::new(None)).collect();
+
+    let decode_opts = ImageDecodeOptions::default();
+
+    std::thread::scope(|scope| {
+        for _ in 0..effective_workers {
+            scope.spawn(|| loop {
+                let idx = next_idx.fetch_add(1, Ordering::AcqRel);
+                if idx >= total {
+                    break;
+                }
+                let item = &items[idx];
+                let outcome = if cancel.is_cancelled() || halt_early.load(Ordering::Acquire) {
+                    BatchItemOutcome {
+                        id: item.id.clone(),
+                        input_path: item.input_path.clone(),
+                        output_path: item.output_path.clone(),
+                        succeeded: false,
+                        error_message: Some(if cancel.is_cancelled() {
+                            "cancelled before start".to_string()
+                        } else {
+                            "halted after prior failure (fail_fast)".to_string()
+                        }),
+                        width_px: 0,
+                        height_px: 0,
+                        output_bytes: 0,
+                        metrics: None,
+                        timings: None,
+                    }
+                } else {
+                    process_single_batch_item(item, config, &decode_opts, cancel)
+                };
+
+                let item_ok = outcome.succeeded;
+                if !item_ok && config.fail_fast {
+                    halt_early.store(true, Ordering::Release);
+                }
+
+                if let Ok(mut guard) = slots[idx].lock() {
+                    *guard = Some(outcome);
+                }
+
+                let done = completed_count.fetch_add(1, Ordering::AcqRel) + 1;
+                if let Some(cb) = on_progress {
+                    cb(BatchRestorationProgress {
+                        completed: done,
+                        total,
+                        last_item_id: item.id.clone(),
+                        succeeded: item_ok,
+                    });
+                }
+            });
+        }
+    });
+
+    let mut outcomes = Vec::with_capacity(total);
+    let mut succeeded_count = 0usize;
+    let mut failed_count = 0usize;
+
+    for (idx, slot) in slots.into_iter().enumerate() {
+        let outcome = slot
+            .into_inner()
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| BatchItemOutcome {
+                id: items[idx].id.clone(),
+                input_path: items[idx].input_path.clone(),
+                output_path: items[idx].output_path.clone(),
+                succeeded: false,
+                error_message: Some("worker slot poisoned".to_string()),
+                width_px: 0,
+                height_px: 0,
+                output_bytes: 0,
+                metrics: None,
+                timings: None,
+            });
+        if outcome.succeeded {
+            succeeded_count += 1;
+        } else {
+            failed_count += 1;
+        }
+        outcomes.push(outcome);
+    }
+
+    Ok(BatchRestorationSummary {
+        total,
+        succeeded_count,
+        failed_count,
+        cancelled: cancel.is_cancelled(),
+        effective_workers,
+        total_elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
+        outcomes,
+    })
+}
+
+fn process_single_batch_item(
+    item: &BatchImageItem,
+    config: &BatchRestorationConfig,
+    decode_opts: &ImageDecodeOptions,
+    cancel: &CancelToken,
+) -> BatchItemOutcome {
+    let run =
+        || -> DocIntelResult<(u32, u32, u64, ComparisonQualityMetrics, StageTimingsReport)> {
+            let decoded =
+                decode_image_from_file(&item.input_path, decode_opts, &config.limits, cancel)?;
+            let item_cfg = item
+                .config_override
+                .as_ref()
+                .unwrap_or(&config.default_config);
+            let res = restore_document_image(&decoded, item_cfg, &config.limits, cancel)?;
+            let out_fmt = infer_output_format(&item.output_path, config.default_output_format);
+            let bytes =
+                persist_image_atomic(&res.image, &item.output_path, out_fmt, config.jpeg_quality)?;
+            Ok((
+                res.image.width,
+                res.image.height,
+                bytes,
+                res.metrics,
+                res.timings,
+            ))
+        };
+
+    match run() {
+        Ok((width_px, height_px, output_bytes, metrics, timings)) => BatchItemOutcome {
+            id: item.id.clone(),
+            input_path: item.input_path.clone(),
+            output_path: item.output_path.clone(),
+            succeeded: true,
+            error_message: None,
+            width_px,
+            height_px,
+            output_bytes,
+            metrics: Some(metrics),
+            timings: Some(timings),
+        },
+        Err(err) => BatchItemOutcome {
+            id: item.id.clone(),
+            input_path: item.input_path.clone(),
+            output_path: item.output_path.clone(),
+            succeeded: false,
+            error_message: Some(err.to_string()),
+            width_px: 0,
+            height_px: 0,
+            output_bytes: 0,
+            metrics: None,
+            timings: None,
+        },
+    }
+}
+
+fn image_err(code: &str, detail: String) -> DocIntelError {
+    DocIntelError::EngineFailure {
+        subsystem: "image".to_string(),
+        code: code.to_string(),
+        detail,
+    }
+}
+
+fn to_dynamic_image(buf: &ImageBuffer) -> DocIntelResult<DynamicImage> {
+    match buf.format {
+        PixelFormat::Gray8 => GrayImage::from_raw(buf.width, buf.height, buf.data.clone())
+            .map(DynamicImage::ImageLuma8),
+        PixelFormat::Rgb8 => {
+            RgbImage::from_raw(buf.width, buf.height, buf.data.clone()).map(DynamicImage::ImageRgb8)
+        }
+        PixelFormat::Rgba8 => RgbaImage::from_raw(buf.width, buf.height, buf.data.clone())
+            .map(DynamicImage::ImageRgba8),
+    }
+    .ok_or_else(|| {
+        image_err(
+            "BUFFER_TO_DYNAMIC",
+            "failed converting ImageBuffer to DynamicImage".to_string(),
+        )
+    })
+}
+
+fn mean_edge_grad(gray: &[u8], w: usize, h: usize) -> f64 {
+    if w < 2 || h < 2 {
+        return 0.0;
+    }
+    let mut sum = 0u64;
+    let mut count = 0u64;
+    for y in 0..(h - 1) {
+        let row = y * w;
+        let next = (y + 1) * w;
+        for x in 0..(w - 1) {
+            let g = u64::from(gray[row + x].abs_diff(gray[row + x + 1]))
+                + u64::from(gray[row + x].abs_diff(gray[next + x]));
+            if g >= 10 {
+                sum += g;
+                count += 1;
+            }
+        }
+    }
+    if count == 0 {
+        0.0
+    } else {
+        (sum as f64) / (count as f64)
+    }
+}
+
+fn estimate_paper_luma_stddev(gray: &[u8]) -> f64 {
+    if gray.is_empty() {
+        return 0.0;
+    }
+    let bright: Vec<f64> = gray
+        .iter()
+        .copied()
+        .filter(|&v| v >= 135)
+        .map(f64::from)
+        .collect();
+    if bright.len() < 4 {
+        return 0.0;
+    }
+    let mean = bright.iter().sum::<f64>() / (bright.len() as f64);
+    let var = bright
+        .iter()
+        .map(|&v| {
+            let d = v - mean;
+            d * d
+        })
+        .sum::<f64>()
+        / (bright.len() as f64);
+    var.sqrt()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    fn degraded_scan_fixture(w: u32, h: u32, tilt_sign: f64) -> DocIntelResult<ImageBuffer> {
+        let mut data = Vec::with_capacity((w * h * 3) as usize);
+        let cy = f64::from(h) * 0.5;
+        let cx = f64::from(w) * 0.5;
+        let slope = 0.045 * tilt_sign;
+
+        for y in 0..h {
+            for x in 0..w {
+                let fx = f64::from(x);
+                let fy = f64::from(y);
+                // Slight deskew tilt + uneven shadow gradient + warm tungsten cast.
+                let ry = (fy - cy) - slope * (fx - cx) + cy;
+                let shadow = 0.65 + 0.35 * (fx / f64::from(w.max(1)));
+                let is_text =
+                    ((ry - 38.0).abs() < 4.0 || (ry - 66.0).abs() < 4.0 || (ry - 94.0).abs() < 4.0)
+                        && (24..144).contains(&x)
+                        && (x % 9) < 5;
+
+                if is_text {
+                    let r = (76.0 * shadow).round() as u8;
+                    let g = (70.0 * shadow).round() as u8;
+                    let b = (56.0 * shadow).round() as u8;
+                    data.extend_from_slice(&[r, g, b]);
+                } else {
+                    let r = (224.0 * shadow).clamp(90.0, 248.0).round() as u8;
+                    let g = (204.0 * shadow).clamp(80.0, 232.0).round() as u8;
+                    let b = (164.0 * shadow).clamp(65.0, 198.0).round() as u8;
+                    data.extend_from_slice(&[r, g, b]);
+                }
+            }
+        }
+        ImageBuffer::new(w, h, PixelFormat::Rgb8, data, None)
+    }
+
+    #[test]
+    fn pipeline_executes_all_stages_and_improves_uniformity_and_contrast() -> DocIntelResult<()> {
+        let scan = degraded_scan_fixture(168, 132, 1.0)?;
+        let pipeline = DocumentImagePipeline;
+        let limits = ResourceLimits::default();
+        let cancel = CancelToken::new();
+
+        let cfg = RestorationConfig {
+            enable_auto_crop: false,
+            ..RestorationConfig::from_preset(RestorationPreset::BalancedDocument)
+        };
+        let res = pipeline.execute(&scan, &cfg, &limits, &cancel)?;
+
+        assert_eq!(res.image.width, res.before_aligned.width);
+        assert_eq!(res.image.height, res.before_aligned.height);
+        assert!(res.metrics.bg_uniformity_stddev_after < res.metrics.bg_uniformity_stddev_before);
+        assert!(res.metrics.contrast_span_after >= res.metrics.contrast_span_before);
+        assert!(res.metrics.ssim > 0.0 && res.metrics.ssim <= 1.0);
+        assert!(res.timings.total_ms > 0.0);
+
+        // Binarized preset produces crisp binary pixels cleanly.
+        let bin_cfg = RestorationConfig {
+            enable_auto_crop: false,
+            ..RestorationConfig::from_preset(RestorationPreset::CrispScanBinarized)
+        };
+        let bin_res = pipeline.execute(&scan, &bin_cfg, &limits, &cancel)?;
+        assert_eq!(bin_res.image.format, PixelFormat::Gray8);
+        assert!(bin_res.image.data.iter().all(|&v| v == 0 || v == 255));
+        Ok(())
+    }
+
+    #[test]
+    fn batch_restoration_respects_tier_a_concurrency_writes_outputs_and_reports_progress(
+    ) -> DocIntelResult<()> {
+        let dir = tempdir().map_err(|e| image_err("TEST_TEMPDIR", format!("{e}")))?;
+        let s1 = degraded_scan_fixture(120, 96, 1.0)?;
+        let s2 = degraded_scan_fixture(120, 96, -1.0)?;
+
+        let in1 = dir.path().join("page1.png");
+        let in2 = dir.path().join("page2.jpg");
+        let out1 = dir.path().join("out/page1_restored.png");
+        let out2 = dir.path().join("out/page2_restored.jpg");
+        persist_image_atomic(&s1, &in1, ImageFormatKind::Png, 95)?;
+        persist_image_atomic(&s2, &in2, ImageFormatKind::Jpeg, 95)?;
+
+        let items = vec![
+            BatchImageItem {
+                id: "page-1".to_string(),
+                input_path: in1,
+                output_path: out1.clone(),
+                config_override: None,
+            },
+            BatchImageItem {
+                id: "page-2".to_string(),
+                input_path: in2,
+                output_path: out2.clone(),
+                config_override: Some(RestorationConfig::from_preset(
+                    RestorationPreset::FastEnhanceOnly,
+                )),
+            },
+        ];
+
+        let cfg = BatchRestorationConfig {
+            tier: DeviceTier::LowResourceMobile,
+            default_config: RestorationConfig {
+                enable_auto_crop: false,
+                ..RestorationConfig::default()
+            },
+            ..BatchRestorationConfig::default()
+        };
+        let cancel = CancelToken::new();
+        let progress_calls = AtomicUsize::new(0);
+        let summary = run_batch_restoration(
+            &items,
+            &cfg,
+            &cancel,
+            Some(&|p| {
+                progress_calls.fetch_add(1, Ordering::AcqRel);
+                assert!(p.completed <= p.total);
+            }),
+        )?;
+
+        assert_eq!(summary.total, 2);
+        assert_eq!(summary.succeeded_count, 2);
+        assert_eq!(summary.failed_count, 0);
+        assert_eq!(summary.effective_workers, 1);
+        assert_eq!(progress_calls.load(Ordering::Acquire), 2);
+        assert!(out1.exists() && out2.exists());
+
+        // Re-decode persisted outputs cleanly via Safe Image Decoder to validate validity.
+        let reloaded = decode_image_from_file(
+            &out1,
+            &ImageDecodeOptions::default(),
+            &ResourceLimits::default(),
+            &cancel,
+        )?;
+        assert_eq!(reloaded.width, 120);
+        assert_eq!(reloaded.height, 96);
+        Ok(())
+    }
+
+    #[test]
+    fn batch_restoration_honors_cancellation_cleanly() -> DocIntelResult<()> {
+        let dir = tempdir().map_err(|e| image_err("TEST_TEMPDIR", format!("{e}")))?;
+        let scan = degraded_scan_fixture(64, 64, 0.0)?;
+        let in_path = dir.path().join("page.png");
+        persist_image_atomic(&scan, &in_path, ImageFormatKind::Png, 90)?;
+
+        let items = vec![BatchImageItem {
+            id: "cancel-item".to_string(),
+            input_path: in_path,
+            output_path: dir.path().join("never_written.png"),
+            config_override: None,
+        }];
+        let cancel = CancelToken::new();
+        cancel.cancel();
+
+        let summary =
+            run_batch_restoration(&items, &BatchRestorationConfig::default(), &cancel, None)?;
+        assert!(summary.cancelled);
+        assert_eq!(summary.succeeded_count, 0);
+        assert_eq!(summary.failed_count, 1);
+        assert!(!dir.path().join("never_written.png").exists());
+        Ok(())
+    }
+}

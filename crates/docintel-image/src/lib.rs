@@ -8,6 +8,7 @@ pub mod denoise;
 pub mod enhance;
 pub mod geometry;
 pub mod illumination;
+pub mod pipeline;
 pub mod sharpen;
 pub mod types;
 
@@ -35,6 +36,13 @@ pub use geometry::{
 pub use illumination::{
     correct_uneven_illumination, BackgroundUniformityReport, IlluminationResult,
     ShadowRemovalConfig,
+};
+pub use pipeline::{
+    encode_image_bytes, infer_output_format, persist_image_atomic, restore_document_image,
+    run_batch_restoration, BatchImageItem, BatchItemOutcome, BatchRestorationConfig,
+    BatchRestorationProgress, BatchRestorationSummary, ComparisonQualityMetrics,
+    DocumentImagePipeline, ImagePipeline, RestorationConfig, RestorationPreset, RestorationResult,
+    StageTimingsReport,
 };
 pub use sharpen::{
     enhance_document_sharpness_and_scale, scale_document_image, sharpen_document_image,
