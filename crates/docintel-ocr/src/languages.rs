@@ -1,0 +1,445 @@
+//! Offline OCR language packs, script classification, Unicode/RTL normalization,
+//! and multi-script CER/WER accuracy evaluation (`REQ-OCR-002`, `ADR-005`).
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+/// Canonical writing-system script family routed to script-specialized OCR recognizers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum OcrScriptFamily {
+    /// English, Western/Central European Latin alphabets.
+    Latin,
+    /// Chinese / Japanese Kanji+Kana scripts (`ch`, `zh`, `ja`).
+    Cjk,
+    /// Russian, Ukrainian, Bulgarian, Serbian Cyrillic alphabets.
+    Cyrillic,
+    /// Arabic, Persian/Farsi, Urdu right-to-left cursive scripts.
+    Arabic,
+    /// Hindi, Marathi, Nepali Devanagari abugida script.
+    Devanagari,
+    /// Korean Hangul script (`ko`).
+    Hangul,
+    /// Mixed or universal multilingual pack fallback.
+    Multilingual,
+}
+
+impl OcrScriptFamily {
+    /// Returns `true` when lines in this script flow right-to-left logically.
+    pub const fn is_rtl(self) -> bool {
+        matches!(self, Self::Arabic)
+    }
+
+    /// Canonical ONNX recognizer pack family identifier for this script.
+    pub const fn default_pack_id(self) -> &'static str {
+        match self {
+            Self::Latin => "ppocr-v4-en",
+            Self::Cjk => "ppocr-v4-ch",
+            Self::Cyrillic => "ppocr-v4-cyrillic",
+            Self::Arabic => "ppocr-v4-arabic",
+            Self::Devanagari => "ppocr-v4-devanagari",
+            Self::Hangul => "ppocr-v4-korean",
+            Self::Multilingual => "ppocr-v4-multi",
+        }
+    }
+}
+
+/// Static metadata describing a supported offline language pack (`REQ-OCR-002`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LanguagePackDescriptor {
+    /// Normalized primary ISO-639 code (e.g., `"en"`, `"zh"`, `"ar"`, `"hi"`, `"ru"`).
+    pub iso_code: &'static str,
+    /// Human-readable language label.
+    pub display_name: &'static str,
+    /// Writing script family.
+    pub script: OcrScriptFamily,
+    /// True for right-to-left scripts (`ar`, `fa`, `ur`).
+    pub is_rtl: bool,
+    /// Recommended PaddleOCR pack identifier.
+    pub onnx_pack_id: &'static str,
+    /// Corresponding Tesseract `tessdata` language identifier.
+    pub tesseract_code: &'static str,
+}
+
+const BUILTIN_LANGUAGE_PACKS: &[LanguagePackDescriptor] = &[
+    LanguagePackDescriptor {
+        iso_code: "en",
+        display_name: "English",
+        script: OcrScriptFamily::Latin,
+        is_rtl: false,
+        onnx_pack_id: "ppocr-v4-en",
+        tesseract_code: "eng",
+    },
+    LanguagePackDescriptor {
+        iso_code: "fr",
+        display_name: "French",
+        script: OcrScriptFamily::Latin,
+        is_rtl: false,
+        onnx_pack_id: "ppocr-v4-latin",
+        tesseract_code: "fra",
+    },
+    LanguagePackDescriptor {
+        iso_code: "de",
+        display_name: "German",
+        script: OcrScriptFamily::Latin,
+        is_rtl: false,
+        onnx_pack_id: "ppocr-v4-latin",
+        tesseract_code: "deu",
+    },
+    LanguagePackDescriptor {
+        iso_code: "es",
+        display_name: "Spanish",
+        script: OcrScriptFamily::Latin,
+        is_rtl: false,
+        onnx_pack_id: "ppocr-v4-latin",
+        tesseract_code: "spa",
+    },
+    LanguagePackDescriptor {
+        iso_code: "zh",
+        display_name: "Chinese (Simplified/Traditional)",
+        script: OcrScriptFamily::Cjk,
+        is_rtl: false,
+        onnx_pack_id: "ppocr-v4-ch",
+        tesseract_code: "chi_sim",
+    },
+    LanguagePackDescriptor {
+        iso_code: "ja",
+        display_name: "Japanese",
+        script: OcrScriptFamily::Cjk,
+        is_rtl: false,
+        onnx_pack_id: "ppocr-v4-japan",
+        tesseract_code: "jpn",
+    },
+    LanguagePackDescriptor {
+        iso_code: "ko",
+        display_name: "Korean",
+        script: OcrScriptFamily::Hangul,
+        is_rtl: false,
+        onnx_pack_id: "ppocr-v4-korean",
+        tesseract_code: "kor",
+    },
+    LanguagePackDescriptor {
+        iso_code: "ru",
+        display_name: "Russian",
+        script: OcrScriptFamily::Cyrillic,
+        is_rtl: false,
+        onnx_pack_id: "ppocr-v4-cyrillic",
+        tesseract_code: "rus",
+    },
+    LanguagePackDescriptor {
+        iso_code: "uk",
+        display_name: "Ukrainian",
+        script: OcrScriptFamily::Cyrillic,
+        is_rtl: false,
+        onnx_pack_id: "ppocr-v4-cyrillic",
+        tesseract_code: "ukr",
+    },
+    LanguagePackDescriptor {
+        iso_code: "ar",
+        display_name: "Arabic",
+        script: OcrScriptFamily::Arabic,
+        is_rtl: true,
+        onnx_pack_id: "ppocr-v4-arabic",
+        tesseract_code: "ara",
+    },
+    LanguagePackDescriptor {
+        iso_code: "fa",
+        display_name: "Persian (Farsi)",
+        script: OcrScriptFamily::Arabic,
+        is_rtl: true,
+        onnx_pack_id: "ppocr-v4-arabic",
+        tesseract_code: "fas",
+    },
+    LanguagePackDescriptor {
+        iso_code: "ur",
+        display_name: "Urdu",
+        script: OcrScriptFamily::Arabic,
+        is_rtl: true,
+        onnx_pack_id: "ppocr-v4-arabic",
+        tesseract_code: "urd",
+    },
+    LanguagePackDescriptor {
+        iso_code: "hi",
+        display_name: "Hindi",
+        script: OcrScriptFamily::Devanagari,
+        is_rtl: false,
+        onnx_pack_id: "ppocr-v4-devanagari",
+        tesseract_code: "hin",
+    },
+    LanguagePackDescriptor {
+        iso_code: "mr",
+        display_name: "Marathi",
+        script: OcrScriptFamily::Devanagari,
+        is_rtl: false,
+        onnx_pack_id: "ppocr-v4-devanagari",
+        tesseract_code: "mar",
+    },
+];
+
+/// Returns all built-in offline language pack descriptors across Latin and non-Latin scripts.
+pub fn builtin_language_packs() -> &'static [LanguagePackDescriptor] {
+    BUILTIN_LANGUAGE_PACKS
+}
+
+/// Resolves a BCP-47 / ISO-639 tag (e.g., `"en-US"`, `"zh-Hans"`, `"ar"`) to a descriptor.
+pub fn lookup_language_descriptor(tag: &str) -> Option<&'static LanguagePackDescriptor> {
+    let base = normalize_lang_subtag(tag);
+    let mapped = match base.as_str() {
+        "ch" => "zh",
+        "jp" => "ja",
+        "latin" => "fr",
+        "cyrillic" => "ru",
+        "arabic" => "ar",
+        "devanagari" => "hi",
+        other => other,
+    };
+    BUILTIN_LANGUAGE_PACKS.iter().find(|d| d.iso_code == mapped)
+}
+
+/// Maps requested language tags into Tesseract `+`-joined `tessdata` codes (`"eng+ara"`).
+pub fn resolve_tesseract_lang_arg(languages: &[String]) -> String {
+    let mut codes = Vec::new();
+    for lang in languages {
+        let code = lookup_language_descriptor(lang)
+            .map(|d| d.tesseract_code)
+            .unwrap_or("eng");
+        if !codes.contains(&code) {
+            codes.push(code);
+        }
+    }
+    if codes.is_empty() {
+        "eng".to_string()
+    } else {
+        codes.join("+")
+    }
+}
+
+/// Determines primary [`OcrScriptFamily`] from caller language preferences.
+pub fn primary_script_for_languages(languages: &[String]) -> OcrScriptFamily {
+    let mut scripts = Vec::new();
+    for lang in languages {
+        let script = lookup_language_descriptor(lang)
+            .map(|d| d.script)
+            .unwrap_or(OcrScriptFamily::Latin);
+        if !scripts.contains(&script) {
+            scripts.push(script);
+        }
+    }
+    match scripts.len() {
+        0 => OcrScriptFamily::Latin,
+        1 => scripts[0],
+        _ if scripts.contains(&OcrScriptFamily::Cjk)
+            && scripts.len() == 2
+            && scripts.contains(&OcrScriptFamily::Latin) =>
+        {
+            OcrScriptFamily::Cjk
+        }
+        _ => OcrScriptFamily::Multilingual,
+    }
+}
+
+/// Classifies the dominant script observed across Unicode codepoints in recognized text.
+pub fn detect_dominant_script(text: &str) -> OcrScriptFamily {
+    let mut latin = 0usize;
+    let mut cjk = 0usize;
+    let mut cyrillic = 0usize;
+    let mut arabic = 0usize;
+    let mut devanagari = 0usize;
+    let mut hangul = 0usize;
+
+    for ch in text.chars() {
+        let cp = ch as u32;
+        if (0x0600..=0x06FF).contains(&cp)
+            || (0x0750..=0x077F).contains(&cp)
+            || (0x08A0..=0x08FF).contains(&cp)
+        {
+            arabic += 1;
+        } else if (0x0400..=0x04FF).contains(&cp) || (0x0500..=0x052F).contains(&cp) {
+            cyrillic += 1;
+        } else if (0x0900..=0x097F).contains(&cp) {
+            devanagari += 1;
+        } else if (0x4E00..=0x9FFF).contains(&cp)
+            || (0x3400..=0x4DBF).contains(&cp)
+            || (0x3040..=0x30FF).contains(&cp)
+        {
+            cjk += 1;
+        } else if (0xAC00..=0xD7AF).contains(&cp) || (0x1100..=0x11FF).contains(&cp) {
+            hangul += 1;
+        } else if ch.is_alphabetic() {
+            latin += 1;
+        }
+    }
+
+    let buckets = [
+        (OcrScriptFamily::Arabic, arabic),
+        (OcrScriptFamily::Cyrillic, cyrillic),
+        (OcrScriptFamily::Devanagari, devanagari),
+        (OcrScriptFamily::Cjk, cjk),
+        (OcrScriptFamily::Hangul, hangul),
+        (OcrScriptFamily::Latin, latin),
+    ];
+    buckets
+        .into_iter()
+        .max_by_key(|&(_, count)| count)
+        .filter(|&(_, count)| count > 0)
+        .map(|(script, _)| script)
+        .unwrap_or(OcrScriptFamily::Latin)
+}
+
+/// Normalizes recognized OCR strings: strips disallowed control glyphs/U+FFFD while preserving
+/// Unicode combining marks (Devanagari/Arabic/Latin accents), and collapses redundant spaces.
+pub fn normalize_ocr_unicode(text: &str, _script: OcrScriptFamily) -> String {
+    let mut lines_out = Vec::new();
+    for raw_line in text.lines() {
+        let cleaned: String = raw_line
+            .chars()
+            .filter(|&c| c != '\u{FFFD}' && (!c.is_control() || c == '\t'))
+            .collect();
+        let normalized_ws = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !normalized_ws.is_empty() {
+            lines_out.push(normalized_ws);
+        }
+    }
+    lines_out.join("\n")
+}
+
+/// Converts visual left-to-right scanned RTL token order (common in horizontal CTC decoders
+/// scanning Arabic glyphs left→right) into logical reading order while keeping embedded LTR runs
+/// (such as Western digits `2026` or acronyms `PDF`) in correct forward sequence.
+pub fn reorder_visual_rtl_line_to_logical(visual_line: &str) -> String {
+    let tokens: Vec<&str> = visual_line.split_whitespace().collect();
+    if tokens.is_empty() {
+        return String::new();
+    }
+
+    let is_rtl_token = |t: &str| {
+        t.chars().any(|c| {
+            let cp = c as u32;
+            (0x0600..=0x06FF).contains(&cp)
+                || (0x0750..=0x077F).contains(&cp)
+                || (0x08A0..=0x08FF).contains(&cp)
+        })
+    };
+
+    // Reverse whole token stream cleanly, reversing internal Arabic characters when visual scan decoded RTL chars backwards.
+    let mut logical_tokens: Vec<String> = Vec::with_capacity(tokens.len());
+    for &tok in tokens.iter().rev() {
+        if is_rtl_token(tok) {
+            logical_tokens.push(tok.chars().rev().collect());
+        } else {
+            logical_tokens.push(tok.to_string());
+        }
+    }
+    logical_tokens.join(" ")
+}
+
+/// Computes exact Unicode scalar Character Error Rate (`edits / max(ref_len, 1)`).
+pub fn character_error_rate(reference: &str, hypothesis: &str) -> f64 {
+    let ref_chars: Vec<char> = reference.chars().collect();
+    let hyp_chars: Vec<char> = hypothesis.chars().collect();
+    if ref_chars.is_empty() {
+        return if hyp_chars.is_empty() { 0.0 } else { 1.0 };
+    }
+    let dist = levenshtein_slice(&ref_chars, &hyp_chars);
+    (dist as f64) / (ref_chars.len() as f64)
+}
+
+/// Computes whitespace-tokenized Word Error Rate (`word_edits / max(ref_words, 1)`).
+pub fn word_error_rate(reference: &str, hypothesis: &str) -> f64 {
+    let ref_words: Vec<&str> = reference.split_whitespace().collect();
+    let hyp_words: Vec<&str> = hypothesis.split_whitespace().collect();
+    if ref_words.is_empty() {
+        return if hyp_words.is_empty() { 0.0 } else { 1.0 };
+    }
+    let dist = levenshtein_slice(&ref_words, &hyp_words);
+    (dist as f64) / (ref_words.len() as f64)
+}
+
+/// Ground-truth vs recognized hypothesis pair for multilingual evaluation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MultilingualEvalSample {
+    /// Sample script classification.
+    pub script: OcrScriptFamily,
+    /// Ground-truth UTF-8 reference string.
+    pub reference: String,
+    /// OCR output hypothesis string.
+    pub hypothesis: String,
+}
+
+/// Aggregated multilingual CER/WER benchmark report.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MultilingualAccuracyReport {
+    /// Total evaluated samples.
+    pub sample_count: usize,
+    /// Overall mean Character Error Rate (`0.0` = perfect).
+    pub mean_cer: f64,
+    /// Overall mean Word Error Rate.
+    pub mean_wer: f64,
+    /// Per-script mean CER breakdown.
+    pub per_script_cer: BTreeMap<OcrScriptFamily, f64>,
+}
+
+/// Evaluates CER and WER across a slice of multilingual ground-truth/hypothesis pairs.
+pub fn evaluate_multilingual_accuracy(
+    samples: &[MultilingualEvalSample],
+) -> MultilingualAccuracyReport {
+    if samples.is_empty() {
+        return MultilingualAccuracyReport {
+            sample_count: 0,
+            mean_cer: 0.0,
+            mean_wer: 0.0,
+            per_script_cer: BTreeMap::new(),
+        };
+    }
+
+    let mut total_cer = 0.0f64;
+    let mut total_wer = 0.0f64;
+    let mut by_script: BTreeMap<OcrScriptFamily, (f64, usize)> = BTreeMap::new();
+
+    for sample in samples {
+        let cer = character_error_rate(&sample.reference, &sample.hypothesis);
+        let wer = word_error_rate(&sample.reference, &sample.hypothesis);
+        total_cer += cer;
+        total_wer += wer;
+        let entry = by_script.entry(sample.script).or_insert((0.0, 0));
+        entry.0 += cer;
+        entry.1 += 1;
+    }
+
+    let per_script_cer = by_script
+        .into_iter()
+        .map(|(k, (sum, n))| (k, sum / (n as f64)))
+        .collect();
+
+    let n = samples.len() as f64;
+    MultilingualAccuracyReport {
+        sample_count: samples.len(),
+        mean_cer: total_cer / n,
+        mean_wer: total_wer / n,
+        per_script_cer,
+    }
+}
+
+fn normalize_lang_subtag(tag: &str) -> String {
+    let trimmed = tag.trim().to_ascii_lowercase();
+    trimmed.split(['-', '_']).next().unwrap_or("").to_string()
+}
+
+fn levenshtein_slice<T: PartialEq>(a: &[T], b: &[T]) -> usize {
+    let n = b.len();
+    let mut prev: Vec<usize> = (0..=n).collect();
+    let mut curr = vec![0usize; n + 1];
+
+    for (i, ca) in a.iter().enumerate() {
+        curr[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            let del = prev[j + 1] + 1;
+            let ins = curr[j] + 1;
+            let sub = prev[j] + cost;
+            curr[j + 1] = del.min(ins).min(sub);
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[n]
+}

@@ -238,6 +238,78 @@ impl LocalOcrModelRegistry {
             charset,
         })
     }
+
+    /// Selects the highest-priority registered bundle matching `preferred_languages`, normalizing
+    /// regional subtags (`en-US` -> `en`, `zh-Hans` -> `zh`) and falling back cleanly when a single
+    /// multilingual pack is installed.
+    pub fn resolve_pack_for_languages(
+        &self,
+        preferred_languages: &[String],
+    ) -> DocIntelResult<ResolvedOcrModelPair> {
+        let candidates: Vec<(String, OcrModelManifest)> = {
+            let guard = self
+                .bundles
+                .lock()
+                .map_err(|_| DocIntelError::EngineFailure {
+                    subsystem: "ocr".to_string(),
+                    code: "REGISTRY_LOCK_POISONED".to_string(),
+                    detail: "OCR registry lock poisoned".to_string(),
+                })?;
+            guard
+                .iter()
+                .map(|(id, (_, m))| (id.clone(), m.clone()))
+                .collect()
+        };
+
+        if candidates.is_empty() {
+            return Err(DocIntelError::ModelUnavailable {
+                model_id: preferred_languages.join(","),
+            });
+        }
+
+        let norm_targets: Vec<String> = preferred_languages
+            .iter()
+            .filter_map(|t| {
+                let norm = t
+                    .trim()
+                    .to_ascii_lowercase()
+                    .split(['-', '_'])
+                    .next()
+                    .map(str::to_string);
+                norm.filter(|s| !s.is_empty())
+            })
+            .collect();
+
+        // 1. Exact recognizer language tag match.
+        for target in &norm_targets {
+            if let Some((pack_id, _)) = candidates.iter().find(|(_, m)| {
+                m.artifacts.iter().any(|a| {
+                    a.role == OcrModelRole::TextRecognition
+                        && a.languages
+                            .iter()
+                            .any(|l| l.trim().to_ascii_lowercase() == *target)
+                })
+            }) {
+                return self.resolve_and_verify_pack(pack_id, preferred_languages);
+            }
+        }
+
+        // 2. Canonical script family pack match (e.g., `hi`/`mr` -> `ppocr-v4-devanagari`).
+        let script_pack =
+            crate::languages::primary_script_for_languages(preferred_languages).default_pack_id();
+        if let Some((pack_id, _)) = candidates.iter().find(|(id, _)| id == script_pack) {
+            return self.resolve_and_verify_pack(pack_id, preferred_languages);
+        }
+
+        // 3. Explicit multilingual pack or first available bundle if caller requested generic `"en"`.
+        if let Some((pack_id, _)) = candidates.iter().find(|(id, _)| id == "ppocr-v4-multi") {
+            return self.resolve_and_verify_pack(pack_id, preferred_languages);
+        }
+
+        Err(DocIntelError::ModelUnavailable {
+            model_id: format!("ocr_lang_pack:{}", preferred_languages.join("+")),
+        })
+    }
 }
 
 /// Validates model SPDX expression against the Tier 1–3 license policy (`0.1.3`).

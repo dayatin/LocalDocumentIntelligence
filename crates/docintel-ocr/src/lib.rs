@@ -1,18 +1,29 @@
 //! Native Rust PaddleOCR ONNX pipeline, optional Tesseract fallback, reading order, tables, and math (`ADR-005`).
 //!
-//! Zero network dependencies permitted (`REQ-OCR-001`, `REQ-SEC-001`).
+//! Zero network dependencies permitted (`REQ-OCR-001`, `REQ-OCR-002`, `REQ-SEC-001`).
 
 pub mod engine;
+pub mod languages;
 pub mod registry;
+pub mod tesseract;
 pub mod types;
 
 pub use engine::{
-    align_det_dimensions, image_to_imagenet_nchw, OcrEngine, PaddleOcrEngine, PaddleOrtRuntimeLink,
+    align_det_dimensions, image_to_imagenet_nchw, MultiScriptOcrRouter, OcrEngine, PaddleOcrEngine,
+    PaddleOrtRuntimeLink,
+};
+pub use languages::{
+    builtin_language_packs, character_error_rate, detect_dominant_script,
+    evaluate_multilingual_accuracy, lookup_language_descriptor, normalize_ocr_unicode,
+    primary_script_for_languages, reorder_visual_rtl_line_to_logical, resolve_tesseract_lang_arg,
+    word_error_rate, LanguagePackDescriptor, MultilingualAccuracyReport, MultilingualEvalSample,
+    OcrScriptFamily,
 };
 pub use registry::{
     sha256_hex, validate_ocr_license, verify_file_sha256, LocalOcrModelRegistry, OcrModelArtifact,
     OcrModelManifest, OcrModelRole, ResolvedOcrModelPair,
 };
+pub use tesseract::{parse_tesseract_tsv, TesseractOcrEngine};
 pub use types::{
     OcrBackendKind, OcrBlock, OcrBlockKind, OcrLine, OcrOptions, OcrWord, PageOcrResult,
 };

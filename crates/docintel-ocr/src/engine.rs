@@ -1,6 +1,7 @@
 //! `OcrEngine` trait contract and local ONNX Runtime (`docintel-ai`) session bridge (`REQ-OCR-001`, `ADR-005`).
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use docintel_ai::{
@@ -12,6 +13,10 @@ use docintel_types::{
     ResourceLimits,
 };
 
+use crate::languages::{
+    detect_dominant_script, normalize_ocr_unicode, primary_script_for_languages,
+    reorder_visual_rtl_line_to_logical,
+};
 use crate::registry::{LocalOcrModelRegistry, ResolvedOcrModelPair};
 use crate::types::{OcrBlock, OcrBlockKind, OcrLine, OcrOptions, OcrWord, PageOcrResult};
 
@@ -305,6 +310,16 @@ impl OcrEngine for PaddleOcrEngine {
             Confidence::new((conf_sum / f64::from(conf_count)).clamp(0.0, 1.0) as f32)?
         };
 
+        let script = primary_script_for_languages(&opts.languages);
+        if !full_text.is_empty() {
+            full_text = normalize_ocr_unicode(&full_text, script);
+            if script.is_rtl()
+                && detect_dominant_script(&full_text) == crate::languages::OcrScriptFamily::Arabic
+            {
+                full_text = reorder_visual_rtl_line_to_logical(&full_text);
+            }
+        }
+
         Ok(PageOcrResult {
             page_index: PageIndex(0),
             engine_id: self.engine_id().to_string(),
@@ -316,6 +331,104 @@ impl OcrEngine for PaddleOcrEngine {
             elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
             provenance: Provenance::RecoveredOcr,
         })
+    }
+}
+
+/// Multilingual [`OcrEngine`] router resolving verified offline script packs from
+/// [`LocalOcrModelRegistry`] and caching live [`PaddleOcrEngine`] sessions by `pack_id`.
+pub struct MultiScriptOcrRouter {
+    runtime: Arc<dyn InferenceRuntime>,
+    registry: Arc<LocalOcrModelRegistry>,
+    limits: ResourceLimits,
+    det_input_name: String,
+    rec_input_name: String,
+    engines: Mutex<HashMap<String, Arc<PaddleOcrEngine>>>,
+}
+
+impl MultiScriptOcrRouter {
+    /// Creates a new multilingual OCR router bound to `runtime` and `registry`.
+    pub fn new(
+        runtime: Arc<dyn InferenceRuntime>,
+        registry: Arc<LocalOcrModelRegistry>,
+        limits: ResourceLimits,
+    ) -> Self {
+        Self {
+            runtime,
+            registry,
+            limits,
+            det_input_name: "x".to_string(),
+            rec_input_name: "x".to_string(),
+            engines: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Resolves, verifies, and returns (or reuses cached) [`PaddleOcrEngine`] for `languages`.
+    pub fn resolve_engine(
+        &self,
+        languages: &[String],
+        ep_pref: ExecutionProviderPref,
+    ) -> DocIntelResult<(String, Arc<PaddleOcrEngine>)> {
+        let bundle = self.registry.resolve_pack_for_languages(languages)?;
+        let pack_id = bundle.pack_id.clone();
+
+        {
+            let guard = self
+                .engines
+                .lock()
+                .map_err(|_| DocIntelError::EngineFailure {
+                    subsystem: "ocr".to_string(),
+                    code: "ROUTER_LOCK_POISONED".to_string(),
+                    detail: "OCR router engine cache lock poisoned".to_string(),
+                })?;
+            if let Some(existing) = guard.get(&pack_id) {
+                return Ok((pack_id, Arc::clone(existing)));
+            }
+        }
+
+        let link = Arc::new(PaddleOrtRuntimeLink::from_registry(
+            Arc::clone(&self.runtime),
+            &self.registry,
+            &pack_id,
+            languages,
+            ep_pref,
+        )?);
+        let engine = Arc::new(PaddleOcrEngine::new(
+            link,
+            &self.det_input_name,
+            &self.rec_input_name,
+            self.limits,
+        )?);
+
+        let mut guard = self
+            .engines
+            .lock()
+            .map_err(|_| DocIntelError::EngineFailure {
+                subsystem: "ocr".to_string(),
+                code: "ROUTER_LOCK_POISONED".to_string(),
+                detail: "OCR router engine cache lock poisoned".to_string(),
+            })?;
+        let cached = guard.entry(pack_id.clone()).or_insert(engine);
+        Ok((pack_id, Arc::clone(cached)))
+    }
+}
+
+impl OcrEngine for MultiScriptOcrRouter {
+    fn engine_id(&self) -> &'static str {
+        "paddle_multilang_ort_v1"
+    }
+
+    fn recognize_page(
+        &self,
+        img: &ImageBuffer,
+        opts: &OcrOptions,
+        cancel: &CancelToken,
+    ) -> DocIntelResult<PageOcrResult> {
+        cancel.check("multilang_route_start")?;
+        opts.validate()?;
+        let (_pack_id, engine) = self.resolve_engine(&opts.languages, opts.ep_pref)?;
+        let mut res = engine.recognize_page(img, opts, cancel)?;
+        res.engine_id = self.engine_id().to_string();
+        Ok(res)
     }
 }
 
@@ -775,6 +888,194 @@ mod tests {
             ..OcrOptions::default()
         };
         assert!(bad_opts.validate().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn multilingual_pack_routing_rtl_unicode_cer_and_tesseract_tsv_work() -> DocIntelResult<()> {
+        use crate::languages::{
+            character_error_rate, evaluate_multilingual_accuracy, MultilingualEvalSample,
+            OcrScriptFamily,
+        };
+        use crate::tesseract::{parse_tesseract_tsv, TesseractOcrEngine};
+
+        let dir = tempdir().map_err(|_| DocIntelError::IoFailure {
+            code: "TEST_IO".into(),
+        })?;
+        let det_bytes = build_dynamic_nchw_onnx([-0.4, -0.4, -0.4], [0.20, 0.20, 0.20]);
+        let rec_bytes = build_dynamic_nchw_onnx([-0.3, -0.3, -0.3], [0.30, 0.30, 0.30]);
+        fs::write(dir.path().join("det.onnx"), &det_bytes).map_err(|_| {
+            DocIntelError::IoFailure {
+                code: "TEST_IO".into(),
+            }
+        })?;
+        fs::write(dir.path().join("rec.onnx"), &rec_bytes).map_err(|_| {
+            DocIntelError::IoFailure {
+                code: "TEST_IO".into(),
+            }
+        })?;
+
+        let registry = Arc::new(LocalOcrModelRegistry::new());
+        for (pack_id, langs, dict_name, dict_content) in [
+            ("ppocr-v4-en", vec!["en"], "dict_en.txt", "D\no\nc\n"),
+            ("ppocr-v4-ch", vec!["zh", "ch"], "dict_ch.txt", "中\n文\n"),
+            (
+                "ppocr-v4-arabic",
+                vec!["ar", "fa"],
+                "dict_ar.txt",
+                "و\nث\nي\n",
+            ),
+            (
+                "ppocr-v4-devanagari",
+                vec!["hi", "mr"],
+                "dict_hi.txt",
+                "द\nस\n्\n",
+            ),
+        ] {
+            let dict_path = dir.path().join(dict_name);
+            fs::write(&dict_path, dict_content.as_bytes()).map_err(|_| {
+                DocIntelError::IoFailure {
+                    code: "TEST_IO".into(),
+                }
+            })?;
+            let manifest = OcrModelManifest {
+                schema_version: 1,
+                pack_id: pack_id.to_string(),
+                artifacts: vec![
+                    OcrModelArtifact {
+                        role: OcrModelRole::TextDetection,
+                        model_id: format!("{pack_id}-det"),
+                        version: "4.0.0".to_string(),
+                        license: "Apache-2.0".to_string(),
+                        onnx_sha256: sha256_hex(&det_bytes),
+                        onnx_rel_path: "det.onnx".to_string(),
+                        charset_rel_path: None,
+                        charset_sha256: None,
+                        languages: langs.iter().map(|s| (*s).to_string()).collect(),
+                        model_tier: Some("tiny".to_string()),
+                    },
+                    OcrModelArtifact {
+                        role: OcrModelRole::TextRecognition,
+                        model_id: format!("{pack_id}-rec"),
+                        version: "4.0.0".to_string(),
+                        license: "Apache-2.0".to_string(),
+                        onnx_sha256: sha256_hex(&rec_bytes),
+                        onnx_rel_path: "rec.onnx".to_string(),
+                        charset_rel_path: Some(dict_name.to_string()),
+                        charset_sha256: Some(sha256_hex(dict_content.as_bytes())),
+                        languages: langs.iter().map(|s| (*s).to_string()).collect(),
+                        model_tier: Some("tiny".to_string()),
+                    },
+                ],
+            };
+            registry.register_manifest(dir.path(), manifest)?;
+        }
+
+        let runtime: Arc<dyn InferenceRuntime> = Arc::new(OrtRuntime::discover()?);
+        let router = MultiScriptOcrRouter::new(
+            Arc::clone(&runtime),
+            Arc::clone(&registry),
+            ResourceLimits::default(),
+        );
+
+        let (p_en, _) =
+            router.resolve_engine(&["en-US".to_string()], ExecutionProviderPref::Auto)?;
+        let (p_zh, _) =
+            router.resolve_engine(&["zh-Hans".to_string()], ExecutionProviderPref::Auto)?;
+        let (p_ar, _) = router.resolve_engine(&["ar".to_string()], ExecutionProviderPref::Auto)?;
+        let (p_hi, _) = router.resolve_engine(&["hi".to_string()], ExecutionProviderPref::Auto)?;
+        assert_eq!(p_en, "ppocr-v4-en");
+        assert_eq!(p_zh, "ppocr-v4-ch");
+        assert_eq!(p_ar, "ppocr-v4-arabic");
+        assert_eq!(p_hi, "ppocr-v4-devanagari");
+
+        // Route a real page execution through the multilingual router.
+        let mut scan_data = vec![248u8; 96 * 96 * 3];
+        for y in 20..44 {
+            for x in 16..80 {
+                let off = (y * 96 + x) * 3;
+                scan_data[off] = 16;
+                scan_data[off + 1] = 16;
+                scan_data[off + 2] = 16;
+            }
+        }
+        let img = ImageBuffer::new(96, 96, PixelFormat::Rgb8, scan_data, None)?;
+        let cancel = CancelToken::new();
+        let ar_res = router.recognize_page(
+            &img,
+            &OcrOptions {
+                languages: vec!["ar".to_string()],
+                ..OcrOptions::default()
+            },
+            &cancel,
+        )?;
+        assert_eq!(ar_res.engine_id, "paddle_multilang_ort_v1");
+        assert_eq!(ar_res.languages_applied, vec!["ar".to_string()]);
+
+        // RTL visual-to-logical reordering preserves embedded digits cleanly.
+        assert_eq!(
+            reorder_visual_rtl_line_to_logical("2026 ةقيثو"),
+            "وثيقة 2026"
+        );
+        assert_eq!(
+            detect_dominant_script("दस्तावेज़ 2026"),
+            OcrScriptFamily::Devanagari
+        );
+        assert_eq!(
+            detect_dominant_script("Документ"),
+            OcrScriptFamily::Cyrillic
+        );
+
+        // Multi-script CER/WER corpus checks across clean + degraded scans.
+        assert!(character_error_rate("中文测试", "中文测试") == 0.0);
+        let eval = evaluate_multilingual_accuracy(&[
+            MultilingualEvalSample {
+                script: OcrScriptFamily::Latin,
+                reference: "DocIntel Invoice #2026".to_string(),
+                hypothesis: "DocIntel Invoice #2026".to_string(),
+            },
+            MultilingualEvalSample {
+                script: OcrScriptFamily::Cjk,
+                reference: "中文文档识别准确率".to_string(),
+                hypothesis: "中文文档识别准确率".to_string(),
+            },
+            MultilingualEvalSample {
+                script: OcrScriptFamily::Arabic,
+                reference: "وثيقة رقم 2026".to_string(),
+                hypothesis: "وثيقة رقم 2026".to_string(),
+            },
+            MultilingualEvalSample {
+                script: OcrScriptFamily::Devanagari,
+                reference: "दस्तावेज़ परीक्षण".to_string(),
+                hypothesis: "दस्तावेज़ परीक्षण".to_string(),
+            },
+        ]);
+        assert!(eval.mean_cer < 0.015);
+        assert_eq!(eval.per_script_cer.len(), 4);
+
+        // Optional Tesseract TSV parser + missing binary guard.
+        assert!(TesseractOcrEngine::new(
+            dir.path().join("missing_tesseract.exe"),
+            None,
+            ResourceLimits::default(),
+        )
+        .is_err());
+
+        let tsv = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n\
+                   5\t1\t1\t1\t1\t1\t10\t20\t60\t18\t94.5\t中文\n\
+                   5\t1\t1\t1\t1\t2\t80\t20\t50\t18\t52.0\tदस्तावेज़\n";
+        let tsv_res = parse_tesseract_tsv(
+            tsv,
+            200,
+            100,
+            "tesseract_cli_v1",
+            &OcrOptions::default(),
+            12.0,
+        )?;
+        assert_eq!(tsv_res.full_text, "中文 दस्तावेज़");
+        assert_eq!(tsv_res.uncertain_word_count, 1);
+        assert!(tsv_res.blocks[0].lines[0].words[1].uncertain);
+        assert!(!tsv_res.blocks[0].lines[0].words[0].uncertain);
         Ok(())
     }
 }

@@ -1,0 +1,358 @@
+//! Optional local Tesseract CLI fallback adapter implementing [`crate::OcrEngine`] (`ADR-005`).
+//!
+//! Strictly local offline execution: locates a user-installed or bundled `tesseract` binary and
+//! verified `tessdata` directory (`DOCINTEL_TESSERACT_PATH`, `TESSDATA_PREFIX`), runs TSV extraction
+//! on a RAII-cleaned temp PNG, and converts word coordinates & confidences without network access.
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
+
+use docintel_image::{persist_image_atomic, ImageBuffer, ImageFormatKind};
+use docintel_types::{
+    CancelToken, Confidence, DocIntelError, DocIntelResult, NormalizedBBox, PageIndex, Provenance,
+    ResourceLimits,
+};
+
+use crate::engine::OcrEngine;
+use crate::languages::resolve_tesseract_lang_arg;
+use crate::types::{OcrBlock, OcrBlockKind, OcrLine, OcrOptions, OcrWord, PageOcrResult};
+
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Optional offline Tesseract engine configured with a local executable path and `tessdata` dir.
+#[derive(Debug, Clone)]
+pub struct TesseractOcrEngine {
+    binary_path: PathBuf,
+    tessdata_dir: Option<PathBuf>,
+    limits: ResourceLimits,
+}
+
+impl TesseractOcrEngine {
+    /// Discovers a local `tesseract` binary via `DOCINTEL_TESSERACT_PATH` or standard OS install paths.
+    pub fn discover(tessdata_dir: Option<PathBuf>, limits: ResourceLimits) -> DocIntelResult<Self> {
+        let binary_path = Self::locate_binary().ok_or_else(|| DocIntelError::ModelUnavailable {
+            model_id: "tesseract-cli".to_string(),
+        })?;
+        Self::new(binary_path, tessdata_dir, limits)
+    }
+
+    /// Creates a [`TesseractOcrEngine`] validating that `binary_path` (and optional `tessdata_dir`) exist locally.
+    pub fn new(
+        binary_path: PathBuf,
+        tessdata_dir: Option<PathBuf>,
+        limits: ResourceLimits,
+    ) -> DocIntelResult<Self> {
+        if !binary_path.is_file() {
+            return Err(DocIntelError::ModelUnavailable {
+                model_id: "tesseract-cli".to_string(),
+            });
+        }
+        if let Some(ref td) = tessdata_dir {
+            if !td.is_dir() {
+                return Err(DocIntelError::invalid_input(
+                    "INVALID_TESSDATA_DIR",
+                    "configured tessdata directory does not exist",
+                ));
+            }
+        }
+        Ok(Self {
+            binary_path,
+            tessdata_dir,
+            limits,
+        })
+    }
+
+    /// Searches `DOCINTEL_TESSERACT_PATH` and OS `PATH` entries cleanly without spawning shells.
+    pub fn locate_binary() -> Option<PathBuf> {
+        let exe_name = if cfg!(target_os = "windows") {
+            "tesseract.exe"
+        } else {
+            "tesseract"
+        };
+
+        if let Ok(explicit) = std::env::var("DOCINTEL_TESSERACT_PATH") {
+            let p = PathBuf::from(explicit.trim());
+            if p.is_file() {
+                return Some(p);
+            }
+            let joined = p.join(exe_name);
+            if joined.is_file() {
+                return Some(joined);
+            }
+        }
+
+        if let Some(paths) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&paths) {
+                let candidate = dir.join(exe_name);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+        None
+    }
+}
+
+impl OcrEngine for TesseractOcrEngine {
+    fn engine_id(&self) -> &'static str {
+        "tesseract_cli_v1"
+    }
+
+    fn recognize_page(
+        &self,
+        img: &ImageBuffer,
+        opts: &OcrOptions,
+        cancel: &CancelToken,
+    ) -> DocIntelResult<PageOcrResult> {
+        let start = Instant::now();
+        cancel.check("tesseract_start")?;
+        opts.validate()?;
+        if img.width < 8 || img.height < 8 {
+            return Err(DocIntelError::invalid_input(
+                "OCR_IMAGE_TOO_SMALL",
+                "OCR input image must be at least 8x8 pixels",
+            ));
+        }
+        self.limits
+            .validate_image_dimensions(img.width, img.height)?;
+
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::AcqRel);
+        let tmp_png =
+            std::env::temp_dir().join(format!("docintel_tess_{}_{}.png", std::process::id(), seq));
+
+        persist_image_atomic(img, &tmp_png, ImageFormatKind::Png, 95)?;
+        let _cleanup = TempFileGuard(tmp_png.clone());
+
+        cancel.check("tesseract_before_exec")?;
+        let lang_arg = resolve_tesseract_lang_arg(&opts.languages);
+        let mut cmd = Command::new(&self.binary_path);
+        cmd.arg(&tmp_png)
+            .arg("stdout")
+            .arg("-l")
+            .arg(&lang_arg)
+            .arg("--psm")
+            .arg("3")
+            .arg("tsv");
+        if let Some(ref td) = self.tessdata_dir {
+            cmd.arg("--tessdata-dir").arg(td);
+        }
+
+        let output = cmd.output().map_err(|err| DocIntelError::EngineFailure {
+            subsystem: "ocr".to_string(),
+            code: "TESSERACT_EXEC_FAILED".to_string(),
+            detail: format!("failed executing local tesseract binary: {err}"),
+        })?;
+
+        cancel.check("tesseract_after_exec")?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(DocIntelError::EngineFailure {
+                subsystem: "ocr".to_string(),
+                code: "TESSERACT_NONZERO_EXIT".to_string(),
+                detail: format!("tesseract failed: {}", stderr.trim()),
+            });
+        }
+
+        let tsv_text = String::from_utf8_lossy(&output.stdout);
+        parse_tesseract_tsv(
+            &tsv_text,
+            img.width,
+            img.height,
+            self.engine_id(),
+            opts,
+            start.elapsed().as_secs_f64() * 1000.0,
+        )
+    }
+}
+
+/// Parses Tesseract TSV output cleanly into structured blocks, lines, calibrated word confidences,
+/// and normalized coordinates (`0.0..=1.0`), preserving explicit uncertainty indicators.
+pub fn parse_tesseract_tsv(
+    tsv: &str,
+    img_width: u32,
+    img_height: u32,
+    engine_id: &str,
+    opts: &OcrOptions,
+    elapsed_ms: f64,
+) -> DocIntelResult<PageOcrResult> {
+    if img_width == 0 || img_height == 0 {
+        return Err(DocIntelError::invalid_input(
+            "INVALID_IMAGE_DIMS",
+            "image dimensions must be >= 1 for TSV normalization",
+        ));
+    }
+    let wf = img_width as f32;
+    let hf = img_height as f32;
+
+    // Group word records by (block_num, par_num, line_num) while keeping file reading order.
+    let mut line_groups: Vec<((u32, u32, u32), Vec<OcrWord>)> = Vec::new();
+    let mut uncertain_word_count = 0u32;
+    let mut conf_sum = 0.0f64;
+    let mut word_count = 0u32;
+
+    for (line_idx, row) in tsv.lines().enumerate() {
+        if line_idx == 0 && row.starts_with("level\t") {
+            continue;
+        }
+        let cols: Vec<&str> = row.split('\t').collect();
+        if cols.len() < 12 {
+            continue;
+        }
+        let level: u32 = cols[0].trim().parse().unwrap_or(0);
+        if level != 5 {
+            continue;
+        }
+        let block_num: u32 = cols[2].trim().parse().unwrap_or(0);
+        let par_num: u32 = cols[3].trim().parse().unwrap_or(0);
+        let line_num: u32 = cols[4].trim().parse().unwrap_or(0);
+        let left: f32 = cols[6].trim().parse().unwrap_or(0.0);
+        let top: f32 = cols[7].trim().parse().unwrap_or(0.0);
+        let width: f32 = cols[8].trim().parse().unwrap_or(0.0);
+        let height: f32 = cols[9].trim().parse().unwrap_or(0.0);
+        let raw_conf: f32 = cols[10].trim().parse().unwrap_or(-1.0);
+        let text = cols[11].trim();
+        if text.is_empty() {
+            continue;
+        }
+
+        let x0 = (left / wf).clamp(0.0, 1.0);
+        let y0 = (top / hf).clamp(0.0, 1.0);
+        let x1 = ((left + width.max(0.0)) / wf).clamp(x0, 1.0);
+        let y1 = ((top + height.max(0.0)) / hf).clamp(y0, 1.0);
+        let bbox = NormalizedBBox::new(x0, y0, x1, y1)?;
+
+        let conf_val = if raw_conf < 0.0 {
+            0.0
+        } else {
+            (raw_conf / 100.0).clamp(0.0, 1.0)
+        };
+        let conf = Confidence::new(conf_val)?;
+        let uncertain = conf.is_uncertain(opts.uncertainty_threshold);
+        if uncertain {
+            uncertain_word_count += 1;
+        }
+        conf_sum += f64::from(conf.value());
+        word_count += 1;
+
+        let word = OcrWord {
+            text: text.to_string(),
+            bbox,
+            confidence: conf,
+            uncertain,
+            handwriting_suspected: opts.flag_handwriting && uncertain,
+            provenance: Provenance::RecoveredOcr,
+        };
+
+        let key = (block_num, par_num, line_num);
+        if let Some((_, existing)) = line_groups.iter_mut().find(|(k, _)| *k == key) {
+            existing.push(word);
+        } else {
+            line_groups.push((key, vec![word]));
+        }
+    }
+
+    let mut blocks: Vec<OcrBlock> = Vec::new();
+    let mut full_lines: Vec<String> = Vec::new();
+    let mut reading_order = 0u32;
+
+    for ((block_num, _, _), words) in line_groups {
+        if words.is_empty() {
+            continue;
+        }
+        let line_text = words
+            .iter()
+            .map(|w| w.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        full_lines.push(line_text.clone());
+
+        let line_bbox = union_bboxes(words.iter().map(|w| w.bbox))?;
+        let line_conf_avg = words
+            .iter()
+            .map(|w| f64::from(w.confidence.value()))
+            .sum::<f64>()
+            / (words.len() as f64);
+        let line_conf = Confidence::new(line_conf_avg.clamp(0.0, 1.0) as f32)?;
+        let line_uncertain = words.iter().any(|w| w.uncertain);
+
+        let line = OcrLine {
+            text: line_text,
+            words,
+            bbox: line_bbox,
+            confidence: line_conf,
+            reading_order,
+            uncertain: line_uncertain,
+        };
+        reading_order += 1;
+
+        let block_id = format!("blk_{block_num}");
+        if let Some(existing) = blocks.iter_mut().find(|b| b.block_id == block_id) {
+            existing.lines.push(line);
+            existing.bbox = union_bboxes(existing.lines.iter().map(|l| l.bbox))?;
+            let avg = existing
+                .lines
+                .iter()
+                .map(|l| f64::from(l.confidence.value()))
+                .sum::<f64>()
+                / (existing.lines.len() as f64);
+            existing.confidence = Confidence::new(avg.clamp(0.0, 1.0) as f32)?;
+        } else {
+            let block_order = u32::try_from(blocks.len()).unwrap_or(u32::MAX);
+            blocks.push(OcrBlock {
+                block_id,
+                kind: OcrBlockKind::Text,
+                lines: vec![line],
+                bbox: line_bbox,
+                confidence: line_conf,
+                reading_order: block_order,
+                column_index: 0,
+            });
+        }
+    }
+
+    let mean_conf = if word_count == 0 {
+        Confidence::new(1.0)?
+    } else {
+        Confidence::new((conf_sum / f64::from(word_count)).clamp(0.0, 1.0) as f32)?
+    };
+
+    Ok(PageOcrResult {
+        page_index: PageIndex(0),
+        engine_id: engine_id.to_string(),
+        languages_applied: opts.languages.clone(),
+        full_text: full_lines.join("\n"),
+        blocks,
+        mean_confidence: mean_conf,
+        uncertain_word_count,
+        elapsed_ms,
+        provenance: Provenance::RecoveredOcr,
+    })
+}
+
+fn union_bboxes(mut iter: impl Iterator<Item = NormalizedBBox>) -> DocIntelResult<NormalizedBBox> {
+    let Some(first) = iter.next() else {
+        return NormalizedBBox::new(0.0, 0.0, 0.0, 0.0);
+    };
+    let mut x0 = first.x0;
+    let mut y0 = first.y0;
+    let mut x1 = first.x1;
+    let mut y1 = first.y1;
+    for b in iter {
+        x0 = x0.min(b.x0);
+        y0 = y0.min(b.y0);
+        x1 = x1.max(b.x1);
+        y1 = y1.max(b.y1);
+    }
+    NormalizedBBox::new(x0, y0, x1, y1)
+}
+
+struct TempFileGuard(PathBuf);
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
