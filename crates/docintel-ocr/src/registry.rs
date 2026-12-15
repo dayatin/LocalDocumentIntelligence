@@ -116,6 +116,13 @@ pub struct ResolvedOcrModelPair {
     pub math_charset: Vec<String>,
 }
 
+impl ResolvedOcrModelPair {
+    /// Returns `true` when the recognition dictionary has at least one token entry (`1.1.1`).
+    pub fn has_non_empty_charset(&self) -> bool {
+        !self.charset.is_empty()
+    }
+}
+
 /// Thread-safe offline registry mapping pack IDs to verified local OCR bundles (`0` network calls).
 #[derive(Debug, Default)]
 pub struct LocalOcrModelRegistry {
@@ -128,9 +135,19 @@ impl LocalOcrModelRegistry {
         Self::default()
     }
 
-    /// Registers a local bundle directory by validating its `manifest.json` file (offline).
+    /// Registers a local bundle directory by validating its `manifest.json` (or `ocr_manifest.json`) offline.
     pub fn register_bundle_dir(&self, bundle_dir: &Path) -> DocIntelResult<String> {
-        let manifest_path = bundle_dir.join("manifest.json");
+        let primary = bundle_dir.join("manifest.json");
+        let manifest_path = if primary.is_file() {
+            primary
+        } else {
+            let secondary = bundle_dir.join("ocr_manifest.json");
+            if secondary.is_file() {
+                secondary
+            } else {
+                primary
+            }
+        };
         let manifest = OcrModelManifest::from_json_file(&manifest_path)?;
         let pack_id = manifest.pack_id.clone();
         self.register_manifest(bundle_dir, manifest)?;

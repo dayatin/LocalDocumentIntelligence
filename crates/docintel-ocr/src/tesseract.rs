@@ -29,6 +29,19 @@ use crate::types::{OcrBlockKind, OcrLine, OcrOptions, OcrWord, PageOcrResult};
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
+/// Structured probe summary for a locally discovered Tesseract CLI installation (`1.1.1`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TesseractProbeInfo {
+    /// Resolved executable binary path.
+    pub binary_path: PathBuf,
+    /// Resolved `tessdata` directory path if present.
+    pub tessdata_dir: Option<PathBuf>,
+    /// Normalized installed language tags (mapped to DocIntel ISO codes where known).
+    pub languages: Vec<String>,
+    /// Reported version banner line (first non-empty line of `tesseract --version`).
+    pub version: Option<String>,
+}
+
 /// Optional offline Tesseract engine configured with a local executable path and `tessdata` dir.
 #[derive(Debug, Clone)]
 pub struct TesseractOcrEngine {
@@ -38,12 +51,57 @@ pub struct TesseractOcrEngine {
 }
 
 impl TesseractOcrEngine {
-    /// Discovers a local `tesseract` binary via `DOCINTEL_TESSERACT_PATH` or standard OS install paths.
+    /// Discovers a local `tesseract` binary via `DOCINTEL_TESSERACT_PATH`, app-bundled dirs,
+    /// OS `PATH`, or standard platform install directories, auto-locating `tessdata` when omitted.
     pub fn discover(tessdata_dir: Option<PathBuf>, limits: ResourceLimits) -> DocIntelResult<Self> {
         let binary_path = Self::locate_binary().ok_or_else(|| DocIntelError::ModelUnavailable {
             model_id: "tesseract-cli".to_string(),
         })?;
-        Self::new(binary_path, tessdata_dir, limits)
+        let resolved_tessdata = tessdata_dir.or_else(|| Self::locate_tessdata(Some(&binary_path)));
+        Self::new(binary_path, resolved_tessdata, limits)
+    }
+
+    /// Probes the local `tesseract` installation, verifying `--version` execution and enumerating
+    /// offline languages via `--list-langs` without spawning any shell (`1.1.1`).
+    pub fn probe_installation(tessdata_dir: Option<PathBuf>) -> Option<TesseractProbeInfo> {
+        let binary_path = Self::locate_binary()?;
+        let resolved_tessdata = tessdata_dir.or_else(|| Self::locate_tessdata(Some(&binary_path)));
+
+        let ver_out = Command::new(&binary_path).arg("--version").output().ok()?;
+        if !ver_out.status.success() {
+            return None;
+        }
+        let ver_str = String::from_utf8_lossy(&ver_out.stdout)
+            .lines()
+            .chain(String::from_utf8_lossy(&ver_out.stderr).lines())
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .map(str::to_string);
+
+        let mut langs_cmd = Command::new(&binary_path);
+        if let Some(ref td) = resolved_tessdata {
+            langs_cmd.arg("--tessdata-dir").arg(td);
+        }
+        langs_cmd.arg("--list-langs");
+
+        let mut languages = Vec::new();
+        if let Ok(lang_out) = langs_cmd.output() {
+            if lang_out.status.success() {
+                let raw = format!(
+                    "{}\n{}",
+                    String::from_utf8_lossy(&lang_out.stdout),
+                    String::from_utf8_lossy(&lang_out.stderr)
+                );
+                languages = parse_tesseract_list_langs(&raw);
+            }
+        }
+
+        Some(TesseractProbeInfo {
+            binary_path,
+            tessdata_dir: resolved_tessdata,
+            languages,
+            version: ver_str,
+        })
     }
 
     /// Creates a [`TesseractOcrEngine`] validating that `binary_path` (and optional `tessdata_dir`) exist locally.
@@ -72,7 +130,47 @@ impl TesseractOcrEngine {
         })
     }
 
-    /// Searches `DOCINTEL_TESSERACT_PATH` and OS `PATH` entries cleanly without spawning shells.
+    /// Locates local `tessdata` via `DOCINTEL_TESSDATA_DIR`, `TESSDATA_PREFIX`, binary-relative, and OS standard dirs.
+    pub fn locate_tessdata(binary_path: Option<&PathBuf>) -> Option<PathBuf> {
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        for env_key in ["DOCINTEL_TESSDATA_DIR", "TESSDATA_PREFIX"] {
+            if let Ok(val) = std::env::var(env_key) {
+                let p = PathBuf::from(val.trim());
+                if !val.trim().is_empty() {
+                    candidates.push(p.join("tessdata"));
+                    candidates.push(p);
+                }
+            }
+        }
+        if let Some(bin) = binary_path {
+            if let Some(dir) = bin.parent() {
+                candidates.push(dir.join("tessdata"));
+                candidates.push(dir.join("../share/tessdata"));
+                candidates.push(dir.join("../share/tesseract-ocr/5/tessdata"));
+                candidates.push(dir.join("../share/tesseract-ocr/4.00/tessdata"));
+            }
+        }
+        for std_dir in [
+            "/opt/homebrew/share/tessdata",
+            "/usr/local/share/tessdata",
+            "/usr/share/tesseract-ocr/5/tessdata",
+            "/usr/share/tesseract-ocr/4.00/tessdata",
+            "/usr/share/tessdata",
+        ] {
+            candidates.push(PathBuf::from(std_dir));
+        }
+        candidates
+            .into_iter()
+            .find(|dir| dir.is_dir() && dir.join("eng.traineddata").is_file())
+            .or_else(|| {
+                std::env::var("TESSDATA_PREFIX")
+                    .ok()
+                    .map(|v| PathBuf::from(v.trim()))
+                    .filter(|d| d.is_dir())
+            })
+    }
+
+    /// Searches `DOCINTEL_TESSERACT_PATH`, app-bundled executable dirs, OS `PATH`, and standard OS install dirs cleanly without spawning shells.
     pub fn locate_binary() -> Option<PathBuf> {
         let exe_name = if cfg!(target_os = "windows") {
             "tesseract.exe"
@@ -91,6 +189,20 @@ impl TesseractOcrEngine {
             }
         }
 
+        if let Ok(cur_exe) = std::env::current_exe() {
+            if let Some(exe_dir) = cur_exe.parent() {
+                for rel in [
+                    exe_dir.join(exe_name),
+                    exe_dir.join("bin").join(exe_name),
+                    exe_dir.join("tesseract").join(exe_name),
+                ] {
+                    if rel.is_file() {
+                        return Some(rel);
+                    }
+                }
+            }
+        }
+
         if let Some(paths) = std::env::var_os("PATH") {
             for dir in std::env::split_paths(&paths) {
                 let candidate = dir.join(exe_name);
@@ -99,6 +211,54 @@ impl TesseractOcrEngine {
                 }
             }
         }
+
+        #[cfg(target_os = "windows")]
+        {
+            for env_root in ["ProgramFiles", "ProgramFiles(x86)", "LocalAppData"] {
+                if let Ok(base) = std::env::var(env_root) {
+                    for candidate in [
+                        PathBuf::from(&base).join("Tesseract-OCR").join(exe_name),
+                        PathBuf::from(&base)
+                            .join("Programs")
+                            .join("Tesseract-OCR")
+                            .join(exe_name),
+                    ] {
+                        if candidate.is_file() {
+                            return Some(candidate);
+                        }
+                    }
+                }
+            }
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            for path in [
+                "/opt/homebrew/bin/tesseract",
+                "/usr/local/bin/tesseract",
+                "/opt/local/bin/tesseract",
+            ] {
+                let p = PathBuf::from(path);
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            for path in [
+                "/usr/bin/tesseract",
+                "/usr/local/bin/tesseract",
+                "/snap/bin/tesseract",
+            ] {
+                let p = PathBuf::from(path);
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+
         None
     }
 }
@@ -429,10 +589,53 @@ fn union_bboxes(mut iter: impl Iterator<Item = NormalizedBBox>) -> DocIntelResul
     NormalizedBBox::new(x0, y0, x1, y1)
 }
 
+/// Maps raw `tesseract --list-langs` output lines to normalized ISO/Tesseract tags (`1.1.1`).
+pub fn parse_tesseract_list_langs(raw: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with("List of available languages")
+            || trimmed.contains('(')
+            || trimmed.contains(':')
+            || trimmed.contains('\\')
+            || trimmed.contains('/')
+            || trimmed.eq_ignore_ascii_case("osd")
+        {
+            continue;
+        }
+        let code = trimmed.to_ascii_lowercase();
+        let mapped = crate::languages::builtin_language_packs()
+            .iter()
+            .find(|p| p.tesseract_code == code)
+            .map(|p| p.iso_code.to_string())
+            .unwrap_or(code);
+        if !out.contains(&mapped) {
+            out.push(mapped);
+        }
+    }
+    out
+}
+
 struct TempFileGuard(PathBuf);
 
 impl Drop for TempFileGuard {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_tesseract_list_langs;
+
+    #[test]
+    fn parse_tesseract_list_langs_maps_codes_and_skips_osd() {
+        let sample = "List of available languages in \"C:/Tesseract/tessdata/\" (4):\neng\nfra\nscript/Latin\nosd\nhin\neng\n";
+        let langs = parse_tesseract_list_langs(sample);
+        assert_eq!(
+            langs,
+            vec!["en".to_string(), "fr".to_string(), "hi".to_string()]
+        );
     }
 }

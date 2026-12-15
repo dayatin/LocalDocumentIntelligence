@@ -17,8 +17,9 @@ use docintel_core::ai::{
 };
 use docintel_core::image::{decode_image_from_file, ImageBuffer, ImageDecodeOptions, PixelFormat};
 use docintel_core::ocr::{
-    LocalOcrModelRegistry, OcrEngine, OcrEngineCache, OcrEngineCacheKey, OcrModelArtifact,
-    OcrModelManifest, OcrModelRole, PaddleOcrEngine, PaddleOrtRuntimeLink, TesseractOcrEngine,
+    normalize_cache_models_dir, LocalOcrModelRegistry, OcrEngine, OcrEngineCache,
+    OcrEngineCacheKey, OcrModelArtifact, OcrModelManifest, OcrModelRole, PaddleOcrEngine,
+    PaddleOrtRuntimeLink, TesseractOcrEngine,
 };
 use docintel_core::pdf::{PdfEngine, PdfHandle, PdfiumEngine, RenderRequest};
 use docintel_models::{
@@ -30,7 +31,9 @@ use docintel_types::{
 
 static ORT_RUNTIME_CACHE: LazyLock<Mutex<Option<Arc<dyn InferenceRuntime>>>> =
     LazyLock::new(|| Mutex::new(None));
-static OCR_ENGINE_CACHE: LazyLock<OcrEngineCache> = LazyLock::new(|| OcrEngineCache::new(4));
+static OCR_ENGINE_CACHE: LazyLock<OcrEngineCache> = LazyLock::new(|| OcrEngineCache::new(2));
+static MODELS_CATALOG_FINGERPRINTS: LazyLock<Mutex<HashMap<String, u64>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 static ATOMIC_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Thin adapter allowing callers expecting `Box<dyn OcrEngine>` to share a cached `Arc<dyn OcrEngine>`.
@@ -52,14 +55,55 @@ impl OcrEngine for SharedOcrEngine {
 }
 
 /// Invalidates cached OCR engines (optionally scoped to a specific `models_dir`).
-#[allow(dead_code)]
 pub(crate) fn invalidate_cached_ocr_engines(models_dir: Option<&str>) {
     match models_dir {
         Some(dir) => {
-            let _ = OCR_ENGINE_CACHE.invalidate_models_dir(dir);
+            let norm = normalize_cache_models_dir(dir);
+            let _ = OCR_ENGINE_CACHE.invalidate_models_dir(&norm);
+            if let Ok(mut fp) = MODELS_CATALOG_FINGERPRINTS.lock() {
+                fp.remove(&norm);
+            }
         }
-        None => OCR_ENGINE_CACHE.clear(),
+        None => {
+            OCR_ENGINE_CACHE.clear();
+            if let Ok(mut fp) = MODELS_CATALOG_FINGERPRINTS.lock() {
+                fp.clear();
+            }
+        }
     }
+}
+
+/// Computes a fast structural FNV-1a fingerprint of `catalog.json` and `packages/` mtimes/sizes so
+/// on-disk model changes outside the FFI bridge still invalidate stale `OCR_ENGINE_CACHE` entries.
+fn compute_models_dir_fingerprint(models_root: &Path) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut feed = |bytes: &[u8]| {
+        for &b in bytes {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    };
+    let catalog_path = models_root.join("catalog.json");
+    if let Ok(meta) = fs::metadata(&catalog_path) {
+        feed(&meta.len().to_le_bytes());
+        if let Ok(mtime) = meta.modified() {
+            if let Ok(dur) = mtime.duration_since(std::time::UNIX_EPOCH) {
+                feed(&dur.as_nanos().to_le_bytes());
+            }
+        }
+    }
+    let pkgs_dir = models_root.join("packages");
+    if let Ok(entries) = fs::read_dir(&pkgs_dir) {
+        let mut names: Vec<String> = entries
+            .filter_map(Result::ok)
+            .filter_map(|e| e.file_name().to_str().map(str::to_string))
+            .collect();
+        names.sort();
+        for name in names {
+            feed(name.as_bytes());
+        }
+    }
+    h
 }
 
 /// Resolved OCR bridge state built offline from `models_dir`.
@@ -68,6 +112,7 @@ pub(crate) struct BridgedOcrCatalog {
     pub(crate) ready_pack_ids: Vec<String>,
     pub(crate) supported_languages: Vec<String>,
     pub(crate) pack_languages: HashMap<String, Vec<String>>,
+    pub(crate) pack_issues: Vec<String>,
 }
 
 /// Snapshot describing local OCR engine availability for `get_ocr_engine_status`.
@@ -311,25 +356,68 @@ pub(crate) fn bridge_models_catalog_to_ocr_registry(
     let mut candidate_packs: Vec<(String, Vec<String>)> = Vec::new();
     let mut standalone_dets: Vec<(String, String, OcrModelArtifact)> = Vec::new();
     let mut standalone_recs: Vec<(String, String, ExtractedPackageParts)> = Vec::new();
+    let mut standalone_clss: Vec<(String, String, OcrModelArtifact)> = Vec::new();
+    let mut standalone_charsets: Vec<(Vec<String>, String, String)> = Vec::new();
+    let mut pack_issues: Vec<String> = Vec::new();
 
     for rec in &installed {
-        // Explicit `ocr_manifest.json` inside an installed bundle takes highest priority.
+        // Explicit `ocr_manifest.json` or standalone `manifest.json` OCR schema takes highest priority.
         let explicit_ocr_manifest = rec.install_dir.join("ocr_manifest.json");
         if explicit_ocr_manifest.is_file() {
-            let manifest = OcrModelManifest::from_json_file(&explicit_ocr_manifest)?;
-            let pack_id = manifest.pack_id.clone();
-            let mut langs = BTreeSet::new();
-            for art in &manifest.artifacts {
-                for l in &art.languages {
-                    langs.insert(l.to_ascii_lowercase());
+            match OcrModelManifest::from_json_file(&explicit_ocr_manifest) {
+                Ok(manifest) => {
+                    let pack_id = manifest.pack_id.clone();
+                    let mut langs = BTreeSet::new();
+                    for art in &manifest.artifacts {
+                        for l in &art.languages {
+                            langs.insert(l.to_ascii_lowercase());
+                        }
+                    }
+                    match registry.register_manifest(&rec.install_dir, manifest) {
+                        Ok(()) => {
+                            candidate_packs.push((pack_id, langs.into_iter().collect()));
+                            continue;
+                        }
+                        Err(err) => {
+                            pack_issues.push(format!("{pack_id}: {err}"));
+                            continue;
+                        }
+                    }
+                }
+                Err(err) => {
+                    pack_issues.push(format!("{}: {err}", rec.package_id));
+                    continue;
                 }
             }
-            if registry
-                .register_manifest(&rec.install_dir, manifest)
-                .is_ok()
-            {
-                candidate_packs.push((pack_id, langs.into_iter().collect()));
-                continue;
+        }
+
+        let pkg_rel_prefix = rec
+            .install_dir
+            .strip_prefix(&models_root)
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|_| format!("packages/{}/{}", rec.package_id, rec.version));
+
+        // Capture standalone charset/dictionary packages (e.g., `ppocr_keys_v1.txt` / `dict.txt`).
+        let has_onnx = rec
+            .files
+            .iter()
+            .any(|f| file_name_lower(&f.relative_path).ends_with(".onnx"));
+        if !has_onnx {
+            for entry in &rec.files {
+                let lower = file_name_lower(&entry.relative_path);
+                if is_charset_file(&lower) && !lower.contains("math") && !lower.contains("latex") {
+                    let dict_rel = format!(
+                        "{pkg_rel_prefix}/{}",
+                        entry.relative_path.trim_start_matches('/')
+                    );
+                    let langs = if rec.languages.is_empty() {
+                        vec!["en".to_string()]
+                    } else {
+                        rec.languages.clone()
+                    };
+                    standalone_charsets.push((langs, dict_rel, entry.sha256.clone()));
+                    break;
+                }
             }
         }
 
@@ -348,11 +436,6 @@ pub(crate) fn bridge_models_catalog_to_ocr_registry(
         }
 
         let parts = extract_package_ocr_parts(rec);
-        let pkg_rel_prefix = rec
-            .install_dir
-            .strip_prefix(&models_root)
-            .map(|p| p.to_string_lossy().replace('\\', "/"))
-            .unwrap_or_else(|_| format!("packages/{}/{}", rec.package_id, rec.version));
 
         if let (Some(det), Some(rec_art)) = (&parts.det, &parts.rec) {
             let mut artifacts = vec![det.clone(), rec_art.clone()];
@@ -367,11 +450,9 @@ pub(crate) fn bridge_models_catalog_to_ocr_registry(
                 pack_id: parts.package_id.clone(),
                 artifacts,
             };
-            if registry
-                .register_manifest(&rec.install_dir, manifest)
-                .is_ok()
-            {
-                candidate_packs.push((parts.package_id.clone(), parts.languages.clone()));
+            match registry.register_manifest(&rec.install_dir, manifest) {
+                Ok(()) => candidate_packs.push((parts.package_id.clone(), parts.languages.clone())),
+                Err(err) => pack_issues.push(format!("{}: {err}", parts.package_id)),
             }
         } else {
             if let Some(ref det) = parts.det {
@@ -381,23 +462,85 @@ pub(crate) fn bridge_models_catalog_to_ocr_registry(
                     prefix_relative_artifact(det, &pkg_rel_prefix),
                 ));
             }
+            if let Some(ref cls) = parts.cls {
+                standalone_clss.push((
+                    parts.package_id.clone(),
+                    parts.tier_str.clone(),
+                    prefix_relative_artifact(cls, &pkg_rel_prefix),
+                ));
+            }
             if parts.rec.is_some() {
                 standalone_recs.push((parts.package_id.clone(), pkg_rel_prefix, parts));
+            } else if parts.det.is_none() && parts.cls.is_none() {
+                pack_issues.push(format!(
+                    "{}: no ONNX detector/recognizer role recognized",
+                    rec.package_id
+                ));
             }
         }
     }
 
-    // Pair standalone recognizer/language packs with the best installed standalone detector
-    // anchored cleanly under `models_root` (`packages/<id>/<ver>/...`).
+    // Also discover pre-staged verified bundle subdirectories under `models_dir` with `ocr_manifest.json`
+    // that were not yet registered in `catalog.json` (strictly requiring SHA-256 + license validation).
+    if let Ok(entries) = fs::read_dir(&models_root) {
+        for entry in entries.filter_map(Result::ok) {
+            let dir_path = entry.path();
+            if !dir_path.is_dir() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            if matches!(name.as_str(), "packages" | "staging") {
+                continue;
+            }
+            let manifest_file = dir_path.join("ocr_manifest.json");
+            if !manifest_file.is_file() {
+                continue;
+            }
+            if let Ok(manifest) = OcrModelManifest::from_json_file(&manifest_file) {
+                let pack_id = manifest.pack_id.clone();
+                if candidate_packs.iter().any(|(id, _)| id == &pack_id) {
+                    continue;
+                }
+                let mut langs = BTreeSet::new();
+                for art in &manifest.artifacts {
+                    for l in &art.languages {
+                        langs.insert(l.to_ascii_lowercase());
+                    }
+                }
+                if registry.register_manifest(&dir_path, manifest).is_ok() {
+                    candidate_packs.push((pack_id, langs.into_iter().collect()));
+                }
+            }
+        }
+    }
+
+    // Pair standalone recognizer/language packs with the best installed standalone detector,
+    // optional standalone `cls` classifier, and standalone dictionary anchored under `models_root`.
     if let Some((_det_pkg, _det_tier, best_det)) = standalone_dets.first() {
+        let best_cls = standalone_clss.first().map(|(_, _, c)| c.clone());
         for (rec_pkg_id, pkg_rel_prefix, parts) in &standalone_recs {
             if let Some(ref rec_art) = parts.rec {
-                let mut artifacts = vec![
-                    best_det.clone(),
-                    prefix_relative_artifact(rec_art, pkg_rel_prefix),
-                ];
+                let mut rec_prefixed = prefix_relative_artifact(rec_art, pkg_rel_prefix);
+                if rec_prefixed.charset_rel_path.is_none() {
+                    if let Some((_, dict_rel, dict_sha)) = standalone_charsets
+                        .iter()
+                        .find(|(clangs, _, _)| {
+                            parts
+                                .languages
+                                .iter()
+                                .any(|l| clangs.iter().any(|c| c.eq_ignore_ascii_case(l)))
+                        })
+                        .or_else(|| standalone_charsets.first())
+                    {
+                        rec_prefixed.charset_rel_path = Some(dict_rel.clone());
+                        rec_prefixed.charset_sha256 = Some(dict_sha.clone());
+                    }
+                }
+                let mut artifacts = vec![best_det.clone(), rec_prefixed];
                 if let Some(ref cls) = parts.cls {
                     artifacts.push(prefix_relative_artifact(cls, pkg_rel_prefix));
+                } else if let Some(ref shared_cls) = best_cls {
+                    artifacts.push(shared_cls.clone());
                 }
                 if let Some(ref math) = parts.math {
                     artifacts.push(prefix_relative_artifact(math, pkg_rel_prefix));
@@ -408,15 +551,28 @@ pub(crate) fn bridge_models_catalog_to_ocr_registry(
                     pack_id: pack_id.clone(),
                     artifacts,
                 };
-                if registry.register_manifest(&models_root, manifest).is_ok() {
-                    candidate_packs.push((pack_id, parts.languages.clone()));
+                match registry.register_manifest(&models_root, manifest) {
+                    Ok(()) => candidate_packs.push((pack_id, parts.languages.clone())),
+                    Err(err) => pack_issues.push(format!("{pack_id}: {err}")),
                 }
             }
         }
+    } else if !standalone_recs.is_empty() {
+        for (rec_pkg_id, _, _) in &standalone_recs {
+            pack_issues.push(format!(
+                "{rec_pkg_id}: missing TextDetection ONNX model (det.onnx)"
+            ));
+        }
+    } else if !standalone_dets.is_empty() {
+        for (det_pkg_id, _, _) in &standalone_dets {
+            pack_issues.push(format!(
+                "{det_pkg_id}: missing TextRecognition ONNX model (rec.onnx) + dict"
+            ));
+        }
     }
 
-    // Verify every bridged pack end-to-end (checksums, paths, license policy) so corrupted
-    // or partial bundles are never reported as ready.
+    // Verify every bridged pack end-to-end (checksums, paths, license policy, charset presence) so
+    // corrupted or partial bundles are never reported as ready.
     let mut ready_pack_ids = Vec::new();
     let mut lang_set = BTreeSet::new();
     let mut pack_languages = HashMap::new();
@@ -427,17 +583,25 @@ pub(crate) fn bridge_models_catalog_to_ocr_registry(
         } else {
             langs.clone()
         };
-        if registry
-            .resolve_and_verify_pack_with_tier(&pack_id, &query_langs, None)
-            .is_ok()
-        {
-            if !ready_pack_ids.contains(&pack_id) {
-                ready_pack_ids.push(pack_id.clone());
+        match registry.resolve_and_verify_pack_with_tier(&pack_id, &query_langs, None) {
+            Ok(pair) => {
+                if !pair.has_non_empty_charset() {
+                    pack_issues.push(format!(
+                        "{pack_id}: missing character dictionary (.txt/.dict/.vocab)"
+                    ));
+                    continue;
+                }
+                if !ready_pack_ids.contains(&pack_id) {
+                    ready_pack_ids.push(pack_id.clone());
+                }
+                for l in &query_langs {
+                    lang_set.insert(l.to_ascii_lowercase());
+                }
+                pack_languages.insert(pack_id, query_langs);
             }
-            for l in &query_langs {
-                lang_set.insert(l.to_ascii_lowercase());
+            Err(err) => {
+                pack_issues.push(format!("{pack_id}: {err}"));
             }
-            pack_languages.insert(pack_id, query_langs);
         }
     }
 
@@ -446,19 +610,37 @@ pub(crate) fn bridge_models_catalog_to_ocr_registry(
         ready_pack_ids,
         supported_languages: lang_set.into_iter().collect(),
         pack_languages,
+        pack_issues,
     })
 }
 
-/// Probes ORT availability, Tesseract binary availability, and verified local OCR packs.
+/// Probes ORT availability, Tesseract binary + language availability, and verified local OCR packs.
 pub(crate) fn probe_ocr_engine_status(models_dir: &str) -> DocIntelResult<OcrEngineStatusSnapshot> {
     let bridged = bridge_models_catalog_to_ocr_registry(models_dir)?;
-    let ort_lib = OrtRuntime::locate_library(None);
-    let ort_available = match ort_lib {
-        Some(_) => get_or_init_ort_runtime().is_ok(),
-        None => false,
+    let ort_probe = OrtRuntime::locate_library_diagnostics(None);
+    let mut ort_error_detail: Option<String> = None;
+    let ort_available = if ort_probe.found_path.is_some() {
+        if !ort_probe.sidecar_present {
+            ort_error_detail = Some(
+                "ONNX Runtime found, but Windows sidecar onnxruntime_providers_shared.dll is missing."
+                    .to_string(),
+            );
+            false
+        } else {
+            match get_or_init_ort_runtime() {
+                Ok(_) => true,
+                Err(err) => {
+                    ort_error_detail = Some(format!("{err}"));
+                    false
+                }
+            }
+        }
+    } else {
+        false
     };
-    let tesseract_bin = TesseractOcrEngine::locate_binary();
-    let tesseract_available = tesseract_bin.is_some();
+    let tess_probe = TesseractOcrEngine::probe_installation(None);
+    let tesseract_bin = tess_probe.as_ref().map(|p| p.binary_path.clone());
+    let tesseract_available = tess_probe.is_some();
 
     let paddle_ready = ort_available && !bridged.ready_pack_ids.is_empty();
     let ready = paddle_ready || tesseract_available;
@@ -470,33 +652,96 @@ pub(crate) fn probe_ocr_engine_status(models_dir: &str) -> DocIntelResult<OcrEng
         "unavailable".to_string()
     };
 
+    let mut supported_languages = bridged.supported_languages.clone();
+    if !paddle_ready {
+        if let Some(ref tp) = tess_probe {
+            for lang in &tp.languages {
+                if !supported_languages.contains(lang) {
+                    supported_languages.push(lang.clone());
+                }
+            }
+        }
+    }
+
     let diagnostic_message = if paddle_ready {
-        None
+        if bridged.pack_issues.is_empty() {
+            None
+        } else {
+            Some(format!(
+                "PaddleOCR ready ({}); skipped partial bundle(s): {}.",
+                bridged.ready_pack_ids.join(", "),
+                bridged.pack_issues.join("; ")
+            ))
+        }
     } else if !ort_available && !bridged.ready_pack_ids.is_empty() {
-        Some(
-            "Verified OCR models are installed, but the ONNX Runtime native library was not found."
-                .to_string(),
-        )
-    } else if tesseract_available {
-        Some(
-            "No PaddleOCR ONNX bundle installed in Models; using local Tesseract fallback."
-                .to_string(),
-        )
+        Some(match ort_error_detail {
+            Some(ref detail) => format!(
+                "Verified OCR models ({}) are installed, but ONNX Runtime failed to initialize: {detail}",
+                bridged.ready_pack_ids.join(", ")
+            ),
+            None => format!(
+                "Verified OCR models ({}) are installed, but the ONNX Runtime shared library was not found (searched: {}).",
+                bridged.ready_pack_ids.join(", "),
+                ort_probe.searched_locations.join(", ")
+            ),
+        })
+    } else if let Some(ref tp) = tess_probe {
+        let lang_summary = if tp.languages.is_empty() {
+            "0 languages enumerated".to_string()
+        } else {
+            format!("{} language(s) ready", tp.languages.len())
+        };
+        if bridged.pack_issues.is_empty() {
+            Some(format!(
+                "No PaddleOCR ONNX bundle installed in Models; using local Tesseract ({lang_summary})."
+            ))
+        } else {
+            Some(format!(
+                "Using local Tesseract fallback ({lang_summary}); incomplete PaddleOCR model(s): {}.",
+                bridged.pack_issues.join("; ")
+            ))
+        }
     } else {
-        Some(
-            "No verified OCR model bundle installed. Import an OCR bundle (det + rec ONNX + dict) in Models or install Tesseract locally."
-                .to_string(),
-        )
+        let mut hints: Vec<String> = Vec::new();
+        if !ort_available {
+            if let Some(ref detail) = ort_error_detail {
+                hints.push(format!("ONNX Runtime error: {detail}"));
+            } else {
+                hints.push(format!(
+                    "ONNX Runtime library missing (checked: {})",
+                    ort_probe.searched_locations.join(", ")
+                ));
+            }
+        }
+        if !bridged.pack_issues.is_empty() {
+            hints.push(format!(
+                "Model bundle issues: {}",
+                bridged.pack_issues.join("; ")
+            ));
+        } else {
+            hints.push(
+                "No verified OCR bundle (det + rec ONNX + dict) installed in Models".to_string(),
+            );
+        }
+        hints.push(
+            "Local Tesseract CLI not detected on PATH or standard OS install folders".to_string(),
+        );
+        Some(format!(
+            "{}. Import a verified OCR bundle in Models or install Tesseract.",
+            hints.join("; ")
+        ))
     };
 
     Ok(OcrEngineStatusSnapshot {
         ready,
         ort_available,
-        ort_library_path: ort_lib.map(|p| p.to_string_lossy().to_string()),
+        ort_library_path: ort_probe
+            .found_path
+            .map(|p| p.to_string_lossy().to_string()),
         tesseract_available,
         tesseract_binary_path: tesseract_bin.map(|p| p.to_string_lossy().to_string()),
         ready_pack_ids: bridged.ready_pack_ids,
-        supported_languages: bridged.supported_languages,
+        supported_languages,
         active_backend,
         diagnostic_message,
     })
@@ -570,6 +815,26 @@ pub(crate) fn get_or_build_local_ocr_engine_with_ep(
     ep_pref: ExecutionProviderPref,
 ) -> DocIntelResult<Arc<dyn OcrEngine>> {
     let langs = normalize_ocr_languages(languages);
+    if let Ok(models_root) = normalize_models_dir(models_dir) {
+        let norm_key = normalize_cache_models_dir(models_dir);
+        let fp = compute_models_dir_fingerprint(&models_root);
+        let changed = {
+            if let Ok(mut guard) = MODELS_CATALOG_FINGERPRINTS.lock() {
+                match guard.get(&norm_key).copied() {
+                    Some(prev) if prev == fp => false,
+                    _ => {
+                        guard.insert(norm_key.clone(), fp);
+                        true
+                    }
+                }
+            } else {
+                false
+            }
+        };
+        if changed {
+            let _ = OCR_ENGINE_CACHE.invalidate_models_dir(&norm_key);
+        }
+    }
     let cache_key = OcrEngineCacheKey::new(models_dir, &langs, ep_pref, device_tier);
     OCR_ENGINE_CACHE.get_or_try_insert(cache_key, || {
         let limits = ResourceLimits::for_tier(device_tier);
@@ -580,13 +845,28 @@ pub(crate) fn get_or_build_local_ocr_engine_with_ep(
             if let Some(pack_id) = select_pack_id_for_languages(&bridged, &langs, preferred_tier) {
                 match get_or_init_ort_runtime() {
                     Ok(runtime) => {
-                        let link = Arc::new(PaddleOrtRuntimeLink::from_registry(
-                            runtime,
+                        let link_res = PaddleOrtRuntimeLink::from_registry(
+                            Arc::clone(&runtime),
                             &bridged.registry,
                             &pack_id,
                             &langs,
                             ep_pref,
-                        )?);
+                        );
+                        let link = Arc::new(match link_res {
+                            Ok(l) => l,
+                            Err(DocIntelError::ResourceLimitExceeded { .. }) => {
+                                // Evict idle cached OCR engines to reclaim ONNX session slots and retry once.
+                                while OCR_ENGINE_CACHE.evict_lru_one() {}
+                                PaddleOrtRuntimeLink::from_registry(
+                                    runtime,
+                                    &bridged.registry,
+                                    &pack_id,
+                                    &langs,
+                                    ep_pref,
+                                )?
+                            }
+                            Err(err) => return Err(err),
+                        });
                         let det_input_name = link
                             .describe_session(link.det_session_id())?
                             .inputs

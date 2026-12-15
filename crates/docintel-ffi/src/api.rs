@@ -3293,6 +3293,7 @@ pub fn import_offline_model_bundle(
     ffi_boundary("models", || {
         let catalog = LocalModelCatalog::open(Path::new(&models_dir))?;
         let rec = catalog.import_offline_bundle_dir(Path::new(&bundle_dir), &CancelToken::new())?;
+        ocr_bridge::invalidate_cached_ocr_engines(Some(&models_dir));
         Ok(rec.into())
     })
 }
@@ -3327,6 +3328,7 @@ pub fn import_offline_model_file(
             expected_sha256,
         };
         let rec = catalog.import_offline_file(&spec, Path::new(&onnx_path), &CancelToken::new())?;
+        ocr_bridge::invalidate_cached_ocr_engines(Some(&models_dir));
         Ok(rec.into())
     })
 }
@@ -3347,7 +3349,9 @@ pub fn verify_installed_model(
 pub fn remove_installed_model(models_dir: String, package_id: String) -> Result<(), String> {
     ffi_boundary("models", || {
         let catalog = LocalModelCatalog::open(Path::new(&models_dir))?;
-        catalog.remove_installed(&package_id)
+        catalog.remove_installed(&package_id)?;
+        ocr_bridge::invalidate_cached_ocr_engines(Some(&models_dir));
+        Ok(())
     })
 }
 
@@ -3387,6 +3391,7 @@ pub fn rollback_model_package(
             target_version.as_deref(),
             &CancelToken::new(),
         )?;
+        ocr_bridge::invalidate_cached_ocr_engines(Some(&models_dir));
         Ok(rec.into())
     })
 }
@@ -3418,6 +3423,7 @@ pub fn download_verified_model_bundle(
             &CancelToken::new(),
             &mut |_| {},
         )?;
+        ocr_bridge::invalidate_cached_ocr_engines(Some(&models_dir));
         Ok(rec.into())
     })
 }
@@ -3497,6 +3503,7 @@ fn run_streaming_model_download_core(
         },
     )?;
     let ffi_rec: FfiInstalledModelRecord = rec.into();
+    ocr_bridge::invalidate_cached_ocr_engines(Some(models_dir));
     emit(FfiModelDownloadEvent::Finished {
         job_id: job_id.to_string(),
         record: ffi_rec.clone(),
@@ -6608,6 +6615,7 @@ pub fn clear_runtime_caches() -> Result<FfiTileCacheStats, String> {
         with_pdf_runtime(|rt| {
             rt.cache.clear();
             rt.path_sessions.clear();
+            ocr_bridge::invalidate_cached_ocr_engines(None);
             Ok(rt.cache.stats().into())
         })
     })
@@ -9086,13 +9094,125 @@ mod tests {
         assert!(installed_rec.is_file());
         assert!(std::fs::write(&installed_rec, b"CORRUPTED_ONNX").is_ok());
 
-        let tampered_st = get_ocr_engine_status(models_str);
+        let tampered_st = get_ocr_engine_status(models_str.clone());
         assert!(tampered_st.is_ok());
         if let Ok(s) = tampered_st {
             assert!(
                 !s.ready_pack_ids.contains(&"lang-pack-en".to_string()),
                 "tampered recognizer pack must be rejected by SHA-256 verification"
             );
+            let diag = s.diagnostic_message.unwrap_or_default();
+            assert!(
+                diag.contains("lang-pack-en"),
+                "expected structured diagnostic mentioning tampered pack, got: {diag}"
+            );
+        }
+
+        // Verify standalone cls + dict pairing & cache invalidation on model removal (`1.1.1`).
+        let cls_bytes = build_test_rec_onnx();
+        let solo_det = dir.join("solo_det.onnx");
+        let solo_rec = dir.join("solo_rec.onnx");
+        let solo_cls = dir.join("solo_cls.onnx");
+        let solo_dict = dir.join("ppocr_keys_v1.txt");
+        let solo_models = dir.join("solo_models");
+        assert!(std::fs::create_dir_all(&solo_models).is_ok());
+        assert!(std::fs::write(&solo_det, &det_bytes).is_ok());
+        assert!(std::fs::write(&solo_rec, &rec_bytes).is_ok());
+        assert!(std::fs::write(&solo_cls, &cls_bytes).is_ok());
+        assert!(std::fs::write(&solo_dict, dict_bytes).is_ok());
+
+        let solo_models_str = solo_models.to_string_lossy().to_string();
+        assert!(import_offline_model_file(
+            solo_models_str.clone(),
+            "solo-det".to_string(),
+            "1.0.0".to_string(),
+            "Apache-2.0".to_string(),
+            FfiModelPackageKind::OcrBundle,
+            FfiModelPackageTier::Tiny,
+            solo_det.to_string_lossy().to_string(),
+            docintel_core::ocr::sha256_hex(&det_bytes),
+        )
+        .is_ok());
+        assert!(import_offline_model_file(
+            solo_models_str.clone(),
+            "solo-rec".to_string(),
+            "1.0.0".to_string(),
+            "Apache-2.0".to_string(),
+            FfiModelPackageKind::LanguagePack,
+            FfiModelPackageTier::Tiny,
+            solo_rec.to_string_lossy().to_string(),
+            docintel_core::ocr::sha256_hex(&rec_bytes),
+        )
+        .is_ok());
+
+        // Without dict, status surfaces structured missing-dict diagnostic and is not PaddleOCR-ready.
+        let no_dict_st = get_ocr_engine_status(solo_models_str.clone());
+        assert!(no_dict_st.is_ok());
+        if let Ok(s) = no_dict_st {
+            assert!(!s.ready_pack_ids.contains(&"solo-rec".to_string()));
+            let d = s.diagnostic_message.unwrap_or_default();
+            assert!(
+                d.contains("dictionary"),
+                "expected missing dictionary diagnostic, got: {d}"
+            );
+        }
+
+        // Import standalone cls + dict -> solo-rec resolves cleanly and engine cache builds/invalidates!
+        assert!(import_offline_model_file(
+            solo_models_str.clone(),
+            "solo-cls".to_string(),
+            "1.0.0".to_string(),
+            "Apache-2.0".to_string(),
+            FfiModelPackageKind::OcrBundle,
+            FfiModelPackageTier::Tiny,
+            solo_cls.to_string_lossy().to_string(),
+            docintel_core::ocr::sha256_hex(&cls_bytes),
+        )
+        .is_ok());
+        assert!(import_offline_model_file(
+            solo_models_str.clone(),
+            "solo-dict".to_string(),
+            "1.0.0".to_string(),
+            "Apache-2.0".to_string(),
+            FfiModelPackageKind::LanguagePack,
+            FfiModelPackageTier::Tiny,
+            solo_dict.to_string_lossy().to_string(),
+            docintel_core::ocr::sha256_hex(dict_bytes),
+        )
+        .is_ok());
+
+        let ready_solo = get_ocr_engine_status(solo_models_str.clone());
+        assert!(ready_solo.is_ok());
+        if let Ok(s) = ready_solo {
+            assert!(s.ready);
+            assert_eq!(s.active_backend, "paddle_ort_v1");
+            assert!(s.ready_pack_ids.contains(&"solo-rec".to_string()));
+        }
+        let cached_engine = ocr_bridge::build_local_ocr_engine(
+            &solo_models_str,
+            &["en".to_string()],
+            docintel_types::DeviceTier::LowResourceMobile,
+        );
+        assert!(
+            cached_engine.is_ok(),
+            "build_local_ocr_engine failed: {:?}",
+            cached_engine.err()
+        );
+
+        // Removing the dict must immediately invalidate OcrEngineCache!
+        assert!(remove_installed_model(solo_models_str.clone(), "solo-dict".to_string()).is_ok());
+        let after_rm = get_ocr_engine_status(solo_models_str.clone());
+        assert!(after_rm.is_ok());
+        if let Ok(s) = after_rm {
+            assert!(!s.ready_pack_ids.contains(&"solo-rec".to_string()));
+        }
+        let rebuild = ocr_bridge::build_local_ocr_engine(
+            &solo_models_str,
+            &["en".to_string()],
+            docintel_types::DeviceTier::LowResourceMobile,
+        );
+        if let Ok(eng) = rebuild {
+            assert_eq!(eng.engine_id(), "tesseract_cli_v1");
         }
 
         let _ = std::fs::remove_dir_all(&dir);

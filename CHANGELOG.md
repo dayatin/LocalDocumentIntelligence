@@ -1094,3 +1094,20 @@
 - **Batch Restoration Pre-Probe Warning Propagation (`[V1.1-LOW-4]`):** Surfaced PDF page-count pre-probe warnings via `statusMessage` in `BatchRestorationController.pickPdfDocument` (`app/lib/features/batch/batch_restoration_controller.dart`) instead of silently swallowing errors.
 ### Verified
 - `flutter analyze` (`0` issues), `flutter test --timeout 30s` (`109/109` passed including new `v1.2.1-1.1.1` regression test in `app/test/features/viewer_screen_test.dart`), `cargo test -p docintel-core --test offline_network_isolation --locked` (`2/2` passed), `verify_platform_matrix.py` (`5/5`), and `verify_requirements_traceability.py` (`87/87`).
+
+## [Subphase 1.1.1] — Local OCR Backend Discovery, Cache Hygiene & Readiness Diagnostics (2026-12-15)
+### Changed
+- **`OcrEngineCache` & ONNX Session Residency (`crates/docintel-ocr/src/engine.rs`, `crates/docintel-ffi/src/ocr_bridge.rs`, `crates/docintel-ffi/src/api.rs`):**
+  - Added canonical `normalize_cache_models_dir` so `OcrEngineCacheKey` and `invalidate_models_dir` treat trailing slashes, `\\`/`/`, and Windows case uniformly while preserving synthetic paths; added `OcrEngineCache::contains` and `OcrEngineCache::evict_lru_one`.
+  - Fixed session-residency contention by pre-evicting LRU cache entries before allocating new ONNX sessions inside `get_or_try_insert`, degrading optional `cls`/`math` sessions to `None` on `ResourceLimitExceeded` inside `PaddleOrtRuntimeLink::from_registry`, bounding `OCR_ENGINE_CACHE` to `2` entries with retry-on-`ResourceLimitExceeded` eviction, auto-invalidating on `catalog.json`/`packages/` fingerprint changes, and calling `invalidate_cached_ocr_engines` on model import, remove, rollback, download, and `clear_runtime_caches`.
+- **Modular ONNX (`det` + `rec` + `cls` + `dict`) & Manifest Discovery (`crates/docintel-ocr/src/registry.rs`, `crates/docintel-ffi/src/ocr_bridge.rs`):**
+  - Added `ResolvedOcrModelPair::has_non_empty_charset`, `ocr_manifest.json` fallback in `LocalOcrModelRegistry::register_bundle_dir`, standalone `AngleClassifier` (`cls`) and standalone dictionary/charset package pairing alongside standalone `det`/`rec` packages, discovery of pre-staged `models_dir/<pack>/ocr_manifest.json` subdirectories with full SHA-256 & license verification, and explicit missing-dictionary diagnostics.
+- **Tesseract & ONNX Runtime Auto-Discovery (`crates/docintel-ocr/src/tesseract.rs`, `crates/docintel-ai/src/runtime.rs`):**
+  - Expanded `TesseractOcrEngine::locate_binary` to inspect `DOCINTEL_TESSERACT_PATH`, app-bundled executable dirs, `PATH`, and OS standard installation paths (`Program Files\Tesseract-OCR`, `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`, `/snap/bin`); added `locate_tessdata`, `TesseractProbeInfo`, and `probe_installation` (`--version` + `--list-langs` mapped via `parse_tesseract_list_langs`).
+  - Added `OrtLibraryProbe` / `OrtRuntime::locate_library_diagnostics` reporting searched candidate locations and Windows `onnxruntime_providers_shared.dll` sidecar status, plus `android-x86_64` and `macos-arm64`/`macos-x86_64`/`macos-universal` `native_libs` candidate resolution.
+- **Structured Readiness Diagnostics (`crates/docintel-ffi/src/ocr_bridge.rs`):**
+  - Updated `probe_ocr_engine_status` to populate `supported_languages` from Tesseract `--list-langs` when active as fallback and emit actionable, structured `diagnostic_message` details covering ORT load/sidecar errors, skipped/tampered/partial bundle issues (`pack_issues`), or Tesseract fallback counts.
+### Verified
+- `cargo fmt --all -- --check` (`0` diffs), `cargo clippy -p docintel-ocr -p docintel-ai -p docintel-ffi --all-targets -- -D warnings` (`0` warnings), `cargo deny --offline check` (`advisories ok, bans ok, licenses ok, sources ok`).
+- `cargo test -p docintel-ocr -p docintel-ai -p docintel-ffi --locked` → `docintel-ai` `27/27`, `docintel-ffi` `32/32`, `docintel-ocr` `23/23` (`100%` pass).
+- `cargo build -p docintel-ffi --locked` + `flutter test test/core/ffi_bridge_test.dart --timeout 30s` (`23/23` live `docintel_ffi.dll` integration tests passed).

@@ -89,6 +89,58 @@ pub struct OrtRuntime {
     library_path: PathBuf,
 }
 
+/// Diagnostic snapshot describing ONNX Runtime dynamic-library discovery (`1.1.1`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrtLibraryProbe {
+    /// Resolved path to the ORT shared library if found on disk.
+    pub found_path: Option<PathBuf>,
+    /// True when Windows sidecar `onnxruntime_providers_shared.dll` is present next to the DLL (always true on non-Windows).
+    pub sidecar_present: bool,
+    /// Human-readable candidate locations checked (for actionable readiness diagnostics).
+    pub searched_locations: Vec<String>,
+}
+
+fn platform_native_subdirs() -> &'static [&'static str] {
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    {
+        &["windows-x86_64"]
+    }
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        &["linux-x86_64"]
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if cfg!(target_arch = "aarch64") {
+            &["macos-arm64", "macos-universal", "macos-x86_64"]
+        } else {
+            &["macos-x86_64", "macos-universal", "macos-arm64"]
+        }
+    }
+    #[cfg(all(target_os = "android", target_arch = "x86_64"))]
+    {
+        &["android-x86_64", "android-arm64-v8a"]
+    }
+    #[cfg(all(target_os = "android", not(target_arch = "x86_64")))]
+    {
+        &["android-arm64-v8a"]
+    }
+    #[cfg(target_os = "ios")]
+    {
+        &["ios-arm64"]
+    }
+    #[cfg(not(any(
+        all(target_os = "windows", target_arch = "x86_64"),
+        all(target_os = "linux", target_arch = "x86_64"),
+        target_os = "macos",
+        target_os = "android",
+        target_os = "ios"
+    )))]
+    {
+        &["unknown"]
+    }
+}
+
 fn collect_ort_library_candidates(
     explicit_dir: Option<&Path>,
     env_paths: &[PathBuf],
@@ -96,10 +148,24 @@ fn collect_ort_library_candidates(
     lib_name: &str,
     platform_subdir: &str,
 ) -> Vec<PathBuf> {
+    let mut subdirs: Vec<&str> = Vec::new();
+    if !platform_subdir.is_empty() {
+        subdirs.push(platform_subdir);
+    }
+    for s in platform_native_subdirs() {
+        if !subdirs.contains(s) {
+            subdirs.push(s);
+        }
+    }
+
     let mut candidates: Vec<PathBuf> = Vec::new();
 
     if let Some(dir) = explicit_dir {
-        candidates.push(dir.join(lib_name));
+        if dir.is_file() {
+            candidates.push(dir.to_path_buf());
+        } else {
+            candidates.push(dir.join(lib_name));
+        }
     }
 
     for p in env_paths {
@@ -137,20 +203,17 @@ fn collect_ort_library_candidates(
         Path::new("../../.."),
     ] {
         candidates.push(prefix.join(lib_name));
-        candidates.push(
-            prefix
-                .join("native_libs")
-                .join(platform_subdir)
-                .join(lib_name),
-        );
+        for subdir in &subdirs {
+            candidates.push(prefix.join("native_libs").join(subdir).join(lib_name));
+        }
     }
 
     candidates
 }
 
 impl OrtRuntime {
-    /// Locates the platform ONNX Runtime shared library (`onnxruntime.dll` / `libonnxruntime.so` / `libonnxruntime.dylib` / `onnxruntime.framework`).
-    pub fn locate_library(explicit_dir: Option<&Path>) -> Option<PathBuf> {
+    /// Probes ONNX Runtime shared library candidates and reports searched locations + sidecar status (`1.1.1`).
+    pub fn locate_library_diagnostics(explicit_dir: Option<&Path>) -> OrtLibraryProbe {
         let lib_name = platform_ort_library_name();
         let env_paths: Vec<PathBuf> = ["DOCINTEL_ORT_PATH", "ORT_DYLIB_PATH"]
             .into_iter()
@@ -161,15 +224,38 @@ impl OrtRuntime {
             .collect();
         let exe_path = std::env::current_exe().ok();
         let exe_dir = exe_path.as_deref().and_then(|p| p.parent());
-        collect_ort_library_candidates(
+        let candidates = collect_ort_library_candidates(
             explicit_dir,
             &env_paths,
             exe_dir,
             lib_name,
             platform_native_subdir(),
-        )
-        .into_iter()
-        .find(|p| p.is_file())
+        );
+        let found_path = candidates.iter().find(|p| p.is_file()).cloned();
+        let sidecar_present = found_path.as_ref().is_some_and(|p| {
+            if cfg!(target_os = "windows") {
+                p.parent()
+                    .map(|dir| dir.join("onnxruntime_providers_shared.dll").is_file())
+                    .unwrap_or(false)
+            } else {
+                true
+            }
+        });
+        let searched_locations = candidates
+            .into_iter()
+            .take(6)
+            .map(|p| p.to_string_lossy().to_string())
+            .collect();
+        OrtLibraryProbe {
+            found_path,
+            sidecar_present,
+            searched_locations,
+        }
+    }
+
+    /// Locates the platform ONNX Runtime shared library (`onnxruntime.dll` / `libonnxruntime.so` / `libonnxruntime.dylib` / `onnxruntime.framework`).
+    pub fn locate_library(explicit_dir: Option<&Path>) -> Option<PathBuf> {
+        Self::locate_library_diagnostics(explicit_dir).found_path
     }
 
     /// Discovers ONNX Runtime in standard app/native locations and initializes the global runtime.
@@ -1228,7 +1314,11 @@ const fn platform_native_subdir() -> &'static str {
     {
         "macos-universal"
     }
-    #[cfg(target_os = "android")]
+    #[cfg(all(target_os = "android", target_arch = "x86_64"))]
+    {
+        "android-x86_64"
+    }
+    #[cfg(all(target_os = "android", not(target_arch = "x86_64")))]
     {
         "android-arm64-v8a"
     }
@@ -2120,6 +2210,13 @@ mod tests {
             .candidates
             .iter()
             .any(|c| c.provider == report.best_ep && c.selected && c.parity_passed));
+
+        let probe = OrtRuntime::locate_library_diagnostics(None);
+        assert!(probe.found_path.is_some());
+        assert!(!probe.searched_locations.is_empty());
+        if cfg!(target_os = "windows") {
+            assert!(probe.sidecar_present);
+        }
         Ok(())
     }
 }

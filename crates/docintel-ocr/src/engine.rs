@@ -94,6 +94,7 @@ impl PaddleOrtRuntimeLink {
         let cls_session = match bundle.classifier {
             Some(ref cls_ref) => match runtime.load_session(cls_ref, ep_pref) {
                 Ok(id) => Some(id),
+                Err(DocIntelError::ResourceLimitExceeded { .. }) => None,
                 Err(err) => {
                     let _ = runtime.unload_session(det_session);
                     let _ = runtime.unload_session(rec_session);
@@ -105,6 +106,7 @@ impl PaddleOrtRuntimeLink {
         let math_session = match bundle.math_recognizer {
             Some(ref math_ref) => match runtime.load_session(math_ref, ep_pref) {
                 Ok(id) => Some(id),
+                Err(DocIntelError::ResourceLimitExceeded { .. }) => None,
                 Err(err) => {
                     let _ = runtime.unload_session(det_session);
                     let _ = runtime.unload_session(rec_session);
@@ -846,6 +848,31 @@ pub fn image_to_imagenet_nchw(img: &ImageBuffer) -> DocIntelResult<TensorValue> 
     TensorValue::from_f32(&[1, 3, h, w], nchw)
 }
 
+/// Canonicalizes `models_dir` so cache lookups and invalidations match equivalent OS path spellings.
+pub fn normalize_cache_models_dir(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let resolved = std::fs::canonicalize(trimmed)
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|_| trimmed.to_string());
+    let mut s = resolved.replace('\\', "/");
+    if let Some(stripped) = s.strip_prefix("//?/") {
+        s = stripped.to_string();
+    }
+    while s.contains("//") && !s.starts_with("//") {
+        s = s.replace("//", "/");
+    }
+    if s.len() > 1 {
+        s = s.trim_end_matches('/').to_string();
+    }
+    if cfg!(target_os = "windows") {
+        s.make_ascii_lowercase();
+    }
+    s
+}
+
 /// Canonical cache key for reusing live [`OcrEngine`] instances across pages and jobs (`v1.2-1.3.1`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct OcrEngineCacheKey {
@@ -860,7 +887,7 @@ pub struct OcrEngineCacheKey {
 }
 
 impl OcrEngineCacheKey {
-    /// Constructs a canonical cache key with trimmed, deduplicated, sorted language tags.
+    /// Constructs a canonical cache key with normalized `models_dir` and trimmed, deduplicated, sorted language tags.
     pub fn new(
         models_dir: impl Into<String>,
         languages: &[String],
@@ -877,8 +904,9 @@ impl OcrEngineCacheKey {
         }
         langs.sort();
         langs.dedup();
+        let raw_dir = models_dir.into();
         Self {
-            models_dir: models_dir.into().trim().to_string(),
+            models_dir: normalize_cache_models_dir(&raw_dir),
             languages: langs,
             ep_pref,
             device_tier,
@@ -944,6 +972,7 @@ impl OcrEngineCache {
     where
         F: FnOnce() -> DocIntelResult<Arc<dyn OcrEngine>>,
     {
+        let mut pre_evicted: Vec<CachedEngineEntry> = Vec::new();
         {
             let mut guard = self
                 .state
@@ -963,65 +992,124 @@ impl OcrEngineCache {
                 guard.hits = guard.hits.saturating_add(1);
                 return Ok(engine);
             }
+            // Pre-evict LRU entries before building new ONNX sessions so resident sessions
+            // do not exceed `max_loaded_onnx_sessions` / Tier A RSS budgets mid-load (`1.1.1`).
+            while guard.entries.len() >= self.max_entries {
+                let lru_key = guard
+                    .entries
+                    .iter()
+                    .min_by_key(|(_, v)| v.last_used_seq)
+                    .map(|(k, _)| k.clone());
+                if let Some(evict) = lru_key {
+                    if let Some(removed) = guard.entries.remove(&evict) {
+                        pre_evicted.push(removed);
+                    }
+                    guard.evictions = guard.evictions.saturating_add(1);
+                } else {
+                    break;
+                }
+            }
         }
+        drop(pre_evicted);
 
         // Build outside the mutex so slow ONNX session initialization does not block other hits.
         let built = builder()?;
 
-        let mut guard = self
-            .state
-            .lock()
-            .map_err(|_| DocIntelError::EngineFailure {
-                subsystem: "ocr".to_string(),
-                code: "OCR_CACHE_LOCK_POISONED".to_string(),
-                detail: "OCR engine cache lock poisoned".to_string(),
-            })?;
-        if let Some(existing) = guard.entries.get_mut(&key) {
-            let engine = Arc::clone(&existing.engine);
+        let mut post_evicted: Vec<CachedEngineEntry> = Vec::new();
+        let engine_out = {
+            let mut guard = self
+                .state
+                .lock()
+                .map_err(|_| DocIntelError::EngineFailure {
+                    subsystem: "ocr".to_string(),
+                    code: "OCR_CACHE_LOCK_POISONED".to_string(),
+                    detail: "OCR engine cache lock poisoned".to_string(),
+                })?;
+            if let Some(existing) = guard.entries.get_mut(&key) {
+                let engine = Arc::clone(&existing.engine);
+                guard.seq = guard.seq.saturating_add(1);
+                let next_seq = guard.seq;
+                if let Some(e) = guard.entries.get_mut(&key) {
+                    e.last_used_seq = next_seq;
+                }
+                guard.hits = guard.hits.saturating_add(1);
+                return Ok(engine);
+            }
+
+            guard.misses = guard.misses.saturating_add(1);
+            while guard.entries.len() >= self.max_entries {
+                let lru_key = guard
+                    .entries
+                    .iter()
+                    .min_by_key(|(_, v)| v.last_used_seq)
+                    .map(|(k, _)| k.clone());
+                if let Some(evict) = lru_key {
+                    if let Some(removed) = guard.entries.remove(&evict) {
+                        post_evicted.push(removed);
+                    }
+                    guard.evictions = guard.evictions.saturating_add(1);
+                } else {
+                    break;
+                }
+            }
             guard.seq = guard.seq.saturating_add(1);
             let next_seq = guard.seq;
-            if let Some(e) = guard.entries.get_mut(&key) {
-                e.last_used_seq = next_seq;
-            }
-            guard.hits = guard.hits.saturating_add(1);
-            return Ok(engine);
-        }
+            guard.entries.insert(
+                key,
+                CachedEngineEntry {
+                    engine: Arc::clone(&built),
+                    last_used_seq: next_seq,
+                },
+            );
+            built
+        };
+        drop(post_evicted);
+        Ok(engine_out)
+    }
 
-        guard.misses = guard.misses.saturating_add(1);
-        while guard.entries.len() >= self.max_entries {
+    /// Evicts the least-recently-used cached engine outside callers' locks, freeing ONNX sessions (`1.1.1`).
+    pub fn evict_lru_one(&self) -> bool {
+        let removed = {
+            let Ok(mut guard) = self.state.lock() else {
+                return false;
+            };
             let lru_key = guard
                 .entries
                 .iter()
                 .min_by_key(|(_, v)| v.last_used_seq)
                 .map(|(k, _)| k.clone());
-            if let Some(evict) = lru_key {
-                guard.entries.remove(&evict);
-                guard.evictions = guard.evictions.saturating_add(1);
+            if let Some(k) = lru_key {
+                let entry = guard.entries.remove(&k);
+                if entry.is_some() {
+                    guard.evictions = guard.evictions.saturating_add(1);
+                }
+                entry
             } else {
-                break;
+                None
             }
-        }
-        guard.seq = guard.seq.saturating_add(1);
-        let next_seq = guard.seq;
-        guard.entries.insert(
-            key,
-            CachedEngineEntry {
-                engine: Arc::clone(&built),
-                last_used_seq: next_seq,
-            },
-        );
-        Ok(built)
+        };
+        let evicted = removed.is_some();
+        drop(removed);
+        evicted
     }
 
     /// Invalidates all cached engines associated with `models_dir` (e.g., after installing/removing a model).
     pub fn invalidate_models_dir(&self, models_dir: &str) -> usize {
-        let target = models_dir.trim();
+        let target = normalize_cache_models_dir(models_dir);
         let Ok(mut guard) = self.state.lock() else {
             return 0;
         };
         let before = guard.entries.len();
         guard.entries.retain(|k, _| k.models_dir != target);
         before.saturating_sub(guard.entries.len())
+    }
+
+    /// Returns true if a live engine is currently cached under `key`.
+    pub fn contains(&self, key: &OcrEngineCacheKey) -> bool {
+        self.state
+            .lock()
+            .map(|g| g.entries.contains_key(key))
+            .unwrap_or(false)
     }
 
     /// Clears all cached engines and releases their ONNX sessions.
@@ -2765,7 +2853,14 @@ mod tests {
         assert_eq!(stats.hits, 2);
         assert_eq!(stats.misses, 3);
         assert_eq!(stats.evictions, 1);
-        assert_eq!(cache.invalidate_models_dir("/models/a"), 1);
+        let k1_slash_variant = OcrEngineCacheKey::new(
+            "/models/a/",
+            &["en".to_string(), "fr".to_string()],
+            ExecutionProviderPref::Auto,
+            DeviceTier::HighSpecDesktop,
+        );
+        assert!(cache.contains(&k1_slash_variant));
+        assert_eq!(cache.invalidate_models_dir("/models/a/"), 1);
         assert_eq!(cache.stats().entries, 1);
         Ok(())
     }
