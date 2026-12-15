@@ -1179,3 +1179,19 @@
 ### Verified
 - `cargo fmt --all -- --check` (`0` diffs), `cargo clippy --workspace --all-targets -- -D warnings` (`0` warnings), `cargo deny --offline check` (`advisories ok, bans ok, licenses ok, sources ok`).
 - `cargo test -p docintel-image -p docintel-ocr -p docintel-core --locked` (`docintel-image` `32/32`, `docintel-ocr` `24/24`, `docintel-core` `21/21` unit + `12/12` integration incl. `offline_real_scan_ocr` `2/2`) and `cargo test --workspace --locked` (`241/241` across `29` test runners, `0` failed, `0` ignored).
+
+## [Subphase 2.1.2] — Auto Page-Border Crop, Dark-Margin/Book-Gutter Removal & Perspective Flattening (2026-12-15)
+### Changed
+- **Dark-Margin & Book-Gutter Strip Detection (`crates/docintel-image/src/crop.rs`):**
+  - Added `detect_dark_margin_bounds` walking inward strictly from outer frame edges using per-column/per-row middle-span median luminance so dark scanner borders and asymmetric book-spine gutters are trimmed while white-margin printed text and clean borderless pages return `Ok(None)`.
+- **Auto Border Crop & Keystone Perspective Flattening (`crates/docintel-image/src/geometry.rs`, `crates/docintel-image/src/lib.rs`):**
+  - Added `AutoPageGeometryConfig`, `AutoPageGeometryResult`, `quad_needs_perspective_rectification` (measuring normalized keystone edge asymmetry, tilt, and bbox fill loss), and `auto_crop_and_flatten_page` combining `detect_page_boundary`, `rectify_perspective` / `crop_image_by_quad`, and `detect_dark_margin_bounds` with explicit clean-page fallback.
+- **OCR Preprocess & Restoration Pipeline Wiring (`crates/docintel-image/src/{ocr_preprocess,pipeline}.rs`, `crates/docintel-core/src/{pdf_ocr,image_ocr}.rs`):**
+  - Added `auto_crop_page`, `remove_dark_margins`, and `rectify_perspective` (`true` by default) to `OcrPreprocessConfig` (`default` and `geometry_and_orientation_defaults`), tracked `applied_crop_bounds`, `applied_perspective_rectification`, and `applied_gutter_trim` on `OcrPreprocessResult`, and executed `auto_crop_and_flatten_page` in stage 3 before color-region masking.
+  - Upgraded `restore_document_image` (`pipeline.rs`) Stage 3.2 `enable_auto_crop` to use `auto_crop_and_flatten_page`.
+  - Added `map_normalized_bbox_from_crop_and_rotation` (`ocr_preprocess.rs`) and wired it in `run_pdf_ocr_service` (`pdf_ocr.rs`) so hidden `3 Tr` searchable text layers align accurately when PDF scans are cropped/flattened and rotated.
+- **Tests:**
+  - Added `dark_margin_gutter_trim_strips_spine_and_preserves_clean_pages`, `auto_crop_and_flatten_handles_keystone_gutters_and_clean_fallback`, `preprocess_applies_crop_gutter_perspective_and_clean_fallback`, `default_pdf_ocr_crops_dark_margins_and_flattens_perspective_with_clean_fallback`, and `default_image_ocr_crops_dark_gutter_flattens_keystone_and_falls_back_on_clean_page`.
+### Verified
+- `cargo fmt --all -- --check` (`0` diffs), `cargo clippy --workspace --all-targets -- -D warnings` (`0` warnings), `cargo deny --offline check` (`advisories ok, bans ok, licenses ok, sources ok`).
+- `cargo test -p docintel-image -p docintel-core --locked` (`docintel-image` `35/35`, `docintel-core` `23/23` unit + `13/13` integration incl. `offline_real_scan_ocr` `2/2` and `v1_2_universal_ocr_acceptance` `1/1`) and `cargo test --workspace --locked` (`246/246` across `29` test runners, `0` failed, `0` ignored).

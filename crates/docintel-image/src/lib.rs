@@ -14,8 +14,8 @@ pub mod sharpen;
 pub mod types;
 
 pub use crop::{
-    crop_image_by_quad, crop_image_to_bounds, detect_page_boundary, PageDetectConfig,
-    PageDetectionResult, PageQuad, Point2f,
+    crop_image_by_quad, crop_image_to_bounds, detect_dark_margin_bounds, detect_page_boundary,
+    PageDetectConfig, PageDetectionResult, PageQuad, Point2f,
 };
 pub use decode::{
     count_image_frames_from_bytes, decode_image_frame_from_bytes, decode_image_frames_from_bytes,
@@ -32,15 +32,18 @@ pub use enhance::{
     ToneRestorationMode, ToneRestorationResult, ToneRestorationStats, WhiteBalanceConfig,
 };
 pub use geometry::{
-    compute_homography, deskew_image, estimate_skew_angle, rectify_perspective,
-    rotate_image_subpixel, DeskewConfig, DeskewResult, HomographyMatrix, SkewEstimate,
+    auto_crop_and_flatten_page, compute_homography, deskew_image, estimate_skew_angle,
+    quad_needs_perspective_rectification, rectify_perspective, rotate_image_subpixel,
+    AutoPageGeometryConfig, AutoPageGeometryResult, DeskewConfig, DeskewResult, HomographyMatrix,
+    SkewEstimate,
 };
 pub use illumination::{
     correct_uneven_illumination, BackgroundUniformityReport, IlluminationResult,
     ShadowRemovalConfig,
 };
 pub use ocr_preprocess::{
-    detect_color_photo_mask, estimate_coarse_orientation, map_normalized_bbox_from_rotated,
+    detect_color_photo_mask, estimate_coarse_orientation,
+    map_normalized_bbox_from_crop_and_rotation, map_normalized_bbox_from_rotated,
     preprocess_for_ocr, rotate_image_coarse, CoarseOrientation, CoarseOrientationReport,
     ColorRegionMask, OcrPreprocessConfig, OcrPreprocessResult,
 };

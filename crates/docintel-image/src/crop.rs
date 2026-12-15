@@ -301,6 +301,148 @@ pub fn detect_page_boundary(
     })
 }
 
+/// Detects contiguous dark outer scanner margins or asymmetric book-gutter shadow strips hugging
+/// any edge of a light paper document (`2.1.2`), returning `Ok(None)` cleanly on borderless pages.
+///
+/// Uses the per-column/row median luminance over the middle `[10%..90%]` span so dark glyph
+/// strokes printed near white margins never trigger false cropping.
+pub fn detect_dark_margin_bounds(
+    image: &ImageBuffer,
+    config: &PageDetectConfig,
+    cancel: &CancelToken,
+) -> DocIntelResult<Option<NormalizedBBox>> {
+    cancel.check("dark_margin_detect_start")?;
+    if image.width < 16 || image.height < 16 {
+        return Ok(None);
+    }
+
+    let max_edge = config.analysis_max_edge_px.clamp(64, 1024);
+    let gray_full = image.to_gray8();
+    let (w, h, gray_small) = downsample_luma_area(&gray_full, image.width, image.height, max_edge);
+    if w < 16 || h < 16 {
+        return Ok(None);
+    }
+    let smoothed = box_blur_3x3(&gray_small, w, h);
+    let center_mean = sample_center_luma(&smoothed, w, h);
+    if center_mean < 120.0 {
+        return Ok(None);
+    }
+
+    // Dark border/gutter must be distinctly darker than interior paper median brightness.
+    let dark_thresh = (center_mean - 52.0).clamp(40.0, 165.0) as u8;
+    let y_lo = (h / 10).max(1);
+    let y_hi = ((h * 9) / 10).min(h).max(y_lo + 1);
+    let x_lo = (w / 10).max(1);
+    let x_hi = ((w * 9) / 10).min(w).max(x_lo + 1);
+
+    let max_lr = (w * 28) / 100;
+    let max_tb = (h * 25) / 100;
+
+    let mut scratch = Vec::with_capacity(w.max(h));
+    let mut left = 0usize;
+    while left < max_lr
+        && col_median_luma(&smoothed, w, left, y_lo, y_hi, &mut scratch) <= dark_thresh
+    {
+        left += 1;
+    }
+
+    let mut right = 0usize;
+    while right < max_lr
+        && (w - 1 - right) > left
+        && col_median_luma(&smoothed, w, w - 1 - right, y_lo, y_hi, &mut scratch) <= dark_thresh
+    {
+        right += 1;
+    }
+
+    cancel.check("dark_margin_detect_tb")?;
+    let mut top = 0usize;
+    while top < max_tb
+        && row_median_luma(&smoothed, w, top, x_lo, x_hi, &mut scratch) <= dark_thresh
+    {
+        top += 1;
+    }
+
+    let mut bottom = 0usize;
+    while bottom < max_tb
+        && (h - 1 - bottom) > top
+        && row_median_luma(&smoothed, w, h - 1 - bottom, x_lo, x_hi, &mut scratch) <= dark_thresh
+    {
+        bottom += 1;
+    }
+
+    let wf = w as f32;
+    let hf = h as f32;
+    let x0 = if left >= 3 && (left as f32 / wf) >= 0.015 {
+        (left as f32 / wf).clamp(0.0, 0.35)
+    } else {
+        0.0
+    };
+    let x1 = if right >= 3 && (right as f32 / wf) >= 0.015 {
+        1.0 - (right as f32 / wf).clamp(0.0, 0.35)
+    } else {
+        1.0
+    };
+    let y0 = if top >= 3 && (top as f32 / hf) >= 0.015 {
+        (top as f32 / hf).clamp(0.0, 0.35)
+    } else {
+        0.0
+    };
+    let y1 = if bottom >= 3 && (bottom as f32 / hf) >= 0.015 {
+        1.0 - (bottom as f32 / hf).clamp(0.0, 0.35)
+    } else {
+        1.0
+    };
+
+    let trimmed_any = x0 > 0.0 || x1 < 1.0 || y0 > 0.0 || y1 < 1.0;
+    if !trimmed_any {
+        return Ok(None);
+    }
+    let rem_w = x1 - x0;
+    let rem_h = y1 - y0;
+    if rem_w < 0.50 || rem_h < 0.50 || (rem_w * rem_h) < 0.45 {
+        return Ok(None);
+    }
+
+    Ok(Some(NormalizedBBox::new(x0, y0, x1, y1)?))
+}
+
+fn col_median_luma(
+    img: &[u8],
+    w: usize,
+    x: usize,
+    y_lo: usize,
+    y_hi: usize,
+    scratch: &mut Vec<u8>,
+) -> u8 {
+    scratch.clear();
+    for y in y_lo..y_hi {
+        scratch.push(img[y * w + x]);
+    }
+    if scratch.is_empty() {
+        return 255;
+    }
+    scratch.sort_unstable();
+    scratch[scratch.len() / 2]
+}
+
+fn row_median_luma(
+    img: &[u8],
+    w: usize,
+    y: usize,
+    x_lo: usize,
+    x_hi: usize,
+    scratch: &mut Vec<u8>,
+) -> u8 {
+    scratch.clear();
+    let row = &img[y * w..];
+    scratch.extend_from_slice(&row[x_lo..x_hi]);
+    if scratch.is_empty() {
+        return 255;
+    }
+    scratch.sort_unstable();
+    scratch[scratch.len() / 2]
+}
+
 /// Crops `image` to a manual or detected [`PageQuad`] bounding region with optional normalized
 /// padding (`margin_ratio` within `0.0..=0.25`), preserving original [`PixelFormat`].
 pub fn crop_image_by_quad(
@@ -993,6 +1135,55 @@ mod tests {
             detect_page_boundary(&valid_img, &PageDetectConfig::default(), &cancelled),
             Err(DocIntelError::Cancelled { .. })
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn dark_margin_gutter_trim_strips_spine_and_preserves_clean_pages() -> DocIntelResult<()> {
+        let cancel = CancelToken::new();
+        let cfg = PageDetectConfig::default();
+
+        // Clean white page with dark text lines near margin must NOT be trimmed.
+        let (w, h) = (256_usize, 180_usize);
+        let mut clean = vec![248_u8; w * h];
+        for y in 40..88 {
+            for x in [16_usize, 17, 26, 27, 36, 37] {
+                clean[y * w + x] = 18;
+            }
+        }
+        let clean_img = ImageBuffer::new(w as u32, h as u32, PixelFormat::Gray8, clean, None)?;
+        assert_eq!(detect_dark_margin_bounds(&clean_img, &cfg, &cancel)?, None);
+
+        // White page with 12% dark left book-spine gutter (~30px) and 6% dark bottom border (~11px).
+        let mut guttered = vec![244_u8; w * h];
+        for y in 0..h {
+            for x in 0..30 {
+                guttered[y * w + x] = 28;
+            }
+        }
+        for y in (h - 11)..h {
+            for x in 0..w {
+                guttered[y * w + x] = 30;
+            }
+        }
+        // Keep interior dark text lines intact inside paper area.
+        for row in [45_usize, 75, 105] {
+            for x in 56..210 {
+                guttered[row * w + x] = 20;
+            }
+        }
+        let gutter_img = ImageBuffer::new(w as u32, h as u32, PixelFormat::Gray8, guttered, None)?;
+        let bounds = detect_dark_margin_bounds(&gutter_img, &cfg, &cancel)?
+            .ok_or_else(|| DocIntelError::invalid_input("NO_GUTTER", "expected gutter trim"))?;
+        assert!(bounds.x0 >= 0.09 && bounds.x0 <= 0.14, "x0={}", bounds.x0);
+        assert!(bounds.y1 <= 0.96, "y1={}", bounds.y1);
+
+        let cropped = crop_image_to_bounds(&gutter_img, &bounds, &cancel)?;
+        // Outer left edge of cropped page should now be bright white paper!
+        assert!(
+            cropped.data[(cropped.height as usize / 2) * cropped.width as usize] > 200,
+            "left gutter still present after crop"
+        );
         Ok(())
     }
 }

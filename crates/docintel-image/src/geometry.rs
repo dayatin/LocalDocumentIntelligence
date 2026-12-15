@@ -1,9 +1,12 @@
 //! Projective perspective correction (4-point DLT homography warp) and
 //! coarse-to-fine projection-profile deskewing (`REQ-IMG-003`).
 
-use docintel_types::{CancelToken, DocIntelError, DocIntelResult, ResourceLimits};
+use docintel_types::{CancelToken, DocIntelError, DocIntelResult, NormalizedBBox, ResourceLimits};
 
-use crate::crop::{downsample_luma_area, otsu_threshold, PageQuad};
+use crate::crop::{
+    crop_image_by_quad, crop_image_to_bounds, detect_dark_margin_bounds, detect_page_boundary,
+    downsample_luma_area, otsu_threshold, PageDetectConfig, PageQuad,
+};
 use crate::types::ImageBuffer;
 
 /// 3x3 projective homography matrix stored in row-major order.
@@ -72,6 +75,183 @@ pub struct DeskewResult {
     pub estimate: SkewEstimate,
     /// Whether pixel resampling was applied.
     pub applied_rotation: bool,
+}
+
+/// Configuration for automatic page-border cropping, dark-margin/book-gutter removal, and
+/// perspective flattening (`2.1.2`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AutoPageGeometryConfig {
+    /// Automatically detect and crop page boundaries from dark/contrasting backgrounds.
+    pub enable_border_crop: bool,
+    /// Trim asymmetric dark outer margins and book-spine gutter shadow strips.
+    pub enable_gutter_removal: bool,
+    /// Apply projective homography flattening when detected `PageQuad` exhibits keystone skew.
+    pub enable_perspective_flattening: bool,
+    /// Page boundary detector settings.
+    pub crop_detect: PageDetectConfig,
+    /// Minimum normalized keystone/asymmetry distortion required to trigger perspective warp (`0.025`).
+    pub perspective_skew_threshold: f32,
+}
+
+impl Default for AutoPageGeometryConfig {
+    fn default() -> Self {
+        Self {
+            enable_border_crop: true,
+            enable_gutter_removal: true,
+            enable_perspective_flattening: true,
+            crop_detect: PageDetectConfig::default(),
+            perspective_skew_threshold: 0.025,
+        }
+    }
+}
+
+/// Output of [`auto_crop_and_flatten_page`] (`2.1.2`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AutoPageGeometryResult {
+    /// Resulting cropped/flattened buffer (or cloned input when clean-page fallback triggered).
+    pub image: ImageBuffer,
+    /// Detected outer page quadrilateral, if border detection ran.
+    pub detected_quad: Option<PageQuad>,
+    /// Effective normalized crop bounds applied inside `image`, or `None` when full frame kept.
+    pub crop_bounds: Option<NormalizedBBox>,
+    /// Confidence from boundary detection (`0.0..=1.0`).
+    pub crop_confidence: f32,
+    /// `true` if spatial bounds changed due to border crop, perspective flatten, or gutter trim.
+    pub applied_crop: bool,
+    /// `true` if 4-point projective perspective flattening was executed.
+    pub applied_perspective: bool,
+    /// `true` if dark outer margin or book-gutter strips were trimmed.
+    pub applied_gutter_trim: bool,
+    /// `true` if the image was already a clean borderless page and retained unmodified.
+    pub used_clean_fallback: bool,
+}
+
+/// Returns `true` when `quad` exhibits significant trapezoidal perspective distortion relative to
+/// an axis-aligned rectangle (`width/height asymmetry`, tilted edges, or low bbox fill).
+#[must_use]
+pub fn quad_needs_perspective_rectification(quad: &PageQuad, threshold: f32) -> bool {
+    let tl = quad.top_left;
+    let tr = quad.top_right;
+    let br = quad.bottom_right;
+    let bl = quad.bottom_left;
+
+    let top_w = ((tr.x - tl.x).powi(2) + (tr.y - tl.y).powi(2)).sqrt();
+    let bot_w = ((br.x - bl.x).powi(2) + (br.y - bl.y).powi(2)).sqrt();
+    let left_h = ((bl.x - tl.x).powi(2) + (bl.y - tl.y).powi(2)).sqrt();
+    let right_h = ((br.x - tr.x).powi(2) + (br.y - tr.y).powi(2)).sqrt();
+
+    let width_asym = (top_w - bot_w).abs() / top_w.max(bot_w).max(1e-5);
+    let height_asym = (left_h - right_h).abs() / left_h.max(right_h).max(1e-5);
+    let edge_tilt = (tr.y - tl.y)
+        .abs()
+        .max((br.y - bl.y).abs())
+        .max((bl.x - tl.x).abs())
+        .max((br.x - tr.x).abs());
+
+    let bbox_loss = match quad.bounding_box() {
+        Ok(b) => {
+            let b_area = (b.width() * b.height()).max(1e-5);
+            (1.0 - (quad.area() / b_area)).max(0.0)
+        }
+        Err(_) => 0.0,
+    };
+
+    let distortion = width_asym.max(height_asym).max(edge_tilt).max(bbox_loss);
+    distortion >= threshold.clamp(0.005, 0.25)
+}
+
+fn compose_normalized_subcrop(
+    outer: Option<NormalizedBBox>,
+    inner: &NormalizedBBox,
+) -> DocIntelResult<NormalizedBBox> {
+    match outer {
+        None => Ok(*inner),
+        Some(o) => {
+            let ow = o.width();
+            let oh = o.height();
+            NormalizedBBox::new(
+                (o.x0 + inner.x0 * ow).clamp(0.0, 1.0),
+                (o.y0 + inner.y0 * oh).clamp(0.0, 1.0),
+                (o.x0 + inner.x1 * ow).clamp(0.0, 1.0),
+                (o.y0 + inner.y1 * oh).clamp(0.0, 1.0),
+            )
+        }
+    }
+}
+
+/// Automatically detects page borders, flattens keystone perspective, and trims dark
+/// scanner margins / book-gutter strips while preserving clean borderless pages untouched.
+pub fn auto_crop_and_flatten_page(
+    image: &ImageBuffer,
+    config: &AutoPageGeometryConfig,
+    limits: &ResourceLimits,
+    cancel: &CancelToken,
+) -> DocIntelResult<AutoPageGeometryResult> {
+    cancel.check("auto_crop_flatten_start")?;
+    if !config.enable_border_crop && !config.enable_gutter_removal {
+        return Ok(AutoPageGeometryResult {
+            image: image.clone(),
+            detected_quad: None,
+            crop_bounds: None,
+            crop_confidence: 0.0,
+            applied_crop: false,
+            applied_perspective: false,
+            applied_gutter_trim: false,
+            used_clean_fallback: true,
+        });
+    }
+
+    let mut current = image.clone();
+    let mut detected_quad = None;
+    let mut crop_bounds: Option<NormalizedBBox> = None;
+    let mut crop_confidence = 0.0_f32;
+    let mut applied_crop = false;
+    let mut applied_perspective = false;
+    let mut applied_gutter_trim = false;
+
+    if config.enable_border_crop && image.width >= 16 && image.height >= 16 {
+        let det = detect_page_boundary(image, &config.crop_detect, cancel)?;
+        detected_quad = Some(det.quad);
+        crop_confidence = det.confidence;
+        let area = det.quad.area();
+        if det.confidence >= 0.45 && !det.is_full_frame_fallback && area > 0.08 && area < 0.96 {
+            if config.enable_perspective_flattening
+                && quad_needs_perspective_rectification(
+                    &det.quad,
+                    config.perspective_skew_threshold,
+                )
+            {
+                current = rectify_perspective(image, &det.quad, limits, cancel)?;
+                applied_perspective = true;
+            } else {
+                current = crop_image_by_quad(image, &det.quad, 0.0, cancel)?;
+            }
+            crop_bounds = Some(det.quad.bounding_box()?);
+            applied_crop = true;
+        }
+    }
+
+    if config.enable_gutter_removal && current.width >= 16 && current.height >= 16 {
+        if let Some(gutter_box) = detect_dark_margin_bounds(&current, &config.crop_detect, cancel)?
+        {
+            current = crop_image_to_bounds(&current, &gutter_box, cancel)?;
+            crop_bounds = Some(compose_normalized_subcrop(crop_bounds, &gutter_box)?);
+            applied_gutter_trim = true;
+            applied_crop = true;
+        }
+    }
+
+    let used_clean_fallback = !applied_crop && !applied_perspective && !applied_gutter_trim;
+    Ok(AutoPageGeometryResult {
+        image: current,
+        detected_quad,
+        crop_bounds,
+        crop_confidence,
+        applied_crop,
+        applied_perspective,
+        applied_gutter_trim,
+        used_clean_fallback,
+    })
 }
 
 /// Computes the 4-point projective homography mapping `src_quad -> dst_quad` via 8x8 partial-pivot
@@ -808,6 +988,58 @@ mod tests {
             rectify_perspective(&blank, &PageQuad::full_frame(), &limits, &cancelled),
             Err(DocIntelError::Cancelled { .. })
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn auto_crop_and_flatten_handles_keystone_gutters_and_clean_fallback() -> DocIntelResult<()> {
+        let limits = ResourceLimits::mobile_default();
+        let cancel = CancelToken::new();
+        let cfg = AutoPageGeometryConfig::default();
+
+        // 1. Clean white borderless page retains exact pixels via clean-page fallback.
+        let clean = build_synthetic_text_page(320, 420)?;
+        let clean_res = auto_crop_and_flatten_page(&clean, &cfg, &limits, &cancel)?;
+        assert!(clean_res.used_clean_fallback);
+        assert!(!clean_res.applied_crop);
+        assert!(!clean_res.applied_perspective);
+        assert!(!clean_res.applied_gutter_trim);
+        assert_eq!(clean_res.image.width, 320);
+        assert_eq!(clean_res.image.height, 420);
+
+        // 2. Keystone camera trapezoid inside dark desk borders is auto-detected & perspective-flattened.
+        let (cw, ch) = (400_u32, 480_u32);
+        let mut keystone_rgb = vec![24_u8; (cw * ch * 3) as usize];
+        for y in 0..ch {
+            let yf = y as f32 / ch as f32;
+            if !(0.12..=0.88).contains(&yf) {
+                continue;
+            }
+            let t = (yf - 0.12) / 0.76;
+            let left_x = ((0.18 * (1.0 - t) + 0.08 * t) * cw as f32).round() as u32;
+            let right_x = ((0.80 * (1.0 - t) + 0.92 * t) * cw as f32).round() as u32;
+            for x in left_x..=right_x.min(cw - 1) {
+                let is_text = ((y % 36) < 6) && x > left_x + 28 && x + 28 < right_x;
+                let off = ((y * cw + x) * 3) as usize;
+                let v = if is_text { 22 } else { 244 };
+                keystone_rgb[off] = v;
+                keystone_rgb[off + 1] = v;
+                keystone_rgb[off + 2] = v;
+            }
+        }
+        let keystone_img = ImageBuffer::new(cw, ch, PixelFormat::Rgb8, keystone_rgb, None)?;
+        let flat_res = auto_crop_and_flatten_page(&keystone_img, &cfg, &limits, &cancel)?;
+        assert!(!flat_res.used_clean_fallback);
+        assert!(flat_res.applied_crop);
+        assert!(flat_res.applied_perspective);
+        assert!(flat_res.image.width < cw && flat_res.image.height < ch);
+        // After perspective flattening & gutter removal, corners are bright white paper!
+        let center_left_px = flat_res.image.data
+            [((flat_res.image.height as usize / 2) * flat_res.image.width as usize + 6) * 3];
+        assert!(
+            center_left_px > 180,
+            "expected light paper edge after crop/flatten, got {center_left_px}"
+        );
         Ok(())
     }
 }

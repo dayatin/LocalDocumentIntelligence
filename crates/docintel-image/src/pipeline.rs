@@ -13,11 +13,14 @@ use docintel_types::{CancelToken, DeviceTier, DocIntelError, DocIntelResult, Res
 use image::codecs::jpeg::JpegEncoder;
 use image::{DynamicImage, GrayImage, ImageFormat, RgbImage, RgbaImage};
 
-use crate::crop::{crop_image_by_quad, detect_page_boundary, PageDetectConfig, PageQuad};
+use crate::crop::{crop_image_by_quad, PageDetectConfig, PageQuad};
 use crate::decode::{decode_image_from_file, ImageDecodeOptions};
 use crate::denoise::{compute_quality_metrics, denoise_document_image, DenoiseConfig};
 use crate::enhance::{restore_document_tone, ToneRestorationConfig, ToneRestorationMode};
-use crate::geometry::{deskew_image, rectify_perspective, DeskewConfig};
+use crate::geometry::{
+    auto_crop_and_flatten_page, deskew_image, rectify_perspective, AutoPageGeometryConfig,
+    DeskewConfig,
+};
 use crate::illumination::{correct_uneven_illumination, ShadowRemovalConfig};
 use crate::sharpen::{scale_document_image, sharpen_document_image, ScalingConfig, SharpenConfig};
 use crate::types::{ImageBuffer, ImageFormatKind, PixelFormat};
@@ -271,14 +274,12 @@ pub fn restore_document_image(
         };
         (buf, Some(quad), 1.0_f32)
     } else if config.enable_auto_crop {
-        let det = detect_page_boundary(input, &config.crop_detect, cancel)?;
-        let area = det.quad.area();
-        if det.confidence >= 0.45 && !det.is_full_frame_fallback && area > 0.08 && area < 0.96 {
-            let buf = crop_image_by_quad(input, &det.quad, 0.0, cancel)?;
-            (buf, Some(det.quad), det.confidence)
-        } else {
-            (input.clone(), Some(det.quad), det.confidence)
-        }
+        let auto_cfg = AutoPageGeometryConfig {
+            crop_detect: config.crop_detect,
+            ..AutoPageGeometryConfig::default()
+        };
+        let geom = auto_crop_and_flatten_page(input, &auto_cfg, limits, cancel)?;
+        (geom.image, geom.detected_quad, geom.crop_confidence)
     } else {
         (input.clone(), None, 0.0)
     };

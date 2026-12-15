@@ -6,12 +6,15 @@
 
 use docintel_types::{CancelToken, DocIntelError, DocIntelResult, NormalizedBBox, ResourceLimits};
 
+use crate::crop::PageDetectConfig;
 use crate::denoise::{denoise_document_image, DenoiseConfig};
 use crate::enhance::{
     binarize_sauvola, restore_document_tone, SauvolaConfig, ToneRestorationConfig,
     ToneRestorationMode,
 };
-use crate::geometry::{deskew_image, DeskewConfig};
+use crate::geometry::{
+    auto_crop_and_flatten_page, deskew_image, AutoPageGeometryConfig, DeskewConfig,
+};
 use crate::illumination::{correct_uneven_illumination, ShadowRemovalConfig};
 use crate::types::{ImageBuffer, PixelFormat};
 
@@ -62,6 +65,12 @@ pub struct OcrPreprocessConfig {
     pub auto_orient_90: bool,
     /// Apply fine projection-profile deskew (`±15°`).
     pub deskew: bool,
+    /// Automatically detect and crop outer page borders (`2.1.2`).
+    pub auto_crop_page: bool,
+    /// Trim contiguous dark scanner margins and book-spine gutter shadows (`2.1.2`).
+    pub remove_dark_margins: bool,
+    /// Flatten keystone camera perspective when outer page quad is trapezoidal (`2.1.2`).
+    pub rectify_perspective: bool,
     /// Apply edge-preserving noise removal.
     pub denoise: bool,
     /// Normalize uneven paper background / illumination.
@@ -81,6 +90,9 @@ impl Default for OcrPreprocessConfig {
         Self {
             auto_orient_90: true,
             deskew: true,
+            auto_crop_page: true,
+            remove_dark_margins: true,
+            rectify_perspective: true,
             denoise: true,
             normalize_background: true,
             remove_shadows: true,
@@ -92,14 +104,18 @@ impl Default for OcrPreprocessConfig {
 }
 
 impl OcrPreprocessConfig {
-    /// Geometry-and-orientation-only default stage (`2.1.1`): auto `0°/90°/180°/270°` coarse
-    /// orientation + fine projection deskew while preserving photo tiles and deferring heavy
-    /// illumination/Sauvola enhancement to explicit restoration settings.
+    /// Geometry-and-orientation default stage (`2.1.1`–`2.1.2`): auto `0°/90°/180°/270°` coarse
+    /// orientation, fine projection deskew, and auto page-border crop / dark-gutter removal /
+    /// perspective flattening (with clean-page fallback), while deferring heavy illumination and
+    /// Sauvola enhancement to explicit restoration settings.
     #[must_use]
     pub const fn geometry_and_orientation_defaults() -> Self {
         Self {
             auto_orient_90: true,
             deskew: true,
+            auto_crop_page: true,
+            remove_dark_margins: true,
+            rectify_perspective: true,
             denoise: false,
             normalize_background: false,
             remove_shadows: false,
@@ -108,6 +124,28 @@ impl OcrPreprocessConfig {
             preserve_color_regions: true,
         }
     }
+}
+
+/// Maps a normalized `[0.0..=1.0]` bounding box from preprocessed (cropped + rotated)
+/// coordinates back into the original uncropped, unrotated source page coordinates (`2.1.2`).
+pub fn map_normalized_bbox_from_crop_and_rotation(
+    bbox: NormalizedBBox,
+    crop_bounds: Option<NormalizedBBox>,
+    rotation: CoarseOrientation,
+) -> DocIntelResult<NormalizedBBox> {
+    let uncropped = match crop_bounds {
+        None => bbox,
+        Some(crop) => {
+            let cw = crop.width();
+            let ch = crop.height();
+            let x0 = (crop.x0 + bbox.x0 * cw).clamp(0.0, 0.9999);
+            let y0 = (crop.y0 + bbox.y0 * ch).clamp(0.0, 0.9999);
+            let x1 = (crop.x0 + bbox.x1 * cw).clamp((x0 + 1e-4).min(1.0), 1.0);
+            let y1 = (crop.y0 + bbox.y1 * ch).clamp((y0 + 1e-4).min(1.0), 1.0);
+            NormalizedBBox::new(x0, y0, x1, y1)?
+        }
+    };
+    map_normalized_bbox_from_rotated(uncropped, rotation)
 }
 
 /// Maps a normalized `[0.0..=1.0]` bounding box produced on an image rotated by `rotation` back
@@ -153,6 +191,12 @@ pub struct OcrPreprocessResult {
     pub applied_coarse_rotation: CoarseOrientation,
     /// Fine deskew angle applied in degrees.
     pub applied_deskew_deg: f32,
+    /// Crop/flatten normalized bounds inside the post-rotation canvas (`None` on clean-page fallback).
+    pub applied_crop_bounds: Option<NormalizedBBox>,
+    /// `true` if projective keystone flattening was applied (`2.1.2`).
+    pub applied_perspective_rectification: bool,
+    /// `true` if dark outer margin or book-spine gutter strips were trimmed (`2.1.2`).
+    pub applied_gutter_trim: bool,
     /// Fraction of image tiles preserved as color/photo regions (`0.0..=1.0`).
     pub preserved_color_region_ratio: f32,
     /// Stages executed in order.
@@ -489,6 +533,32 @@ pub fn preprocess_for_ocr(
         stages_executed.push("deskew");
     }
 
+    // 3. Optional auto page-border crop, dark-margin/book-gutter removal, & perspective flattening
+    // (with clean-page fallback when borders are already tight white paper).
+    let mut applied_crop_bounds = None;
+    let mut applied_perspective_rectification = false;
+    let mut applied_gutter_trim = false;
+    if config.auto_crop_page || config.remove_dark_margins || config.rectify_perspective {
+        cancel.check("ocr_preprocess_crop_flatten")?;
+        let geom_cfg = AutoPageGeometryConfig {
+            enable_border_crop: config.auto_crop_page,
+            enable_gutter_removal: config.remove_dark_margins,
+            enable_perspective_flattening: config.rectify_perspective,
+            crop_detect: PageDetectConfig::default(),
+            ..AutoPageGeometryConfig::default()
+        };
+        let geom = auto_crop_and_flatten_page(&current, &geom_cfg, limits, cancel)?;
+        current = geom.image;
+        applied_crop_bounds = geom.crop_bounds;
+        applied_perspective_rectification = geom.applied_perspective;
+        applied_gutter_trim = geom.applied_gutter_trim;
+        if geom.applied_crop || geom.applied_perspective || geom.applied_gutter_trim {
+            stages_executed.push("auto_crop_flatten");
+        } else {
+            stages_executed.push("crop_clean_fallback");
+        }
+    }
+
     // Capture geometry-aligned color reference BEFORE photometric normalization so photographs
     // and colored diagrams can be restored faithfully after text-region enhancement.
     let aligned_color_ref = if config.preserve_color_regions {
@@ -603,6 +673,9 @@ pub fn preprocess_for_ocr(
         image: current,
         applied_coarse_rotation,
         applied_deskew_deg,
+        applied_crop_bounds,
+        applied_perspective_rectification,
+        applied_gutter_trim,
         preserved_color_region_ratio,
         stages_executed,
     })
@@ -697,6 +770,9 @@ mod tests {
         let cfg = OcrPreprocessConfig {
             auto_orient_90: false,
             deskew: false,
+            auto_crop_page: false,
+            remove_dark_margins: false,
+            rectify_perspective: false,
             denoise: true,
             normalize_background: true,
             remove_shadows: true,
@@ -762,6 +838,68 @@ mod tests {
         let img = ImageBuffer::new(w, h, PixelFormat::Rgb8, rgb, None)?;
         let rep = estimate_coarse_orientation(&img);
         assert_eq!(rep.recommended_rotation, CoarseOrientation::Deg0);
+        Ok(())
+    }
+
+    #[test]
+    fn preprocess_applies_crop_gutter_perspective_and_clean_fallback() -> DocIntelResult<()> {
+        let cancel = CancelToken::new();
+        let limits = ResourceLimits::desktop_default();
+        let cfg = OcrPreprocessConfig::geometry_and_orientation_defaults();
+
+        // Clean borderless page preserves exact dimensions and records clean fallback.
+        let clean_src = ImageBuffer::new(
+            240,
+            180,
+            PixelFormat::Rgb8,
+            vec![246u8; 240 * 180 * 3],
+            None,
+        )?;
+        let clean_res = preprocess_for_ocr(&clean_src, &cfg, &limits, &cancel)?;
+        assert_eq!(clean_res.image.width, 240);
+        assert_eq!(clean_res.image.height, 180);
+        assert!(clean_res.applied_crop_bounds.is_none());
+        assert!(clean_res.stages_executed.contains(&"crop_clean_fallback"));
+
+        // Keystone scan inside dark margins gets auto-cropped & flattened before photo-mask ref.
+        let (cw, ch) = (360u32, 420u32);
+        let mut rgb = vec![20u8; (cw * ch * 3) as usize];
+        for y in 0..ch {
+            let yf = y as f32 / ch as f32;
+            if !(0.10..=0.90).contains(&yf) {
+                continue;
+            }
+            let t = (yf - 0.10) / 0.80;
+            let lx = ((0.16 * (1.0 - t) + 0.08 * t) * cw as f32).round() as u32;
+            let rx = ((0.84 * (1.0 - t) + 0.92 * t) * cw as f32).round() as u32;
+            for x in lx..=rx.min(cw - 1) {
+                let off = ((y * cw + x) * 3) as usize;
+                rgb[off] = 246;
+                rgb[off + 1] = 246;
+                rgb[off + 2] = 246;
+            }
+        }
+        let keystone_src = ImageBuffer::new(cw, ch, PixelFormat::Rgb8, rgb, None)?;
+        let flat_res = preprocess_for_ocr(&keystone_src, &cfg, &limits, &cancel)?;
+        assert!(flat_res.applied_perspective_rectification);
+        assert!(flat_res.applied_crop_bounds.is_some());
+        assert!(flat_res.stages_executed.contains(&"auto_crop_flatten"));
+        assert!(flat_res.image.width < cw && flat_res.image.height < ch);
+
+        // Verify crop + rotation inverse mapping composes accurately.
+        let inner = NormalizedBBox::new(0.20, 0.25, 0.60, 0.50)?;
+        let crop = NormalizedBBox::new(0.10, 0.20, 0.90, 0.80)?;
+        let mapped = map_normalized_bbox_from_crop_and_rotation(
+            inner,
+            Some(crop),
+            CoarseOrientation::Deg90Cw,
+        )?;
+        // Uncropped: x=[0.10+0.16=0.26, 0.10+0.48=0.58], y=[0.20+0.15=0.35, 0.20+0.30=0.50]
+        // Rotate back 90° CW inverse: (y0, 1-x1, y1, 1-x0) -> (0.35, 0.42, 0.50, 0.74)
+        assert!((mapped.x0 - 0.35).abs() < 1e-4);
+        assert!((mapped.y0 - 0.42).abs() < 1e-4);
+        assert!((mapped.x1 - 0.50).abs() < 1e-4);
+        assert!((mapped.y1 - 0.74).abs() < 1e-4);
         Ok(())
     }
 }

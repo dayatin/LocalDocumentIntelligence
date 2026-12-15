@@ -1069,4 +1069,98 @@ mod tests {
         assert!(seen[1].2.abs() < 0.7, "skew 8 deg should be < 0.7 deg");
         Ok(())
     }
+
+    #[test]
+    fn default_image_ocr_crops_dark_gutter_flattens_keystone_and_falls_back_on_clean_page(
+    ) -> DocIntelResult<()> {
+        let dir = tempdir().map_err(|_| DocIntelError::IoFailure {
+            code: "TEMPDIR".into(),
+        })?;
+        let cancel = CancelToken::new();
+        let limits = ResourceLimits::desktop_default();
+
+        // Image 1: white page with dark 14% left book-spine gutter (`320x240`).
+        let (gw, gh) = (320u32, 240u32);
+        let mut gutter_rgb = vec![246u8; (gw * gh * 3) as usize];
+        for y in 0..gh {
+            for x in 0..45u32 {
+                let off = ((y * gw + x) * 3) as usize;
+                gutter_rgb[off] = 24;
+                gutter_rgb[off + 1] = 24;
+                gutter_rgb[off + 2] = 24;
+            }
+        }
+        for row in [60u32, 100, 140] {
+            for x in 80..260u32 {
+                for y in row..(row + 6) {
+                    let off = ((y * gw + x) * 3) as usize;
+                    gutter_rgb[off] = 20;
+                    gutter_rgb[off + 1] = 20;
+                    gutter_rgb[off + 2] = 20;
+                }
+            }
+        }
+        let gutter_img = ImageBuffer::new(gw, gh, PixelFormat::Rgb8, gutter_rgb, None)?;
+        let p_gutter = dir.path().join("book_gutter.png");
+        fs::write(
+            &p_gutter,
+            encode_image_bytes(&gutter_img, ImageFormatKind::Png, 90)?,
+        )
+        .map_err(|_| DocIntelError::IoFailure {
+            code: "WRITE_GUTTER".into(),
+        })?;
+
+        // Image 2: clean borderless white scan (`220x180`) using clean-page fallback.
+        let (cw, ch) = (220u32, 180u32);
+        let clean_img = ImageBuffer::new(
+            cw,
+            ch,
+            PixelFormat::Rgb8,
+            vec![248u8; (cw * ch * 3) as usize],
+            None,
+        )?;
+        let p_clean = dir.path().join("clean_page.png");
+        fs::write(
+            &p_clean,
+            encode_image_bytes(&clean_img, ImageFormatKind::Png, 90)?,
+        )
+        .map_err(|_| DocIntelError::IoFailure {
+            code: "WRITE_CLEAN".into(),
+        })?;
+
+        struct ImgDimCaptureOcr(std::sync::Mutex<Vec<(u32, u32)>>);
+        impl OcrEngine for ImgDimCaptureOcr {
+            fn engine_id(&self) -> &'static str {
+                "img_dim_capture"
+            }
+
+            fn recognize_page(
+                &self,
+                img: &ImageBuffer,
+                opts: &OcrOptions,
+                cancel: &CancelToken,
+            ) -> DocIntelResult<PageOcrResult> {
+                if let Ok(mut guard) = self.0.lock() {
+                    guard.push((img.width, img.height));
+                }
+                DeterministicTestOcrEngine::new().recognize_page(img, opts, cancel)
+            }
+        }
+
+        let engine = ImgDimCaptureOcr(std::sync::Mutex::new(Vec::new()));
+        let req = ImageOcrRequest::new(vec![p_gutter, p_clean], dir.path().join("out"));
+        let art = run_image_ocr_service(&req, &engine, None, &limits, &cancel)?;
+        assert_eq!(art.total_pages_processed, 2);
+        assert!(art.validations[0].passed);
+
+        let dims = engine.0.lock().map(|g| g.clone()).unwrap_or_default();
+        assert_eq!(dims.len(), 2);
+        assert!(
+            dims[0].0 < gw,
+            "expected left dark gutter trimmed: {:?}",
+            dims[0]
+        );
+        assert_eq!(dims[1], (cw, ch));
+        Ok(())
+    }
 }

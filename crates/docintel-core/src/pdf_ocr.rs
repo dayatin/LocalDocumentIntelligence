@@ -15,7 +15,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 static PDF_OCR_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 use docintel_image::{
-    map_normalized_bbox_from_rotated, preprocess_for_ocr, CoarseOrientation, ImageBuffer,
+    map_normalized_bbox_from_crop_and_rotation, preprocess_for_ocr, CoarseOrientation, ImageBuffer,
     OcrPreprocessConfig, PixelFormat,
 };
 use docintel_ocr::{
@@ -546,12 +546,17 @@ where
                 rgba_to_rgb_image_buffer(rendered.width, rendered.height, &rendered.pixels_rgba)?;
             drop(rendered);
 
-            let (ocr_img, applied_coarse_rotation) = if let Some(ref pre_cfg) = request.preprocess {
-                let pre = preprocess_for_ocr(&rgb_img, pre_cfg, limits, cancel)?;
-                (pre.image, pre.applied_coarse_rotation)
-            } else {
-                (rgb_img, CoarseOrientation::Deg0)
-            };
+            let (ocr_img, applied_coarse_rotation, applied_crop_bounds) =
+                if let Some(ref pre_cfg) = request.preprocess {
+                    let pre = preprocess_for_ocr(&rgb_img, pre_cfg, limits, cancel)?;
+                    (
+                        pre.image,
+                        pre.applied_coarse_rotation,
+                        pre.applied_crop_bounds,
+                    )
+                } else {
+                    (rgb_img, CoarseOrientation::Deg0, None)
+                };
 
             let (page_ocr, was_hit) = recognize_page_with_optional_cache(
                 &ocr_img,
@@ -576,11 +581,13 @@ where
             let mean_conf = page_ocr.mean_confidence.value();
 
             let mut layer = ocr_page_to_searchable_layer(&page_ocr);
-            if applied_coarse_rotation != CoarseOrientation::Deg0 {
+            if applied_coarse_rotation != CoarseOrientation::Deg0 || applied_crop_bounds.is_some() {
                 for w in &mut layer.words {
-                    if let Ok(mapped) =
-                        map_normalized_bbox_from_rotated(w.bbox, applied_coarse_rotation)
-                    {
+                    if let Ok(mapped) = map_normalized_bbox_from_crop_and_rotation(
+                        w.bbox,
+                        applied_crop_bounds,
+                        applied_coarse_rotation,
+                    ) {
                         w.bbox = mapped;
                     }
                 }
@@ -1156,6 +1163,108 @@ mod tests {
             "expected residual skew < 0.7 deg, got {:.3}",
             seen[1].2
         );
+        Ok(())
+    }
+
+    #[test]
+    fn default_pdf_ocr_crops_dark_margins_and_flattens_perspective_with_clean_fallback(
+    ) -> DocIntelResult<()> {
+        let dir = tempdir().map_err(|_| DocIntelError::IoFailure {
+            code: "TEMPDIR".into(),
+        })?;
+        let cancel = CancelToken::new();
+        let limits = ResourceLimits::desktop_default();
+
+        // Page 0: perspective keystone white sheet inside dark desk borders (`360x440`).
+        let (kw, kh) = (360u32, 440u32);
+        let mut keystone_rgb = vec![24u8; (kw * kh * 3) as usize];
+        for y in 0..kh {
+            let yf = y as f32 / kh as f32;
+            if !(0.10..=0.90).contains(&yf) {
+                continue;
+            }
+            let t = (yf - 0.10) / 0.80;
+            let lx = ((0.18 * (1.0 - t) + 0.08 * t) * kw as f32).round() as u32;
+            let rx = ((0.82 * (1.0 - t) + 0.92 * t) * kw as f32).round() as u32;
+            for x in lx..=rx.min(kw - 1) {
+                let off = ((y * kw + x) * 3) as usize;
+                keystone_rgb[off] = 246;
+                keystone_rgb[off + 1] = 246;
+                keystone_rgb[off + 2] = 246;
+            }
+        }
+
+        // Page 1: clean borderless white digital scan (`240x300`) triggering clean-page fallback.
+        let (cw, ch) = (240u32, 300u32);
+        let mut clean_rgb = vec![248u8; (cw * ch * 3) as usize];
+        for y in 60..66 {
+            for x in 40..180 {
+                let off = ((y * cw + x) * 3) as usize;
+                clean_rgb[off] = 18;
+                clean_rgb[off + 1] = 18;
+                clean_rgb[off + 2] = 18;
+            }
+        }
+
+        let pdf_bytes = build_searchable_pdf_from_rgb_pages(
+            &[
+                SearchableRasterPage {
+                    rgb_bytes: &keystone_rgb,
+                    width_px: kw,
+                    height_px: kh,
+                    dpi: 150.0,
+                    words: &[],
+                },
+                SearchableRasterPage {
+                    rgb_bytes: &clean_rgb,
+                    width_px: cw,
+                    height_px: ch,
+                    dpi: 150.0,
+                    words: &[],
+                },
+            ],
+            &cancel,
+        )?;
+        let pdf_path = dir.path().join("keystone_and_clean.pdf");
+        fs::write(&pdf_path, pdf_bytes).map_err(|_| DocIntelError::IoFailure {
+            code: "WRITE_PDF".into(),
+        })?;
+
+        struct DimCaptureOcr(std::sync::Mutex<Vec<(u32, u32)>>);
+        impl OcrEngine for DimCaptureOcr {
+            fn engine_id(&self) -> &'static str {
+                "dim_capture"
+            }
+
+            fn recognize_page(
+                &self,
+                img: &ImageBuffer,
+                opts: &OcrOptions,
+                cancel: &CancelToken,
+            ) -> DocIntelResult<PageOcrResult> {
+                if let Ok(mut guard) = self.0.lock() {
+                    guard.push((img.width, img.height));
+                }
+                DeterministicPdfTestOcr::new().recognize_page(img, opts, cancel)
+            }
+        }
+
+        let engine = DimCaptureOcr(std::sync::Mutex::new(Vec::new()));
+        let mut req = PdfOcrRequest::new(pdf_path, dir.path().join("out"));
+        req.render_dpi = 150;
+        let art = run_pdf_ocr_service(&req, &engine, None, &limits, &cancel, |_| {})?;
+        assert_eq!(art.scanned_pages_ocred, 2);
+
+        let dims = engine.0.lock().map(|g| g.clone()).unwrap_or_default();
+        assert_eq!(dims.len(), 2);
+        // Page 0 was auto-cropped & flattened smaller than full `360x440`.
+        assert!(
+            dims[0].0 < kw && dims[0].1 < kh,
+            "expected cropped page 0, got {:?}",
+            dims[0]
+        );
+        // Page 1 clean-page fallback retained exact `240x300` dimensions.
+        assert_eq!(dims[1], (cw, ch));
         Ok(())
     }
 }
