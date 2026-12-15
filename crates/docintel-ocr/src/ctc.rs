@@ -484,12 +484,18 @@ pub fn decode_ctc_batch(
             token_events.push((glyph, best_prob, t));
         }
 
+        let has_explicit_space_class = config.append_space_token && classes >= charset.len() + 2;
+        let effective_blank_gap = if has_explicit_space_class {
+            usize::MAX
+        } else {
+            config.min_blank_gap_for_split
+        };
         let decoded_line = build_line_from_tokens(
             &token_events,
             active_steps,
             line_boxes[b],
             opts,
-            config.min_blank_gap_for_split,
+            effective_blank_gap,
         )?;
         out_lines.push(decoded_line);
     }
@@ -658,4 +664,43 @@ fn build_line_from_tokens(
         confidence: line_conf,
         uncertain,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explicit_space_class_recognizer_does_not_split_intraword_ctc_blanks() -> DocIntelResult<()> {
+        // Charset = ['G', 'e', 'n', 'A', 'I']; classes = 7 = blank(0) + 5 chars + explicit space(6).
+        let charset: Vec<String> = vec!["G", "e", "n", "A", "I"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let classes = charset.len() + 2;
+        let steps = 11usize;
+        // Timeline: G @ t=0, <blank,blank,blank> @ t=1..3, e @ t=4, <blank,blank> @ t=5..6, n @ t=7,
+        // explicit ' ' @ t=8, A @ t=9, I @ t=10.
+        let seq = [1usize, 0, 0, 0, 2, 0, 0, 3, 6, 4, 5];
+        let mut flat = vec![0.0_f32; steps * classes];
+        for (t, &cls) in seq.iter().enumerate() {
+            for c in 0..classes {
+                flat[t * classes + c] = if c == cls { 0.94 } else { 0.01 };
+            }
+        }
+        let tensor = TensorValue::from_f32(&[1, steps, classes], flat)?;
+        let line_box = NormalizedBBox::new(0.1, 0.1, 0.8, 0.2)?;
+        let lines = decode_ctc_batch(
+            &tensor,
+            &charset,
+            &[88],
+            88,
+            &[line_box],
+            &OcrOptions::default(),
+            &CtcConfig::default(),
+        )?;
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].text, "Gen AI");
+        Ok(())
+    }
 }

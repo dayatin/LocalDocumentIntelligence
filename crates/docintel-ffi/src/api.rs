@@ -3426,6 +3426,32 @@ pub fn rollback_model_package(
     })
 }
 
+fn execute_verified_model_download(
+    catalog: &LocalModelCatalog,
+    trimmed_url: &str,
+    policy: &DownloadPolicy,
+    cancel: &CancelToken,
+    on_progress: &mut dyn FnMut(docintel_models::DownloadProgress),
+) -> Result<docintel_models::InstalledModelRecord, DocIntelError> {
+    let downloader = OptInHttpsDownloader::new(policy);
+    if let Some(pinned_manifest) = docintel_models::resolve_curated_pack_manifest(trimmed_url) {
+        let curated_policy = DownloadPolicy {
+            // Binary-pinned starter pack manifests embed exact SHA-256 digests + byte lengths
+            // inside the signed binary and fetch directly from verified upstream Apache-2.0 hosts.
+            require_signed_manifest: false,
+            ..*policy
+        };
+        return downloader.download_package_from_manifest(
+            catalog,
+            &pinned_manifest,
+            &curated_policy,
+            cancel,
+            on_progress,
+        );
+    }
+    downloader.download_manifest_and_package(catalog, trimmed_url, policy, cancel, on_progress)
+}
+
 /// Performs an opt-in, resumable HTTPS manifest + package download into `models_dir`.
 ///
 /// Strictly blocked before opening any socket when `offline_lock_enabled == true` or
@@ -3437,18 +3463,18 @@ pub fn download_verified_model_bundle(
     user_opt_in_confirmed: bool,
 ) -> Result<FfiInstalledModelRecord, String> {
     ffi_boundary("models", || {
+        let trimmed_url = manifest_url.trim();
         let policy = DownloadPolicy {
             offline_lock_enabled,
             user_opt_in_confirmed,
             require_https: true,
             ..DownloadPolicy::default()
         };
-        OptInHttpsDownloader::ensure_download_permitted(&manifest_url, &policy)?;
-        let catalog = LocalModelCatalog::open(Path::new(&models_dir))?;
-        let downloader = OptInHttpsDownloader::new(&policy);
-        let rec = downloader.download_manifest_and_package(
+        OptInHttpsDownloader::ensure_download_permitted(trimmed_url, &policy)?;
+        let catalog = LocalModelCatalog::open(Path::new(models_dir.trim()))?;
+        let rec = execute_verified_model_download(
             &catalog,
-            &manifest_url,
+            trimmed_url,
             &policy,
             &CancelToken::new(),
             &mut |_| {},
@@ -3515,23 +3541,16 @@ fn run_streaming_model_download_core(
         manifest_url: trimmed_url.to_string(),
     })?;
 
-    let downloader = OptInHttpsDownloader::new(&policy);
-    let rec = downloader.download_manifest_and_package(
-        &catalog,
-        trimmed_url,
-        &policy,
-        cancel,
-        &mut |p| {
-            let _ = emit(FfiModelDownloadEvent::Progress {
-                job_id: job_id.to_string(),
-                package_id: p.package_id,
-                file_rel_path: p.file_rel_path,
-                bytes_downloaded: p.bytes_downloaded,
-                total_bytes: p.total_bytes,
-                resumed_from_bytes: p.resumed_from_bytes,
-            });
-        },
-    )?;
+    let rec = execute_verified_model_download(&catalog, trimmed_url, &policy, cancel, &mut |p| {
+        let _ = emit(FfiModelDownloadEvent::Progress {
+            job_id: job_id.to_string(),
+            package_id: p.package_id,
+            file_rel_path: p.file_rel_path,
+            bytes_downloaded: p.bytes_downloaded,
+            total_bytes: p.total_bytes,
+            resumed_from_bytes: p.resumed_from_bytes,
+        });
+    })?;
     let ffi_rec: FfiInstalledModelRecord = rec.into();
     ocr_bridge::invalidate_cached_ocr_engines(Some(models_dir));
     emit(FfiModelDownloadEvent::Finished {
@@ -3838,95 +3857,21 @@ pub struct FfiCuratedStarterPack {
 /// Lists curated starter model & language pack descriptors (offline metadata, zero network calls).
 pub fn list_curated_starter_packs() -> Result<Vec<FfiCuratedStarterPack>, String> {
     ffi_boundary("models", || {
-        Ok(vec![
-            FfiCuratedStarterPack {
-                package_id: "ppocr-v4-en-tiny".to_string(),
-                display_name: "PaddleOCR v4 English (Compact INT8)".to_string(),
-                description:
-                    "Fast offline English/Latin text detection, recognition, and angle classification optimized for Tier A mobile & low-RAM devices."
-                        .to_string(),
-                version: "4.0.0".to_string(),
-                kind: FfiModelPackageKind::OcrBundle,
-                tier: FfiModelPackageTier::Tiny,
-                license: "Apache-2.0".to_string(),
-                languages: vec!["en".to_string(), "latin".to_string()],
-                estimated_size_mb: 12,
-                manifest_url:
-                    "https://github.com/dayatin/LocalDocumentIntelligence/releases/download/models-v1/ppocr-v4-en-tiny/manifest.json"
-                        .to_string(),
-            },
-            FfiCuratedStarterPack {
-                package_id: "ppocr-v4-en-standard".to_string(),
-                display_name: "PaddleOCR v4 English (Balanced)".to_string(),
-                description:
-                    "Higher-precision English/Latin DBNet + SVTR ONNX bundle recommended for Tier B laptops and tablets."
-                        .to_string(),
-                version: "4.0.0".to_string(),
-                kind: FfiModelPackageKind::OcrBundle,
-                tier: FfiModelPackageTier::Standard,
-                license: "Apache-2.0".to_string(),
-                languages: vec!["en".to_string(), "latin".to_string()],
-                estimated_size_mb: 28,
-                manifest_url:
-                    "https://github.com/dayatin/LocalDocumentIntelligence/releases/download/models-v1/ppocr-v4-en-standard/manifest.json"
-                        .to_string(),
-            },
-            FfiCuratedStarterPack {
-                package_id: "ppocr-v4-multi-accurate".to_string(),
-                display_name: "PaddleOCR v4 Multilingual Script Pack".to_string(),
-                description:
-                    "Multilingual recognition weights covering Latin, CJK, Devanagari, and Arabic scripts with Unicode/RTL normalization."
-                        .to_string(),
-                version: "4.0.0".to_string(),
-                kind: FfiModelPackageKind::LanguagePack,
-                tier: FfiModelPackageTier::Accurate,
-                license: "Apache-2.0".to_string(),
-                languages: vec![
-                    "en".to_string(),
-                    "zh".to_string(),
-                    "ja".to_string(),
-                    "ko".to_string(),
-                    "hi".to_string(),
-                    "ar".to_string(),
-                ],
-                estimated_size_mb: 64,
-                manifest_url:
-                    "https://github.com/dayatin/LocalDocumentIntelligence/releases/download/models-v1/ppocr-v4-multi-accurate/manifest.json"
-                        .to_string(),
-            },
-            FfiCuratedStarterPack {
-                package_id: "docintel-layout-table-tiny".to_string(),
-                display_name: "Document Layout & Table Pack".to_string(),
-                description:
-                    "Lightweight ONNX region layout & table cell structure accelerator complementing pure-Rust geometric table extraction."
-                        .to_string(),
-                version: "1.0.0".to_string(),
-                kind: FfiModelPackageKind::LayoutOrTable,
-                tier: FfiModelPackageTier::Tiny,
-                license: "Apache-2.0".to_string(),
-                languages: vec!["en".to_string()],
-                estimated_size_mb: 22,
-                manifest_url:
-                    "https://github.com/dayatin/LocalDocumentIntelligence/releases/download/models-v1/docintel-layout-table-tiny/manifest.json"
-                        .to_string(),
-            },
-            FfiCuratedStarterPack {
-                package_id: "docintel-summary-tiny".to_string(),
-                display_name: "Local Document Summary & Genre Classifier".to_string(),
-                description:
-                    "Offline encoder weights for zero-egress classification, key-value field ranking, and extractive summarization."
-                        .to_string(),
-                version: "1.0.0".to_string(),
-                kind: FfiModelPackageKind::Summarization,
-                tier: FfiModelPackageTier::Tiny,
-                license: "MIT".to_string(),
-                languages: vec!["en".to_string()],
-                estimated_size_mb: 30,
-                manifest_url:
-                    "https://github.com/dayatin/LocalDocumentIntelligence/releases/download/models-v1/docintel-summary-tiny/manifest.json"
-                        .to_string(),
-            },
-        ])
+        Ok(docintel_models::curated_starter_pack_specs()
+            .iter()
+            .map(|spec| FfiCuratedStarterPack {
+                package_id: spec.package_id.to_string(),
+                display_name: spec.display_name.to_string(),
+                description: spec.description.to_string(),
+                version: spec.version.to_string(),
+                kind: spec.kind.into(),
+                tier: spec.tier.into(),
+                license: spec.license.to_string(),
+                languages: spec.languages.iter().map(|s| (*s).to_string()).collect(),
+                estimated_size_mb: spec.estimated_size_mb,
+                manifest_url: spec.manifest_url.to_string(),
+            })
+            .collect())
     })
 }
 

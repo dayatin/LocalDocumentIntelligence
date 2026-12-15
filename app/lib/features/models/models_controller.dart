@@ -263,8 +263,9 @@ class ModelsController extends Notifier<ModelsState> {
     }
   }
 
-  /// Downloads the device-recommended curated starter pack with optional inline Offline Lock unlock (`1.1.2`).
-  Future<void> downloadRecommendedStarterPack({
+  /// Downloads a specific curated starter pack with optional inline Offline Lock unlock.
+  Future<void> downloadStarterPack({
+    required FfiCuratedStarterPack pack,
     required bool offlineLockEnabled,
     bool unlockOfflineLock = false,
   }) async {
@@ -275,6 +276,21 @@ class ModelsController extends Notifier<ModelsState> {
     if (effectiveLock && unlockOfflineLock) {
       await ref.read(appSettingsProvider.notifier).setOfflineLock(false);
       effectiveLock = false;
+    }
+    await downloadVerifiedBundle(
+      manifestUrl: pack.manifestUrl,
+      offlineLockEnabled: effectiveLock,
+      userOptInConfirmed: true,
+    );
+  }
+
+  /// Downloads the device-recommended curated starter pack with optional inline Offline Lock unlock (`1.1.2`).
+  Future<void> downloadRecommendedStarterPack({
+    required bool offlineLockEnabled,
+    bool unlockOfflineLock = false,
+  }) async {
+    if (state.activeDownloadJobId != null) {
+      return;
     }
     if (state.curatedPacks.isEmpty || state.hardwareReport == null) {
       await refresh(quiet: true);
@@ -294,10 +310,10 @@ class ModelsController extends Notifier<ModelsState> {
       (FfiCuratedStarterPack p) => recTier != null && p.tier == recTier,
       orElse: () => packs.first,
     );
-    await downloadVerifiedBundle(
-      manifestUrl: chosen.manifestUrl,
-      offlineLockEnabled: effectiveLock,
-      userOptInConfirmed: true,
+    await downloadStarterPack(
+      pack: chosen,
+      offlineLockEnabled: offlineLockEnabled,
+      unlockOfflineLock: unlockOfflineLock,
     );
   }
 
@@ -529,6 +545,7 @@ class ModelsController extends Notifier<ModelsState> {
                 done.complete();
               }
             },
+            cancelOnError: true,
           );
 
       await done.future;
@@ -549,16 +566,32 @@ class ModelsController extends Notifier<ModelsState> {
       if (_disposed) {
         return;
       }
+      if (ocrStatus != null) {
+        ref
+            .read(libraryControllerProvider.notifier)
+            .applyExternalOcrStatus(ocrStatus);
+      }
       final FfiInstalledModelRecord? rec = finishedRec;
+      if (rec == null) {
+        state = state.copyWith(
+          modelsDirPath: modelsDir,
+          models: updated,
+          ocrEngineStatus: ocrStatus,
+          isBusy: false,
+          clearActiveDownload: true,
+          errorMessage:
+              'Model download did not complete (no verified bundle installed). Check your network connection or import a local bundle.',
+        );
+        return;
+      }
       state = state.copyWith(
         modelsDirPath: modelsDir,
         models: updated,
         ocrEngineStatus: ocrStatus,
         isBusy: false,
         clearActiveDownload: true,
-        statusMessage: rec != null
-            ? 'Downloaded & verified ${rec.packageId} (${rec.version}).'
-            : 'Model download completed.',
+        statusMessage:
+            'Downloaded & verified ${rec.packageId} (${rec.version}).',
       );
     } catch (err) {
       if (!_disposed) {

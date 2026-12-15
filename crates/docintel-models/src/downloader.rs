@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use docintel_types::{CancelToken, DocIntelError, DocIntelResult};
-use ureq::tls::{TlsConfig, TlsProvider};
+use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 use ureq::Agent;
 
 use crate::registry::LocalModelCatalog;
@@ -32,6 +32,7 @@ impl OptInHttpsDownloader {
     pub fn new(policy: &DownloadPolicy) -> Self {
         let tls = TlsConfig::builder()
             .provider(TlsProvider::NativeTls)
+            .root_certs(RootCerts::PlatformVerifier)
             .build();
         let config = ureq::config::Config::builder()
             .tls_config(tls)

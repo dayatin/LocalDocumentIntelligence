@@ -550,6 +550,7 @@ class OcrConvertController extends Notifier<OcrConvertState> {
         if (onlyImages.isEmpty) {
           state = state.copyWith(
             isRunning: false,
+            clearStatus: true,
             errorMessage:
                 'Add PNG, JPG, TIFF, BMP, or WebP images for Image OCR modes, or switch to a PDF OCR mode.',
           );
@@ -600,6 +601,7 @@ class OcrConvertController extends Notifier<OcrConvertState> {
     } catch (err) {
       state = state.copyWith(
         isRunning: false,
+        clearStatus: true,
         errorMessage: err.toString(),
       );
     }

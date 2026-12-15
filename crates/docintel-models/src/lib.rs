@@ -4,11 +4,16 @@
 //! This is the ONLY workspace crate permitted opt-in network dependencies (`deny.toml`),
 //! and it must NEVER accept document objects, page buffers, filenames, or OCR text.
 
+pub mod curated;
 pub mod downloader;
 pub mod registry;
 pub mod signing;
 pub mod types;
 
+pub use curated::{
+    curated_starter_pack_specs, resolve_curated_pack_manifest, spec_to_manifest, CuratedFilePin,
+    CuratedStarterPackSpec,
+};
 pub use downloader::OptInHttpsDownloader;
 pub use registry::{LocalModelCatalog, DEFAULT_OFFLINE_MAX_ARTIFACT_BYTES};
 pub use signing::{

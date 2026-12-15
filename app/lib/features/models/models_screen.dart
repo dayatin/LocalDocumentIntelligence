@@ -208,6 +208,14 @@ class _ModelsScreenState extends ConsumerState<ModelsScreen> {
                           onRefreshStatus: controller.refreshOcrStatus,
                         ),
                       ],
+                      if (modelState.activeDownloadJobId != null) ...<Widget>[
+                        const SizedBox(height: AppTokens.spaceMd),
+                        _buildDownloadProgressCard(
+                          context,
+                          modelState,
+                          controller.cancelActiveDownload,
+                        ),
+                      ],
                       if (modelState.statusMessage != null) ...<Widget>[
                         const SizedBox(height: AppTokens.spaceSm),
                         Text(
@@ -276,9 +284,8 @@ class _ModelsScreenState extends ConsumerState<ModelsScreen> {
                               (FfiInstalledModelRecord m) =>
                                   m.packageId == pack.packageId,
                             ),
-                            canDirectDownload: !settings.offlineLockEnabled &&
-                                _optInConfirmed &&
-                                !modelState.isBusy,
+                            offlineLockEnabled: settings.offlineLockEnabled,
+                            canDirectDownload: !modelState.isBusy,
                             onUseUrl: () {
                               _urlController.text = pack.manifestUrl;
                               setState(() {});
@@ -286,11 +293,12 @@ class _ModelsScreenState extends ConsumerState<ModelsScreen> {
                             onDownload: () {
                               _urlController.text = pack.manifestUrl;
                               setState(() {});
-                              controller.downloadVerifiedBundle(
-                                manifestUrl: pack.manifestUrl,
+                              controller.downloadStarterPack(
+                                pack: pack,
                                 offlineLockEnabled:
                                     settings.offlineLockEnabled,
-                                userOptInConfirmed: _optInConfirmed,
+                                unlockOfflineLock:
+                                    settings.offlineLockEnabled,
                               );
                             },
                           ),
@@ -363,59 +371,8 @@ class _ModelsScreenState extends ConsumerState<ModelsScreen> {
                             icon: const Icon(Icons.cloud_download_outlined),
                             label: const Text('Download Verified Model'),
                           ),
-                          if (modelState.activeDownloadJobId != null)
-                            OutlinedButton.icon(
-                              key: const Key('models-download-cancel-button'),
-                              onPressed: controller.cancelActiveDownload,
-                              icon: const Icon(Icons.cancel_outlined),
-                              label: const Text('Cancel Download'),
-                            ),
                         ],
                       ),
-                      if (modelState.activeDownloadJobId != null) ...<Widget>[
-                        const SizedBox(height: AppTokens.spaceMd),
-                        Container(
-                          key: const Key('models-download-progress-card'),
-                          width: double.infinity,
-                          padding: const EdgeInsets.all(AppTokens.spaceMd),
-                          decoration: BoxDecoration(
-                            color: colors.surfaceContainerHighest,
-                            borderRadius: BorderRadius.circular(
-                              AppTokens.radiusSm,
-                            ),
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: <Widget>[
-                              Text(
-                                modelState.downloadPackageId != null
-                                    ? 'Downloading ${modelState.downloadPackageId} (${modelState.downloadFileRelPath ?? "manifest"})'
-                                    : 'Connecting to verified manifest...',
-                                style: text.labelLarge,
-                              ),
-                              const SizedBox(height: AppTokens.spaceXs),
-                              LinearProgressIndicator(
-                                value: (modelState.downloadTotalBytes != null &&
-                                        modelState.downloadTotalBytes! > 0)
-                                    ? (modelState.downloadedBytes /
-                                            modelState.downloadTotalBytes!)
-                                        .clamp(0.0, 1.0)
-                                    : null,
-                              ),
-                              const SizedBox(height: AppTokens.spaceXs),
-                              Text(
-                                modelState.downloadTotalBytes != null &&
-                                        modelState.downloadTotalBytes! > 0
-                                    ? '${_formatBytes(modelState.downloadedBytes)} / ${_formatBytes(modelState.downloadTotalBytes!)}'
-                                    : '${_formatBytes(modelState.downloadedBytes)} received',
-                                style: text.bodySmall?.copyWith(
-                                  color: colors.onSurfaceVariant,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
                     ],
                   ),
                 ),
@@ -755,6 +712,7 @@ class _StarterPackTile extends StatelessWidget {
     required this.pack,
     required this.isRecommended,
     required this.isInstalled,
+    required this.offlineLockEnabled,
     required this.canDirectDownload,
     required this.onUseUrl,
     required this.onDownload,
@@ -763,6 +721,7 @@ class _StarterPackTile extends StatelessWidget {
   final FfiCuratedStarterPack pack;
   final bool isRecommended;
   final bool isInstalled;
+  final bool offlineLockEnabled;
   final bool canDirectDownload;
   final VoidCallback onUseUrl;
   final VoidCallback onDownload;
@@ -826,8 +785,14 @@ class _StarterPackTile extends StatelessWidget {
               FilledButton.tonalIcon(
                 key: Key('starter-pack-download-${pack.packageId}'),
                 onPressed: canDirectDownload ? onDownload : null,
-                icon: const Icon(Icons.cloud_download_outlined),
-                label: const Text('Download'),
+                icon: Icon(
+                  offlineLockEnabled
+                      ? Icons.lock_open_outlined
+                      : Icons.cloud_download_outlined,
+                ),
+                label: Text(
+                  offlineLockEnabled ? 'Unlock & Download' : 'Download',
+                ),
               ),
             ],
           ),
@@ -1016,6 +981,63 @@ class _SingleFileImportDialogState extends State<_SingleFileImportDialog> {
       ],
     );
   }
+}
+
+Widget _buildDownloadProgressCard(
+  BuildContext context,
+  ModelsState modelState,
+  VoidCallback onCancel,
+) {
+  final ColorScheme colors = Theme.of(context).colorScheme;
+  final TextTheme text = Theme.of(context).textTheme;
+  return Container(
+    key: const Key('models-download-progress-card'),
+    width: double.infinity,
+    padding: const EdgeInsets.all(AppTokens.spaceMd),
+    decoration: BoxDecoration(
+      color: colors.surfaceContainerHighest,
+      borderRadius: BorderRadius.circular(AppTokens.radiusSm),
+    ),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Row(
+          children: <Widget>[
+            Expanded(
+              child: Text(
+                modelState.downloadPackageId != null
+                    ? 'Downloading ${modelState.downloadPackageId} (${modelState.downloadFileRelPath ?? "artifact"})'
+                    : 'Connecting to verified repository...',
+                style: text.labelLarge,
+              ),
+            ),
+            OutlinedButton.icon(
+              key: const Key('models-download-cancel-button'),
+              onPressed: onCancel,
+              icon: const Icon(Icons.cancel_outlined, size: 16),
+              label: const Text('Cancel'),
+            ),
+          ],
+        ),
+        const SizedBox(height: AppTokens.spaceXs),
+        LinearProgressIndicator(
+          value: (modelState.downloadTotalBytes != null &&
+                  modelState.downloadTotalBytes! > 0)
+              ? (modelState.downloadedBytes / modelState.downloadTotalBytes!)
+                  .clamp(0.0, 1.0)
+              : null,
+        ),
+        const SizedBox(height: AppTokens.spaceXs),
+        Text(
+          modelState.downloadTotalBytes != null &&
+                  modelState.downloadTotalBytes! > 0
+              ? '${_formatBytes(modelState.downloadedBytes)} / ${_formatBytes(modelState.downloadTotalBytes!)}'
+              : '${_formatBytes(modelState.downloadedBytes)} received',
+          style: text.bodySmall?.copyWith(color: colors.onSurfaceVariant),
+        ),
+      ],
+    ),
+  );
 }
 
 String _formatBytes(int bytes) {

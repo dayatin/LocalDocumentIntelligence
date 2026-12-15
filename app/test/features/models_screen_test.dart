@@ -35,12 +35,56 @@ class _TestFileSelectorBackend implements FileSelectorBackend {
 
 class _FakeModelsFfiService extends DocIntelFfiService {
   final List<FfiInstalledModelRecord> _installed = <FfiInstalledModelRecord>[];
+  FfiAppSettings _appSettings = const FfiAppSettings(
+    offlineLockEnabled: true,
+    themeMode: 'system',
+    highContrastEnabled: false,
+    accentPalette: 'slate_indigo',
+    readerSepiaEnabled: false,
+  );
+  FfiWorkspaceSettings _workspaceSettings = const FfiWorkspaceSettings(
+    preferredEp: 'auto',
+    defaultOcrDpi: 150,
+    defaultOcrLanguages: <String>['en'],
+    defaultExportFormat: 'pdf',
+    zeroEgressVerified: true,
+    offlineSubsystemCount: 9,
+  );
   bool lastDownloadCalled = false;
   bool simulatedTesseractAvailable = false;
   FfiModelPackageKind? lastSingleImportKind;
   String? lastCancelledJobId;
   bool holdDownloadForCancel = false;
+  bool simulateIncompleteStream = false;
   Completer<void>? _cancelGate;
+
+  @override
+  Future<FfiAppSettings> getAppSettings({required String workspaceDir}) async =>
+      _appSettings;
+
+  @override
+  Future<FfiAppSettings> saveAppSettings({
+    required String workspaceDir,
+    required FfiAppSettings settings,
+  }) async {
+    _appSettings = settings;
+    return settings;
+  }
+
+  @override
+  Future<FfiWorkspaceSettings> getWorkspaceSettings({
+    required String workspaceDir,
+  }) async =>
+      _workspaceSettings;
+
+  @override
+  Future<FfiWorkspaceSettings> saveWorkspaceSettings({
+    required String workspaceDir,
+    required FfiWorkspaceSettings settings,
+  }) async {
+    _workspaceSettings = settings;
+    return settings;
+  }
 
   @override
   Future<FfiHardwareCapabilityReport> probeHardwareCapabilities() async {
@@ -276,6 +320,9 @@ class _FakeModelsFfiService extends DocIntelFfiService {
       _cancelGate = Completer<void>();
       await _cancelGate!.future;
       throw StateError('Cancelled download job $jobId');
+    }
+    if (simulateIncompleteStream) {
+      return;
     }
     final FfiInstalledModelRecord rec = FfiInstalledModelRecord(
       packageId: 'dl-pack-standard',
@@ -584,7 +631,11 @@ void main() {
     );
     expect(find.textContaining('2.0 KiB / 4.0 KiB'), findsOneWidget);
 
-    await tester.tap(find.byKey(const Key('models-download-cancel-button')));
+    final Finder cancelDlBtn =
+        find.byKey(const Key('models-download-cancel-button'));
+    await tester.ensureVisible(cancelDlBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(cancelDlBtn);
     await tester.pumpAndSettle();
     expect(fakeFfi.lastCancelledJobId, isNotNull);
     expect(
@@ -647,6 +698,59 @@ void main() {
     expect(fakeFfi.lastDownloadCalled, isTrue);
     expect(find.textContaining('OCR Ready (paddle_ort_v1)'), findsOneWidget);
     expect(find.byKey(const Key('models-remediation-card')), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'Curated Starter Pack Download button works without scrolling to bottom opt-in checkbox and never fakes completion on empty stream',
+      (WidgetTester tester) async {
+    final Directory tmpRoot =
+        Directory.systemTemp.createTempSync('docintel_models_curated_direct_');
+    addTearDown(() {
+      if (tmpRoot.existsSync()) {
+        tmpRoot.deleteSync(recursive: true);
+      }
+    });
+
+    final AppPaths testPaths = _syncTestPaths(tmpRoot);
+    final _FakeModelsFfiService fakeFfi = _FakeModelsFfiService()
+      ..simulateIncompleteStream = true;
+
+    await tester.pumpWidget(
+      ProviderScope(
+        key: const ValueKey<String>('models-curated-direct-scope'),
+        overrides: [
+          docIntelFfiProvider.overrideWithValue(fakeFfi),
+          appPathsProvider.overrideWith((Ref ref) async => testPaths),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: const Scaffold(body: ModelsScreen()),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 1. Direct starter-pack Download is enabled without checking the lower custom-URL checkbox.
+    final Finder starterDownloadBtn =
+        find.byKey(const Key('starter-pack-download-ppocr-v4-en-tiny'));
+    await tester.ensureVisible(starterDownloadBtn);
+    await tester.tap(starterDownloadBtn);
+    await tester.pumpAndSettle();
+
+    // When no Finished event arrives, never show misleading 'Model download completed.'.
+    expect(fakeFfi.lastDownloadCalled, isTrue);
+    expect(find.text('Model download completed.'), findsNothing);
+    expect(find.byKey(const Key('models-error-banner')), findsOneWidget);
+
+    // 2. Retry with complete stream succeeds cleanly.
+    fakeFfi.simulateIncompleteStream = false;
+    await tester.ensureVisible(starterDownloadBtn);
+    await tester.tap(starterDownloadBtn);
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('models-status-banner')), findsOneWidget);
+    expect(find.textContaining('OCR Ready (paddle_ort_v1)'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }
