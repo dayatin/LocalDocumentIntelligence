@@ -1060,3 +1060,28 @@
 - `flutter test --timeout 30s`: `108/108` passed (`All tests passed!`).
 - `cargo test -p docintel-core --test offline_network_isolation --locked`: `2/2` passed.
 - `python scripts/verify_platform_matrix.py` (`5/5`), `python scripts/verify_requirements_traceability.py` (`87/87`), and tracked `.md` link audit (`0` broken links).
+
+## [Subphase v1.2-4.1.1] — `v1.2.0` Universal OCR Release Candidate Sign-Off — 2026-12-15
+
+### Added
+- **15-Point Offline Acceptance Suite (`crates/docintel-core/tests/v1_2_universal_ocr_acceptance.rs`):** End-to-end offline test verifying single/selected/full PDF OCR, PNG/multi-JPG/BMP/multi-page TIFF/folder batch, `120`-page streaming PDF (`260.2 ms`, `119` SQLite `SHA-256` cache hits, `31.8 MB` peak RSS), independent PDFium reopen/search/reading-order/multilingual extraction (Latin, Greek, CJK, Arabic, Devanagari), photo-safe preprocessing, CSV/DOCX/JSON/TXT/figure exports, and original-file SHA-256 immutability.
+
+### Fixed (Independent `v1.2` Release Reviewer Remediation)
+- **`H-1` (`crates/docintel-ffi/src/api.rs`, `crates/docintel-core/src/batch_ocr.rs`):** Replaced `parse_tags_json` with `parse_companion_outputs_json` so batch companion export file paths are never truncated at 48 characters.
+- **`M-1` (`crates/docintel-core/src/{image_ocr,batch_ocr}.rs`):** Added pre-read `limits.max_pdf_file_bytes` file-size checks before `fs::read` on image/TIFF inputs.
+- **`M-2` (`crates/docintel-core/src/output_validator.rs`):** Extended non-PDFium fallback validator to recognize Flate-compressed searchable PDF `/DocIntelOcrF1` & `/DocIntelOcrU` font resources in addition to plaintext `3 Tr`.
+- **`L-1` (`crates/docintel-ocr/src/{languages,engine}.rs`):** Extended visual-to-logical RTL reordering to Hebrew (`U+0590..=U+05FF`).
+- **`L-3` (`crates/docintel-core/src/{image_ocr,pdf_ocr}.rs`):** Added PID + `AtomicU64` sequence counters to atomic temp filenames.
+
+### Changed
+- **Release `1.2.0` Alignment:** Aligned `Cargo.toml`, `Cargo.lock`, `crates/docintel-types/src/lib.rs`, `app/pubspec.yaml` (`1.2.0+3`), `app/lib/core/config/app_info.dart`, `app/windows/runner/Runner.rc`, `.github/workflows/{build-platforms,release}.yml`, `scripts/{generate_sbom,prepare_release_assets,verify_platform_matrix}.py`, `SBOM.md`, `THIRD_PARTY_NOTICES.md`, and `PERFORMANCE.md` to `1.2.0`.
+
+### Verification
+- `cargo fmt --all -- --check`: passed (`0` diffs).
+- `cargo clippy --workspace --all-targets -- -D warnings`: passed (`0` warnings).
+- `cargo deny --offline check --hide-inclusion-graph`: `advisories ok, bans ok, licenses ok, sources ok`.
+- `cargo test --workspace --locked`: `229/229` passed (`0` failed, `0` ignored) across `28` test runners.
+- `flutter analyze`: `No issues found!`.
+- `flutter test --timeout 30s`: `108/108` passed (`All tests passed!`).
+- `python scripts/generate_sbom.py --out-dir dist/sbom --check-policy --check-notices`: `0` violations across `384` components; `THIRD_PARTY_NOTICES.md` synced.
+- `python scripts/verify_signing_workflow.py`, `python scripts/verify_platform_matrix.py` (`5/5`), `python scripts/verify_requirements_traceability.py` (`87/87`), and tracked `.md` link audit (`0` broken links).

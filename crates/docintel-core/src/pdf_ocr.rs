@@ -9,7 +9,10 @@ use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+static PDF_OCR_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 use docintel_image::{preprocess_for_ocr, ImageBuffer, OcrPreprocessConfig, PixelFormat};
 use docintel_ocr::{
@@ -224,12 +227,15 @@ fn write_bytes_atomic(dest: &Path, bytes: &[u8]) -> DocIntelResult<()> {
             code: format!("PDF_OCR_DIR_CREATE_{:?}", err.kind()),
         })?;
     }
+    let seq = PDF_OCR_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp_name = format!(
-        ".{}.tmp.{}",
+        ".{}.tmp.{}.{}.{}",
         dest.file_name()
             .and_then(|s| s.to_str())
             .unwrap_or("docintel_pdf_out"),
-        unix_now_secs()
+        std::process::id(),
+        unix_now_secs(),
+        seq,
     );
     let tmp_path = dest.with_file_name(tmp_name);
     {

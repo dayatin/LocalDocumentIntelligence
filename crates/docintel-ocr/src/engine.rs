@@ -509,8 +509,11 @@ impl OcrEngine for PaddleOcrEngine {
                     normalize_ocr_unicode(&decoded.text, script)
                 };
                 if script.is_rtl()
-                    && detect_dominant_script(&normalized_text)
-                        == crate::languages::OcrScriptFamily::Arabic
+                    && matches!(
+                        detect_dominant_script(&normalized_text),
+                        crate::languages::OcrScriptFamily::Arabic
+                            | crate::languages::OcrScriptFamily::Hebrew
+                    )
                 {
                     normalized_text = reorder_visual_rtl_line_to_logical(&normalized_text);
                 }

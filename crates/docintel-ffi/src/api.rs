@@ -6858,7 +6858,8 @@ fn parse_ocr_export_formats(tags: &[String]) -> Vec<docintel_core::OcrExportForm
 }
 
 fn map_batch_task_to_ffi(t: docintel_core::storage::BatchOcrTaskRecord) -> FfiBatchOcrTask {
-    let companion_outputs: Vec<String> = parse_tags_json(&t.companion_outputs_json);
+    let companion_outputs: Vec<String> =
+        docintel_core::parse_companion_outputs_json(&t.companion_outputs_json);
     FfiBatchOcrTask {
         task_id: t.task_id,
         batch_id: t.batch_id,

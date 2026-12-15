@@ -13,8 +13,9 @@ pub mod power;
 pub mod scheduler;
 
 pub use batch_ocr::{
-    discover_supported_ocr_inputs, enqueue_batch_ocr_inputs, run_persistent_ocr_batch,
-    BatchOcrConfig, BatchOcrRunReport, DiscoveredInputKind, DiscoveredOcrInput,
+    discover_supported_ocr_inputs, enqueue_batch_ocr_inputs, parse_companion_outputs_json,
+    run_persistent_ocr_batch, BatchOcrConfig, BatchOcrRunReport, DiscoveredInputKind,
+    DiscoveredOcrInput,
 };
 pub use docintel_ai as ai;
 pub use docintel_image as image;

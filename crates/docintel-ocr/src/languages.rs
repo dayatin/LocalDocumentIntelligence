@@ -444,7 +444,8 @@ pub fn reorder_visual_rtl_line_to_logical(visual_line: &str) -> String {
     let is_rtl_token = |t: &str| {
         t.chars().any(|c| {
             let cp = c as u32;
-            (0x0600..=0x06FF).contains(&cp)
+            (0x0590..=0x05FF).contains(&cp)
+                || (0x0600..=0x06FF).contains(&cp)
                 || (0x0750..=0x077F).contains(&cp)
                 || (0x08A0..=0x08FF).contains(&cp)
         })

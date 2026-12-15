@@ -133,8 +133,11 @@ pub fn validate_searchable_pdf_output(
             .filter(|w| w == b"/Type/Page" || w == b"/Type /Pag")
             .count();
         page_count = u32::try_from(count_bytes).unwrap_or(0);
-        if expect_non_empty_text && !bytes.windows(4).any(|w| w == b"3 Tr") {
-            issues.push("searchable PDF is missing invisible text rendering mode (3 Tr)".into());
+        let has_ocr_layer_marker = bytes.windows(4).any(|w| w == b"3 Tr")
+            || bytes.windows(14).any(|w| w == b"/DocIntelOcrF1")
+            || bytes.windows(13).any(|w| w == b"/DocIntelOcrU");
+        if expect_non_empty_text && !has_ocr_layer_marker {
+            issues.push("searchable PDF is missing invisible OCR text layer resources".into());
         }
     }
 

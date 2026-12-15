@@ -9,7 +9,10 @@
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+static IMAGE_OCR_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 use docintel_image::{
     count_image_frames_from_bytes, crop_image_to_bounds, decode_image_frame_from_bytes,
@@ -165,12 +168,15 @@ fn write_bytes_atomic(dest: &Path, bytes: &[u8]) -> DocIntelResult<()> {
             code: format!("OUTPUT_DIR_CREATE_{:?}", err.kind()),
         })?;
     }
+    let seq = IMAGE_OCR_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp_name = format!(
-        ".{}.tmp.{}",
+        ".{}.tmp.{}.{}.{}",
         dest.file_name()
             .and_then(|s| s.to_str())
             .unwrap_or("docintel_out"),
-        unix_now_secs()
+        std::process::id(),
+        unix_now_secs(),
+        seq,
     );
     let tmp_path = dest.with_file_name(tmp_name);
     {
@@ -397,6 +403,18 @@ pub fn run_image_ocr_service(
 
     for (file_idx, inp_path) in request.input_paths.iter().enumerate() {
         cancel.check("image_ocr_file")?;
+        let file_len = fs::metadata(inp_path)
+            .map_err(|err| DocIntelError::IoFailure {
+                code: format!("IMAGE_OCR_STAT_{:?}", err.kind()),
+            })?
+            .len();
+        if file_len > limits.max_pdf_file_bytes {
+            return Err(DocIntelError::limit_exceeded(
+                "max_image_file_bytes",
+                file_len,
+                limits.max_pdf_file_bytes,
+            ));
+        }
         let raw_bytes = fs::read(inp_path).map_err(|err| DocIntelError::IoFailure {
             code: format!("IMAGE_OCR_READ_{:?}", err.kind()),
         })?;

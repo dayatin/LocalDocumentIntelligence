@@ -243,10 +243,14 @@ pub fn discover_supported_ocr_inputs(
                 file_size_bytes,
             });
         } else if ext == Some("tiff") {
-            let frames = fs::read(&file)
-                .ok()
-                .and_then(|b| count_image_frames_from_bytes(&b, limits).ok())
-                .unwrap_or(1);
+            let frames = if file_size_bytes <= limits.max_pdf_file_bytes {
+                fs::read(&file)
+                    .ok()
+                    .and_then(|b| count_image_frames_from_bytes(&b, limits).ok())
+                    .unwrap_or(1)
+            } else {
+                0
+            };
             let kind = if frames > 1 {
                 DiscoveredInputKind::MultipageTiff
             } else {
@@ -269,6 +273,11 @@ pub fn discover_supported_ocr_inputs(
     }
 
     Ok(discovered)
+}
+
+/// Parses a JSON string array of companion output paths without length truncation (`H-1` fix).
+pub fn parse_companion_outputs_json(raw: &str) -> Vec<String> {
+    serde_json::from_str::<Vec<String>>(raw).unwrap_or_default()
 }
 
 /// Enqueues discovered files and folders into SQLite `batch_ocr_tasks` under `batch_id`.
