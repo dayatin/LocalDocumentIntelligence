@@ -4,7 +4,7 @@
 //! normalization, contrast enhancement, and optional adaptive thresholding **without**
 //! washing out or binarizing embedded photographs, logos, or colored diagrams.
 
-use docintel_types::{CancelToken, DocIntelError, DocIntelResult, ResourceLimits};
+use docintel_types::{CancelToken, DocIntelError, DocIntelResult, NormalizedBBox, ResourceLimits};
 
 use crate::denoise::{denoise_document_image, DenoiseConfig};
 use crate::enhance::{
@@ -89,6 +89,44 @@ impl Default for OcrPreprocessConfig {
             preserve_color_regions: true,
         }
     }
+}
+
+impl OcrPreprocessConfig {
+    /// Geometry-and-orientation-only default stage (`2.1.1`): auto `0°/90°/180°/270°` coarse
+    /// orientation + fine projection deskew while preserving photo tiles and deferring heavy
+    /// illumination/Sauvola enhancement to explicit restoration settings.
+    #[must_use]
+    pub const fn geometry_and_orientation_defaults() -> Self {
+        Self {
+            auto_orient_90: true,
+            deskew: true,
+            denoise: false,
+            normalize_background: false,
+            remove_shadows: false,
+            enhance_contrast: false,
+            adaptive_threshold: false,
+            preserve_color_regions: true,
+        }
+    }
+}
+
+/// Maps a normalized `[0.0..=1.0]` bounding box produced on an image rotated by `rotation` back
+/// into the original unrotated image coordinate frame (`2.1.1`).
+pub fn map_normalized_bbox_from_rotated(
+    bbox: NormalizedBBox,
+    rotation: CoarseOrientation,
+) -> DocIntelResult<NormalizedBBox> {
+    let (x0, y0, x1, y1) = match rotation {
+        CoarseOrientation::Deg0 => return Ok(bbox),
+        CoarseOrientation::Deg90Cw => (bbox.y0, 1.0 - bbox.x1, bbox.y1, 1.0 - bbox.x0),
+        CoarseOrientation::Deg180 => (1.0 - bbox.x1, 1.0 - bbox.y1, 1.0 - bbox.x0, 1.0 - bbox.y0),
+        CoarseOrientation::Deg270Cw => (1.0 - bbox.y1, bbox.x0, 1.0 - bbox.y0, bbox.x1),
+    };
+    let cx0 = x0.clamp(0.0, 0.9999);
+    let cy0 = y0.clamp(0.0, 0.9999);
+    let cx1 = x1.clamp((cx0 + 1e-4).min(1.0), 1.0);
+    let cy1 = y1.clamp((cy0 + 1e-4).min(1.0), 1.0);
+    NormalizedBBox::new(cx0, cy0, cx1, cy1)
 }
 
 /// Block-level mask identifying photographic or colorful diagram regions to preserve.
@@ -247,11 +285,16 @@ pub fn estimate_coarse_orientation(img: &ImageBuffer) -> CoarseOrientationReport
     let horiz_var = slice_variance(&row_ink);
     let vert_var = slice_variance(&col_ink);
 
-    // Only recommend 90°/270° rotation when vertical text-line periodicity strongly dominates.
+    // Only recommend 90°/270° rotation when vertical text-line periodicity strongly dominates AND
+    // multiple distinct vertical text bands exist (preventing 1-2 words on a horizontal line from rotating).
     const MIN_SIGNAL_VAR: f32 = 1e-4;
-    const SIDEWAYS_RATIO_THRESHOLD: f32 = 1.45;
+    const SIDEWAYS_RATIO_THRESHOLD: f32 = 1.65;
+    let vert_bands = count_projection_bands(&col_ink);
 
-    if vert_var > MIN_SIGNAL_VAR && vert_var > horiz_var * SIDEWAYS_RATIO_THRESHOLD {
+    if vert_var > MIN_SIGNAL_VAR
+        && vert_var > horiz_var * SIDEWAYS_RATIO_THRESHOLD
+        && vert_bands >= 3
+    {
         let ratio = vert_var / horiz_var.max(1e-6);
         let confidence = ((ratio - 1.0) / 3.0).clamp(0.5, 0.99);
         // Header / title blocks tend to sit closer to the top of the visual page:
@@ -296,6 +339,33 @@ fn slice_variance(vals: &[f32]) -> f32 {
         })
         .sum::<f32>()
         / (vals.len() as f32)
+}
+
+fn count_projection_bands(vals: &[f32]) -> usize {
+    let peak = vals.iter().copied().fold(0.0f32, f32::max);
+    if peak <= 1e-4 {
+        return 0;
+    }
+    let thresh = peak * 0.15;
+    let max_bridge_gap = (vals.len() / 64).max(4);
+    let mut bands = 0usize;
+    let mut in_band = false;
+    let mut gap = 0usize;
+    for &v in vals {
+        if v >= thresh {
+            if !in_band {
+                bands += 1;
+                in_band = true;
+            }
+            gap = 0;
+        } else if in_band {
+            gap += 1;
+            if gap > max_bridge_gap {
+                in_band = false;
+            }
+        }
+    }
+    bands
 }
 
 /// Detects photographic, logo, and colored diagram tiles using chroma spread (`max(R,G,B) - min(R,G,B)`).
@@ -653,6 +723,45 @@ mod tests {
         // Text region background (y=10, x=10) should be cleanly white-thresholded.
         let bg_off = ((10 * w + 10) as usize) * 3;
         assert!(out.image.data[bg_off] > 240);
+        Ok(())
+    }
+
+    #[test]
+    fn inverse_bbox_mapping_aligns_across_all_coarse_rotations() -> DocIntelResult<()> {
+        let b = NormalizedBBox::new(0.10, 0.20, 0.40, 0.35)?;
+        assert_eq!(
+            map_normalized_bbox_from_rotated(b, CoarseOrientation::Deg0)?,
+            b
+        );
+        let r90 = map_normalized_bbox_from_rotated(b, CoarseOrientation::Deg90Cw)?;
+        assert!((r90.x0 - 0.20).abs() < 1e-5 && (r90.y0 - 0.60).abs() < 1e-5);
+        assert!((r90.x1 - 0.35).abs() < 1e-5 && (r90.y1 - 0.90).abs() < 1e-5);
+        let r180 = map_normalized_bbox_from_rotated(b, CoarseOrientation::Deg180)?;
+        assert!((r180.x0 - 0.60).abs() < 1e-5 && (r180.y0 - 0.65).abs() < 1e-5);
+        let r270 = map_normalized_bbox_from_rotated(b, CoarseOrientation::Deg270Cw)?;
+        assert!((r270.x0 - 0.65).abs() < 1e-5 && (r270.y0 - 0.10).abs() < 1e-5);
+        Ok(())
+    }
+
+    #[test]
+    fn single_line_two_word_horizontal_scan_remains_deg0() -> DocIntelResult<()> {
+        // Reproduces a short horizontal banner ("Doc 2026" style): 2 horizontal word clusters on 1 line.
+        let w = 256u32;
+        let h = 128u32;
+        let mut rgb = vec![246u8; (w * h * 3) as usize];
+        for (x0, x1) in [(16u32, 40u32), (64u32, 96u32)] {
+            for y in 24..72u32 {
+                for x in x0..x1 {
+                    let off = ((y * w + x) as usize) * 3;
+                    rgb[off] = 12;
+                    rgb[off + 1] = 12;
+                    rgb[off + 2] = 12;
+                }
+            }
+        }
+        let img = ImageBuffer::new(w, h, PixelFormat::Rgb8, rgb, None)?;
+        let rep = estimate_coarse_orientation(&img);
+        assert_eq!(rep.recommended_rotation, CoarseOrientation::Deg0);
         Ok(())
     }
 }

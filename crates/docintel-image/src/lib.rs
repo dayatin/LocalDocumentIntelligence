@@ -40,9 +40,9 @@ pub use illumination::{
     ShadowRemovalConfig,
 };
 pub use ocr_preprocess::{
-    detect_color_photo_mask, estimate_coarse_orientation, preprocess_for_ocr, rotate_image_coarse,
-    CoarseOrientation, CoarseOrientationReport, ColorRegionMask, OcrPreprocessConfig,
-    OcrPreprocessResult,
+    detect_color_photo_mask, estimate_coarse_orientation, map_normalized_bbox_from_rotated,
+    preprocess_for_ocr, rotate_image_coarse, CoarseOrientation, CoarseOrientationReport,
+    ColorRegionMask, OcrPreprocessConfig, OcrPreprocessResult,
 };
 pub use pipeline::{
     encode_image_bytes, infer_output_format, persist_image_atomic, restore_document_image,

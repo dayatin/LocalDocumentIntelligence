@@ -14,7 +14,10 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 static PDF_OCR_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
-use docintel_image::{preprocess_for_ocr, ImageBuffer, OcrPreprocessConfig, PixelFormat};
+use docintel_image::{
+    map_normalized_bbox_from_rotated, preprocess_for_ocr, CoarseOrientation, ImageBuffer,
+    OcrPreprocessConfig, PixelFormat,
+};
 use docintel_ocr::{
     export_ocr_to_json_pretty, export_ocr_to_markdown, OcrBlock, OcrBlockKind, OcrEngine, OcrLine,
     OcrOptions, OcrWord, PageOcrResult, UncertaintyReport,
@@ -138,7 +141,7 @@ impl PdfOcrRequest {
             max_render_side_px: Some(2_800),
             min_existing_text_chars: 24,
             force_ocr_all_pages: false,
-            preprocess: None,
+            preprocess: Some(OcrPreprocessConfig::geometry_and_orientation_defaults()),
             ocr_options: OcrOptions::default(),
             additional_exports: Vec::new(),
             validate_outputs: true,
@@ -543,10 +546,11 @@ where
                 rgba_to_rgb_image_buffer(rendered.width, rendered.height, &rendered.pixels_rgba)?;
             drop(rendered);
 
-            let ocr_img = if let Some(ref pre_cfg) = request.preprocess {
-                preprocess_for_ocr(&rgb_img, pre_cfg, limits, cancel)?.image
+            let (ocr_img, applied_coarse_rotation) = if let Some(ref pre_cfg) = request.preprocess {
+                let pre = preprocess_for_ocr(&rgb_img, pre_cfg, limits, cancel)?;
+                (pre.image, pre.applied_coarse_rotation)
             } else {
-                rgb_img
+                (rgb_img, CoarseOrientation::Deg0)
             };
 
             let (page_ocr, was_hit) = recognize_page_with_optional_cache(
@@ -571,7 +575,16 @@ where
                 .sum();
             let mean_conf = page_ocr.mean_confidence.value();
 
-            let layer = ocr_page_to_searchable_layer(&page_ocr);
+            let mut layer = ocr_page_to_searchable_layer(&page_ocr);
+            if applied_coarse_rotation != CoarseOrientation::Deg0 {
+                for w in &mut layer.words {
+                    if let Ok(mapped) =
+                        map_normalized_bbox_from_rotated(w.bbox, applied_coarse_rotation)
+                    {
+                        w.bbox = mapped;
+                    }
+                }
+            }
             if !layer.words.is_empty() {
                 layers_to_overlay.push(layer);
             }
@@ -1043,6 +1056,106 @@ mod tests {
         assert_eq!(second.scanned_pages_ocred, 2);
         assert_eq!(second.cache_hits, 2);
         assert_eq!(ocr.calls.load(Ordering::SeqCst), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn default_pdf_ocr_auto_orients_sideways_and_deskews_tilted_scans() -> DocIntelResult<()> {
+        use docintel_image::{
+            estimate_skew_angle, rotate_image_coarse, rotate_image_subpixel, DeskewConfig,
+        };
+
+        let dir = tempdir().map_err(|_| DocIntelError::IoFailure {
+            code: "TEMPDIR".into(),
+        })?;
+        let cancel = CancelToken::new();
+        let limits = ResourceLimits::desktop_default();
+
+        // Build clean horizontal multi-line scan (`320x200`).
+        let w = 320u32;
+        let h = 200u32;
+        let mut rgb = vec![248u8; (w * h * 3) as usize];
+        for row in 0..8u32 {
+            let y0 = 24 + row * 18;
+            for y in y0..(y0 + 6).min(h) {
+                for x in 28..260u32 {
+                    let off = ((y * w + x) * 3) as usize;
+                    rgb[off] = 15;
+                    rgb[off + 1] = 15;
+                    rgb[off + 2] = 15;
+                }
+            }
+        }
+        let upright = ImageBuffer::new(w, h, PixelFormat::Rgb8, rgb, None)?;
+        let sideways = rotate_image_coarse(&upright, CoarseOrientation::Deg90Cw)?;
+        let tilted = rotate_image_subpixel(&upright, -7.5, &limits, &cancel)?;
+
+        let pdf_bytes = build_searchable_pdf_from_rgb_pages(
+            &[
+                SearchableRasterPage {
+                    rgb_bytes: &sideways.data,
+                    width_px: sideways.width,
+                    height_px: sideways.height,
+                    dpi: 150.0,
+                    words: &[],
+                },
+                SearchableRasterPage {
+                    rgb_bytes: &tilted.data,
+                    width_px: tilted.width,
+                    height_px: tilted.height,
+                    dpi: 150.0,
+                    words: &[],
+                },
+            ],
+            &cancel,
+        )?;
+        let pdf_path = dir.path().join("rotated_and_skewed.pdf");
+        fs::write(&pdf_path, pdf_bytes).map_err(|_| DocIntelError::IoFailure {
+            code: "WRITE_PDF".into(),
+        })?;
+
+        struct OrientationCaptureOcr(std::sync::Mutex<Vec<(u32, u32, f32)>>);
+        impl OcrEngine for OrientationCaptureOcr {
+            fn engine_id(&self) -> &'static str {
+                "orient_capture"
+            }
+
+            fn recognize_page(
+                &self,
+                img: &ImageBuffer,
+                opts: &OcrOptions,
+                cancel: &CancelToken,
+            ) -> DocIntelResult<PageOcrResult> {
+                let skew = estimate_skew_angle(img, &DeskewConfig::default(), cancel)?;
+                if let Ok(mut guard) = self.0.lock() {
+                    guard.push((img.width, img.height, skew.skew_angle_deg));
+                }
+                DeterministicPdfTestOcr::new().recognize_page(img, opts, cancel)
+            }
+        }
+
+        let engine = OrientationCaptureOcr(std::sync::Mutex::new(Vec::new()));
+        // Use default PdfOcrRequest::new (no manual preprocess override!).
+        let mut req = PdfOcrRequest::new(pdf_path, dir.path().join("out"));
+        req.render_dpi = 150;
+        assert!(req.preprocess.is_some());
+        let art = run_pdf_ocr_service(&req, &engine, None, &limits, &cancel, |_| {})?;
+        assert_eq!(art.scanned_pages_ocred, 2);
+
+        let seen = engine.0.lock().map(|g| g.clone()).unwrap_or_default();
+        assert_eq!(seen.len(), 2);
+        // Sideways 200x320 rotated back to landscape `width > height`.
+        assert!(
+            seen[0].0 > seen[0].1,
+            "expected sideways page auto-oriented to width > height, got {:?}",
+            seen[0]
+        );
+        // Tilted `-7.5°` scan deskewed to < 0.7° residual skew.
+        assert!(
+            seen[1].2.abs() < 0.7,
+            "expected residual skew < 0.7 deg, got {:.3}",
+            seen[1].2
+        );
         Ok(())
     }
 }

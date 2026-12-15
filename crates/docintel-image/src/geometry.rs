@@ -292,6 +292,26 @@ pub fn estimate_skew_angle(
         });
     }
 
+    // Projection-profile skew estimation needs a horizontal baseline span >= 48px to resolve
+    // sub-degree line tilt reliably; a single narrow glyph cluster (e.g. a 24px-wide token) has
+    // internal stroke correlations that produce false non-zero peaks.
+    let (mut min_dx, mut max_dx) = (f32::INFINITY, f32::NEG_INFINITY);
+    for &(dx, _) in &ink_pts {
+        if dx < min_dx {
+            min_dx = dx;
+        }
+        if dx > max_dx {
+            max_dx = dx;
+        }
+    }
+    if (max_dx - min_dx) < 48.0 {
+        return Ok(SkewEstimate {
+            skew_angle_deg: 0.0,
+            confidence: 0.0,
+            foreground_samples: ink_pts.len(),
+        });
+    }
+
     // Subsample evenly up to ~10,000 ink pixels so evaluation stays sub-millisecond on any page.
     let stride = (ink_pts.len() / 10_000).max(1);
     let samples: Vec<(f32, f32)> = if stride > 1 {
@@ -363,9 +383,19 @@ pub fn estimate_skew_angle(
         }
     }
 
+    let score_at_zero = projection_variance_score(&samples, 0.0, diag, half_diag);
     let mean_score = (baseline_sum / (baseline_cnt.max(1) as f64)).max(1.0);
     let sharpness_ratio = ((best_fine_score / mean_score) - 1.0).max(0.0);
-    let confidence = (sharpness_ratio / (sharpness_ratio + 0.5)).clamp(0.15, 0.99) as f32;
+    let confidence = (sharpness_ratio / (sharpness_ratio + 0.5)).clamp(0.0, 0.99) as f32;
+
+    // Preserve crisp upright pages when a tiny off-zero variance ripple offers <= 2% gain over 0°.
+    if best_fine_score <= score_at_zero * 1.02 {
+        return Ok(SkewEstimate {
+            skew_angle_deg: 0.0,
+            confidence,
+            foreground_samples: samples.len(),
+        });
+    }
 
     Ok(SkewEstimate {
         skew_angle_deg: final_deg,
@@ -383,7 +413,10 @@ pub fn deskew_image(
     cancel: &CancelToken,
 ) -> DocIntelResult<DeskewResult> {
     let estimate = estimate_skew_angle(image, config, cancel)?;
-    if estimate.skew_angle_deg.abs() < config.min_apply_angle_deg || estimate.confidence < 0.15 {
+    if estimate.foreground_samples < 32
+        || estimate.skew_angle_deg.abs() < config.min_apply_angle_deg
+        || estimate.confidence < 0.15
+    {
         return Ok(DeskewResult {
             image: image.clone(),
             estimate,
@@ -749,6 +782,24 @@ mod tests {
         let res = deskew_image(&blank, &DeskewConfig::default(), &limits, &cancel)?;
         assert!(!res.applied_rotation);
         assert_eq!(res.estimate.foreground_samples, 0);
+
+        // Sparse narrow upright glyph cluster (<48px horizontal span) skips spurious deskew
+        let mut narrow_rgba = vec![248_u8; 256 * 128 * 4];
+        for px in narrow_rgba.chunks_exact_mut(4) {
+            px[3] = 255;
+        }
+        for y in 40..88_u32 {
+            for x in [16_u32, 17, 26, 27, 36, 37] {
+                let idx = ((y * 256 + x) * 4) as usize;
+                narrow_rgba[idx] = 20;
+                narrow_rgba[idx + 1] = 20;
+                narrow_rgba[idx + 2] = 20;
+            }
+        }
+        let narrow = ImageBuffer::new(256, 128, PixelFormat::Rgba8, narrow_rgba, None)?;
+        let narrow_res = deskew_image(&narrow, &DeskewConfig::default(), &limits, &cancel)?;
+        assert!(!narrow_res.applied_rotation);
+        assert!(narrow_res.estimate.skew_angle_deg.abs() < 0.01);
 
         // Cancelled token respected
         let cancelled = CancelToken::new();

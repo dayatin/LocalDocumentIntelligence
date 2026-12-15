@@ -85,7 +85,7 @@ impl ImageOcrRequest {
             output_mode: ImageOutputMode::CombinedPdf,
             compression: RasterImageCompression::default(),
             dpi: 150.0,
-            preprocess: None,
+            preprocess: Some(OcrPreprocessConfig::geometry_and_orientation_defaults()),
             ocr_options: OcrOptions::default(),
             additional_exports: Vec::new(),
             validate_outputs: true,
@@ -985,6 +985,88 @@ mod tests {
         assert_eq!(indiv.validations[0].page_count, 2);
         assert_eq!(indiv.validations[1].page_count, 1);
         assert!(indiv.validations.iter().all(|v| v.passed));
+        Ok(())
+    }
+
+    #[test]
+    fn default_image_ocr_auto_orients_90deg_and_deskews_skewed_scans() -> DocIntelResult<()> {
+        use docintel_image::{
+            estimate_skew_angle, rotate_image_coarse, rotate_image_subpixel, CoarseOrientation,
+            DeskewConfig,
+        };
+
+        let dir = tempdir().map_err(|_| DocIntelError::IoFailure {
+            code: "TEMPDIR".into(),
+        })?;
+        let cancel = CancelToken::new();
+        let limits = ResourceLimits::desktop_default();
+
+        let w = 320u32;
+        let h = 200u32;
+        let mut rgb = vec![248u8; (w * h * 3) as usize];
+        for row in 0..8u32 {
+            let y0 = 24 + row * 18;
+            for y in y0..(y0 + 6).min(h) {
+                for x in 28..260u32 {
+                    let off = ((y * w + x) * 3) as usize;
+                    rgb[off] = 15;
+                    rgb[off + 1] = 15;
+                    rgb[off + 2] = 15;
+                }
+            }
+        }
+        let upright = ImageBuffer::new(w, h, PixelFormat::Rgb8, rgb, None)?;
+        let rot90 = rotate_image_coarse(&upright, CoarseOrientation::Deg90Cw)?;
+        let tilted = rotate_image_subpixel(&upright, 8.0, &limits, &cancel)?;
+
+        let p_rot = dir.path().join("rot90.png");
+        let p_skew = dir.path().join("skew8.png");
+        fs::write(
+            &p_rot,
+            encode_image_bytes(&rot90, ImageFormatKind::Png, 90)?,
+        )
+        .map_err(|_| DocIntelError::IoFailure {
+            code: "WRITE_ROT".into(),
+        })?;
+        fs::write(
+            &p_skew,
+            encode_image_bytes(&tilted, ImageFormatKind::Png, 90)?,
+        )
+        .map_err(|_| DocIntelError::IoFailure {
+            code: "WRITE_SKEW".into(),
+        })?;
+
+        struct ImageOrientCaptureOcr(std::sync::Mutex<Vec<(u32, u32, f32)>>);
+        impl OcrEngine for ImageOrientCaptureOcr {
+            fn engine_id(&self) -> &'static str {
+                "img_orient_capture"
+            }
+
+            fn recognize_page(
+                &self,
+                img: &ImageBuffer,
+                opts: &OcrOptions,
+                cancel: &CancelToken,
+            ) -> DocIntelResult<PageOcrResult> {
+                let skew = estimate_skew_angle(img, &DeskewConfig::default(), cancel)?;
+                if let Ok(mut guard) = self.0.lock() {
+                    guard.push((img.width, img.height, skew.skew_angle_deg));
+                }
+                DeterministicTestOcrEngine::new().recognize_page(img, opts, cancel)
+            }
+        }
+
+        let engine = ImageOrientCaptureOcr(std::sync::Mutex::new(Vec::new()));
+        let req = ImageOcrRequest::new(vec![p_rot, p_skew], dir.path().join("out"));
+        assert!(req.preprocess.is_some());
+        let art = run_image_ocr_service(&req, &engine, None, &limits, &cancel)?;
+        assert_eq!(art.total_pages_processed, 2);
+        assert!(art.validations[0].passed);
+
+        let seen = engine.0.lock().map(|g| g.clone()).unwrap_or_default();
+        assert_eq!(seen.len(), 2);
+        assert!(seen[0].0 > seen[0].1, "rot90 should become landscape");
+        assert!(seen[1].2.abs() < 0.7, "skew 8 deg should be < 0.7 deg");
         Ok(())
     }
 }

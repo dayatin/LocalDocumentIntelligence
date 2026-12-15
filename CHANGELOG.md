@@ -1162,3 +1162,20 @@
 ### Verified
 - `cargo fmt --all -- --check` (`0` diffs), `cargo clippy --workspace --all-targets -- -D warnings` (`0` warnings), `cargo deny --offline check` (`advisories ok, bans ok, licenses ok, sources ok`).
 - `cargo test -p docintel-core -p docintel-storage --locked` (`docintel-core` `32/32`, `docintel-storage` `11/11`) and `cargo test --workspace --locked` (`236/236` passed, `0` failed, `0` ignored).
+
+## [Subphase 2.1.1] — Default Auto-Orientation (`0°/90°/180°/270°`) & Fine Projection Deskew (2026-12-15)
+### Changed
+- **Default Orientation & Coordinate Mapping (`crates/docintel-image/src/ocr_preprocess.rs`, `crates/docintel-image/src/lib.rs`):**
+  - Added `OcrPreprocessConfig::geometry_and_orientation_defaults()` enabling `auto_orient_90` and `deskew` (while leaving illumination/enhance stages for `2.2.1`) and `map_normalized_bbox_from_rotated` to invert `0°/90°/180°/270°` coarse rotation onto source coordinates.
+  - Added `count_projection_bands` + `SIDEWAYS_RATIO_THRESHOLD = 1.65` (`vert_bands >= 3`) to `estimate_coarse_orientation` so sparse single-line horizontal scans remain `Deg0`.
+- **Projection Deskew Guards (`crates/docintel-image/src/geometry.rs`):**
+  - Added `foreground_samples < 32` guard in `deskew_image`, minimum `48 px` horizontal ink baseline span guard, `1.02x` `score_at_zero` tie-breaking threshold to avoid degrading upright clean scans, and reachable `0.0..=0.99` confidence clamping in `estimate_skew_angle`.
+- **Whole-Page `180°` `cls_session` Orientation Recovery (`crates/docintel-ocr/src/{ctc,engine,lib}.rs`):**
+  - Added `should_flip_page_180` (`ctc.rs`) and whole-page `Deg180` rerun + normalized bbox remapping (`recognize_page_internal`, `remap_page_result_bboxes`) in `PaddleOcrEngine` when `cls_session` flags `> 50%` of detected text crops as upside-down.
+- **Default Pipeline Integration (`crates/docintel-core/src/{pdf_ocr,image_ocr}.rs`):**
+  - Enabled `OcrPreprocessConfig::geometry_and_orientation_defaults()` by default in `PdfOcrRequest::new` and `ImageOcrRequest::new`, and inverted `applied_coarse_rotation` onto `SearchablePageTextLayer` word boxes before emitting invisible `3 Tr` PDF overlays.
+- **Tests:**
+  - Added `inverse_bbox_mapping_aligns_across_all_coarse_rotations`, `single_line_two_word_horizontal_scan_remains_deg0`, `deskew_skips_narrow_single_word_upright_blocks`, `cls_session_detects_upside_down_180_page_and_restores_upright_reading_order`, `default_pdf_ocr_auto_orients_sideways_and_deskews_tilted_scans`, and `default_image_ocr_auto_orients_90deg_and_deskews_skewed_scans`.
+### Verified
+- `cargo fmt --all -- --check` (`0` diffs), `cargo clippy --workspace --all-targets -- -D warnings` (`0` warnings), `cargo deny --offline check` (`advisories ok, bans ok, licenses ok, sources ok`).
+- `cargo test -p docintel-image -p docintel-ocr -p docintel-core --locked` (`docintel-image` `32/32`, `docintel-ocr` `24/24`, `docintel-core` `21/21` unit + `12/12` integration incl. `offline_real_scan_ocr` `2/2`) and `cargo test --workspace --locked` (`241/241` across `29` test runners, `0` failed, `0` ignored).

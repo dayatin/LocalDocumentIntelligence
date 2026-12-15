@@ -302,6 +302,17 @@ pub fn prepare_cls_batch_tensor(
     )
 }
 
+/// Returns `true` when a strict majority of text lines on the page were classified as `180°`
+/// inverted by `cls_session`, indicating the entire page was scanned upside-down (`2.1.1`).
+#[must_use]
+pub fn should_flip_page_180(crop_flips: &[bool]) -> bool {
+    if crop_flips.is_empty() {
+        return false;
+    }
+    let flipped = crop_flips.iter().filter(|&&f| f).count();
+    flipped * 2 > crop_flips.len()
+}
+
 /// Decodes PaddleOCR angle-classifier `[B, 2]` outputs into per-crop `rotate_180` decisions.
 ///
 /// Supports both pre-softmax probabilities (`[p0, p180]`) and raw logits. A crop is marked for

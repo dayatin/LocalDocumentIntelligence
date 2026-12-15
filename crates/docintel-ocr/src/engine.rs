@@ -8,8 +8,8 @@ use docintel_ai::{
     ExecutionProviderPref, InferenceRuntime, SessionDescriptor, SessionId, TensorMap, TensorValue,
 };
 use docintel_image::{
-    rotate_image_coarse, scale_document_image, CoarseOrientation, ImageBuffer, Point2f,
-    ScalingConfig,
+    map_normalized_bbox_from_rotated, rotate_image_coarse, scale_document_image, CoarseOrientation,
+    ImageBuffer, Point2f, ScalingConfig,
 };
 use docintel_types::{
     CancelToken, Confidence, DeviceTier, DocIntelError, DocIntelResult, NormalizedBBox, PageIndex,
@@ -19,7 +19,7 @@ use docintel_types::{
 use crate::ctc::{
     classify_crop_orientations_180, decode_ctc_batch, extract_rec_crops,
     group_indices_into_width_buckets, pack_rec_crops_into_tensor, prepare_cls_batch_tensor,
-    prepare_rec_batch_tensor, CtcConfig,
+    prepare_rec_batch_tensor, should_flip_page_180, CtcConfig,
 };
 use crate::dbnet::{extract_dbnet_regions, DbNetConfig, DetectedTextRegion};
 use crate::handwriting::{
@@ -363,6 +363,49 @@ impl OcrEngine for PaddleOcrEngine {
         opts: &OcrOptions,
         cancel: &CancelToken,
     ) -> DocIntelResult<PageOcrResult> {
+        self.recognize_page_internal(img, opts, cancel, true)
+    }
+}
+
+fn remap_page_result_bboxes(
+    page: &mut PageOcrResult,
+    rotation: CoarseOrientation,
+) -> DocIntelResult<()> {
+    if rotation == CoarseOrientation::Deg0 {
+        return Ok(());
+    }
+    for blk in &mut page.blocks {
+        blk.bbox = map_normalized_bbox_from_rotated(blk.bbox, rotation)?;
+        for line in &mut blk.lines {
+            line.bbox = map_normalized_bbox_from_rotated(line.bbox, rotation)?;
+            for word in &mut line.words {
+                word.bbox = map_normalized_bbox_from_rotated(word.bbox, rotation)?;
+            }
+        }
+    }
+    for tbl in &mut page.tables {
+        tbl.bbox = map_normalized_bbox_from_rotated(tbl.bbox, rotation)?;
+        for cell in &mut tbl.cells {
+            cell.bbox = map_normalized_bbox_from_rotated(cell.bbox, rotation)?;
+            for word in &mut cell.words {
+                word.bbox = map_normalized_bbox_from_rotated(word.bbox, rotation)?;
+            }
+        }
+    }
+    for f in &mut page.formulas {
+        f.bbox = map_normalized_bbox_from_rotated(f.bbox, rotation)?;
+    }
+    Ok(())
+}
+
+impl PaddleOcrEngine {
+    fn recognize_page_internal(
+        &self,
+        img: &ImageBuffer,
+        opts: &OcrOptions,
+        cancel: &CancelToken,
+        allow_page_flip_180: bool,
+    ) -> DocIntelResult<PageOcrResult> {
         let start = Instant::now();
         cancel.check("ocr_start")?;
         opts.validate()?;
@@ -422,11 +465,12 @@ impl OcrEngine for PaddleOcrEngine {
             let (mut scaled_crops, valid_widths) =
                 extract_rec_crops(img, &regions, &self.ctc, &self.limits, cancel)?;
 
-            // Optional 180-degree angle classification (`cls_session`) before recognition (`v1.2-1.3.1`).
+            // Optional 180-degree angle classification (`cls_session`) before recognition (`2.1.1`).
             if self.link.cls_session_id().is_some() {
                 cancel.check("ocr_before_cls")?;
                 let cls_chunk = self.ctc.max_rec_batch_size.max(1);
                 let cls_threshold = self.ctc.cls_threshold();
+                let mut all_flips = vec![false; scaled_crops.len()];
                 for start_idx in (0..scaled_crops.len()).step_by(cls_chunk) {
                     let end_idx = (start_idx + cls_chunk).min(scaled_crops.len());
                     let crop_refs: Vec<&ImageBuffer> =
@@ -443,15 +487,22 @@ impl OcrEngine for PaddleOcrEngine {
                                 cls_threshold,
                             )?;
                             for (offset, should_flip) in flips.into_iter().enumerate() {
-                                if should_flip {
-                                    let idx = start_idx + offset;
-                                    scaled_crops[idx] = rotate_image_coarse(
-                                        &scaled_crops[idx],
-                                        CoarseOrientation::Deg180,
-                                    )?;
-                                }
+                                all_flips[start_idx + offset] = should_flip;
                             }
                         }
+                    }
+                }
+                if allow_page_flip_180 && should_flip_page_180(&all_flips) {
+                    let flipped_page = rotate_image_coarse(img, CoarseOrientation::Deg180)?;
+                    let mut upright_res =
+                        self.recognize_page_internal(&flipped_page, opts, cancel, false)?;
+                    remap_page_result_bboxes(&mut upright_res, CoarseOrientation::Deg180)?;
+                    return Ok(upright_res);
+                }
+                for (idx, should_flip) in all_flips.into_iter().enumerate() {
+                    if should_flip {
+                        scaled_crops[idx] =
+                            rotate_image_coarse(&scaled_crops[idx], CoarseOrientation::Deg180)?;
                     }
                 }
             }
@@ -613,9 +664,7 @@ impl OcrEngine for PaddleOcrEngine {
             provenance: Provenance::RecoveredOcr,
         })
     }
-}
 
-impl PaddleOcrEngine {
     fn refine_formulas_via_onnx(
         &self,
         img: &ImageBuffer,
@@ -2903,5 +2952,201 @@ mod tests {
                 .unwrap_or(0)
                 >= 3
         );
+    }
+
+    fn build_angle_cls_180_onnx() -> Vec<u8> {
+        // ReduceMean(axes=[1, 3], keepdims=0) over [B, 3, 48, 192] -> [B, 48], then MatMul([48, 2]).
+        // Class 0 = upright (dark underline on bottom rows 45..48), Class 1 = 180° (dark underline on top rows 0..3).
+        let mut rmean = encode_node(&["x"], &["row_luma"], "ReduceMean");
+        encode_bytes_field(&mut rmean, 5, &encode_ints_attr("axes", &[1, 3]));
+        encode_bytes_field(&mut rmean, 5, &encode_int_attr("keepdims", 0));
+        let matmul = encode_node(&["row_luma", "W_cls"], &["logits"], "MatMul");
+
+        let mut w_vals = vec![0.0f32; 48 * 2];
+        for r in 0..3 {
+            w_vals[r * 2] = 3.0;
+            w_vals[r * 2 + 1] = -3.0;
+        }
+        for r in 45..48 {
+            w_vals[r * 2] = -3.0;
+            w_vals[r * 2 + 1] = 3.0;
+        }
+        let w_init = encode_f32_tensor("W_cls", &[48, 2], &w_vals);
+        let x_vi = encode_symbolic_shape_f32("x", &[None, Some(3), Some(48), Some(192)]);
+        let mut y_shape = Vec::new();
+        for dim in [None, Some(2u64)] {
+            let mut dm = Vec::new();
+            match dim {
+                Some(v) => encode_varint_field(&mut dm, 1, v),
+                None => encode_bytes_field(&mut dm, 2, b"B"),
+            }
+            encode_bytes_field(&mut y_shape, 1, &dm);
+        }
+        let mut tt = Vec::new();
+        encode_varint_field(&mut tt, 1, 1);
+        encode_bytes_field(&mut tt, 2, &y_shape);
+        let mut tp = Vec::new();
+        encode_bytes_field(&mut tp, 1, &tt);
+        let mut y_vi = Vec::new();
+        encode_bytes_field(&mut y_vi, 1, b"logits");
+        encode_bytes_field(&mut y_vi, 2, &tp);
+
+        let mut graph = Vec::new();
+        encode_bytes_field(&mut graph, 1, &rmean);
+        encode_bytes_field(&mut graph, 1, &matmul);
+        encode_bytes_field(&mut graph, 2, b"cls_180");
+        encode_bytes_field(&mut graph, 5, &w_init);
+        encode_bytes_field(&mut graph, 11, &x_vi);
+        encode_bytes_field(&mut graph, 12, &y_vi);
+
+        let mut opset = Vec::new();
+        encode_bytes_field(&mut opset, 1, b"");
+        encode_varint_field(&mut opset, 2, 17);
+
+        let mut model = Vec::new();
+        encode_varint_field(&mut model, 1, 8);
+        encode_bytes_field(&mut model, 8, &opset);
+        encode_bytes_field(&mut model, 7, &graph);
+        model
+    }
+
+    #[test]
+    fn cls_session_detects_upside_down_180_page_and_restores_upright_reading_order(
+    ) -> DocIntelResult<()> {
+        let dir = tempdir().map_err(|_| DocIntelError::IoFailure {
+            code: "TEMPDIR".into(),
+        })?;
+        let det_bytes = build_dbnet_reducemean_detector_onnx();
+        let rec_bytes = build_conv_ctc_recognizer_onnx();
+        let cls_bytes = build_angle_cls_180_onnx();
+        let dict_bytes = b"D\no\nc\n2\n0\n6\n";
+
+        for (name, bytes) in [
+            ("det.onnx", det_bytes.as_slice()),
+            ("rec.onnx", rec_bytes.as_slice()),
+            ("cls.onnx", cls_bytes.as_slice()),
+            ("dict.txt", dict_bytes.as_slice()),
+        ] {
+            fs::write(dir.path().join(name), bytes).map_err(|_| DocIntelError::IoFailure {
+                code: "TEST_IO".into(),
+            })?;
+        }
+
+        let manifest = OcrModelManifest {
+            schema_version: 1,
+            pack_id: "ppocr-v4-cls180".to_string(),
+            artifacts: vec![
+                OcrModelArtifact {
+                    role: OcrModelRole::TextDetection,
+                    model_id: "det".to_string(),
+                    version: "4.0.0".to_string(),
+                    license: "Apache-2.0".to_string(),
+                    onnx_sha256: sha256_hex(&det_bytes),
+                    onnx_rel_path: "det.onnx".to_string(),
+                    charset_rel_path: None,
+                    charset_sha256: None,
+                    languages: vec!["en".to_string()],
+                    model_tier: Some("standard".to_string()),
+                },
+                OcrModelArtifact {
+                    role: OcrModelRole::TextRecognition,
+                    model_id: "rec".to_string(),
+                    version: "4.0.0".to_string(),
+                    license: "Apache-2.0".to_string(),
+                    onnx_sha256: sha256_hex(&rec_bytes),
+                    onnx_rel_path: "rec.onnx".to_string(),
+                    charset_rel_path: Some("dict.txt".to_string()),
+                    charset_sha256: Some(sha256_hex(dict_bytes)),
+                    languages: vec!["en".to_string()],
+                    model_tier: Some("standard".to_string()),
+                },
+                OcrModelArtifact {
+                    role: OcrModelRole::AngleClassifier,
+                    model_id: "cls".to_string(),
+                    version: "2.0.0".to_string(),
+                    license: "Apache-2.0".to_string(),
+                    onnx_sha256: sha256_hex(&cls_bytes),
+                    onnx_rel_path: "cls.onnx".to_string(),
+                    charset_rel_path: None,
+                    charset_sha256: None,
+                    languages: vec!["en".to_string()],
+                    model_tier: Some("tiny".to_string()),
+                },
+            ],
+        };
+
+        let registry = LocalOcrModelRegistry::new();
+        registry.register_manifest(dir.path(), manifest)?;
+        let ort_path =
+            OrtRuntime::locate_library(None).ok_or_else(|| DocIntelError::EngineFailure {
+                subsystem: "ocr".into(),
+                code: "ORT_MISSING".into(),
+                detail: "ORT missing".into(),
+            })?;
+        let runtime: Arc<dyn InferenceRuntime> = Arc::new(OrtRuntime::from_library_path(
+            &ort_path,
+            docintel_ai::OrtSessionOptions {
+                max_loaded_sessions: 4,
+                ..docintel_ai::OrtSessionOptions::default()
+            },
+        )?);
+        let link = Arc::new(PaddleOrtRuntimeLink::from_registry(
+            runtime,
+            &registry,
+            "ppocr-v4-cls180",
+            &["en".to_string()],
+            ExecutionProviderPref::Auto,
+        )?);
+        let engine = PaddleOcrEngine::with_configs(
+            link,
+            "x",
+            "x",
+            ResourceLimits::default(),
+            DbNetConfig {
+                unclip_ratio: 1.0,
+                box_thresh: 0.35,
+                ..DbNetConfig::default()
+            },
+            CtcConfig::default(),
+        )?;
+
+        // Build clean upright two-line scan ("Doc 2026\n206"), then rotate the entire scan 180°!
+        let w = 256u32;
+        let h = 160u32;
+        let mut data = vec![248u8; (w * h * 3) as usize];
+        for x in 16..96 {
+            for r in [24 + 46, 24 + 47] {
+                let off = (r * (w as usize) + x) * 3;
+                data[off] = 8;
+                data[off + 1] = 8;
+                data[off + 2] = 8;
+            }
+        }
+        draw_glyph_token(&mut data, w as usize, 16, 24, Some(0), 8);
+        draw_glyph_token(&mut data, w as usize, 24, 24, Some(1), 8);
+        draw_glyph_token(&mut data, w as usize, 32, 24, Some(2), 8);
+        draw_glyph_token(&mut data, w as usize, 64, 24, Some(3), 8);
+        draw_glyph_token(&mut data, w as usize, 72, 24, Some(4), 8);
+        draw_glyph_token(&mut data, w as usize, 80, 24, Some(3), 8);
+        draw_glyph_token(&mut data, w as usize, 88, 24, Some(5), 8);
+
+        for x in 16..40 {
+            for r in [92 + 46, 92 + 47] {
+                let off = (r * (w as usize) + x) * 3;
+                data[off] = 8;
+                data[off + 1] = 8;
+                data[off + 2] = 8;
+            }
+        }
+        draw_glyph_token(&mut data, w as usize, 16, 92, Some(3), 8);
+        draw_glyph_token(&mut data, w as usize, 24, 92, Some(4), 8);
+        draw_glyph_token(&mut data, w as usize, 32, 92, Some(5), 8);
+
+        let upright = ImageBuffer::new(w, h, PixelFormat::Rgb8, data, None)?;
+        let upside_down = rotate_image_coarse(&upright, CoarseOrientation::Deg180)?;
+        let res =
+            engine.recognize_page(&upside_down, &OcrOptions::default(), &CancelToken::new())?;
+        assert_eq!(res.full_text, "Doc 2026\n206");
+        Ok(())
     }
 }

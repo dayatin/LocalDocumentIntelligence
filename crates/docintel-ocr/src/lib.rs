@@ -18,7 +18,7 @@ pub mod types;
 pub use ctc::{
     classify_crop_orientations_180, decode_ctc_batch, extract_rec_crops,
     group_indices_into_width_buckets, pack_rec_crops_into_tensor, prepare_cls_batch_tensor,
-    prepare_rec_batch_tensor, CtcConfig, CtcDecodedLine,
+    prepare_rec_batch_tensor, should_flip_page_180, CtcConfig, CtcDecodedLine,
 };
 pub use dbnet::{extract_dbnet_regions, DbNetConfig, DetectedTextRegion};
 pub use engine::{
