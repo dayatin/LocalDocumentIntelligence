@@ -16,6 +16,8 @@ import '../../core/widgets/ocr_uncertainty_indicator.dart';
 import '../../core/widgets/synchronized_comparison_view.dart';
 import '../batch/batch_restoration_controller.dart';
 import '../library/library_controller.dart';
+import '../ocr_convert/ocr_convert_controller.dart'
+    show parseOneBasedPageSelection;
 import 'document_viewer_controller.dart';
 
 /// Adaptive interactive PDF viewer screen with progressive tile rendering, zoom/pan,
@@ -289,21 +291,24 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
   }
 
   Future<void> _promptAndExportSearchablePdf(
-    DocumentViewerState viewState,
-  ) async {
+    DocumentViewerState viewState, {
+    List<int>? pageIndices,
+  }) async {
     if (viewState.filePath == null ||
-        viewState.isImageDocument ||
-        viewState.document == null) {
+        (!viewState.isImageDocument && viewState.document == null)) {
       return;
     }
     final String rawBase = viewState.displayName.replaceAll(
-      RegExp(r'\.pdf$', caseSensitive: false),
+      RegExp(r'\.(pdf|png|jpe?g|tiff?|bmp|webp)$', caseSensitive: false),
       '',
     );
     final String stem = rawBase.trim().isEmpty ? 'document' : rawBase.trim();
+    final String suffix = (pageIndices != null && pageIndices.isNotEmpty)
+        ? '_selected_${pageIndices.length}p_searchable.pdf'
+        : '_searchable.pdf';
     final String? dstPath =
         await ref.read(filePickerServiceProvider).pickExportSavePath(
-              suggestedName: '${stem}_searchable.pdf',
+              suggestedName: '$stem$suffix',
               extension: 'pdf',
             );
     if (!mounted || dstPath == null || dstPath.trim().isEmpty) {
@@ -322,6 +327,7 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
           modelsDir: modelsDir,
           languages: appSettings.defaultOcrLanguages,
           dpi: appSettings.defaultOcrDpi,
+          pageIndices: pageIndices,
         );
     if (!mounted || res == null) {
       return;
@@ -331,6 +337,143 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
         content: Text(
           'Exported Searchable PDF (${res.ocrPagesApplied}/${res.pageCount} OCR pages)',
         ),
+      ),
+    );
+  }
+
+  Future<void> _promptAndOcrSelectedPages(DocumentViewerState viewState) async {
+    if (viewState.isImageDocument || viewState.document == null) {
+      return;
+    }
+    final int totalPages = viewState.document!.pageCount;
+    String rangeInput = '${viewState.currentPageIndex + 1}';
+    final String? expr = await showDialog<String>(
+      context: context,
+      builder: (BuildContext ctx) => AlertDialog(
+        title: const Text('OCR Selected Pages'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Text(
+              'Enter 1-based page numbers or ranges (1–$totalPages), e.g. 1, 3-5:',
+            ),
+            const SizedBox(height: AppTokens.spaceSm),
+            TextFormField(
+              key: const Key('viewer-ocr-selected-pages-input'),
+              initialValue: rangeInput,
+              autofocus: true,
+              decoration: const InputDecoration(
+                labelText: 'Pages',
+                border: OutlineInputBorder(),
+              ),
+              onChanged: (String v) => rangeInput = v,
+            ),
+          ],
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            key: const Key('viewer-ocr-selected-pages-confirm'),
+            onPressed: () => Navigator.of(ctx).pop(rangeInput),
+            child: const Text('Continue'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || expr == null || expr.trim().isEmpty) {
+      return;
+    }
+    final List<int> indices = parseOneBasedPageSelection(expr)
+        .where((int p) => p >= 0 && p < totalPages)
+        .toList();
+    if (indices.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('No valid pages within 1–$totalPages were specified.'),
+        ),
+      );
+      return;
+    }
+    await _promptAndExportSearchablePdf(viewState, pageIndices: indices);
+  }
+
+  Future<void> _showExtractedTextDialog(DocumentViewerState viewState) async {
+    final FfiPageProcessingInspection? report = viewState.pageInspection;
+    final String extracted = report == null
+        ? ''
+        : report.blocks
+            .map((FfiInspectorOverlayBlock b) => b.textPreview.trim())
+            .where((String s) => s.isNotEmpty)
+            .join('\n\n');
+    await showDialog<void>(
+      context: context,
+      builder: (BuildContext ctx) => AlertDialog(
+        title: Text(
+          'Extracted Text — Page ${viewState.currentPageIndex + 1}',
+        ),
+        content: SizedBox(
+          width: 560,
+          child: extracted.isEmpty
+              ? const Text(
+                  'No text extracted on this page yet. Run "OCR Current Page" to recover text locally.',
+                )
+              : ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 360),
+                  child: SingleChildScrollView(
+                    child: SelectableText(
+                      extracted,
+                      key: const Key('viewer-extracted-text-content'),
+                    ),
+                  ),
+                ),
+        ),
+        actions: <Widget>[
+          if (extracted.isNotEmpty)
+            OutlinedButton.icon(
+              key: const Key('viewer-extracted-text-copy'),
+              onPressed: () async {
+                await Clipboard.setData(ClipboardData(text: extracted));
+                if (ctx.mounted) {
+                  ScaffoldMessenger.of(ctx).showSnackBar(
+                    const SnackBar(content: Text('Copied extracted text.')),
+                  );
+                }
+              },
+              icon: const Icon(Icons.copy_outlined, size: 16),
+              label: const Text('Copy Text'),
+            ),
+          if (extracted.isNotEmpty)
+            OutlinedButton.icon(
+              key: const Key('viewer-extracted-text-export'),
+              onPressed: () async {
+                final String? dst = await ref
+                    .read(filePickerServiceProvider)
+                    .pickExportSavePath(
+                      suggestedName:
+                          'page_${viewState.currentPageIndex + 1}_text.txt',
+                      extension: 'txt',
+                    );
+                if (dst != null && dst.trim().isNotEmpty) {
+                  await File(dst.trim()).writeAsString(extracted);
+                  if (ctx.mounted) {
+                    ScaffoldMessenger.of(ctx).showSnackBar(
+                      SnackBar(content: Text('Saved extracted text to $dst')),
+                    );
+                  }
+                }
+              },
+              icon: const Icon(Icons.download_outlined, size: 16),
+              label: const Text('Export TXT'),
+            ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Close'),
+          ),
+        ],
       ),
     );
   }
@@ -1119,10 +1262,14 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                           switch (action) {
                             case 'page':
                               _runOcrCurrentPage();
+                            case 'selected':
+                              _promptAndOcrSelectedPages(viewState);
                             case 'all':
                               _runOcrFullDocument();
                             case 'searchable':
                               _promptAndExportSearchablePdf(viewState);
+                            case 'text':
+                              _showExtractedTextDialog(viewState);
                           }
                         },
                         itemBuilder: (BuildContext context) =>
@@ -1138,6 +1285,18 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                             ),
                           ),
                           if (!viewState.isImageDocument &&
+                              viewState.document != null)
+                            const PopupMenuItem<String>(
+                              key: Key('viewer-ocr-selected-menuitem'),
+                              value: 'selected',
+                              child: ListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                leading: Icon(Icons.filter_none_outlined),
+                                title: Text('OCR Selected Pages...'),
+                              ),
+                            ),
+                          if (!viewState.isImageDocument &&
                               viewState.workspaceDocId != null)
                             const PopupMenuItem<String>(
                               key: Key('viewer-ocr-all-menuitem'),
@@ -1149,8 +1308,8 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                                 title: Text('OCR Full Document (FTS5)'),
                               ),
                             ),
-                          if (!viewState.isImageDocument &&
-                              viewState.document != null)
+                          if (viewState.document != null ||
+                              viewState.isImageDocument)
                             const PopupMenuItem<String>(
                               key: Key('viewer-export-searchable-menuitem'),
                               value: 'searchable',
@@ -1161,6 +1320,16 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                                 title: Text('Export Searchable PDF'),
                               ),
                             ),
+                          const PopupMenuItem<String>(
+                            key: Key('viewer-view-extracted-text-menuitem'),
+                            value: 'text',
+                            child: ListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              leading: Icon(Icons.text_snippet_outlined),
+                              title: Text('View Extracted Text'),
+                            ),
+                          ),
                         ],
                       ),
                       IconButton(
@@ -1524,6 +1693,10 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                                             controller.selectInspectorBlock,
                                         onRunOcrPage: _runOcrCurrentPage,
                                         onRunOcrAll: _runOcrFullDocument,
+                                        onRunOcrSelected: () =>
+                                            _promptAndOcrSelectedPages(viewState),
+                                        onViewExtractedText: () =>
+                                            _showExtractedTextDialog(viewState),
                                         onCancelOcr: controller.cancelOcrJob,
                                         onExportSearchablePdf: () =>
                                             _promptAndExportSearchablePdf(
@@ -3198,6 +3371,8 @@ class _ProcessingInspectorPanel extends StatelessWidget {
     required this.onSelectBlock,
     required this.onRunOcrPage,
     required this.onRunOcrAll,
+    this.onRunOcrSelected,
+    this.onViewExtractedText,
     required this.onCancelOcr,
     required this.onExportSearchablePdf,
   });
@@ -3209,6 +3384,8 @@ class _ProcessingInspectorPanel extends StatelessWidget {
   final ValueChanged<int?> onSelectBlock;
   final VoidCallback onRunOcrPage;
   final VoidCallback onRunOcrAll;
+  final VoidCallback? onRunOcrSelected;
+  final VoidCallback? onViewExtractedText;
   final VoidCallback onCancelOcr;
   final VoidCallback onExportSearchablePdf;
 
@@ -3433,7 +3610,16 @@ class _ProcessingInspectorPanel extends StatelessWidget {
                         label: const Text('OCR All'),
                       ),
                     if (!viewState.isImageDocument &&
-                        viewState.document != null)
+                        viewState.document != null &&
+                        onRunOcrSelected != null)
+                      OutlinedButton.icon(
+                        key: const Key('inspector-ocr-selected-button'),
+                        onPressed:
+                            viewState.isRunningOcr ? null : onRunOcrSelected,
+                        icon: const Icon(Icons.filter_none_outlined, size: 16),
+                        label: const Text('OCR Selected'),
+                      ),
+                    if (viewState.document != null || viewState.isImageDocument)
                       OutlinedButton.icon(
                         key: const Key('inspector-export-searchable-button'),
                         onPressed: viewState.isRunningOcr
@@ -3441,6 +3627,13 @@ class _ProcessingInspectorPanel extends StatelessWidget {
                             : onExportSearchablePdf,
                         icon: const Icon(Icons.picture_as_pdf_outlined, size: 16),
                         label: const Text('Searchable PDF'),
+                      ),
+                    if (onViewExtractedText != null)
+                      OutlinedButton.icon(
+                        key: const Key('inspector-view-text-button'),
+                        onPressed: onViewExtractedText,
+                        icon: const Icon(Icons.text_snippet_outlined, size: 16),
+                        label: const Text('View Text'),
                       ),
                   ],
                 ),

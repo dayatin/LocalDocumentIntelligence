@@ -2257,4 +2257,74 @@ void main() {
     );
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+      'DocumentViewerScreen supports OCR Selected Pages and View Extracted Text dialog (v1.2-3.3.1)',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final _TestPdfViewerBackend backend = _TestPdfViewerBackend();
+    await tester.pumpWidget(
+      ProviderScope(
+        key: const ValueKey<String>('viewer-ocr-selected-scope'),
+        overrides: [
+          pdfViewerBackendProvider.overrideWithValue(backend),
+          rgbaImageDecoderProvider.overrideWithValue(_testSyncImageDecoder),
+          libraryWorkspaceDirOverrideProvider.overrideWithValue('C:/tmp/ws'),
+          modelsDirOverrideProvider.overrideWithValue('C:/tmp/models'),
+          filePickerServiceProvider.overrideWithValue(
+            const _FakeFilePickerService(
+              <SelectedDocumentFile>[],
+              savePath: 'C:/tmp/selected_out.pdf',
+            ),
+          ),
+        ],
+        child: const MaterialApp(
+          home: Scaffold(
+            body: DocumentViewerScreen(
+              filePath: 'C:/docs/annual_report.pdf',
+              displayName: 'annual_report.pdf',
+              docId: 'doc-ocr-selected-1',
+              workspaceDirPath: 'C:/tmp/ws',
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Open OCR menu -> OCR Selected Pages -> enter "1, 2" -> confirm -> exports searchable PDF.
+    await tester.tap(find.byKey(const Key('viewer-ocr-menu-button')));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const Key('viewer-ocr-selected-menuitem')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const Key('viewer-view-extracted-text-menuitem')),
+      findsOneWidget,
+    );
+    await tester.tap(find.byKey(const Key('viewer-ocr-selected-menuitem')));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const Key('viewer-ocr-selected-pages-input')),
+      '1, 2',
+    );
+    await tester.tap(find.byKey(const Key('viewer-ocr-selected-pages-confirm')));
+    await tester.pumpAndSettle();
+    expect(backend.lastSearchableDstPath, 'C:/tmp/selected_out.pdf');
+
+    // Open View Extracted Text from OCR menu.
+    await tester.tap(find.byKey(const Key('viewer-ocr-menu-button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('viewer-view-extracted-text-menuitem')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Extracted Text — Page 1'), findsOneWidget);
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
 }

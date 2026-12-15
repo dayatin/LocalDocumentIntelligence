@@ -1049,3 +1049,14 @@
 - `flutter test --timeout 30s`: `107/107` passed (`All tests passed!`).
 - `cargo test -p docintel-core --test offline_network_isolation --locked`: `2/2` passed.
 - `python scripts/verify_platform_matrix.py` (`5/5`), `python scripts/verify_requirements_traceability.py` (`87/87`), and tracked `.md` link audit (`0` broken links).
+
+## [Subphase v1.2-3.3.1] — 2026-12-15
+
+### Added
+- **Enhanced Viewer OCR Controls (`app/lib/features/viewer/{document_viewer_controller,document_viewer_screen}.dart`, `app/test/features/viewer_screen_test.dart`):** Extended `DocumentViewerController.exportAsSearchablePdf` with optional `pageIndices` subsetting and single-image searchable PDF export (`ocrImagesToSearchablePdf`). Added `OCR Selected Pages...` (1-based range dialog via `parseOneBasedPageSelection`) and `View Extracted Text` (scrollable `SelectableText` + `Copy Text` + `Export TXT`) to both the Viewer toolbar OCR menu and the right-pane Inspector/OCR drawer.
+
+### Verification
+- `flutter analyze`: `No issues found!`.
+- `flutter test --timeout 30s`: `108/108` passed (`All tests passed!`).
+- `cargo test -p docintel-core --test offline_network_isolation --locked`: `2/2` passed.
+- `python scripts/verify_platform_matrix.py` (`5/5`), `python scripts/verify_requirements_traceability.py` (`87/87`), and tracked `.md` link audit (`0` broken links).

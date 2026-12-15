@@ -2118,15 +2118,17 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
     }
   }
 
-  /// Exports the currently open PDF with aligned hidden `3 Tr` OCR text layers atomically.
+  /// Exports the currently open PDF (full or [pageIndices] subset) or single image with aligned
+  /// hidden `3 Tr` OCR text layers atomically (`v1.2-3.3.1`).
   Future<FfiSearchablePdfExportResult?> exportAsSearchablePdf({
     required String dstPath,
     required String modelsDir,
     List<String> languages = const <String>['en'],
     int dpi = 150,
+    List<int>? pageIndices,
   }) async {
     final String? path = state.filePath;
-    if (path == null || state.isImageDocument || state.document == null) {
+    if (path == null || (!state.isImageDocument && state.document == null)) {
       return null;
     }
     state = state.copyWith(
@@ -2135,12 +2137,49 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
       clearOcrStatusMessage: true,
     );
     try {
+      if (state.isImageDocument) {
+        final File dstFile = File(dstPath);
+        final String outDir = dstFile.parent.path;
+        final String stem = dstFile.uri.pathSegments.last
+            .replaceAll(RegExp(r'\.pdf$', caseSensitive: false), '');
+        final res = await ref.read(docIntelFfiProvider).ocrImagesToSearchablePdf(
+              workspaceDir: state.workspaceDirPath ?? '',
+              modelsDir: modelsDir,
+              inputPaths: <String>[path],
+              outputDir: outDir,
+              outputStem: stem.isEmpty ? 'image_searchable' : stem,
+              combineIntoSinglePdf: true,
+              languages: languages,
+              dpi: dpi.toDouble(),
+            );
+        final String outPath = res.searchablePdfPaths.isNotEmpty
+            ? res.searchablePdfPaths.first
+            : dstPath;
+        final int outLen =
+            File(outPath).existsSync() ? File(outPath).lengthSync() : 0;
+        final FfiSearchablePdfExportResult wrapped = FfiSearchablePdfExportResult(
+          outputPath: outPath,
+          pageCount: res.totalPagesProcessed,
+          ocrPagesApplied: res.totalPagesProcessed,
+          outputBytes: BigInt.from(outLen),
+          engineId: 'paddle_ort_v1',
+          elapsedMs: res.elapsedMs,
+        );
+        state = state.copyWith(
+          isRunningOcr: false,
+          ocrStatusMessage:
+              'Exported Image Searchable PDF (${wrapped.ocrPagesApplied}/${wrapped.pageCount} pages).',
+        );
+        return wrapped;
+      }
+
       final FfiSearchablePdfExportResult res = await _backend.exportSearchablePdf(
         srcPath: path,
         dstPath: dstPath,
         modelsDir: modelsDir,
         languages: languages,
         dpi: dpi,
+        pageIndices: pageIndices,
       );
       state = state.copyWith(
         isRunningOcr: false,
