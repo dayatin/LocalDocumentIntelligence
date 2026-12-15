@@ -6,7 +6,7 @@
 use std::sync::Mutex;
 use std::time::Duration;
 
-use docintel_ai::ModelTierPref;
+use docintel_ai::{ExecutionProviderPref, ModelTierPref};
 use docintel_types::DeviceTier;
 
 /// Default inter-page cooldown (`50 ms`) applied during `Serious` thermal or low-battery throttling (`0.2.4`).
@@ -135,8 +135,36 @@ pub struct ThrottlePolicyDecision {
     pub preferred_model_tier: ModelTierPref,
     /// Recommended hardware EP power preference.
     pub ep_power_mode: EpPowerMode,
+    /// Target percentage (`0..=100`) of tile/bitmap cache ceiling to keep resident (`4.2.1`).
+    pub recommended_tile_cache_pct: u8,
+    /// Recommended ONNX intra-op thread count per inference session avoiding oversubscription (`4.2.1`).
+    pub recommended_ort_intra_threads: usize,
     /// Non-sensitive human-readable policy explanation for structured logs/diagnostics.
     pub reason: String,
+}
+
+impl ThrottlePolicyDecision {
+    /// Adapts a requested [`ExecutionProviderPref`] under battery/thermal/RSS throttling (`4.2.1`).
+    pub fn recommended_execution_provider(
+        &self,
+        requested: ExecutionProviderPref,
+    ) -> ExecutionProviderPref {
+        if self.should_pause_for_critical_thermal
+            || self.should_pause_for_memory_pressure
+            || self.thermal_state >= ThermalState::Serious
+        {
+            return ExecutionProviderPref::CpuOnly;
+        }
+        if self.ep_power_mode == EpPowerMode::MinimumPower {
+            return match requested {
+                ExecutionProviderPref::Auto
+                | ExecutionProviderPref::DirectML
+                | ExecutionProviderPref::CoreML => ExecutionProviderPref::CpuOnly,
+                other => other,
+            };
+        }
+        requested
+    }
 }
 
 /// Maps a temperature reading in degrees Celsius to a conservative [`ThermalState`].
@@ -282,6 +310,8 @@ pub fn evaluate_power_thermal_policy(
 
     let low_battery = snapshot.battery.is_low_or_power_saver();
     let tier_workers = tier.max_page_workers(logical_cores).max(1) as usize;
+    let nominal_ort_threads = ((logical_cores.max(1) as usize) / tier_workers).clamp(1, 4);
+    let fair_ort_threads = ((logical_cores.max(1) as usize) / 2).clamp(1, 2);
     let resolved_nominal_tier =
         user_model_pref.unwrap_or_else(|| default_model_tier_for_device(tier));
 
@@ -295,6 +325,8 @@ pub fn evaluate_power_thermal_policy(
             should_pause_for_memory_pressure: critical_mem,
             preferred_model_tier: ModelTierPref::Tiny,
             ep_power_mode: EpPowerMode::MinimumPower,
+            recommended_tile_cache_pct: 0,
+            recommended_ort_intra_threads: 1,
             reason: "thermal state critical: pausing background batch cleanly at SQLite checkpoint"
                 .to_owned(),
         },
@@ -307,6 +339,8 @@ pub fn evaluate_power_thermal_policy(
             should_pause_for_memory_pressure: true,
             preferred_model_tier: ModelTierPref::Tiny,
             ep_power_mode: EpPowerMode::MinimumPower,
+            recommended_tile_cache_pct: 0,
+            recommended_ort_intra_threads: 1,
             reason: "process RSS reached critical >=92% tier cap: pausing at SQLite checkpoint before OOM"
                 .to_owned(),
         },
@@ -319,6 +353,8 @@ pub fn evaluate_power_thermal_policy(
             should_pause_for_memory_pressure: false,
             preferred_model_tier: ModelTierPref::Tiny,
             ep_power_mode: EpPowerMode::MinimumPower,
+            recommended_tile_cache_pct: 25,
+            recommended_ort_intra_threads: 1,
             reason: "thermal state serious: capping workers=1, cooldown=50ms, tiny model tier"
                 .to_owned(),
         },
@@ -335,6 +371,8 @@ pub fn evaluate_power_thermal_policy(
             should_pause_for_memory_pressure: false,
             preferred_model_tier: ModelTierPref::Tiny,
             ep_power_mode: EpPowerMode::MinimumPower,
+            recommended_tile_cache_pct: if elevated_mem { 25 } else { 50 },
+            recommended_ort_intra_threads: 1,
             reason: if low_battery {
                 "low battery (<20% unplugged) or battery saver active: capping workers=1, cooldown=50ms, tiny model tier".to_owned()
             } else {
@@ -358,6 +396,8 @@ pub fn evaluate_power_thermal_policy(
                 Some(explicit) => explicit,
             },
             ep_power_mode: EpPowerMode::Balanced,
+            recommended_tile_cache_pct: 50,
+            recommended_ort_intra_threads: fair_ort_threads,
             reason: "thermal state fair: soft concurrency cap <=2 and 15ms inter-page pacing"
                 .to_owned(),
         },
@@ -376,6 +416,8 @@ pub fn evaluate_power_thermal_policy(
             } else {
                 EpPowerMode::Balanced
             },
+            recommended_tile_cache_pct: 100,
+            recommended_ort_intra_threads: nominal_ort_threads,
             reason: "thermal, battery, and RSS nominal: full tier concurrency".to_owned(),
         },
     }
@@ -623,6 +665,13 @@ mod tests {
         assert!(!dec_nom.should_pause_for_critical_thermal);
         assert_eq!(dec_nom.preferred_model_tier, ModelTierPref::Accurate);
         assert_eq!(dec_nom.ep_power_mode, EpPowerMode::HighPerformance);
+        assert_eq!(dec_nom.recommended_tile_cache_pct, 100);
+        assert!(dec_nom.recommended_ort_intra_threads >= 1);
+        assert!(dec_nom.recommended_ort_intra_threads <= 4);
+        assert_eq!(
+            dec_nom.recommended_execution_provider(ExecutionProviderPref::Auto),
+            ExecutionProviderPref::Auto
+        );
 
         // Low battery (<20%, unplugged) caps workers=1, cooldown=50ms, prefers Tiny model
         let low_bat = DevicePowerSnapshot {
@@ -665,6 +714,12 @@ mod tests {
         assert!(dec_crit.should_pause_for_critical_thermal);
         assert_eq!(dec_crit.max_workers, 1);
         assert_eq!(dec_crit.preferred_model_tier, ModelTierPref::Tiny);
+        assert_eq!(dec_crit.recommended_tile_cache_pct, 0);
+        assert_eq!(dec_crit.recommended_ort_intra_threads, 1);
+        assert_eq!(
+            dec_crit.recommended_execution_provider(ExecutionProviderPref::DirectML),
+            ExecutionProviderPref::CpuOnly
+        );
 
         // Memory pressure bands relative to Tier A 450 MB cap
         let elev_snap = DevicePowerSnapshot {
@@ -675,6 +730,8 @@ mod tests {
             evaluate_power_thermal_policy(&elev_snap, DeviceTier::LowResourceMobile, 8, None);
         assert_eq!(dec_elev.memory_pressure, MemoryPressureLevel::Elevated);
         assert_eq!(dec_elev.max_workers, 1);
+        assert_eq!(dec_elev.recommended_tile_cache_pct, 25);
+        assert_eq!(dec_elev.recommended_ort_intra_threads, 1);
         assert!(!dec_elev.should_pause_for_memory_pressure);
 
         let crit_mem_snap = DevicePowerSnapshot {
@@ -686,6 +743,7 @@ mod tests {
         assert_eq!(dec_crit_mem.memory_pressure, MemoryPressureLevel::Critical);
         assert!(dec_crit_mem.should_pause_for_memory_pressure);
         assert_eq!(dec_crit_mem.max_workers, 1);
+        assert_eq!(dec_crit_mem.recommended_tile_cache_pct, 0);
     }
 
     #[test]

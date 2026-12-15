@@ -83,6 +83,7 @@ pub struct OrtRuntime {
     profile: HardwareProfile,
     provider_support: RuntimeProviderSupport,
     disabled_providers: Mutex<HashMap<ExecutionProviderKind, EpFallbackReason>>,
+    benchmarked_best_ep: Mutex<Option<ExecutionProviderKind>>,
     default_options: OrtSessionOptions,
     sessions: Mutex<HashMap<SessionId, ResidentSessionEntry>>,
     next_id: AtomicU64,
@@ -294,6 +295,7 @@ impl OrtRuntime {
             profile,
             provider_support,
             disabled_providers: Mutex::new(HashMap::new()),
+            benchmarked_best_ep: Mutex::new(None),
             default_options,
             sessions: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
@@ -335,11 +337,88 @@ impl OrtRuntime {
         }
     }
 
-    /// Clears all auto-disabled provider flags.
+    /// Clears all auto-disabled provider flags and cached benchmark winner (`4.2.1`).
     pub fn reset_disabled_providers(&self) {
         if let Ok(mut guard) = self.disabled_providers.lock() {
             guard.clear();
         }
+        if let Ok(mut best) = self.benchmarked_best_ep.lock() {
+            *best = None;
+        }
+    }
+
+    /// Returns the fastest parity-verified [`ExecutionProviderKind`] observed by
+    /// [`Self::run_ep_micro_benchmark`], if still supported and enabled (`4.2.1`).
+    pub fn cached_best_ep(&self) -> Option<ExecutionProviderKind> {
+        let candidate = self.benchmarked_best_ep.lock().ok().and_then(|g| *g)?;
+        let disabled = self
+            .disabled_providers
+            .lock()
+            .map(|g| g.contains_key(&candidate))
+            .unwrap_or(false);
+        if disabled {
+            return None;
+        }
+        Some(candidate)
+    }
+
+    /// Computes balanced intra-op thread count preventing oversubscription across concurrent workers (`4.2.1`).
+    pub fn recommended_intra_threads(&self, power_or_thermal_throttled: bool) -> usize {
+        if power_or_thermal_throttled {
+            return 1;
+        }
+        let page_workers = (self
+            .profile
+            .device_tier
+            .max_page_workers(self.profile.logical_cores) as usize)
+            .max(1);
+        ((self.profile.logical_cores.max(1) as usize) / page_workers).clamp(1, 4)
+    }
+
+    /// Evaluates adaptive EP, model accuracy tier, and ORT intra-op threads combining live OS RSS,
+    /// power/thermal state, and cached benchmark winner (`4.2.1`).
+    pub fn recommend_adaptive_ep_and_tier(
+        &self,
+        requested_ep: ExecutionProviderPref,
+        power_saver_or_serious_thermal: bool,
+        live_process_rss_mb: Option<u32>,
+        policy: &AdaptiveModelPolicy,
+    ) -> (ExecutionProviderPref, ModelTierPref, usize) {
+        let mut effective = *policy;
+        let resident_or_proc = self
+            .estimated_resident_model_rss_mb()
+            .max(live_process_rss_mb.unwrap_or(0));
+        effective.active_resident_rss_mb = effective.active_resident_rss_mb.max(resident_or_proc);
+        let budget = self.profile.peak_rss_budget_mb.max(1);
+        let elevated_rss = resident_or_proc.saturating_mul(100) >= budget.saturating_mul(75);
+
+        let throttled = power_saver_or_serious_thermal || elevated_rss;
+        let ep = if throttled {
+            match requested_ep {
+                ExecutionProviderPref::Auto
+                | ExecutionProviderPref::DirectML
+                | ExecutionProviderPref::CoreML => ExecutionProviderPref::CpuOnly,
+                other => other,
+            }
+        } else if requested_ep == ExecutionProviderPref::Auto {
+            match self.cached_best_ep() {
+                Some(ExecutionProviderKind::DirectML) => ExecutionProviderPref::DirectML,
+                Some(ExecutionProviderKind::CoreML) => ExecutionProviderPref::CoreML,
+                Some(ExecutionProviderKind::Xnnpack) => ExecutionProviderPref::Xnnpack,
+                Some(ExecutionProviderKind::Cpu) | None => ExecutionProviderPref::Auto,
+            }
+        } else {
+            requested_ep
+        };
+
+        let tier = if throttled {
+            ModelTierPref::Tiny
+        } else {
+            select_adaptive_model_candidate(&self.profile, &[], &effective)
+                .map(|d| d.selected_tier)
+                .unwrap_or_else(|_| recommend_model_tier(&self.profile))
+        };
+        (ep, tier, self.recommended_intra_threads(throttled))
     }
 
     /// Returns total estimated runtime RAM (`MiB`) attributed to currently loaded ONNX sessions.
@@ -495,9 +574,7 @@ impl OrtRuntime {
         }
 
         let intra_threads = if options.intra_threads == 0 {
-            self.profile
-                .device_tier
-                .max_page_workers(self.profile.logical_cores) as usize
+            self.recommended_intra_threads(false)
         } else {
             options.intra_threads
         };
@@ -508,13 +585,21 @@ impl OrtRuntime {
             .map(|g| g.keys().copied().collect())
             .unwrap_or_default();
 
-        let plan = plan_ep_candidates(
+        let mut plan = plan_ep_candidates(
             ep_pref,
             &self.profile,
             self.provider_support,
             &disabled_now,
             options.auto_fallback_to_cpu,
         );
+        if ep_pref == ExecutionProviderPref::Auto {
+            if let Some(cached) = self.cached_best_ep() {
+                if let Some(pos) = plan.candidates.iter().position(|ep| *ep == cached) {
+                    let chosen = plan.candidates.remove(pos);
+                    plan.candidates.insert(0, chosen);
+                }
+            }
+        }
         let mut attempts = plan.preflight_skips;
 
         if !options.auto_fallback_to_cpu
@@ -1138,6 +1223,9 @@ impl OrtRuntime {
         }
         for entry in &mut candidates {
             entry.selected = entry.provider == best_ep && entry.executed;
+        }
+        if let Ok(mut best_slot) = self.benchmarked_best_ep.lock() {
+            *best_slot = Some(best_ep);
         }
 
         Ok(EpMicroBenchmarkReport {
@@ -2217,6 +2305,33 @@ mod tests {
         if cfg!(target_os = "windows") {
             assert!(probe.sidecar_present);
         }
+        assert_eq!(runtime.cached_best_ep(), Some(report.best_ep));
+
+        let (throttled_ep, throttled_tier, throttled_threads) = runtime
+            .recommend_adaptive_ep_and_tier(
+                ExecutionProviderPref::Auto,
+                true,
+                None,
+                &AdaptiveModelPolicy::default(),
+            );
+        assert_eq!(throttled_ep, ExecutionProviderPref::CpuOnly);
+        assert_eq!(throttled_tier, ModelTierPref::Tiny);
+        assert_eq!(throttled_threads, 1);
+
+        let (nominal_ep, _, nominal_threads) = runtime.recommend_adaptive_ep_and_tier(
+            ExecutionProviderPref::Auto,
+            false,
+            Some(32),
+            &AdaptiveModelPolicy::default(),
+        );
+        assert!((1..=4).contains(&nominal_threads));
+        assert!(matches!(
+            nominal_ep,
+            ExecutionProviderPref::Auto
+                | ExecutionProviderPref::DirectML
+                | ExecutionProviderPref::CoreML
+                | ExecutionProviderPref::Xnnpack
+        ));
         Ok(())
     }
 }

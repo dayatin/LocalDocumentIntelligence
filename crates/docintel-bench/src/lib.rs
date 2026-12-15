@@ -4,10 +4,13 @@ use std::path::Path;
 use std::time::Instant;
 
 use docintel_ai::{
-    build_ort_pruning_report, compare_tensor_maps, inspect_onnx_bytes, EpWarmupSpec,
-    ExecutionProviderKind, ExecutionProviderPref, InferenceRuntime, OrtOptimizedGraphReport,
-    OrtPruningConfigReport, OrtRuntime, OrtSessionOptions, TensorMap, TensorValue,
-    VerifiedModelRef,
+    build_ort_pruning_report, compare_tensor_maps, inspect_onnx_bytes, AdaptiveModelPolicy,
+    EpWarmupSpec, ExecutionProviderKind, ExecutionProviderPref, InferenceRuntime, ModelTierPref,
+    OrtOptimizedGraphReport, OrtPruningConfigReport, OrtRuntime, OrtSessionOptions, TensorMap,
+    TensorValue, VerifiedModelRef,
+};
+use docintel_core::{
+    evaluate_power_thermal_policy, DevicePowerSnapshot, MemoryPressureLevel, ThermalState,
 };
 use docintel_image::{
     compute_quality_metrics, correct_uneven_illumination, encode_image_bytes, estimate_skew_angle,
@@ -17,7 +20,8 @@ use docintel_image::{
     RestorationConfig, ScalingConfig, ShadowRemovalConfig, SharpenConfig, ToneRestorationConfig,
     ToneRestorationMode,
 };
-use docintel_pdf::{PdfEngine, PdfiumEngine, TileCache, TiledPdfRenderer};
+use docintel_pdf::tile_cache::TileKey;
+use docintel_pdf::{PdfEngine, PdfiumEngine, RgbaImageBuffer, TileCache, TiledPdfRenderer};
 use docintel_reconstruct::{
     emit_reconstructed_docx, emit_reconstructed_pdf, solve_document_layout, DocxEmitConfig,
     OflFallbackCatalog, PageLayoutConfig, PdfEmitConfig,
@@ -1089,6 +1093,124 @@ pub fn run_stage8_100plus_page_stress_benchmark(
     })
 }
 
+/// Measured Subphase `4.2.1` efficiency benchmark covering bounded tile/bitmap pressure eviction,
+/// cached adaptive EP selection, thermal/CPU throttling, and live process RSS (`REQ-PERF-001`..`004`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stage4EfficiencyReport {
+    /// Bytes resident in the 351-page `TileCache` before windowed/pressure eviction.
+    pub tile_bytes_before: usize,
+    /// Bytes resident after `evict_far_pages(keep_radius = 4)`.
+    pub tile_bytes_after_window: usize,
+    /// Bytes resident after elevated RSS trim (`trim_to_budget_pct(25)`).
+    pub tile_bytes_after_pressure: usize,
+    /// Elapsed milliseconds for both eviction passes combined.
+    pub eviction_elapsed_ms: f64,
+    /// Fastest parity-verified EP cached by `OrtRuntime::run_ep_micro_benchmark`.
+    pub cached_best_ep: ExecutionProviderKind,
+    /// EP selected under nominal conditions.
+    pub nominal_ep: ExecutionProviderPref,
+    /// EP selected under serious thermal/RSS throttling.
+    pub throttled_ep: ExecutionProviderPref,
+    /// Model tier selected under nominal vs throttled conditions.
+    pub throttled_model_tier: ModelTierPref,
+    /// Intra-op thread cap under nominal conditions.
+    pub nominal_ort_threads: usize,
+    /// Intra-op thread cap under throttled conditions.
+    pub throttled_ort_threads: usize,
+    /// Worker cap computed by `evaluate_power_thermal_policy` under Serious thermal state.
+    pub serious_max_workers: usize,
+    /// Cooldown duration (ms) under Serious thermal state.
+    pub serious_cooldown_ms: u64,
+    /// Live process resident working-set memory in MiB.
+    pub rss_peak_mb: f64,
+}
+
+/// Runs the Stage `4.2.1` peak RSS, tile eviction, adaptive EP, and thermal throttling benchmark.
+pub fn run_stage4_2_1_efficiency_benchmark() -> DocIntelResult<Stage4EfficiencyReport> {
+    let rss_start = sample_process_rss_bytes().unwrap_or(0);
+    let mut rss_peak = rss_start;
+
+    // 1. 351-page TileCache rapid jump & pressure eviction benchmark (`4096 B` synthetic tiles).
+    let cache = TileCache::for_tier(DeviceTier::LowResourceMobile);
+    let tile_buf = std::sync::Arc::new(RgbaImageBuffer {
+        width: 32,
+        height: 32,
+        pixels_rgba: vec![255; 4096],
+    });
+    for p_idx in 0_u32..351 {
+        let k = TileKey {
+            document_key: 0x0421_u128,
+            page_index: PageIndex(p_idx),
+            dpi: 150,
+            col: 0,
+            row: 0,
+            tile_size_px: 512,
+        };
+        let _ = cache.insert(k, std::sync::Arc::clone(&tile_buf));
+    }
+    let tile_bytes_before = cache.stats().resident_bytes;
+
+    let t_evict = Instant::now();
+    let _ = cache.evict_far_pages(0x0421_u128, 175, 4);
+    let tile_bytes_after_window = cache.stats().resident_bytes;
+    let _ = cache.trim_to_bytes(tile_bytes_after_window / 4);
+    let tile_bytes_after_pressure = cache.stats().resident_bytes;
+    let eviction_elapsed_ms = t_evict.elapsed().as_secs_f64() * 1000.0;
+
+    if let Some(cur) = sample_process_rss_bytes() {
+        rss_peak = rss_peak.max(cur);
+    }
+
+    // 2. Adaptive EP micro-benchmark cache & power/RSS throttling check.
+    let runtime = OrtRuntime::discover()?;
+    let cancel = CancelToken::new();
+    let ep_report = runtime.run_ep_micro_benchmark(ExecutionProviderPref::Auto, None, &cancel)?;
+    let cached_best_ep = runtime.cached_best_ep().unwrap_or(ep_report.best_ep);
+    let (nominal_ep, _, nominal_ort_threads) = runtime.recommend_adaptive_ep_and_tier(
+        ExecutionProviderPref::Auto,
+        false,
+        Some(64),
+        &AdaptiveModelPolicy::default(),
+    );
+    let (throttled_ep, throttled_model_tier, throttled_ort_threads) = runtime
+        .recommend_adaptive_ep_and_tier(
+            ExecutionProviderPref::Auto,
+            true,
+            Some(360),
+            &AdaptiveModelPolicy::default(),
+        );
+
+    // 3. Thermal/battery/RSS policy sweep via `docintel-core::power`.
+    let serious = DevicePowerSnapshot {
+        thermal_state: ThermalState::Serious,
+        max_temp_celsius: Some(85.0),
+        process_rss_bytes: Some(360 * 1024 * 1024),
+        ..DevicePowerSnapshot::default()
+    };
+    let decision = evaluate_power_thermal_policy(&serious, DeviceTier::HighSpecDesktop, 8, None);
+    debug_assert_eq!(decision.memory_pressure, MemoryPressureLevel::Normal);
+
+    if let Some(cur) = sample_process_rss_bytes() {
+        rss_peak = rss_peak.max(cur);
+    }
+
+    Ok(Stage4EfficiencyReport {
+        tile_bytes_before,
+        tile_bytes_after_window,
+        tile_bytes_after_pressure,
+        eviction_elapsed_ms,
+        cached_best_ep,
+        nominal_ep,
+        throttled_ep,
+        throttled_model_tier,
+        nominal_ort_threads,
+        throttled_ort_threads,
+        serious_max_workers: decision.max_workers,
+        serious_cooldown_ms: u64::try_from(decision.inter_page_cooldown.as_millis()).unwrap_or(50),
+        rss_peak_mb: bytes_to_mb(rss_peak),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1197,6 +1319,26 @@ mod tests {
         assert!(
             rep.rss_peak_mb > 0.0 && rep.rss_peak_mb < 450.0,
             "105-page stress peak RSS {:.2} MB exceeded Tier A 450 MB cap",
+            rep.rss_peak_mb
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn stage4_2_1_efficiency_benchmark_enforces_tile_eviction_ep_and_thermal_caps(
+    ) -> DocIntelResult<()> {
+        let rep = run_stage4_2_1_efficiency_benchmark()?;
+        assert!(rep.tile_bytes_before > rep.tile_bytes_after_window);
+        assert!(rep.tile_bytes_after_window > rep.tile_bytes_after_pressure);
+        assert_eq!(rep.throttled_ep, ExecutionProviderPref::CpuOnly);
+        assert_eq!(rep.throttled_model_tier, ModelTierPref::Tiny);
+        assert_eq!(rep.throttled_ort_threads, 1);
+        assert_eq!(rep.serious_max_workers, 1);
+        assert_eq!(rep.serious_cooldown_ms, 50);
+        #[cfg(any(target_os = "windows", target_os = "linux", target_os = "android"))]
+        assert!(
+            rep.rss_peak_mb > 0.0 && rep.rss_peak_mb < 450.0,
+            "Stage 4.2.1 benchmark RSS {:.2} MB exceeded Tier A cap",
             rep.rss_peak_mb
         );
         Ok(())

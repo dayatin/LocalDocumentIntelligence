@@ -57,3 +57,16 @@
 | **Live ONNX Real-Scan OCR CER (`degraded_doc_2026.png`)** | `0.7500` (`"06"`) | **`< 0.015`** (`"Doc 2026"`) | `CER < 0.015` | **PASS** |
 | **A4 150 DPI Full Pipeline Latency (`preprocess_ms`)** | N/A | **`155.10 ms`** | Tier C `<= 250 ms` | **PASS** |
 | **Process Peak RSS (`stage2_preprocess_bench`)** | N/A | **`34.70 MB`** | Tier A `<= 450 MB` | **PASS** |
+
+## Stage 4 RSS, Tile Eviction, Adaptive EP & Thermal Benchmarks (`4.2.1` — 2026-12-15)
+
+> Measured via `--release` Windows 11 x64 (`cargo run --release --locked -p docintel-bench --example stage4_efficiency_bench`, `stage8_ep_bench`, `stage8_stress_bench`, `v2_large_pdf_bench`).
+
+| Benchmark / Metric | Before `4.2.1` | After `4.2.1` | Budget / Target | Status |
+|---|---|---|---|---|
+| **351-Page `TileCache` Window + Pressure Eviction (`stage4_efficiency_bench`)** | `1,437,696 B` (`351` pages) | Window: **`36,864 B` (`-97.4%`)**, Pressure `25%`: **`8,192 B` (`-99.4%` in `0.022 ms`)** | O(1) bounded RAM reclamation | **PASS** |
+| **120-Page Tier A Stress Peak RSS (`stage8_stress_bench`)** | `18.95 MB` | **`15.52 MB` peak / `15.50 MB` end** (`-18.1%`) | Tier A `<= 450 MB` (`3.4%`) | **PASS** |
+| **PDFium 150 DPI Tiled Render (`120p`, `stage8_stress_bench`)** | `786.60 ms` | **`661.74 ms`** (`1,436` LRU evictions) | Smooth streaming render | **PASS** |
+| **Adaptive EP Routing & Thermal/RSS Clamping (`stage4_efficiency_bench`)** | Fixed thread hint | Nominal: **`Auto (2 threads)`**, Throttled: **`CpuOnly (Tiny, 1 thread, 50 ms cooldown)`** | No thread oversubscription | **PASS** |
+| **ORT Level3 + Pruning (`stage8_ep_bench`)** | `2.015 ms` (Level0) | **`0.625 ms` Level3 (`3.22x`)**, Auto `0.848 ms` (`max_abs_diff = 2.33e-9`), RSS `28.48 MB` | Parity & pruning `94.5%` | **PASS** |
+| **351-Page PDF Import & Inspect (`v2_large_pdf_bench`)** | `26.35 ms` / `1.29 ms` | **`22.49 ms`** extract / **`1.04 ms`** inspect / `53.96 ms` 20p render, RSS `12.87 MB` | `open_calls=1, pool_hits=41` | **PASS** |

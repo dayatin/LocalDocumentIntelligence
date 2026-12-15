@@ -1319,3 +1319,18 @@
   - Added live FFI SQLite seeding/custom/restart/PDF-OCR test (`ffi_bridge_test.dart`) and widget tests covering preset switching, custom persistence across cold restart, and end-to-end profile dispatch across `SettingsScreen`, `OcrConvertScreen`, `BatchOcrCentrePanel`, and `DocumentViewerScreen`.
 ### Verified
 - `flutter analyze` (`0` issues), `flutter test --timeout 30s` (`117/117` passed), and `audit_drift.py --subphase 4.1.2 --scan-stubs` (`Stub scan hits: 0`).
+
+## [Subphase 4.2.1] — Peak RSS, Tile Eviction, Adaptive EP & Thermal Throttling Optimizations (2026-12-15)
+### Added & Improved
+- **Windowed & Pressure-Driven Tile Eviction (`crates/docintel-pdf/src/tile_cache.rs`):**
+  - Added `shrink_if_empty` capacity compaction and non-destructive `TileCache::trim_to_bytes`, `trim_to_budget_pct`, and `evict_far_pages` (evicts out-of-window tiles on rapid large-PDF jumps without lowering `max_bytes`), verified with `pressure_trim_and_far_page_eviction_preserve_budget_and_reclaim_ram`.
+- **Adaptive EP Caching & Anti-Oversubscription Threading (`crates/docintel-ai/src/runtime.rs`):**
+  - Cached the fastest parity-verified provider from `run_ep_micro_benchmark` into `OrtRuntime::cached_best_ep` (`Auto` prioritizes cached winner in `load_session_with_ep_outcome`), added `recommended_intra_threads` (`(logical_cores / page_workers).clamp(1, 4)`, `1` when throttled), and added `recommend_adaptive_ep_and_tier` combining live OS RSS, power/thermal throttling, and benchmark winner.
+- **Power & Thermal Decision Extensions (`crates/docintel-core/src/power.rs`):**
+  - Extended `ThrottlePolicyDecision` with `recommended_tile_cache_pct` (`100` / `50` / `25` / `0`), `recommended_ort_intra_threads`, and `recommended_execution_provider` helper (`CpuOnly` under `Serious`/`Critical`/low-power throttling).
+- **Benchmark Coverage (`crates/docintel-bench/src/lib.rs`, `examples/stage4_efficiency_bench.rs`, `PERFORMANCE.md`):**
+  - Added `Stage4EfficiencyReport`, `run_stage4_2_1_efficiency_benchmark`, and `examples/stage4_efficiency_bench.rs`; documented before/after release benchmarks in `PERFORMANCE.md`.
+### Verified
+- `cargo fmt --all -- --check` (`0` diffs), `cargo clippy --workspace --all-targets -- -D warnings` (`0` warnings), `cargo deny --offline check` (`advisories ok, bans ok, licenses ok, sources ok`), and `audit_drift.py --subphase 4.2.1 --scan-stubs` (`Stub scan hits: 0`).
+- `cargo test --workspace --locked -- --test-threads=1` (`271/271` across `30` test runners, `0` failed, `0` ignored).
+- `--release` benchmarks (`stage4_efficiency_bench`: `1,437,696 B -> 36,864 B` window `-> 8,192 B` pressure in `0.022 ms`, `27.63 MB` RSS; `stage8_stress_bench`: `15.52 MB` peak RSS vs `18.95 MB` baseline, `661.74 ms` 120p PDF render; `stage8_ep_bench`: `3.22x` Level3 `0.625 ms`, `28.48 MB` RSS; `v2_large_pdf_bench`: `22.49 ms` extract, `12.87 MB` RSS).

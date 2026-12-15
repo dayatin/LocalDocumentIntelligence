@@ -209,10 +209,57 @@ impl LruTileStore {
         removed
     }
 
+    fn shrink_if_empty(&mut self) {
+        if self.index.is_empty() {
+            self.nodes.clear();
+            self.nodes.shrink_to_fit();
+            self.free_slots.clear();
+            self.free_slots.shrink_to_fit();
+            self.head = None;
+            self.tail = None;
+        }
+    }
+
+    fn trim_to_bytes(&mut self, target_bytes: usize) -> usize {
+        let before = self.resident_bytes;
+        while self.resident_bytes > target_bytes {
+            let Some(lru_slot) = self.tail else {
+                break;
+            };
+            self.remove_slot(lru_slot);
+            self.evictions = self.evictions.saturating_add(1);
+        }
+        self.shrink_if_empty();
+        before.saturating_sub(self.resident_bytes)
+    }
+
+    fn evict_far_pages(&mut self, document_key: u128, center_page: u32, keep_radius: u32) -> usize {
+        let matching: Vec<usize> = self
+            .index
+            .iter()
+            .filter(|(k, _)| {
+                k.document_key == document_key && k.page_index.0.abs_diff(center_page) > keep_radius
+            })
+            .map(|(_, &s)| s)
+            .collect();
+
+        let mut removed = 0_usize;
+        for slot in matching {
+            if self.remove_slot(slot).is_some() {
+                removed += 1;
+                self.evictions = self.evictions.saturating_add(1);
+            }
+        }
+        self.shrink_if_empty();
+        removed
+    }
+
     fn clear(&mut self) {
         self.index.clear();
         self.nodes.clear();
+        self.nodes.shrink_to_fit();
         self.free_slots.clear();
+        self.free_slots.shrink_to_fit();
         self.head = None;
         self.tail = None;
         self.resident_bytes = 0;
@@ -347,6 +394,38 @@ impl TileCache {
         guard.set_max_bytes(bytes);
     }
 
+    /// Evicts least-recently-used tiles until residency is at most `target_bytes`
+    /// without altering the configured `max_bytes` ceiling, returning evicted byte count (`4.2.1`).
+    pub fn trim_to_bytes(&self, target_bytes: usize) -> usize {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.trim_to_bytes(target_bytes)
+    }
+
+    /// Trims resident tiles down to `retain_pct` (`0..=100`) of `max_bytes` under memory/thermal
+    /// pressure while preserving `max_bytes`, returning evicted byte count (`4.2.1`).
+    pub fn trim_to_budget_pct(&self, retain_pct: u8) -> usize {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let pct = usize::from(retain_pct.min(100));
+        let target = guard.max_bytes.saturating_mul(pct) / 100;
+        guard.trim_to_bytes(target)
+    }
+
+    /// Evicts cached tiles for `document_key` more than `keep_radius` pages away from `center_page`
+    /// so rapid jumps across large PDFs keep RAM strictly bounded (`4.2.1`).
+    pub fn evict_far_pages(&self, document_key: u128, center_page: u32, keep_radius: u32) -> usize {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.evict_far_pages(document_key, center_page, keep_radius)
+    }
+
     /// Returns current cache occupancy, hit/miss, and eviction counters.
     pub fn stats(&self) -> TileCacheStats {
         let guard = self
@@ -455,6 +534,43 @@ mod tests {
         assert_eq!(resized.evictions, 1);
         tier_cache.resize_for_tier(DeviceTier::LowResourceMobile);
         assert_eq!(tier_cache.stats().max_bytes, 96 * 1024 * 1024);
+        Ok(())
+    }
+
+    #[test]
+    fn pressure_trim_and_far_page_eviction_preserve_budget_and_reclaim_ram() -> DocIntelResult<()> {
+        let cache = TileCache::new(10_000)?;
+        for page in 0_u32..10 {
+            let k = TileKey {
+                document_key: 42,
+                page_index: PageIndex(page),
+                dpi: 150,
+                col: 0,
+                row: 0,
+                tile_size_px: 512,
+            };
+            assert!(cache.insert(k, dummy_tile(page as u8, 500)));
+        }
+        assert_eq!(cache.stats().entry_count, 10);
+        assert_eq!(cache.stats().resident_bytes, 5_000);
+
+        // Jumping to page 5 with radius 1 evicts pages 0..=3 and 7..=9 (7 pages), keeping 4,5,6.
+        let far_removed = cache.evict_far_pages(42, 5, 1);
+        assert_eq!(far_removed, 7);
+        assert_eq!(cache.stats().entry_count, 3);
+        assert_eq!(cache.stats().resident_bytes, 1_500);
+
+        // Trim to 10% of 10_000 B (1_000 B) preserves max_bytes=10_000 while evicting excess.
+        let freed = cache.trim_to_budget_pct(10);
+        assert_eq!(freed, 500);
+        assert_eq!(cache.stats().max_bytes, 10_000);
+        assert_eq!(cache.stats().resident_bytes, 1_000);
+
+        // Critical memory pressure (`0%`) drains completely.
+        let critical_freed = cache.trim_to_budget_pct(0);
+        assert_eq!(critical_freed, 1_000);
+        assert_eq!(cache.stats().entry_count, 0);
+        assert_eq!(cache.stats().resident_bytes, 0);
         Ok(())
     }
 }
