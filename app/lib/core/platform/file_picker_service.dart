@@ -52,6 +52,8 @@ class NativeFileSelectorBackend implements FileSelectorBackend {
   }
 }
 
+Future<String?> getDirectoryPathDialogProxy() => getDirectoryPath();
+
 Future<List<XFile>> openFilesDialogProxy({
   required List<XTypeGroup> acceptedTypeGroups,
 }) =>
@@ -68,14 +70,22 @@ Future<FileSaveLocation?> getSaveLocationDialogProxy({
 
 /// Scoped native file picker and export save dialog service.
 class FilePickerService {
-  const FilePickerService(this._backend);
+  const FilePickerService(
+    this._backend, {
+    this.directoryPicker,
+  });
 
   final FileSelectorBackend _backend;
+  final Future<String?> Function()? directoryPicker;
 
   static const XTypeGroup supportedDocumentsGroup = XTypeGroup(
     label: 'Documents & Scans',
-    extensions: <String>['pdf', 'png', 'jpg', 'jpeg', 'tif', 'tiff', 'webp'],
+    extensions: <String>['pdf', 'png', 'jpg', 'jpeg', 'tif', 'tiff', 'bmp', 'webp'],
   );
+
+  /// Prompts the user to pick a local directory (for folder OCR or output folder selection).
+  Future<String?> pickDirectory() =>
+      (directoryPicker ?? getDirectoryPathDialogProxy)();
 
   static const XTypeGroup supportedModelPackagesGroup = XTypeGroup(
     label: 'Model Manifests & Weights',

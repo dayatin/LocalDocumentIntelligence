@@ -25,6 +25,12 @@ enum AppDestination {
     label: 'Settings',
     icon: Icons.settings_outlined,
     selectedIcon: Icons.settings,
+  ),
+  ocrConvert(
+    path: '/ocr-convert',
+    label: 'OCR & Convert',
+    icon: Icons.document_scanner_outlined,
+    selectedIcon: Icons.document_scanner,
   );
 
   const AppDestination({

@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 import '../../features/batch/batch_screen.dart';
 import '../../features/library/library_screen.dart';
 import '../../features/models/models_screen.dart';
+import '../../features/ocr_convert/ocr_convert_screen.dart';
 import '../../features/settings/settings_screen.dart';
 import '../../features/viewer/document_viewer_screen.dart';
 import '../platform/file_picker_service.dart';
@@ -125,6 +126,16 @@ final Provider<GoRouter> appRouterProvider = Provider<GoRouter>((Ref ref) {
                 name: AppDestination.settings.name,
                 builder: (BuildContext context, GoRouterState state) =>
                     const SettingsScreen(),
+              ),
+            ],
+          ),
+          StatefulShellBranch(
+            routes: <RouteBase>[
+              GoRoute(
+                path: AppDestination.ocrConvert.path,
+                name: AppDestination.ocrConvert.name,
+                builder: (BuildContext context, GoRouterState state) =>
+                    const OcrConvertScreen(),
               ),
             ],
           ),

@@ -1025,3 +1025,16 @@
 - `flutter test --timeout 30s`: `104/104` passed (`All tests passed!`).
 - `python scripts/generate_sbom.py --out-dir dist/sbom --check-policy --check-notices`: `0` violations across `384` components; `THIRD_PARTY_NOTICES.md` synced.
 - `python scripts/verify_platform_matrix.py` (`5/5`), `python scripts/verify_requirements_traceability.py` (`87/87`), and tracked `.md` link audit (`0` broken links).
+
+## [Subphase v1.2-3.1.1] — 2026-12-15
+
+### Added
+- **Primary `OCR & Convert` Navigation (`app/lib/core/navigation/{app_destinations,app_router,adaptive_scaffold}.dart`):** Added `AppDestination.ocrConvert` (`OCR & Convert`, `/ocr-convert`, `Ctrl+5` / `Cmd+5`) across desktop `NavigationRail`, desktop `MenuBar`, and mobile `NavigationBar`.
+- **Universal OCR & Batch Dart FFI Wrappers (`app/lib/core/ffi/docintel_ffi_service.dart`, `app/lib/core/platform/file_picker_service.dart`):** Exposed all 9 `v1.2` Rust FFI functions on `DocIntelFfiService` and added `bmp` + `pickDirectory()` to `FilePickerService`.
+- **`OCR & Convert` Workspace (`app/lib/features/ocr_convert/{ocr_convert_controller,ocr_convert_screen}.dart`, `app/test/features/ocr_convert_screen_test.dart`):** Implemented discoverable local OCR operations (`OCR PDF`, `OCR Single Page`, `OCR Selected Pages` with `parseOneBasedPageSelection`, `OCR Single Image`, `OCR Multiple Images`, `Batch OCR` shortcut), `AdaptiveDocumentDropZone` + file/folder pickers, output format chips (`Searchable PDF` + `TXT`, `DOCX`, `JSON`, `CSV Tables`, `Markdown`, `Extracted Figures`), photo-safe preprocessing, DPI & language selectors, live engine status chip, validated outputs + copyable extracted-text preview, and Batch Processing Centre handoff.
+
+### Verification
+- `flutter analyze`: `No issues found!`.
+- `flutter test --timeout 30s`: `106/106` passed (`All tests passed!`).
+- `cargo test -p docintel-core --test offline_network_isolation --locked`: `2/2` passed.
+- `python scripts/verify_platform_matrix.py` (`5/5`), `python scripts/verify_requirements_traceability.py` (`87/87`), and tracked `.md` link audit (`0` broken links).

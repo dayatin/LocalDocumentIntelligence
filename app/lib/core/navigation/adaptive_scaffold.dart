@@ -173,6 +173,16 @@ class _AdaptiveShellScaffoldState extends ConsumerState<AdaptiveShellScaffold> {
                       onPressed: () => _goBranch(3),
                       child: const Text('Open Settings'),
                     ),
+                    MenuItemButton(
+                      key: const Key('desktop-menu-nav-ocr-convert'),
+                      shortcut: SingleActivator(
+                        LogicalKeyboardKey.digit5,
+                        control: !isMac,
+                        meta: isMac,
+                      ),
+                      onPressed: () => _goBranch(4),
+                      child: const Text('Open OCR & Convert'),
+                    ),
                   ],
                   child: const Text('Navigate'),
                 ),
@@ -266,6 +276,10 @@ class _AdaptiveShellScaffoldState extends ConsumerState<AdaptiveShellScaffold> {
           _goBranch(3),
       const SingleActivator(LogicalKeyboardKey.digit4, meta: true): () =>
           _goBranch(3),
+      const SingleActivator(LogicalKeyboardKey.digit5, control: true): () =>
+          _goBranch(4),
+      const SingleActivator(LogicalKeyboardKey.digit5, meta: true): () =>
+          _goBranch(4),
       const SingleActivator(
         LogicalKeyboardKey.keyT,
         control: true,

@@ -1206,6 +1206,158 @@ class DocIntelFfiService {
       userOptInConfirmed: userOptInConfirmed,
     );
   }
+
+  // ---- v1.2 Universal OCR & Persistent Mixed-Batch Services ----
+
+  Future<List<ffi_api.FfiDiscoveredOcrInput>> discoverOcrBatchInputs({
+    required List<String> paths,
+    bool recursive = true,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.discoverOcrBatchInputs(paths: paths, recursive: recursive);
+  }
+
+  Future<ffi_api.FfiImageOcrResult> ocrImagesToSearchablePdf({
+    required String workspaceDir,
+    required String modelsDir,
+    required List<String> inputPaths,
+    required String outputDir,
+    String? outputStem,
+    bool combineIntoSinglePdf = true,
+    List<String> languages = const <String>['en'],
+    List<String> additionalExports = const <String>[],
+    bool enablePreprocess = true,
+    double dpi = 150.0,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.ocrImagesToSearchablePdf(
+      workspaceDir: workspaceDir,
+      modelsDir: modelsDir,
+      inputPaths: inputPaths,
+      outputDir: outputDir,
+      outputStem: outputStem,
+      combineIntoSinglePdf: combineIntoSinglePdf,
+      languages: languages,
+      additionalExports: additionalExports,
+      enablePreprocess: enablePreprocess,
+      dpi: dpi,
+    );
+  }
+
+  Future<ffi_api.FfiPdfOcrResult> ocrPdfToSearchablePdf({
+    required String workspaceDir,
+    required String modelsDir,
+    required String inputPdfPath,
+    required String outputDir,
+    String? outputStem,
+    String mode = 'full',
+    List<int> selectedPages = const <int>[],
+    List<String> languages = const <String>['en'],
+    List<String> additionalExports = const <String>[],
+    bool enablePreprocess = true,
+    bool forceOcrAllPages = false,
+    int renderDpi = 200,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.ocrPdfToSearchablePdf(
+      workspaceDir: workspaceDir,
+      modelsDir: modelsDir,
+      inputPdfPath: inputPdfPath,
+      outputDir: outputDir,
+      outputStem: outputStem,
+      mode: mode,
+      selectedPages: Uint32List.fromList(selectedPages),
+      languages: languages,
+      additionalExports: additionalExports,
+      enablePreprocess: enablePreprocess,
+      forceOcrAllPages: forceOcrAllPages,
+      renderDpi: renderDpi,
+    );
+  }
+
+  Future<List<ffi_api.FfiBatchOcrTask>> enqueueOcrBatchTasks({
+    required String workspaceDir,
+    required String batchId,
+    required List<String> paths,
+    bool recursive = true,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.enqueueOcrBatchTasks(
+      workspaceDir: workspaceDir,
+      batchId: batchId,
+      paths: paths,
+      recursive: recursive,
+    );
+  }
+
+  Future<List<ffi_api.FfiBatchOcrTask>> listOcrBatchTasks({
+    required String workspaceDir,
+    String? batchId,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.listOcrBatchTasks(
+      workspaceDir: workspaceDir,
+      batchId: batchId,
+    );
+  }
+
+  Future<ffi_api.FfiBatchOcrRunReport> runOcrBatchQueue({
+    required String workspaceDir,
+    required String modelsDir,
+    required String batchId,
+    required String outputDir,
+    List<String> languages = const <String>['en'],
+    List<String> additionalExports = const <String>[],
+    bool enablePreprocess = true,
+    int renderDpi = 200,
+    int? maxConcurrentJobs,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.runOcrBatchQueue(
+      workspaceDir: workspaceDir,
+      modelsDir: modelsDir,
+      batchId: batchId,
+      outputDir: outputDir,
+      languages: languages,
+      additionalExports: additionalExports,
+      enablePreprocess: enablePreprocess,
+      renderDpi: renderDpi,
+      maxConcurrentJobs: maxConcurrentJobs,
+    );
+  }
+
+  Future<int> retryFailedOcrBatchTasks({
+    required String workspaceDir,
+    required String batchId,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.retryFailedOcrBatchTasks(
+      workspaceDir: workspaceDir,
+      batchId: batchId,
+    );
+  }
+
+  Future<bool> removeOcrBatchTask({
+    required String workspaceDir,
+    required String taskId,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.removeOcrBatchTask(
+      workspaceDir: workspaceDir,
+      taskId: taskId,
+    );
+  }
+
+  Future<bool> pauseOrCancelOcrBatch({
+    required String batchId,
+    required bool pauseOnly,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.pauseOrCancelOcrBatch(
+      batchId: batchId,
+      pauseOnly: pauseOnly,
+    );
+  }
 }
 
 final Provider<DocIntelFfiService> docIntelFfiProvider =
