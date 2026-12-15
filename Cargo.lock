@@ -732,6 +732,7 @@ dependencies = [
  "docintel-types",
  "hex",
  "rusqlite",
+ "serde_json",
  "sha2 0.10.9",
  "tempfile",
  "zeroize",

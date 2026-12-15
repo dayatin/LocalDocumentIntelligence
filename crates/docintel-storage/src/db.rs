@@ -2,7 +2,10 @@
 
 use std::path::Path;
 
-use docintel_types::{DocIntelError, DocIntelResult, DocumentId, JobId, PageIndex};
+use docintel_types::{
+    DocIntelError, DocIntelResult, DocumentId, JobId, PageIndex, ProcessingProfile,
+    PRESET_ID_CLEAN_DIGITAL_BOOK,
+};
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::migrations::{configure_and_migrate, current_schema_version, map_sqlite_err};
@@ -138,6 +141,22 @@ pub struct JobRecord {
     pub config_json: String,
     /// Optional redacted error code.
     pub error_code: Option<String>,
+}
+
+/// Settings key storing the active [`ProcessingProfile::id`].
+pub const ACTIVE_PROCESSING_PROFILE_SETTING_KEY: &str = "active_processing_profile_id";
+
+/// Persisted [`ProcessingProfile`] record (`processing_profiles` table).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProcessingProfileRecord {
+    /// Typed profile configuration.
+    pub profile: ProcessingProfile,
+    /// True for canonical protected presets (`Fast Scan`, `Clean Digital Book`, `Archival High-Accuracy`).
+    pub is_builtin: bool,
+    /// Unix epoch seconds created.
+    pub created_at: i64,
+    /// Unix epoch seconds last updated.
+    pub updated_at: i64,
 }
 
 /// Persisted verified local model registry entry (`models` table).
@@ -748,6 +767,216 @@ impl LocalDatabase {
             .map_err(|err| map_sqlite_err("SETTING_GET", err))
     }
 
+    /// Seeds canonical built-in [`ProcessingProfile`] presets when missing, preserving any
+    /// user-saved customizations already present in SQLite.
+    pub fn seed_builtin_processing_profiles(&self, now: i64) -> DocIntelResult<usize> {
+        let mut inserted = 0usize;
+        for preset in ProcessingProfile::builtin_presets() {
+            preset.validate()?;
+            let existing: Option<String> = self
+                .conn
+                .query_row(
+                    "SELECT profile_id FROM processing_profiles WHERE profile_id = ?1",
+                    params![preset.id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|err| map_sqlite_err("PROFILE_CHECK", err))?;
+            if existing.is_none() {
+                let json = serde_json::to_string(&preset).map_err(|err| {
+                    DocIntelError::StorageFailure {
+                        code: "PROFILE_JSON_ENCODE".to_string(),
+                        detail: format!("failed serializing builtin processing profile: {err}"),
+                    }
+                })?;
+                self.conn
+                    .execute(
+                        "INSERT INTO processing_profiles (profile_id, name, preset_kind, profile_json, is_builtin, created_at, updated_at)
+                         VALUES (?1, ?2, ?3, ?4, 1, ?5, ?5)",
+                        params![preset.id, preset.name, preset.preset.as_str(), json, now],
+                    )
+                    .map_err(|err| map_sqlite_err("PROFILE_SEED", err))?;
+                inserted += 1;
+            }
+        }
+        Ok(inserted)
+    }
+
+    /// Validates and persists a [`ProcessingProfile`] into `processing_profiles`.
+    pub fn upsert_processing_profile(
+        &self,
+        profile: &ProcessingProfile,
+        is_builtin: bool,
+        now: i64,
+    ) -> DocIntelResult<()> {
+        profile.validate()?;
+        let json = serde_json::to_string(profile).map_err(|err| DocIntelError::StorageFailure {
+            code: "PROFILE_JSON_ENCODE".to_string(),
+            detail: format!("failed serializing processing profile: {err}"),
+        })?;
+        let builtin_flag: i64 =
+            i64::from(is_builtin || ProcessingProfile::is_builtin_id(&profile.id));
+        self.conn
+            .execute(
+                "INSERT INTO processing_profiles (profile_id, name, preset_kind, profile_json, is_builtin, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
+                 ON CONFLICT(profile_id) DO UPDATE SET
+                   name = excluded.name,
+                   preset_kind = excluded.preset_kind,
+                   profile_json = excluded.profile_json,
+                   updated_at = excluded.updated_at",
+                params![
+                    profile.id.trim(),
+                    profile.name.trim(),
+                    profile.preset.as_str(),
+                    json,
+                    builtin_flag,
+                    now
+                ],
+            )
+            .map_err(|err| map_sqlite_err("PROFILE_UPSERT", err))?;
+        Ok(())
+    }
+
+    /// Fetches one persisted [`ProcessingProfileRecord`] by ID.
+    pub fn get_processing_profile(
+        &self,
+        profile_id: &str,
+    ) -> DocIntelResult<Option<ProcessingProfileRecord>> {
+        let row_opt: Option<(String, i64, i64, i64)> = self
+            .conn
+            .query_row(
+                "SELECT profile_json, is_builtin, created_at, updated_at
+                 FROM processing_profiles
+                 WHERE profile_id = ?1",
+                params![profile_id.trim()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()
+            .map_err(|err| map_sqlite_err("PROFILE_GET", err))?;
+        let Some((json, is_builtin_i, created_at, updated_at)) = row_opt else {
+            return Ok(None);
+        };
+        let profile: ProcessingProfile =
+            serde_json::from_str(&json).map_err(|err| DocIntelError::StorageFailure {
+                code: "PROFILE_JSON_DECODE".to_string(),
+                detail: format!("failed deserializing persisted processing profile: {err}"),
+            })?;
+        Ok(Some(ProcessingProfileRecord {
+            profile,
+            is_builtin: is_builtin_i != 0,
+            created_at,
+            updated_at,
+        }))
+    }
+
+    /// Lists all persisted processing profiles (built-in presets ordered before custom user profiles).
+    pub fn list_processing_profiles(&self) -> DocIntelResult<Vec<ProcessingProfileRecord>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT profile_json, is_builtin, created_at, updated_at
+                 FROM processing_profiles
+                 ORDER BY is_builtin DESC, updated_at DESC, profile_id ASC",
+            )
+            .map_err(|err| map_sqlite_err("PROFILE_LIST_PREP", err))?;
+        let mut rows = stmt
+            .query([])
+            .map_err(|err| map_sqlite_err("PROFILE_LIST_QUERY", err))?;
+        let mut out = Vec::new();
+        while let Some(row) = rows
+            .next()
+            .map_err(|err| map_sqlite_err("PROFILE_LIST_ROW", err))?
+        {
+            let json: String = row
+                .get(0)
+                .map_err(|err| map_sqlite_err("PROFILE_LIST_JSON", err))?;
+            let is_builtin_i: i64 = row
+                .get(1)
+                .map_err(|err| map_sqlite_err("PROFILE_LIST_BUILTIN", err))?;
+            let created_at: i64 = row
+                .get(2)
+                .map_err(|err| map_sqlite_err("PROFILE_LIST_CREATED", err))?;
+            let updated_at: i64 = row
+                .get(3)
+                .map_err(|err| map_sqlite_err("PROFILE_LIST_UPDATED", err))?;
+            let profile: ProcessingProfile =
+                serde_json::from_str(&json).map_err(|err| DocIntelError::StorageFailure {
+                    code: "PROFILE_JSON_DECODE".to_string(),
+                    detail: format!("failed deserializing persisted processing profile: {err}"),
+                })?;
+            out.push(ProcessingProfileRecord {
+                profile,
+                is_builtin: is_builtin_i != 0,
+                created_at,
+                updated_at,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Deletes a custom user profile (`is_builtin == 0`), rejecting removal of built-in presets.
+    pub fn delete_processing_profile(&self, profile_id: &str) -> DocIntelResult<bool> {
+        let trimmed = profile_id.trim();
+        if ProcessingProfile::is_builtin_id(trimmed) {
+            return Err(DocIntelError::invalid_input(
+                "CANNOT_DELETE_BUILTIN_PROFILE",
+                "built-in presets cannot be deleted",
+            ));
+        }
+        let changed = self
+            .conn
+            .execute(
+                "DELETE FROM processing_profiles WHERE profile_id = ?1 AND is_builtin = 0",
+                params![trimmed],
+            )
+            .map_err(|err| map_sqlite_err("PROFILE_DELETE", err))?;
+        if changed > 0
+            && self
+                .get_setting(ACTIVE_PROCESSING_PROFILE_SETTING_KEY)?
+                .as_deref()
+                == Some(trimmed)
+        {
+            self.set_setting(
+                ACTIVE_PROCESSING_PROFILE_SETTING_KEY,
+                PRESET_ID_CLEAN_DIGITAL_BOOK,
+                0,
+            )?;
+        }
+        Ok(changed > 0)
+    }
+
+    /// Sets the active [`ProcessingProfile`] identifier after confirming it exists in SQLite.
+    pub fn set_active_processing_profile_id(
+        &self,
+        profile_id: &str,
+        now: i64,
+    ) -> DocIntelResult<()> {
+        let trimmed = profile_id.trim();
+        if self.get_processing_profile(trimmed)?.is_none() {
+            return Err(DocIntelError::invalid_input(
+                "PROCESSING_PROFILE_NOT_FOUND",
+                "referenced processing profile does not exist",
+            ));
+        }
+        self.set_setting(ACTIVE_PROCESSING_PROFILE_SETTING_KEY, trimmed, now)
+    }
+
+    /// Returns the active persisted [`ProcessingProfile`], seeding built-in presets on demand
+    /// and falling back safely to [`ProcessingProfile::clean_digital_book`].
+    pub fn get_active_processing_profile(&self, now: i64) -> DocIntelResult<ProcessingProfile> {
+        let _ = self.seed_builtin_processing_profiles(now)?;
+        if let Some(active_id) = self.get_setting(ACTIVE_PROCESSING_PROFILE_SETTING_KEY)? {
+            if let Some(rec) = self.get_processing_profile(&active_id)? {
+                return Ok(rec.profile);
+            }
+        }
+        if let Some(default_rec) = self.get_processing_profile(PRESET_ID_CLEAN_DIGITAL_BOOK)? {
+            return Ok(default_rec.profile);
+        }
+        Ok(ProcessingProfile::clean_digital_book())
+    }
+
     /// Registers or updates a verified local AI/OCR model record.
     pub fn upsert_model(&self, model: &ModelRecord) -> DocIntelResult<()> {
         let size_i64 =
@@ -1228,7 +1457,7 @@ mod tests {
             let db = LocalDatabase::open(&db_path);
             assert!(db.is_ok());
             if let Ok(conn) = db {
-                assert_eq!(conn.schema_version(), Ok(3));
+                assert_eq!(conn.schema_version(), Ok(4));
                 assert!(conn
                     .set_setting("offline_lock", "true", 1_700_000_000)
                     .is_ok());
@@ -1239,7 +1468,7 @@ mod tests {
         let reopened = LocalDatabase::open(&db_path);
         assert!(reopened.is_ok());
         if let Ok(conn) = reopened {
-            assert_eq!(conn.schema_version(), Ok(3));
+            assert_eq!(conn.schema_version(), Ok(4));
             assert_eq!(
                 conn.get_setting("offline_lock"),
                 Ok(Some("true".to_string()))
@@ -1425,7 +1654,7 @@ mod tests {
         let Ok(db) = db else {
             return;
         };
-        assert_eq!(db.schema_version(), Ok(3));
+        assert_eq!(db.schema_version(), Ok(4));
 
         let entry_a = OcrPageCacheEntry {
             content_sha256: "a".repeat(64),
@@ -1532,5 +1761,45 @@ mod tests {
         let rows = db.list_batch_ocr_tasks(Some("b1")).unwrap_or_default();
         assert_eq!(rows.len(), 3);
         assert!(rows.iter().all(|r| r.status == "queued"));
+    }
+
+    #[test]
+    fn processing_profiles_seed_builtins_persist_custom_and_switch_active() {
+        let Ok(db) = LocalDatabase::open_in_memory() else {
+            return;
+        };
+        assert_eq!(db.schema_version(), Ok(4));
+
+        let active_default = db.get_active_processing_profile(100);
+        assert!(
+            matches!(active_default, Ok(ref p) if p.id == PRESET_ID_CLEAN_DIGITAL_BOOK && p.render_dpi == 200)
+        );
+        let list = db.list_processing_profiles().unwrap_or_default();
+        assert_eq!(list.len(), 3);
+
+        // Saving custom profile & switching active persists cleanly.
+        let mut custom = docintel_types::ProcessingProfile::archival_high_accuracy();
+        custom.id = "custom_invoice_300".to_string();
+        custom.name = "Invoice 300 DPI".to_string();
+        custom.preset = docintel_types::ProcessingPresetKind::Custom;
+        custom.languages = vec!["en".to_string(), "de".to_string()];
+        custom.batch_concurrency = 2;
+        assert!(db.upsert_processing_profile(&custom, false, 200).is_ok());
+        assert!(db
+            .set_active_processing_profile_id("custom_invoice_300", 205)
+            .is_ok());
+
+        let active_custom = db.get_active_processing_profile(210);
+        assert!(
+            matches!(active_custom, Ok(ref p) if p.id == "custom_invoice_300" && p.languages == ["en", "de"])
+        );
+
+        // Built-in presets cannot be deleted, while deleting active custom falls back to default cleanly.
+        assert!(db
+            .delete_processing_profile(PRESET_ID_CLEAN_DIGITAL_BOOK)
+            .is_err());
+        assert_eq!(db.delete_processing_profile("custom_invoice_300"), Ok(true));
+        let fallback = db.get_active_processing_profile(220);
+        assert!(matches!(fallback, Ok(ref p) if p.id == PRESET_ID_CLEAN_DIGITAL_BOOK));
     }
 }

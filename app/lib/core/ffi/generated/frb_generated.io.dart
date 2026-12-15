@@ -97,6 +97,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  FfiProcessingProfile dco_decode_box_autoadd_ffi_processing_profile(
+    dynamic raw,
+  );
+
+  @protected
   FfiReconstructOptions dco_decode_box_autoadd_ffi_reconstruct_options(
     dynamic raw,
   );
@@ -348,6 +353,38 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FfiPdfSplitResult dco_decode_ffi_pdf_split_result(dynamic raw);
 
   @protected
+  FfiProcessingAccuracyTier dco_decode_ffi_processing_accuracy_tier(
+    dynamic raw,
+  );
+
+  @protected
+  FfiProcessingPresetKind dco_decode_ffi_processing_preset_kind(dynamic raw);
+
+  @protected
+  FfiProcessingProfile dco_decode_ffi_processing_profile(dynamic raw);
+
+  @protected
+  FfiProcessingProfilesSnapshot dco_decode_ffi_processing_profiles_snapshot(
+    dynamic raw,
+  );
+
+  @protected
+  FfiProfileCompanionFormat dco_decode_ffi_profile_companion_format(
+    dynamic raw,
+  );
+
+  @protected
+  FfiProfileCompressionKind dco_decode_ffi_profile_compression_kind(
+    dynamic raw,
+  );
+
+  @protected
+  FfiProfileEpPreference dco_decode_ffi_profile_ep_preference(dynamic raw);
+
+  @protected
+  FfiProfileOutputMode dco_decode_ffi_profile_output_mode(dynamic raw);
+
+  @protected
   FfiReconstructExportResult dco_decode_ffi_reconstruct_export_result(
     dynamic raw,
   );
@@ -528,6 +565,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<FfiPdfSplitChunk> dco_decode_list_ffi_pdf_split_chunk(dynamic raw);
+
+  @protected
+  List<FfiProcessingProfile> dco_decode_list_ffi_processing_profile(
+    dynamic raw,
+  );
+
+  @protected
+  List<FfiProfileCompanionFormat> dco_decode_list_ffi_profile_companion_format(
+    dynamic raw,
+  );
 
   @protected
   List<FfiReconstructHighlightSpan>
@@ -714,6 +761,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FfiPdfMetadataPatch sse_decode_box_autoadd_ffi_pdf_metadata_patch(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiProcessingProfile sse_decode_box_autoadd_ffi_processing_profile(
     SseDeserializer deserializer,
   );
 
@@ -1055,6 +1107,46 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  FfiProcessingAccuracyTier sse_decode_ffi_processing_accuracy_tier(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiProcessingPresetKind sse_decode_ffi_processing_preset_kind(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiProcessingProfile sse_decode_ffi_processing_profile(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiProcessingProfilesSnapshot sse_decode_ffi_processing_profiles_snapshot(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiProfileCompanionFormat sse_decode_ffi_profile_companion_format(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiProfileCompressionKind sse_decode_ffi_profile_compression_kind(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiProfileEpPreference sse_decode_ffi_profile_ep_preference(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiProfileOutputMode sse_decode_ffi_profile_output_mode(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   FfiReconstructExportResult sse_decode_ffi_reconstruct_export_result(
     SseDeserializer deserializer,
   );
@@ -1313,6 +1405,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<FfiProcessingProfile> sse_decode_list_ffi_processing_profile(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<FfiProfileCompanionFormat> sse_decode_list_ffi_profile_companion_format(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<FfiReconstructHighlightSpan>
   sse_decode_list_ffi_reconstruct_highlight_span(SseDeserializer deserializer);
 
@@ -1522,6 +1624,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_ffi_pdf_metadata_patch(
     FfiPdfMetadataPatch self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_ffi_processing_profile(
+    FfiProcessingProfile self,
     SseSerializer serializer,
   );
 
@@ -1958,6 +2066,54 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_ffi_processing_accuracy_tier(
+    FfiProcessingAccuracyTier self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_processing_preset_kind(
+    FfiProcessingPresetKind self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_processing_profile(
+    FfiProcessingProfile self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_processing_profiles_snapshot(
+    FfiProcessingProfilesSnapshot self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_profile_companion_format(
+    FfiProfileCompanionFormat self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_profile_compression_kind(
+    FfiProfileCompressionKind self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_profile_ep_preference(
+    FfiProfileEpPreference self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_profile_output_mode(
+    FfiProfileOutputMode self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_ffi_reconstruct_export_result(
     FfiReconstructExportResult self,
     SseSerializer serializer,
@@ -2269,6 +2425,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_ffi_pdf_split_chunk(
     List<FfiPdfSplitChunk> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_ffi_processing_profile(
+    List<FfiProcessingProfile> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_ffi_profile_companion_format(
+    List<FfiProfileCompanionFormat> self,
     SseSerializer serializer,
   );
 

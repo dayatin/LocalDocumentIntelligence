@@ -1288,3 +1288,21 @@
 - `cargo fmt --all -- --check` (`0` diffs), `cargo clippy --workspace --all-targets -- -D warnings` (`0` warnings), `cargo deny --offline check` (`advisories ok, bans ok, licenses ok, sources ok`).
 - `cargo test --workspace --locked -- --test-threads=1` (`264/264` across `30` test runners, `0` failed, `0` ignored), `verify_reconstruct.py --scope fast` (`docintel-reconstruct` `34/34`, `docintel-pdf` `32`+`1`).
 - `flutter analyze` (`0` issues), `flutter test --timeout 30s` (`112/112` passed), `audit_drift.py --subphase 3.2.2 --scan-stubs` (`Stub scan hits: 0`), and `0` broken links across `64` tracked `.md` files.
+
+## [Subphase 4.1.1] — Unified `ProcessingProfile` Across Core, SQLite & FFI (2026-12-15)
+### Added & Changed
+- **Domain Model & Presets (`crates/docintel-types/src/{profile,lib}.rs`):**
+  - Added `ProcessingProfile`, `ProcessingPresetKind` (`FastScan`, `CleanDigitalBook`, `ArchivalHighAccuracy`, `Custom`), `ProcessingAccuracyTier` (`Tiny`, `Standard`, `Accurate`), `ProfileOutputMode` (`CleanDigitalReconstructed`, `SearchableOverlay`), `ProfileCompressionKind` (`Balanced`, `Lossless`, `Compact`), `ProfileEpPreference` (`Auto`, `CpuOnly`, `DirectMl`, `CoreMl`, `Xnnpack`), and `ProfileCompanionFormat` (`Docx`, `Markdown`, `Xlsx`, `Csv`, `Json`), with built-in preset factories (`fast_scan`, `clean_digital_book`, `archival_high_accuracy`, `builtin_presets`) and bounds validation (`validate`).
+- **Core Translators (`crates/docintel-core/src/{profile,lib}.rs`):**
+  - Added profile-to-pipeline translators (`profile_to_ep_pref`, `profile_to_synthesis_mode`, `profile_to_raster_compression`, `profile_to_ocr_preprocess_config`, `profile_to_ocr_options`, `profile_to_companion_exports`, `profile_to_reconstruct_configs`) plus `PdfOcrRequest::with_processing_profile`, `ImageOcrRequest::with_processing_profile`, and `BatchOcrConfig::from_processing_profile`.
+- **SQLite v4 Persistence (`crates/docintel-storage/{Cargo.toml,src/{migrations,db,lib}.rs}`):**
+  - Added migration v4 (`processing_profiles` table) using workspace `serde_json`, `ProcessingProfileRecord`, automatic seeding of the 3 built-in presets, custom preset upsert/delete protection (`delete_processing_profile`), and `ACTIVE_PROCESSING_PROFILE_SETTING_KEY` (`get_active_processing_profile` / `set_active_processing_profile_id`).
+- **FFI & FRB v2 Bindings (`crates/docintel-ffi/src/{api,frb_generated}.rs`, `app/lib/core/ffi/generated/*`):**
+  - Exposed `FfiProcessingProfile`, `FfiProcessingProfilesSnapshot`, `get_processing_profiles`, `save_processing_profile`, `set_active_processing_profile`, `delete_processing_profile`, `ocr_images_with_profile`, `ocr_pdf_with_profile`, and `run_ocr_batch_with_profile` via shared core request helpers, and regenerated FRB v2 Dart/Rust bindings.
+  - Updated `THIRD_PARTY_NOTICES.md` via `scripts/generate_sbom.py --write-notices` for workspace `docintel-storage` dependency alignment.
+- **Tests:**
+  - Added `builtin_presets_validate_and_round_trip_json` & `profile_validation_rejects_out_of_bounds_inputs` (`docintel-types`), `profile_adapters_map_presets_cleanly_to_core_requests` (`docintel-core`), `processing_profiles_seed_builtins_persist_custom_and_switch_active` (`docintel-storage`), and `processing_profiles_persist_and_drive_pdf_image_batch_ocr_via_ffi` (`docintel-ffi`).
+### Verified
+- `cargo fmt --all -- --check` (`0` diffs), `cargo clippy --workspace --all-targets -- -D warnings` (`0` warnings), `cargo deny --offline check` (`advisories ok, bans ok, licenses ok, sources ok`), and `scripts/generate_sbom.py --check-policy --check-notices` (`384` components, `0` violations).
+- `cargo test -p docintel-types -p docintel-core -p docintel-storage -p docintel-ffi --locked -- --test-threads=1` (`docintel-types` `13/13`, `docintel-core` `26+14/40`, `docintel-storage` `12/12`, `docintel-ffi` `35/35`) and `cargo test --workspace --locked -- --test-threads=1` (`269/269` across `30` test runners, `0` failed, `0` ignored).
+- `flutter analyze` (`0` issues), `flutter test --timeout 30s` (`112/112` passed), and `audit_drift.py --subphase 4.1.1 --scan-stubs` (`0` hand-written stubs).

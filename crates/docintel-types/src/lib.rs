@@ -8,6 +8,7 @@ pub mod geometry;
 pub mod ir;
 pub mod job;
 pub mod limits;
+pub mod profile;
 
 pub use cancel::CancelToken;
 pub use error::{DocIntelError, DocIntelResult};
@@ -18,6 +19,11 @@ pub use ir::{
 };
 pub use job::{JobEvent, JobId};
 pub use limits::{DeviceTier, ResourceLimits};
+pub use profile::{
+    ProcessingAccuracyTier, ProcessingPresetKind, ProcessingProfile, ProfileCompanionFormat,
+    ProfileCompressionKind, ProfileEpPreference, ProfileOutputMode,
+    PRESET_ID_ARCHIVAL_HIGH_ACCURACY, PRESET_ID_CLEAN_DIGITAL_BOOK, PRESET_ID_FAST_SCAN,
+};
 
 /// Compile-time metadata describing a workspace subsystem crate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

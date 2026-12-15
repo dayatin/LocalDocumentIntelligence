@@ -10,6 +10,7 @@ pub mod ocr_pipeline;
 pub mod output_validator;
 pub mod pdf_ocr;
 pub mod power;
+pub mod profile;
 pub mod scheduler;
 
 pub use batch_ocr::{
@@ -53,6 +54,11 @@ pub use power::{
     EpPowerMode, MemoryPressureLevel, MemoryPressureStatus, OsPowerMonitor, PowerAndThermalMonitor,
     SimulatedPowerMonitor, ThermalState, ThrottlePolicyDecision, FAIR_THERMAL_COOLDOWN_MS,
     LOW_BATTERY_THRESHOLD_PCT, SERIOUS_THERMAL_COOLDOWN_MS,
+};
+pub use profile::{
+    profile_to_companion_exports, profile_to_ep_pref, profile_to_ocr_options,
+    profile_to_ocr_preprocess_config, profile_to_raster_compression,
+    profile_to_reconstruct_configs, profile_to_synthesis_mode, ReconstructProfileConfigs,
 };
 pub use scheduler::{
     BoundedJobScheduler, JobExecutionReport, SchedulerConfig, ThermalJobExecutionReport,

@@ -39,8 +39,8 @@ use docintel_core::storage::{
     LocalDatabase, PageRecord,
 };
 use docintel_core::{
-    add_ocr_text_layer_to_existing_pdf, index_ocr_pages_into_fts5, BoundedJobScheduler,
-    SchedulerConfig,
+    add_ocr_text_layer_to_existing_pdf, index_ocr_pages_into_fts5, profile_to_ep_pref,
+    BoundedJobScheduler, SchedulerConfig,
 };
 use docintel_models::{
     DownloadPolicy, InstallSource, InstalledModelRecord, LocalModelCatalog, ModelPackageKind,
@@ -48,7 +48,9 @@ use docintel_models::{
 };
 use docintel_types::{
     BlockKind, CancelToken, DeviceTier, DocIntelError, DocumentId, DocumentMetadata, JobId,
-    NormalizedBBox, PageIndex, Provenance, ResourceLimits,
+    NormalizedBBox, PageIndex, ProcessingAccuracyTier, ProcessingPresetKind, ProcessingProfile,
+    ProfileCompanionFormat, ProfileCompressionKind, ProfileEpPreference, ProfileOutputMode,
+    Provenance, ResourceLimits,
 };
 
 use crate::frb_generated::StreamSink;
@@ -4490,6 +4492,464 @@ pub fn save_app_settings(
     })
 }
 
+/// FFI-safe named preset classification for [`FfiProcessingProfile`] (`4.1.1`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FfiProcessingPresetKind {
+    /// Fast triage scan (`150 DPI`, tiny tier).
+    FastScan,
+    /// Clean digital `#FFFFFF` reconstructed book default (`200 DPI`, standard tier).
+    CleanDigitalBook,
+    /// High-accuracy archival restoration and multi-format export (`300 DPI`, accurate tier).
+    ArchivalHighAccuracy,
+    /// User-customized persisted profile.
+    Custom,
+}
+
+impl From<ProcessingPresetKind> for FfiProcessingPresetKind {
+    fn from(value: ProcessingPresetKind) -> Self {
+        match value {
+            ProcessingPresetKind::FastScan => Self::FastScan,
+            ProcessingPresetKind::CleanDigitalBook => Self::CleanDigitalBook,
+            ProcessingPresetKind::ArchivalHighAccuracy => Self::ArchivalHighAccuracy,
+            ProcessingPresetKind::Custom => Self::Custom,
+        }
+    }
+}
+
+impl From<FfiProcessingPresetKind> for ProcessingPresetKind {
+    fn from(value: FfiProcessingPresetKind) -> Self {
+        match value {
+            FfiProcessingPresetKind::FastScan => Self::FastScan,
+            FfiProcessingPresetKind::CleanDigitalBook => Self::CleanDigitalBook,
+            FfiProcessingPresetKind::ArchivalHighAccuracy => Self::ArchivalHighAccuracy,
+            FfiProcessingPresetKind::Custom => Self::Custom,
+        }
+    }
+}
+
+/// FFI-safe OCR accuracy/memory tier (`Tiny`, `Standard`, `Accurate`, `4.1.1`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FfiProcessingAccuracyTier {
+    /// Fast INT8 / compact detector resolution (`640 px`).
+    Tiny,
+    /// Balanced accuracy/latency detector resolution (`960 px`).
+    Standard,
+    /// High-precision detector resolution (`1280 px`).
+    Accurate,
+}
+
+impl From<ProcessingAccuracyTier> for FfiProcessingAccuracyTier {
+    fn from(value: ProcessingAccuracyTier) -> Self {
+        match value {
+            ProcessingAccuracyTier::Tiny => Self::Tiny,
+            ProcessingAccuracyTier::Standard => Self::Standard,
+            ProcessingAccuracyTier::Accurate => Self::Accurate,
+        }
+    }
+}
+
+impl From<FfiProcessingAccuracyTier> for ProcessingAccuracyTier {
+    fn from(value: FfiProcessingAccuracyTier) -> Self {
+        match value {
+            FfiProcessingAccuracyTier::Tiny => Self::Tiny,
+            FfiProcessingAccuracyTier::Standard => Self::Standard,
+            FfiProcessingAccuracyTier::Accurate => Self::Accurate,
+        }
+    }
+}
+
+/// FFI-safe primary synthesized PDF output mode (`4.1.1`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FfiProfileOutputMode {
+    /// Clean `#FFFFFF` digital reconstructed PDF (`pdf_emitter.rs`).
+    CleanDigitalReconstructed,
+    /// Preserve original scan raster with hidden `3 Tr` searchable text overlay.
+    PreserveOriginalScan,
+}
+
+impl From<ProfileOutputMode> for FfiProfileOutputMode {
+    fn from(value: ProfileOutputMode) -> Self {
+        match value {
+            ProfileOutputMode::CleanDigitalReconstructed => Self::CleanDigitalReconstructed,
+            ProfileOutputMode::PreserveOriginalScan => Self::PreserveOriginalScan,
+        }
+    }
+}
+
+impl From<FfiProfileOutputMode> for ProfileOutputMode {
+    fn from(value: FfiProfileOutputMode) -> Self {
+        match value {
+            FfiProfileOutputMode::CleanDigitalReconstructed => Self::CleanDigitalReconstructed,
+            FfiProfileOutputMode::PreserveOriginalScan => Self::PreserveOriginalScan,
+        }
+    }
+}
+
+/// FFI-safe raster stream compression mode (`4.1.1`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FfiProfileCompressionKind {
+    /// Lossless zlib/Flate stream encoding.
+    Flate,
+    /// Lossy DCT JPEG encoding.
+    Jpeg,
+    /// Automatic encoding selection.
+    Auto,
+}
+
+impl From<ProfileCompressionKind> for FfiProfileCompressionKind {
+    fn from(value: ProfileCompressionKind) -> Self {
+        match value {
+            ProfileCompressionKind::Flate => Self::Flate,
+            ProfileCompressionKind::Jpeg => Self::Jpeg,
+            ProfileCompressionKind::Auto => Self::Auto,
+        }
+    }
+}
+
+impl From<FfiProfileCompressionKind> for ProfileCompressionKind {
+    fn from(value: FfiProfileCompressionKind) -> Self {
+        match value {
+            FfiProfileCompressionKind::Flate => Self::Flate,
+            FfiProfileCompressionKind::Jpeg => Self::Jpeg,
+            FfiProfileCompressionKind::Auto => Self::Auto,
+        }
+    }
+}
+
+/// FFI-safe ONNX Runtime hardware execution provider preference (`4.1.1`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FfiProfileEpPreference {
+    /// Automatic fastest verified EP with CPU fallback.
+    Auto,
+    /// Deterministic CPU-only execution.
+    CpuOnly,
+    /// Windows DirectML GPU/NPU acceleration.
+    DirectML,
+    /// Apple CoreML ANE/GPU acceleration.
+    CoreML,
+    /// ARM/x86 XNNPACK SIMD acceleration.
+    Xnnpack,
+}
+
+impl From<ProfileEpPreference> for FfiProfileEpPreference {
+    fn from(value: ProfileEpPreference) -> Self {
+        match value {
+            ProfileEpPreference::Auto => Self::Auto,
+            ProfileEpPreference::CpuOnly => Self::CpuOnly,
+            ProfileEpPreference::DirectML => Self::DirectML,
+            ProfileEpPreference::CoreML => Self::CoreML,
+            ProfileEpPreference::Xnnpack => Self::Xnnpack,
+        }
+    }
+}
+
+impl From<FfiProfileEpPreference> for ProfileEpPreference {
+    fn from(value: FfiProfileEpPreference) -> Self {
+        match value {
+            FfiProfileEpPreference::Auto => Self::Auto,
+            FfiProfileEpPreference::CpuOnly => Self::CpuOnly,
+            FfiProfileEpPreference::DirectML => Self::DirectML,
+            FfiProfileEpPreference::CoreML => Self::CoreML,
+            FfiProfileEpPreference::Xnnpack => Self::Xnnpack,
+        }
+    }
+}
+
+/// FFI-safe companion export format option (`4.1.1`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FfiProfileCompanionFormat {
+    /// Plain UTF-8 text (`.txt`).
+    Txt,
+    /// Editable OOXML Word document (`.docx`).
+    Docx,
+    /// Structured JSON OCR payload (`.json`).
+    Json,
+    /// Comma-separated structured tables (`.csv`).
+    Csv,
+    /// Tab-separated structured tables (`.tsv`).
+    Tsv,
+    /// Multi-sheet OOXML Excel workbook (`.xlsx`).
+    Xlsx,
+    /// Semantic Markdown (`.md`).
+    Markdown,
+    /// Isolated cropped diagram images (`.png`).
+    ExtractedFigures,
+}
+
+impl From<ProfileCompanionFormat> for FfiProfileCompanionFormat {
+    fn from(value: ProfileCompanionFormat) -> Self {
+        match value {
+            ProfileCompanionFormat::Txt => Self::Txt,
+            ProfileCompanionFormat::Docx => Self::Docx,
+            ProfileCompanionFormat::Json => Self::Json,
+            ProfileCompanionFormat::Csv => Self::Csv,
+            ProfileCompanionFormat::Tsv => Self::Tsv,
+            ProfileCompanionFormat::Xlsx => Self::Xlsx,
+            ProfileCompanionFormat::Markdown => Self::Markdown,
+            ProfileCompanionFormat::ExtractedFigures => Self::ExtractedFigures,
+        }
+    }
+}
+
+impl From<FfiProfileCompanionFormat> for ProfileCompanionFormat {
+    fn from(value: FfiProfileCompanionFormat) -> Self {
+        match value {
+            FfiProfileCompanionFormat::Txt => Self::Txt,
+            FfiProfileCompanionFormat::Docx => Self::Docx,
+            FfiProfileCompanionFormat::Json => Self::Json,
+            FfiProfileCompanionFormat::Csv => Self::Csv,
+            FfiProfileCompanionFormat::Tsv => Self::Tsv,
+            FfiProfileCompanionFormat::Xlsx => Self::Xlsx,
+            FfiProfileCompanionFormat::Markdown => Self::Markdown,
+            FfiProfileCompanionFormat::ExtractedFigures => Self::ExtractedFigures,
+        }
+    }
+}
+
+/// Unified end-to-end processing profile exposed across `docintel-ffi` (`4.1.1`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FfiProcessingProfile {
+    /// Stable profile identifier.
+    pub id: String,
+    /// Human-readable display label.
+    pub name: String,
+    /// Preset family kind.
+    pub preset: FfiProcessingPresetKind,
+    /// True for protected built-in presets.
+    pub is_builtin: bool,
+    /// OCR model accuracy tier.
+    pub accuracy_tier: FfiProcessingAccuracyTier,
+    /// Ordered OCR language tags.
+    pub languages: Vec<String>,
+    /// Force OCR even on digital-text PDF pages.
+    pub force_ocr_all_pages: bool,
+    /// Enable XY-cut multi-column reading-order reconstruction.
+    pub preserve_layout_columns: bool,
+    /// Enable structured table extraction and normalization.
+    pub detect_tables: bool,
+    /// Mask text boxes and isolate sub-page non-text diagrams.
+    pub isolate_figures: bool,
+    /// Flag suspected handwritten or low-confidence strokes.
+    pub detect_handwriting: bool,
+    /// Embed SIL OFL-1.1 vector fonts into clean digital PDFs.
+    pub embed_ofl_fonts: bool,
+    /// Include OOXML provenance comments inside `.docx` exports.
+    pub include_provenance_comments: bool,
+    /// Draw header shading and border grid rules around reconstructed PDF tables.
+    pub draw_table_rules: bool,
+    /// Emit `/Outlines` bookmarks for reconstructed headings.
+    pub emit_outlines: bool,
+    /// Confidence threshold (`0.0..=1.0`) below which spans flag uncertain.
+    pub uncertainty_threshold: f32,
+    /// Auto-correct `0°/90°/180°/270°` coarse rotation and 180° text lines.
+    pub auto_orient_90_180: bool,
+    /// Apply fine projection-profile deskew (`±15°`).
+    pub deskew: bool,
+    /// Detect outer page edges and crop excess scanner borders.
+    pub auto_crop_page: bool,
+    /// Trim dark margins and book-spine gutter shadows.
+    pub remove_dark_margins: bool,
+    /// Flatten trapezoidal camera perspective warp.
+    pub rectify_perspective: bool,
+    /// Apply edge-preserving noise suppression prior to OCR.
+    pub denoise: bool,
+    /// Remove uneven illumination and cast shadows.
+    pub remove_shadows: bool,
+    /// Synthesize clean `#FFFFFF` paper background while keeping anti-aliased ink.
+    pub whiten_background: bool,
+    /// Preserve embedded color photographs/diagrams during background whitening.
+    pub preserve_color_regions: bool,
+    /// Apply Sauvola local B&W thresholding.
+    pub adaptive_threshold: bool,
+    /// Primary PDF synthesis mode (`CleanDigitalReconstructed` vs `PreserveOriginalScan`).
+    pub output_mode: FfiProfileOutputMode,
+    /// Additional companion export formats.
+    pub companion_formats: Vec<FfiProfileCompanionFormat>,
+    /// Combine multi-image inputs into a single multi-page PDF.
+    pub combine_images_into_pdf: bool,
+    /// PDF stream compression strategy.
+    pub compression: FfiProfileCompressionKind,
+    /// Render resolution in DPI (`72..=600`).
+    pub render_dpi: u16,
+    /// Preferred ONNX Runtime hardware execution provider.
+    pub ep_preference: FfiProfileEpPreference,
+    /// Intra-pipeline worker thread count hint (`0` = auto).
+    pub worker_threads: u32,
+    /// Max concurrent batch OCR documents (`0` = auto tier limit).
+    pub batch_concurrency: u32,
+}
+
+impl From<ProcessingProfile> for FfiProcessingProfile {
+    fn from(p: ProcessingProfile) -> Self {
+        let is_builtin = ProcessingProfile::is_builtin_id(&p.id);
+        Self {
+            id: p.id,
+            name: p.name,
+            preset: p.preset.into(),
+            is_builtin,
+            accuracy_tier: p.accuracy_tier.into(),
+            languages: p.languages,
+            force_ocr_all_pages: p.force_ocr_all_pages,
+            preserve_layout_columns: p.preserve_layout_columns,
+            detect_tables: p.detect_tables,
+            isolate_figures: p.isolate_figures,
+            detect_handwriting: p.detect_handwriting,
+            embed_ofl_fonts: p.embed_ofl_fonts,
+            include_provenance_comments: p.include_provenance_comments,
+            draw_table_rules: p.draw_table_rules,
+            emit_outlines: p.emit_outlines,
+            uncertainty_threshold: p.uncertainty_threshold,
+            auto_orient_90_180: p.auto_orient_90_180,
+            deskew: p.deskew,
+            auto_crop_page: p.auto_crop_page,
+            remove_dark_margins: p.remove_dark_margins,
+            rectify_perspective: p.rectify_perspective,
+            denoise: p.denoise,
+            remove_shadows: p.remove_shadows,
+            whiten_background: p.whiten_background,
+            preserve_color_regions: p.preserve_color_regions,
+            adaptive_threshold: p.adaptive_threshold,
+            output_mode: p.output_mode.into(),
+            companion_formats: p.companion_formats.into_iter().map(Into::into).collect(),
+            combine_images_into_pdf: p.combine_images_into_pdf,
+            compression: p.compression.into(),
+            render_dpi: p.render_dpi,
+            ep_preference: p.ep_preference.into(),
+            worker_threads: p.worker_threads,
+            batch_concurrency: p.batch_concurrency,
+        }
+    }
+}
+
+impl From<FfiProcessingProfile> for ProcessingProfile {
+    fn from(p: FfiProcessingProfile) -> Self {
+        Self {
+            id: p.id,
+            name: p.name,
+            preset: p.preset.into(),
+            accuracy_tier: p.accuracy_tier.into(),
+            languages: p.languages,
+            force_ocr_all_pages: p.force_ocr_all_pages,
+            preserve_layout_columns: p.preserve_layout_columns,
+            detect_tables: p.detect_tables,
+            isolate_figures: p.isolate_figures,
+            detect_handwriting: p.detect_handwriting,
+            embed_ofl_fonts: p.embed_ofl_fonts,
+            include_provenance_comments: p.include_provenance_comments,
+            draw_table_rules: p.draw_table_rules,
+            emit_outlines: p.emit_outlines,
+            uncertainty_threshold: p.uncertainty_threshold,
+            auto_orient_90_180: p.auto_orient_90_180,
+            deskew: p.deskew,
+            auto_crop_page: p.auto_crop_page,
+            remove_dark_margins: p.remove_dark_margins,
+            rectify_perspective: p.rectify_perspective,
+            denoise: p.denoise,
+            remove_shadows: p.remove_shadows,
+            whiten_background: p.whiten_background,
+            preserve_color_regions: p.preserve_color_regions,
+            adaptive_threshold: p.adaptive_threshold,
+            output_mode: p.output_mode.into(),
+            companion_formats: p.companion_formats.into_iter().map(Into::into).collect(),
+            combine_images_into_pdf: p.combine_images_into_pdf,
+            compression: p.compression.into(),
+            render_dpi: p.render_dpi,
+            ep_preference: p.ep_preference.into(),
+            worker_threads: p.worker_threads,
+            batch_concurrency: p.batch_concurrency,
+        }
+    }
+}
+
+/// Snapshot of persisted built-in + custom presets and active profile identifier (`4.1.1`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FfiProcessingProfilesSnapshot {
+    /// Ordered list of built-in and custom user processing profiles.
+    pub profiles: Vec<FfiProcessingProfile>,
+    /// Currently active persisted profile ID.
+    pub active_profile_id: String,
+}
+
+fn build_profiles_snapshot(
+    db: &LocalDatabase,
+    now: i64,
+) -> Result<FfiProcessingProfilesSnapshot, DocIntelError> {
+    let active = db.get_active_processing_profile(now)?;
+    let records = db.list_processing_profiles()?;
+    let profiles = records
+        .into_iter()
+        .map(|rec| {
+            let mut ffi: FfiProcessingProfile = rec.profile.into();
+            ffi.is_builtin = rec.is_builtin;
+            ffi
+        })
+        .collect();
+    Ok(FfiProcessingProfilesSnapshot {
+        profiles,
+        active_profile_id: active.id,
+    })
+}
+
+/// Seeds canonical presets if needed and loads all persisted processing profiles + active ID (`4.1.1`).
+pub fn get_processing_profiles(
+    workspace_dir: String,
+) -> Result<FfiProcessingProfilesSnapshot, String> {
+    ffi_boundary("storage", || {
+        let (db, _blobs, _blobs_root) = open_library_stores(&workspace_dir)?;
+        build_profiles_snapshot(&db, now_epoch_secs_i64())
+    })
+}
+
+/// Validates and saves (insert or update) a [`FfiProcessingProfile`] into SQLite, optionally
+/// activating it immediately (`4.1.1`).
+pub fn save_processing_profile(
+    workspace_dir: String,
+    profile: FfiProcessingProfile,
+    set_active: bool,
+) -> Result<FfiProcessingProfilesSnapshot, String> {
+    ffi_boundary("storage", || {
+        let now = now_epoch_secs_i64();
+        let is_builtin_flag = profile.is_builtin;
+        let core_profile: ProcessingProfile = profile.into();
+        core_profile.validate()?;
+        let (db, _blobs, _blobs_root) = open_library_stores(&workspace_dir)?;
+        let _ = db.seed_builtin_processing_profiles(now)?;
+        db.upsert_processing_profile(&core_profile, is_builtin_flag, now)?;
+        if set_active {
+            db.set_active_processing_profile_id(&core_profile.id, now)?;
+        }
+        build_profiles_snapshot(&db, now)
+    })
+}
+
+/// Switches the active persisted processing profile in SQLite (`4.1.1`).
+pub fn set_active_processing_profile(
+    workspace_dir: String,
+    profile_id: String,
+) -> Result<FfiProcessingProfilesSnapshot, String> {
+    ffi_boundary("storage", || {
+        let now = now_epoch_secs_i64();
+        let (db, _blobs, _blobs_root) = open_library_stores(&workspace_dir)?;
+        let _ = db.seed_builtin_processing_profiles(now)?;
+        db.set_active_processing_profile_id(&profile_id, now)?;
+        build_profiles_snapshot(&db, now)
+    })
+}
+
+/// Deletes a custom user profile from SQLite (refuses built-in preset removal, `4.1.1`).
+pub fn delete_processing_profile(
+    workspace_dir: String,
+    profile_id: String,
+) -> Result<FfiProcessingProfilesSnapshot, String> {
+    ffi_boundary("storage", || {
+        let now = now_epoch_secs_i64();
+        let (db, _blobs, _blobs_root) = open_library_stores(&workspace_dir)?;
+        let _ = db.seed_builtin_processing_profiles(now)?;
+        let _ = db.delete_processing_profile(&profile_id)?;
+        build_profiles_snapshot(&db, now)
+    })
+}
+
 /// FFI-safe availability snapshot for local offline OCR engines (`v2-2.1.1`, `REQ-OCR-001`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FfiOcrEngineStatus {
@@ -6990,6 +7450,69 @@ pub fn discover_ocr_batch_inputs(
     })
 }
 
+fn execute_image_ocr_req_ffi(
+    workspace_dir: &str,
+    models_dir: &str,
+    req: &docintel_core::ImageOcrRequest,
+) -> Result<FfiImageOcrResult, DocIntelError> {
+    let tier = probed_host_device_tier();
+    let limits = ResourceLimits::for_tier(tier);
+    let cancel = CancelToken::new();
+    let langs = ocr_bridge::normalize_ocr_languages(&req.ocr_options.languages);
+    let ep_pref = if req.ocr_options.ep_pref != docintel_core::ai::ExecutionProviderPref::Auto {
+        req.ocr_options.ep_pref
+    } else {
+        resolve_workspace_ep_pref(
+            (!workspace_dir.trim().is_empty()).then_some(workspace_dir.trim()),
+        )
+    };
+    let engine =
+        ocr_bridge::get_or_build_local_ocr_engine_with_ep(models_dir, &langs, tier, ep_pref)?;
+    let db = if workspace_dir.trim().is_empty() {
+        None
+    } else {
+        open_workspace_db(workspace_dir).ok()
+    };
+
+    let art =
+        docintel_core::run_image_ocr_service(req, engine.as_ref(), db.as_ref(), &limits, &cancel)?;
+    let combined_text = art
+        .pages
+        .iter()
+        .map(|p| p.full_text.trim())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let validation_passed = art.validations.iter().all(|v| v.passed);
+
+    Ok(FfiImageOcrResult {
+        searchable_pdf_paths: art
+            .searchable_pdf_paths
+            .into_iter()
+            .map(|p| p.to_string_lossy().to_string())
+            .collect(),
+        txt_path: art.txt_path.map(|p| p.to_string_lossy().to_string()),
+        docx_path: art.docx_path.map(|p| p.to_string_lossy().to_string()),
+        json_path: art.json_path.map(|p| p.to_string_lossy().to_string()),
+        csv_paths: art
+            .csv_paths
+            .into_iter()
+            .map(|p| p.to_string_lossy().to_string())
+            .collect(),
+        markdown_path: art.markdown_path.map(|p| p.to_string_lossy().to_string()),
+        extracted_figure_paths: art
+            .extracted_figure_paths
+            .into_iter()
+            .map(|p| p.to_string_lossy().to_string())
+            .collect(),
+        combined_text,
+        total_pages_processed: art.total_pages_processed,
+        cache_hits: art.cache_hits,
+        validation_passed,
+        elapsed_ms: art.elapsed_ms,
+    })
+}
+
 /// Runs local OCR on one or more image files (including multi-page TIFFs), generating combined or
 /// individual searchable PDFs plus optional TXT/DOCX/JSON/CSV/Markdown/figure exports (`v1.2-2.3.1`).
 #[allow(clippy::too_many_arguments)]
@@ -7007,21 +7530,10 @@ pub fn ocr_images_to_searchable_pdf(
     preserve_original_scan: bool,
 ) -> Result<FfiImageOcrResult, String> {
     ffi_boundary("ocr", || {
-        let tier = probed_host_device_tier();
-        let limits = ResourceLimits::for_tier(tier);
-        let cancel = CancelToken::new();
         let langs = ocr_bridge::normalize_ocr_languages(&languages);
         let ep_pref = resolve_workspace_ep_pref(
             (!workspace_dir.trim().is_empty()).then_some(workspace_dir.trim()),
         );
-        let engine =
-            ocr_bridge::get_or_build_local_ocr_engine_with_ep(&models_dir, &langs, tier, ep_pref)?;
-        let db = if workspace_dir.trim().is_empty() {
-            None
-        } else {
-            open_workspace_db(&workspace_dir).ok()
-        };
-
         let mut req = docintel_core::ImageOcrRequest::new(
             input_paths.into_iter().map(PathBuf::from).collect(),
             PathBuf::from(output_dir.trim()),
@@ -7043,49 +7555,112 @@ pub fn ocr_images_to_searchable_pdf(
         req.preprocess =
             enable_preprocess.then(docintel_core::image::OcrPreprocessConfig::restoration_defaults);
         req.additional_exports = parse_ocr_export_formats(&additional_exports);
+        execute_image_ocr_req_ffi(&workspace_dir, &models_dir, &req)
+    })
+}
 
-        let art = docintel_core::run_image_ocr_service(
-            &req,
-            engine.as_ref(),
-            db.as_ref(),
-            &limits,
-            &cancel,
-        )?;
-        let combined_text = art
-            .pages
-            .iter()
-            .map(|p| p.full_text.trim())
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        let validation_passed = art.validations.iter().all(|v| v.passed);
+/// Executes local Image / multi-page TIFF OCR configured by a unified [`FfiProcessingProfile`] (`4.1.1`).
+pub fn ocr_images_with_profile(
+    workspace_dir: String,
+    models_dir: String,
+    input_paths: Vec<String>,
+    output_dir: String,
+    output_stem: Option<String>,
+    profile: FfiProcessingProfile,
+) -> Result<FfiImageOcrResult, String> {
+    ffi_boundary("ocr", || {
+        let core_profile: ProcessingProfile = profile.into();
+        core_profile.validate()?;
+        let mut req = docintel_core::ImageOcrRequest::new(
+            input_paths.into_iter().map(PathBuf::from).collect(),
+            PathBuf::from(output_dir.trim()),
+        )
+        .with_processing_profile(&core_profile);
+        req.output_stem = output_stem.filter(|s| !s.trim().is_empty());
+        execute_image_ocr_req_ffi(&workspace_dir, &models_dir, &req)
+    })
+}
 
-        Ok(FfiImageOcrResult {
-            searchable_pdf_paths: art
-                .searchable_pdf_paths
-                .into_iter()
-                .map(|p| p.to_string_lossy().to_string())
-                .collect(),
-            txt_path: art.txt_path.map(|p| p.to_string_lossy().to_string()),
-            docx_path: art.docx_path.map(|p| p.to_string_lossy().to_string()),
-            json_path: art.json_path.map(|p| p.to_string_lossy().to_string()),
-            csv_paths: art
-                .csv_paths
-                .into_iter()
-                .map(|p| p.to_string_lossy().to_string())
-                .collect(),
-            markdown_path: art.markdown_path.map(|p| p.to_string_lossy().to_string()),
-            extracted_figure_paths: art
-                .extracted_figure_paths
-                .into_iter()
-                .map(|p| p.to_string_lossy().to_string())
-                .collect(),
-            combined_text,
-            total_pages_processed: art.total_pages_processed,
-            cache_hits: art.cache_hits,
-            validation_passed,
-            elapsed_ms: art.elapsed_ms,
-        })
+fn parse_pdf_ocr_mode(
+    mode: &str,
+    selected_pages: Vec<u32>,
+) -> Result<docintel_core::PdfOcrMode, DocIntelError> {
+    match mode.trim().to_ascii_lowercase().as_str() {
+        "single" | "single_page" => {
+            let first = selected_pages.first().copied().ok_or_else(|| {
+                DocIntelError::invalid_input(
+                    "MISSING_SINGLE_PAGE",
+                    "single mode requires at least one page index in selected_pages",
+                )
+            })?;
+            Ok(docintel_core::PdfOcrMode::SinglePage(PageIndex(first)))
+        }
+        "selected" | "selected_pages" => Ok(docintel_core::PdfOcrMode::SelectedPages(
+            selected_pages.into_iter().map(PageIndex).collect(),
+        )),
+        _ => Ok(docintel_core::PdfOcrMode::FullDocument),
+    }
+}
+
+fn execute_pdf_ocr_req_ffi(
+    workspace_dir: &str,
+    models_dir: &str,
+    req: &docintel_core::PdfOcrRequest,
+) -> Result<FfiPdfOcrResult, DocIntelError> {
+    let tier = probed_host_device_tier();
+    let limits = ResourceLimits::for_tier(tier);
+    let cancel = CancelToken::new();
+    let langs = ocr_bridge::normalize_ocr_languages(&req.ocr_options.languages);
+    let ep_pref = if req.ocr_options.ep_pref != docintel_core::ai::ExecutionProviderPref::Auto {
+        req.ocr_options.ep_pref
+    } else {
+        resolve_workspace_ep_pref(
+            (!workspace_dir.trim().is_empty()).then_some(workspace_dir.trim()),
+        )
+    };
+    let engine =
+        ocr_bridge::get_or_build_local_ocr_engine_with_ep(models_dir, &langs, tier, ep_pref)?;
+    let db = if workspace_dir.trim().is_empty() {
+        None
+    } else {
+        open_workspace_db(workspace_dir).ok()
+    };
+
+    let art = docintel_core::run_pdf_ocr_service(
+        req,
+        engine.as_ref(),
+        db.as_ref(),
+        &limits,
+        &cancel,
+        |_| {},
+    )?;
+    let combined_text = art
+        .pages
+        .iter()
+        .map(|p| p.full_text.trim())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+
+    Ok(FfiPdfOcrResult {
+        searchable_pdf_path: art.searchable_pdf_path.to_string_lossy().to_string(),
+        txt_path: art.txt_path.map(|p| p.to_string_lossy().to_string()),
+        docx_path: art.docx_path.map(|p| p.to_string_lossy().to_string()),
+        json_path: art.json_path.map(|p| p.to_string_lossy().to_string()),
+        csv_paths: art
+            .csv_paths
+            .into_iter()
+            .map(|p| p.to_string_lossy().to_string())
+            .collect(),
+        markdown_path: art.markdown_path.map(|p| p.to_string_lossy().to_string()),
+        combined_text,
+        total_source_pages: art.total_source_pages,
+        output_page_count: art.output_page_count,
+        digital_pages_skipped: art.digital_pages_skipped,
+        scanned_pages_ocred: art.scanned_pages_ocred,
+        cache_hits: art.cache_hits,
+        validation_passed: art.validation.as_ref().is_none_or(|v| v.passed),
+        elapsed_ms: art.elapsed_ms,
     })
 }
 
@@ -7108,21 +7683,10 @@ pub fn ocr_pdf_to_searchable_pdf(
     preserve_original_scan: bool,
 ) -> Result<FfiPdfOcrResult, String> {
     ffi_boundary("ocr", || {
-        let tier = probed_host_device_tier();
-        let limits = ResourceLimits::for_tier(tier);
-        let cancel = CancelToken::new();
         let langs = ocr_bridge::normalize_ocr_languages(&languages);
         let ep_pref = resolve_workspace_ep_pref(
             (!workspace_dir.trim().is_empty()).then_some(workspace_dir.trim()),
         );
-        let engine =
-            ocr_bridge::get_or_build_local_ocr_engine_with_ep(&models_dir, &langs, tier, ep_pref)?;
-        let db = if workspace_dir.trim().is_empty() {
-            None
-        } else {
-            open_workspace_db(&workspace_dir).ok()
-        };
-
         let mut req = docintel_core::PdfOcrRequest::new(
             PathBuf::from(input_pdf_path.trim()),
             PathBuf::from(output_dir.trim()),
@@ -7133,21 +7697,7 @@ pub fn ocr_pdf_to_searchable_pdf(
         } else {
             docintel_core::PdfSynthesisMode::CleanDigitalReconstructed
         };
-        req.mode = match mode.trim().to_ascii_lowercase().as_str() {
-            "single" | "single_page" => {
-                let first = selected_pages.first().copied().ok_or_else(|| {
-                    DocIntelError::invalid_input(
-                        "MISSING_SINGLE_PAGE",
-                        "single mode requires at least one page index in selected_pages",
-                    )
-                })?;
-                docintel_core::PdfOcrMode::SinglePage(PageIndex(first))
-            }
-            "selected" | "selected_pages" => docintel_core::PdfOcrMode::SelectedPages(
-                selected_pages.into_iter().map(PageIndex).collect(),
-            ),
-            _ => docintel_core::PdfOcrMode::FullDocument,
-        };
+        req.mode = parse_pdf_ocr_mode(&mode, selected_pages)?;
         req.render_dpi = render_dpi.clamp(72, 600);
         req.force_ocr_all_pages = force_ocr_all_pages;
         req.ocr_options.languages = langs;
@@ -7155,43 +7705,33 @@ pub fn ocr_pdf_to_searchable_pdf(
         req.preprocess =
             enable_preprocess.then(docintel_core::image::OcrPreprocessConfig::restoration_defaults);
         req.additional_exports = parse_ocr_export_formats(&additional_exports);
+        execute_pdf_ocr_req_ffi(&workspace_dir, &models_dir, &req)
+    })
+}
 
-        let art = docintel_core::run_pdf_ocr_service(
-            &req,
-            engine.as_ref(),
-            db.as_ref(),
-            &limits,
-            &cancel,
-            |_| {},
-        )?;
-        let combined_text = art
-            .pages
-            .iter()
-            .map(|p| p.full_text.trim())
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n\n");
-
-        Ok(FfiPdfOcrResult {
-            searchable_pdf_path: art.searchable_pdf_path.to_string_lossy().to_string(),
-            txt_path: art.txt_path.map(|p| p.to_string_lossy().to_string()),
-            docx_path: art.docx_path.map(|p| p.to_string_lossy().to_string()),
-            json_path: art.json_path.map(|p| p.to_string_lossy().to_string()),
-            csv_paths: art
-                .csv_paths
-                .into_iter()
-                .map(|p| p.to_string_lossy().to_string())
-                .collect(),
-            markdown_path: art.markdown_path.map(|p| p.to_string_lossy().to_string()),
-            combined_text,
-            total_source_pages: art.total_source_pages,
-            output_page_count: art.output_page_count,
-            digital_pages_skipped: art.digital_pages_skipped,
-            scanned_pages_ocred: art.scanned_pages_ocred,
-            cache_hits: art.cache_hits,
-            validation_passed: art.validation.as_ref().is_none_or(|v| v.passed),
-            elapsed_ms: art.elapsed_ms,
-        })
+/// Executes streaming local PDF OCR configured by a unified [`FfiProcessingProfile`] (`4.1.1`).
+#[allow(clippy::too_many_arguments)]
+pub fn ocr_pdf_with_profile(
+    workspace_dir: String,
+    models_dir: String,
+    input_pdf_path: String,
+    output_dir: String,
+    output_stem: Option<String>,
+    mode: String,
+    selected_pages: Vec<u32>,
+    profile: FfiProcessingProfile,
+) -> Result<FfiPdfOcrResult, String> {
+    ffi_boundary("ocr", || {
+        let core_profile: ProcessingProfile = profile.into();
+        core_profile.validate()?;
+        let mut req = docintel_core::PdfOcrRequest::new(
+            PathBuf::from(input_pdf_path.trim()),
+            PathBuf::from(output_dir.trim()),
+        )
+        .with_processing_profile(&core_profile);
+        req.output_stem = output_stem.filter(|s| !s.trim().is_empty());
+        req.mode = parse_pdf_ocr_mode(&mode, selected_pages)?;
+        execute_pdf_ocr_req_ffi(&workspace_dir, &models_dir, &req)
     })
 }
 
@@ -7226,6 +7766,66 @@ pub fn list_ocr_batch_tasks(
 
 /// Executes queued/recovered tasks in `batch_id` with per-document error isolation (`v1.2-2.3.1`).
 #[allow(clippy::too_many_arguments)]
+fn execute_batch_ocr_cfg_ffi(
+    workspace_dir: &str,
+    models_dir: &str,
+    batch_id: &str,
+    cfg: &docintel_core::BatchOcrConfig,
+) -> Result<FfiBatchOcrRunReport, DocIntelError> {
+    let tier = probed_host_device_tier();
+    let limits = ResourceLimits::for_tier(tier);
+    let db = open_workspace_db(workspace_dir)?;
+    let langs = ocr_bridge::normalize_ocr_languages(&cfg.ocr_options.languages);
+    let ep_pref = cfg.ocr_options.ep_pref;
+    let engine =
+        ocr_bridge::get_or_build_local_ocr_engine_with_ep(models_dir, &langs, tier, ep_pref)?;
+
+    let cancel = CancelToken::new();
+    let pause = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    if let Ok(mut guard) = ACTIVE_BATCH_CONTROLS.lock() {
+        guard.insert(
+            batch_id.to_string(),
+            ActiveBatchControl {
+                cancel: cancel.clone(),
+                pause: std::sync::Arc::clone(&pause),
+            },
+        );
+    }
+
+    let res = docintel_core::run_persistent_ocr_batch(
+        &db,
+        batch_id,
+        cfg,
+        engine.as_ref(),
+        tier,
+        &limits,
+        &cancel,
+        pause.as_ref(),
+        |_| {},
+    );
+
+    if let Ok(mut guard) = ACTIVE_BATCH_CONTROLS.lock() {
+        guard.remove(batch_id);
+    }
+
+    let rep = res?;
+    Ok(FfiBatchOcrRunReport {
+        batch_id: rep.batch_id,
+        effective_workers: u32::try_from(rep.effective_workers).unwrap_or(1),
+        total_tasks: rep.total_tasks,
+        completed_tasks: rep.completed_tasks,
+        failed_tasks: rep.failed_tasks,
+        paused_tasks: rep.paused_tasks,
+        cancelled_tasks: rep.cancelled_tasks,
+        total_pages_completed: rep.total_pages_completed,
+        pages_per_sec: rep.pages_per_sec,
+        estimated_remaining_secs: rep.estimated_remaining_secs,
+        elapsed_ms: rep.elapsed_ms,
+    })
+}
+
+/// Runs persistent batch OCR over queued files for `batch_id` with bounded concurrency (`v1.2-2.3.1`).
+#[allow(clippy::too_many_arguments)]
 pub fn run_ocr_batch_queue(
     workspace_dir: String,
     models_dir: String,
@@ -7238,66 +7838,34 @@ pub fn run_ocr_batch_queue(
     max_concurrent_jobs: Option<u32>,
 ) -> Result<FfiBatchOcrRunReport, String> {
     ffi_boundary("ocr", || {
-        let tier = probed_host_device_tier();
-        let limits = ResourceLimits::for_tier(tier);
-        let db = open_workspace_db(&workspace_dir)?;
         let langs = ocr_bridge::normalize_ocr_languages(&languages);
-        let engine = ocr_bridge::get_or_build_local_ocr_engine_with_ep(
-            &models_dir,
-            &langs,
-            tier,
-            docintel_core::ai::ExecutionProviderPref::Auto,
-        )?;
-
-        let cancel = CancelToken::new();
-        let pause = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        if let Ok(mut guard) = ACTIVE_BATCH_CONTROLS.lock() {
-            guard.insert(
-                batch_id.clone(),
-                ActiveBatchControl {
-                    cancel: cancel.clone(),
-                    pause: std::sync::Arc::clone(&pause),
-                },
-            );
-        }
-
         let mut cfg = docintel_core::BatchOcrConfig::new(PathBuf::from(output_dir.trim()));
         cfg.ocr_options.languages = langs;
         cfg.render_dpi = render_dpi.clamp(72, 600);
         cfg.preprocess = enable_preprocess.then(docintel_core::image::OcrPreprocessConfig::default);
         cfg.additional_exports = parse_ocr_export_formats(&additional_exports);
         cfg.max_concurrent_jobs = max_concurrent_jobs.map(|v| v as usize);
+        execute_batch_ocr_cfg_ffi(&workspace_dir, &models_dir, &batch_id, &cfg)
+    })
+}
 
-        let res = docintel_core::run_persistent_ocr_batch(
-            &db,
-            &batch_id,
-            &cfg,
-            engine.as_ref(),
-            tier,
-            &limits,
-            &cancel,
-            pause.as_ref(),
-            |_| {},
+/// Executes persistent batch OCR configured by a unified [`FfiProcessingProfile`] (`4.1.1`).
+pub fn run_ocr_batch_with_profile(
+    workspace_dir: String,
+    models_dir: String,
+    batch_id: String,
+    output_dir: String,
+    profile: FfiProcessingProfile,
+) -> Result<FfiBatchOcrRunReport, String> {
+    ffi_boundary("ocr", || {
+        let core_profile: ProcessingProfile = profile.into();
+        core_profile.validate()?;
+        let _ = profile_to_ep_pref(core_profile.ep_preference);
+        let cfg = docintel_core::BatchOcrConfig::from_processing_profile(
+            PathBuf::from(output_dir.trim()),
+            &core_profile,
         );
-
-        if let Ok(mut guard) = ACTIVE_BATCH_CONTROLS.lock() {
-            guard.remove(&batch_id);
-        }
-
-        let rep = res?;
-        Ok(FfiBatchOcrRunReport {
-            batch_id: rep.batch_id,
-            effective_workers: u32::try_from(rep.effective_workers).unwrap_or(1),
-            total_tasks: rep.total_tasks,
-            completed_tasks: rep.completed_tasks,
-            failed_tasks: rep.failed_tasks,
-            paused_tasks: rep.paused_tasks,
-            cancelled_tasks: rep.cancelled_tasks,
-            total_pages_completed: rep.total_pages_completed,
-            pages_per_sec: rep.pages_per_sec,
-            estimated_remaining_secs: rep.estimated_remaining_secs,
-            elapsed_ms: rep.elapsed_ms,
-        })
+        execute_batch_ocr_cfg_ffi(&workspace_dir, &models_dir, &batch_id, &cfg)
     })
 }
 
@@ -10753,6 +11321,164 @@ mod tests {
             assert_eq!(i_ok.searchable_pdf_paths.len(), 5);
             assert!(i_ok.validation_passed);
         }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn processing_profiles_persist_and_drive_pdf_image_batch_ocr_via_ffi() {
+        let dir =
+            std::env::temp_dir().join(format!("docintel_ffi_profiles_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ws_dir = dir.join("workspace");
+        let models_dir = dir.join("models");
+        let bundle_src = dir.join("bundle_src");
+        let out_dir = dir.join("out");
+        assert!(std::fs::create_dir_all(&ws_dir).is_ok());
+        assert!(std::fs::create_dir_all(&bundle_src).is_ok());
+        assert!(std::fs::create_dir_all(&out_dir).is_ok());
+
+        let det_bytes = build_test_det_onnx();
+        let rec_bytes = build_test_rec_onnx();
+        let dict_bytes = b"O\nK\n";
+        assert!(std::fs::write(bundle_src.join("det.onnx"), &det_bytes).is_ok());
+        assert!(std::fs::write(bundle_src.join("rec.onnx"), &rec_bytes).is_ok());
+        assert!(std::fs::write(bundle_src.join("dict.txt"), dict_bytes).is_ok());
+        let manifest_json = format!(
+            r#"{{
+  "schema_version": 1,
+  "package_id": "ppocr-prof-en",
+  "version": "4.0.0",
+  "kind": "ocr_bundle",
+  "tier": "tiny",
+  "license": "Apache-2.0",
+  "languages": ["en"],
+  "files": [
+    {{ "relative_path": "det.onnx", "sha256": "{}", "size_bytes": {} }},
+    {{ "relative_path": "rec.onnx", "sha256": "{}", "size_bytes": {} }},
+    {{ "relative_path": "dict.txt", "sha256": "{}", "size_bytes": {} }}
+  ]
+}}"#,
+            docintel_core::ocr::sha256_hex(&det_bytes),
+            det_bytes.len(),
+            docintel_core::ocr::sha256_hex(&rec_bytes),
+            rec_bytes.len(),
+            docintel_core::ocr::sha256_hex(dict_bytes),
+            dict_bytes.len(),
+        );
+        assert!(std::fs::write(bundle_src.join("manifest.json"), manifest_json).is_ok());
+        assert!(import_offline_model_bundle(
+            models_dir.to_string_lossy().to_string(),
+            bundle_src.to_string_lossy().to_string(),
+        )
+        .is_ok());
+
+        let ws_str = ws_dir.to_string_lossy().to_string();
+        let models_str = models_dir.to_string_lossy().to_string();
+        let out_str = out_dir.to_string_lossy().to_string();
+
+        // 1. Default snapshot auto-seeds 3 presets with Clean Digital Book active.
+        let snap1 = get_processing_profiles(ws_str.clone());
+        assert!(snap1.is_ok(), "get_processing_profiles failed: {snap1:?}");
+        let Ok(s1) = snap1 else {
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        };
+        assert_eq!(s1.profiles.len(), 3);
+        assert_eq!(s1.active_profile_id, "preset_clean_digital_book");
+
+        // 2. Save custom profile, activate it, and confirm built-in preset deletion fails cleanly.
+        let mut custom = s1.profiles[1].clone();
+        custom.id = "custom_ledger_fast".to_string();
+        custom.name = "Custom Ledger Fast".to_string();
+        custom.preset = FfiProcessingPresetKind::Custom;
+        custom.is_builtin = false;
+        custom.render_dpi = 150;
+        custom.batch_concurrency = 2;
+        custom.companion_formats = vec![
+            FfiProfileCompanionFormat::Txt,
+            FfiProfileCompanionFormat::Docx,
+        ];
+        let snap2 = save_processing_profile(ws_str.clone(), custom.clone(), true);
+        assert!(snap2.is_ok(), "save_processing_profile failed: {snap2:?}");
+        let Ok(s2) = snap2 else {
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        };
+        assert_eq!(s2.profiles.len(), 4);
+        assert_eq!(s2.active_profile_id, "custom_ledger_fast");
+
+        assert!(delete_processing_profile(ws_str.clone(), "preset_fast_scan".to_string()).is_err());
+
+        // 3. Drive real Image + PDF OCR using the FfiProcessingProfile directly.
+        let img_p = dir.join("scan_prof.png");
+        let mut rgb = vec![248u8; 240 * 120 * 3];
+        for y in 44..72usize {
+            for x in 60..140usize {
+                let off = (y * 240 + x) * 3;
+                rgb[off] = 8;
+                rgb[off + 1] = 8;
+                rgb[off + 2] = 8;
+            }
+        }
+        let img_buf = ImageBuffer::new(240, 120, PixelFormat::Rgb8, rgb.clone(), None);
+        if let Ok(buf) = img_buf {
+            let png = docintel_core::image::encode_image_bytes(&buf, ImageFormatKind::Png, 90)
+                .unwrap_or_default();
+            assert!(std::fs::write(&img_p, png).is_ok());
+        }
+        let pdf_p = dir.join("scan_prof.pdf");
+        let pdf_bytes = build_searchable_pdf_from_rgb_pages(
+            &[SearchableRasterPage {
+                rgb_bytes: &rgb,
+                width_px: 240,
+                height_px: 120,
+                dpi: 150.0,
+                words: &[],
+            }],
+            &CancelToken::new(),
+        )
+        .unwrap_or_default();
+        assert!(std::fs::write(&pdf_p, pdf_bytes).is_ok());
+
+        let img_res = ocr_images_with_profile(
+            ws_str.clone(),
+            models_str.clone(),
+            vec![img_p.to_string_lossy().to_string()],
+            out_str.clone(),
+            Some("prof_img".to_string()),
+            custom.clone(),
+        );
+        assert!(
+            img_res.is_ok(),
+            "ocr_images_with_profile failed: {img_res:?}"
+        );
+
+        let pdf_res = ocr_pdf_with_profile(
+            ws_str.clone(),
+            models_str.clone(),
+            pdf_p.to_string_lossy().to_string(),
+            out_str.clone(),
+            Some("prof_pdf".to_string()),
+            "full".to_string(),
+            Vec::new(),
+            custom,
+        );
+        assert!(pdf_res.is_ok(), "ocr_pdf_with_profile failed: {pdf_res:?}");
+        if let Ok(ok_pdf) = pdf_res {
+            assert!(ok_pdf.docx_path.is_some());
+            assert!(ok_pdf.validation_passed);
+        }
+
+        let snap3 = set_active_processing_profile(
+            ws_str.clone(),
+            "preset_archival_high_accuracy".to_string(),
+        );
+        assert!(
+            matches!(snap3, Ok(ref s) if s.active_profile_id == "preset_archival_high_accuracy")
+        );
+        let snap4 = delete_processing_profile(ws_str, "custom_ledger_fast".to_string());
+        assert!(matches!(snap4, Ok(ref s) if s.profiles.len() == 3));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

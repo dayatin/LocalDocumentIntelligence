@@ -8,9 +8,9 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'api.freezed.dart';
 
-// These functions are ignored because they are not marked as `pub`: `apply_restoration_tuning`, `boxes_overlap`, `build_search_snippet`, `build_tuned_restoration_config`, `canonicalize_best_effort`, `clone_pdf_session`, `dir_bytes_and_files`, `emit_event`, `finalize_comparison_and_persist`, `fnv1a_hash`, `format_diff_reason_label`, `format_provenance_label`, `invalidate_cached_pdf_path`, `is_paused`, `map_batch_task_to_ffi`, `new`, `normalize_accent_palette`, `normalize_export_format`, `normalize_preferred_ep`, `normalize_theme_mode`, `now_epoch_secs_i64`, `ocr_block_kind_label`, `open_library_stores`, `open_or_reuse_pdf_for_path`, `open_workspace_db`, `page_ocr_to_ffi`, `parse_execution_provider_pref`, `parse_ocr_export_formats`, `probed_host_device_tier`, `register`, `resolve_workspace_ep_pref`, `run_streaming_batch_core`, `run_streaming_model_download_core`, `run_streaming_ocr_core`, `set_paused`, `to_ffi_library_doc`, `to_ffi_reconstruct_report`, `to_run_config`, `unix_timestamp_secs`, `verify_offline_subsystems`, `wait_while_paused`, `wake`, `with_pdf_runtime`
+// These functions are ignored because they are not marked as `pub`: `apply_restoration_tuning`, `boxes_overlap`, `build_profiles_snapshot`, `build_search_snippet`, `build_tuned_restoration_config`, `canonicalize_best_effort`, `clone_pdf_session`, `dir_bytes_and_files`, `emit_event`, `execute_batch_ocr_cfg_ffi`, `execute_image_ocr_req_ffi`, `execute_pdf_ocr_req_ffi`, `finalize_comparison_and_persist`, `fnv1a_hash`, `format_diff_reason_label`, `format_provenance_label`, `invalidate_cached_pdf_path`, `is_paused`, `map_batch_task_to_ffi`, `new`, `normalize_accent_palette`, `normalize_export_format`, `normalize_preferred_ep`, `normalize_theme_mode`, `now_epoch_secs_i64`, `ocr_block_kind_label`, `open_library_stores`, `open_or_reuse_pdf_for_path`, `open_workspace_db`, `page_ocr_to_ffi`, `parse_execution_provider_pref`, `parse_ocr_export_formats`, `parse_pdf_ocr_mode`, `probed_host_device_tier`, `register`, `resolve_workspace_ep_pref`, `run_streaming_batch_core`, `run_streaming_model_download_core`, `run_streaming_ocr_core`, `set_paused`, `to_ffi_library_doc`, `to_ffi_reconstruct_report`, `to_run_config`, `unix_timestamp_secs`, `verify_offline_subsystems`, `wait_while_paused`, `wake`, `with_pdf_runtime`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `ActiveBatchControl`, `JobPauseSignal`, `JobRegistrationGuard`, `PdfSessionEntry`, `PdfSessionRuntime`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`
 
 /// Returns workspace runtime topology confirming offline isolation outside `docintel-models`.
 Future<List<FfiSubsystemInfo>> getRuntimeTopology() =>
@@ -607,6 +607,43 @@ Future<FfiAppSettings> saveAppSettings({
   settings: settings,
 );
 
+/// Seeds canonical presets if needed and loads all persisted processing profiles + active ID (`4.1.1`).
+Future<FfiProcessingProfilesSnapshot> getProcessingProfiles({
+  required String workspaceDir,
+}) => RustLib.instance.api.crateApiGetProcessingProfiles(
+  workspaceDir: workspaceDir,
+);
+
+/// Validates and saves (insert or update) a [`FfiProcessingProfile`] into SQLite, optionally
+/// activating it immediately (`4.1.1`).
+Future<FfiProcessingProfilesSnapshot> saveProcessingProfile({
+  required String workspaceDir,
+  required FfiProcessingProfile profile,
+  required bool setActive,
+}) => RustLib.instance.api.crateApiSaveProcessingProfile(
+  workspaceDir: workspaceDir,
+  profile: profile,
+  setActive: setActive,
+);
+
+/// Switches the active persisted processing profile in SQLite (`4.1.1`).
+Future<FfiProcessingProfilesSnapshot> setActiveProcessingProfile({
+  required String workspaceDir,
+  required String profileId,
+}) => RustLib.instance.api.crateApiSetActiveProcessingProfile(
+  workspaceDir: workspaceDir,
+  profileId: profileId,
+);
+
+/// Deletes a custom user profile from SQLite (refuses built-in preset removal, `4.1.1`).
+Future<FfiProcessingProfilesSnapshot> deleteProcessingProfile({
+  required String workspaceDir,
+  required String profileId,
+}) => RustLib.instance.api.crateApiDeleteProcessingProfile(
+  workspaceDir: workspaceDir,
+  profileId: profileId,
+);
+
 /// Checks local OCR readiness by bridging `models_dir` into `LocalOcrModelRegistry` and probing
 /// local ONNX Runtime and optional Tesseract CLI binaries (`v2-2.1.1`, `REQ-OCR-001`).
 Future<FfiOcrEngineStatus> getOcrEngineStatus({required String modelsDir}) =>
@@ -887,6 +924,23 @@ Future<FfiImageOcrResult> ocrImagesToSearchablePdf({
   preserveOriginalScan: preserveOriginalScan,
 );
 
+/// Executes local Image / multi-page TIFF OCR configured by a unified [`FfiProcessingProfile`] (`4.1.1`).
+Future<FfiImageOcrResult> ocrImagesWithProfile({
+  required String workspaceDir,
+  required String modelsDir,
+  required List<String> inputPaths,
+  required String outputDir,
+  String? outputStem,
+  required FfiProcessingProfile profile,
+}) => RustLib.instance.api.crateApiOcrImagesWithProfile(
+  workspaceDir: workspaceDir,
+  modelsDir: modelsDir,
+  inputPaths: inputPaths,
+  outputDir: outputDir,
+  outputStem: outputStem,
+  profile: profile,
+);
+
 /// Runs streaming local PDF OCR (`"full"`, `"single"`, or `"selected"` mode) and generates a new
 /// searchable PDF plus optional TXT/DOCX/JSON/CSV/Markdown exports (`v1.2-2.3.1`).
 Future<FfiPdfOcrResult> ocrPdfToSearchablePdf({
@@ -919,6 +973,27 @@ Future<FfiPdfOcrResult> ocrPdfToSearchablePdf({
   preserveOriginalScan: preserveOriginalScan,
 );
 
+/// Executes streaming local PDF OCR configured by a unified [`FfiProcessingProfile`] (`4.1.1`).
+Future<FfiPdfOcrResult> ocrPdfWithProfile({
+  required String workspaceDir,
+  required String modelsDir,
+  required String inputPdfPath,
+  required String outputDir,
+  String? outputStem,
+  required String mode,
+  required List<int> selectedPages,
+  required FfiProcessingProfile profile,
+}) => RustLib.instance.api.crateApiOcrPdfWithProfile(
+  workspaceDir: workspaceDir,
+  modelsDir: modelsDir,
+  inputPdfPath: inputPdfPath,
+  outputDir: outputDir,
+  outputStem: outputStem,
+  mode: mode,
+  selectedPages: selectedPages,
+  profile: profile,
+);
+
 /// Enqueues files and/or folders into the persistent SQLite `batch_ocr_tasks` queue (`v1.2-2.3.1`).
 Future<List<FfiBatchOcrTask>> enqueueOcrBatchTasks({
   required String workspaceDir,
@@ -941,7 +1016,7 @@ Future<List<FfiBatchOcrTask>> listOcrBatchTasks({
   batchId: batchId,
 );
 
-/// Executes queued/recovered tasks in `batch_id` with per-document error isolation (`v1.2-2.3.1`).
+/// Runs persistent batch OCR over queued files for `batch_id` with bounded concurrency (`v1.2-2.3.1`).
 Future<FfiBatchOcrRunReport> runOcrBatchQueue({
   required String workspaceDir,
   required String modelsDir,
@@ -962,6 +1037,21 @@ Future<FfiBatchOcrRunReport> runOcrBatchQueue({
   enablePreprocess: enablePreprocess,
   renderDpi: renderDpi,
   maxConcurrentJobs: maxConcurrentJobs,
+);
+
+/// Executes persistent batch OCR configured by a unified [`FfiProcessingProfile`] (`4.1.1`).
+Future<FfiBatchOcrRunReport> runOcrBatchWithProfile({
+  required String workspaceDir,
+  required String modelsDir,
+  required String batchId,
+  required String outputDir,
+  required FfiProcessingProfile profile,
+}) => RustLib.instance.api.crateApiRunOcrBatchWithProfile(
+  workspaceDir: workspaceDir,
+  modelsDir: modelsDir,
+  batchId: batchId,
+  outputDir: outputDir,
+  profile: profile,
 );
 
 /// Resets failed, paused, or cancelled tasks in `batch_id` back to `queued` for retry (`v1.2-2.3.1`).
@@ -4617,6 +4707,343 @@ class FfiPdfSplitResult {
           outputDir == other.outputDir &&
           totalParts == other.totalParts &&
           parts == other.parts;
+}
+
+/// FFI-safe OCR accuracy/memory tier (`Tiny`, `Standard`, `Accurate`, `4.1.1`).
+enum FfiProcessingAccuracyTier {
+  /// Fast INT8 / compact detector resolution (`640 px`).
+  tiny,
+
+  /// Balanced accuracy/latency detector resolution (`960 px`).
+  standard,
+
+  /// High-precision detector resolution (`1280 px`).
+  accurate,
+}
+
+/// FFI-safe named preset classification for [`FfiProcessingProfile`] (`4.1.1`).
+enum FfiProcessingPresetKind {
+  /// Fast triage scan (`150 DPI`, tiny tier).
+  fastScan,
+
+  /// Clean digital `#FFFFFF` reconstructed book default (`200 DPI`, standard tier).
+  cleanDigitalBook,
+
+  /// High-accuracy archival restoration and multi-format export (`300 DPI`, accurate tier).
+  archivalHighAccuracy,
+
+  /// User-customized persisted profile.
+  custom,
+}
+
+/// Unified end-to-end processing profile exposed across `docintel-ffi` (`4.1.1`).
+class FfiProcessingProfile {
+  /// Stable profile identifier.
+  final String id;
+
+  /// Human-readable display label.
+  final String name;
+
+  /// Preset family kind.
+  final FfiProcessingPresetKind preset;
+
+  /// True for protected built-in presets.
+  final bool isBuiltin;
+
+  /// OCR model accuracy tier.
+  final FfiProcessingAccuracyTier accuracyTier;
+
+  /// Ordered OCR language tags.
+  final List<String> languages;
+
+  /// Force OCR even on digital-text PDF pages.
+  final bool forceOcrAllPages;
+
+  /// Enable XY-cut multi-column reading-order reconstruction.
+  final bool preserveLayoutColumns;
+
+  /// Enable structured table extraction and normalization.
+  final bool detectTables;
+
+  /// Mask text boxes and isolate sub-page non-text diagrams.
+  final bool isolateFigures;
+
+  /// Flag suspected handwritten or low-confidence strokes.
+  final bool detectHandwriting;
+
+  /// Embed SIL OFL-1.1 vector fonts into clean digital PDFs.
+  final bool embedOflFonts;
+
+  /// Include OOXML provenance comments inside `.docx` exports.
+  final bool includeProvenanceComments;
+
+  /// Draw header shading and border grid rules around reconstructed PDF tables.
+  final bool drawTableRules;
+
+  /// Emit `/Outlines` bookmarks for reconstructed headings.
+  final bool emitOutlines;
+
+  /// Confidence threshold (`0.0..=1.0`) below which spans flag uncertain.
+  final double uncertaintyThreshold;
+
+  /// Auto-correct `0°/90°/180°/270°` coarse rotation and 180° text lines.
+  final bool autoOrient90180;
+
+  /// Apply fine projection-profile deskew (`±15°`).
+  final bool deskew;
+
+  /// Detect outer page edges and crop excess scanner borders.
+  final bool autoCropPage;
+
+  /// Trim dark margins and book-spine gutter shadows.
+  final bool removeDarkMargins;
+
+  /// Flatten trapezoidal camera perspective warp.
+  final bool rectifyPerspective;
+
+  /// Apply edge-preserving noise suppression prior to OCR.
+  final bool denoise;
+
+  /// Remove uneven illumination and cast shadows.
+  final bool removeShadows;
+
+  /// Synthesize clean `#FFFFFF` paper background while keeping anti-aliased ink.
+  final bool whitenBackground;
+
+  /// Preserve embedded color photographs/diagrams during background whitening.
+  final bool preserveColorRegions;
+
+  /// Apply Sauvola local B&W thresholding.
+  final bool adaptiveThreshold;
+
+  /// Primary PDF synthesis mode (`CleanDigitalReconstructed` vs `PreserveOriginalScan`).
+  final FfiProfileOutputMode outputMode;
+
+  /// Additional companion export formats.
+  final List<FfiProfileCompanionFormat> companionFormats;
+
+  /// Combine multi-image inputs into a single multi-page PDF.
+  final bool combineImagesIntoPdf;
+
+  /// PDF stream compression strategy.
+  final FfiProfileCompressionKind compression;
+
+  /// Render resolution in DPI (`72..=600`).
+  final int renderDpi;
+
+  /// Preferred ONNX Runtime hardware execution provider.
+  final FfiProfileEpPreference epPreference;
+
+  /// Intra-pipeline worker thread count hint (`0` = auto).
+  final int workerThreads;
+
+  /// Max concurrent batch OCR documents (`0` = auto tier limit).
+  final int batchConcurrency;
+
+  const FfiProcessingProfile({
+    required this.id,
+    required this.name,
+    required this.preset,
+    required this.isBuiltin,
+    required this.accuracyTier,
+    required this.languages,
+    required this.forceOcrAllPages,
+    required this.preserveLayoutColumns,
+    required this.detectTables,
+    required this.isolateFigures,
+    required this.detectHandwriting,
+    required this.embedOflFonts,
+    required this.includeProvenanceComments,
+    required this.drawTableRules,
+    required this.emitOutlines,
+    required this.uncertaintyThreshold,
+    required this.autoOrient90180,
+    required this.deskew,
+    required this.autoCropPage,
+    required this.removeDarkMargins,
+    required this.rectifyPerspective,
+    required this.denoise,
+    required this.removeShadows,
+    required this.whitenBackground,
+    required this.preserveColorRegions,
+    required this.adaptiveThreshold,
+    required this.outputMode,
+    required this.companionFormats,
+    required this.combineImagesIntoPdf,
+    required this.compression,
+    required this.renderDpi,
+    required this.epPreference,
+    required this.workerThreads,
+    required this.batchConcurrency,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      name.hashCode ^
+      preset.hashCode ^
+      isBuiltin.hashCode ^
+      accuracyTier.hashCode ^
+      languages.hashCode ^
+      forceOcrAllPages.hashCode ^
+      preserveLayoutColumns.hashCode ^
+      detectTables.hashCode ^
+      isolateFigures.hashCode ^
+      detectHandwriting.hashCode ^
+      embedOflFonts.hashCode ^
+      includeProvenanceComments.hashCode ^
+      drawTableRules.hashCode ^
+      emitOutlines.hashCode ^
+      uncertaintyThreshold.hashCode ^
+      autoOrient90180.hashCode ^
+      deskew.hashCode ^
+      autoCropPage.hashCode ^
+      removeDarkMargins.hashCode ^
+      rectifyPerspective.hashCode ^
+      denoise.hashCode ^
+      removeShadows.hashCode ^
+      whitenBackground.hashCode ^
+      preserveColorRegions.hashCode ^
+      adaptiveThreshold.hashCode ^
+      outputMode.hashCode ^
+      companionFormats.hashCode ^
+      combineImagesIntoPdf.hashCode ^
+      compression.hashCode ^
+      renderDpi.hashCode ^
+      epPreference.hashCode ^
+      workerThreads.hashCode ^
+      batchConcurrency.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiProcessingProfile &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          name == other.name &&
+          preset == other.preset &&
+          isBuiltin == other.isBuiltin &&
+          accuracyTier == other.accuracyTier &&
+          languages == other.languages &&
+          forceOcrAllPages == other.forceOcrAllPages &&
+          preserveLayoutColumns == other.preserveLayoutColumns &&
+          detectTables == other.detectTables &&
+          isolateFigures == other.isolateFigures &&
+          detectHandwriting == other.detectHandwriting &&
+          embedOflFonts == other.embedOflFonts &&
+          includeProvenanceComments == other.includeProvenanceComments &&
+          drawTableRules == other.drawTableRules &&
+          emitOutlines == other.emitOutlines &&
+          uncertaintyThreshold == other.uncertaintyThreshold &&
+          autoOrient90180 == other.autoOrient90180 &&
+          deskew == other.deskew &&
+          autoCropPage == other.autoCropPage &&
+          removeDarkMargins == other.removeDarkMargins &&
+          rectifyPerspective == other.rectifyPerspective &&
+          denoise == other.denoise &&
+          removeShadows == other.removeShadows &&
+          whitenBackground == other.whitenBackground &&
+          preserveColorRegions == other.preserveColorRegions &&
+          adaptiveThreshold == other.adaptiveThreshold &&
+          outputMode == other.outputMode &&
+          companionFormats == other.companionFormats &&
+          combineImagesIntoPdf == other.combineImagesIntoPdf &&
+          compression == other.compression &&
+          renderDpi == other.renderDpi &&
+          epPreference == other.epPreference &&
+          workerThreads == other.workerThreads &&
+          batchConcurrency == other.batchConcurrency;
+}
+
+/// Snapshot of persisted built-in + custom presets and active profile identifier (`4.1.1`).
+class FfiProcessingProfilesSnapshot {
+  /// Ordered list of built-in and custom user processing profiles.
+  final List<FfiProcessingProfile> profiles;
+
+  /// Currently active persisted profile ID.
+  final String activeProfileId;
+
+  const FfiProcessingProfilesSnapshot({
+    required this.profiles,
+    required this.activeProfileId,
+  });
+
+  @override
+  int get hashCode => profiles.hashCode ^ activeProfileId.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiProcessingProfilesSnapshot &&
+          runtimeType == other.runtimeType &&
+          profiles == other.profiles &&
+          activeProfileId == other.activeProfileId;
+}
+
+/// FFI-safe companion export format option (`4.1.1`).
+enum FfiProfileCompanionFormat {
+  /// Plain UTF-8 text (`.txt`).
+  txt,
+
+  /// Editable OOXML Word document (`.docx`).
+  docx,
+
+  /// Structured JSON OCR payload (`.json`).
+  json,
+
+  /// Comma-separated structured tables (`.csv`).
+  csv,
+
+  /// Tab-separated structured tables (`.tsv`).
+  tsv,
+
+  /// Multi-sheet OOXML Excel workbook (`.xlsx`).
+  xlsx,
+
+  /// Semantic Markdown (`.md`).
+  markdown,
+
+  /// Isolated cropped diagram images (`.png`).
+  extractedFigures,
+}
+
+/// FFI-safe raster stream compression mode (`4.1.1`).
+enum FfiProfileCompressionKind {
+  /// Lossless zlib/Flate stream encoding.
+  flate,
+
+  /// Lossy DCT JPEG encoding.
+  jpeg,
+
+  /// Automatic encoding selection.
+  auto,
+}
+
+/// FFI-safe ONNX Runtime hardware execution provider preference (`4.1.1`).
+enum FfiProfileEpPreference {
+  /// Automatic fastest verified EP with CPU fallback.
+  auto,
+
+  /// Deterministic CPU-only execution.
+  cpuOnly,
+
+  /// Windows DirectML GPU/NPU acceleration.
+  directMl,
+
+  /// Apple CoreML ANE/GPU acceleration.
+  coreMl,
+
+  /// ARM/x86 XNNPACK SIMD acceleration.
+  xnnpack,
+}
+
+/// FFI-safe primary synthesized PDF output mode (`4.1.1`).
+enum FfiProfileOutputMode {
+  /// Clean `#FFFFFF` digital reconstructed PDF (`pdf_emitter.rs`).
+  cleanDigitalReconstructed,
+
+  /// Preserve original scan raster with hidden `3 Tr` searchable text overlay.
+  preserveOriginalScan,
 }
 
 /// Outcome returned when writing a reconstructed `.docx`, `.pdf`, `.md`, or `.json` artifact (`v2-4.1.1`).

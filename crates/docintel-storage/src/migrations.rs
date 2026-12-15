@@ -113,6 +113,21 @@ CREATE INDEX IF NOT EXISTS idx_batch_ocr_tasks_batch_status
     ON batch_ocr_tasks(batch_id, status);
 "#;
 
+const MIGRATION_004_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS processing_profiles (
+    profile_id TEXT PRIMARY KEY NOT NULL,
+    name TEXT NOT NULL,
+    preset_kind TEXT NOT NULL,
+    profile_json TEXT NOT NULL,
+    is_builtin INTEGER NOT NULL DEFAULT 0 CHECK (is_builtin IN (0, 1)),
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_processing_profiles_order
+    ON processing_profiles(is_builtin DESC, updated_at DESC, profile_id ASC);
+"#;
+
 struct Migration {
     version: u32,
     name: &'static str,
@@ -134,6 +149,11 @@ const MIGRATIONS: &[Migration] = &[
         version: 3,
         name: "batch_ocr_tasks",
         sql: MIGRATION_003_SQL,
+    },
+    Migration {
+        version: 4,
+        name: "processing_profiles",
+        sql: MIGRATION_004_SQL,
     },
 ];
 
