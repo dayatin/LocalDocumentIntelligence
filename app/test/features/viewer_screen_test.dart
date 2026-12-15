@@ -2488,9 +2488,17 @@ void main() {
     expect(staleRes, isNull);
     expect(container.read(documentViewerProvider).isRunningOcr, isFalse);
 
-    // 3. Exporting reconstructed PDF triggers real PDF rasterization in Split Diff Canvas.
+    // 3. Toggling Split Diff materializes real reconstructed PDF when available & cleans up temp files on dispose,
+    //    and explicit Export Editable PDF switches Split Diff to the user-saved artifact.
     await ctrl.runReconstructionPreview(modelsDir: tempDir.path);
     await ctrl.toggleSplitDiffCanvas(enabled: true);
+    expect(
+      backend.reconstructExportCalls.any(
+        ((FfiReconstructFormat, String) call) =>
+            call.$1 == FfiReconstructFormat.reconstructedPdf,
+      ),
+      isTrue,
+    );
     backend.openedPaths.clear();
     await ctrl.exportReconstructedArtifact(
       dstPath: reconPdf.path,

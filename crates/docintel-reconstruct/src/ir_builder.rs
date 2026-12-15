@@ -3,7 +3,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use docintel_ocr::{OcrBlockKind, PageOcrResult};
+use docintel_ocr::{
+    extract_tables_from_page, OcrBlockKind, OcrLine, OcrWord, PageOcrResult, TableConfig,
+};
 use docintel_pdf::{ExtractedImageObject, ExtractedPageText, ExtractedTextSpan};
 use docintel_types::ir::{
     BlockIr, BlockKind, DocumentIr, DocumentMetadata, PageIr, TableCell, TextSpan,
@@ -303,10 +305,107 @@ fn build_native_pdf_page(
 }
 
 fn native_spans_to_blocks(spans: &[ExtractedTextSpan]) -> DocIntelResult<Vec<BlockIr>> {
-    let valid_spans: Vec<&ExtractedTextSpan> =
+    let mut valid_spans: Vec<&ExtractedTextSpan> =
         spans.iter().filter(|s| !s.text.trim().is_empty()).collect();
     if valid_spans.is_empty() {
         return Ok(Vec::new());
+    }
+    valid_spans.sort_by(|a, b| {
+        a.bbox
+            .y0
+            .total_cmp(&b.bbox.y0)
+            .then_with(|| a.bbox.x0.total_cmp(&b.bbox.x0))
+    });
+
+    // Cluster coplanar native spans into visual horizontal rows so borderless tables inside
+    // digital PDFs feed `docintel-ocr::extract_tables_from_page` identically to scanned PDFs.
+    let mut rows: Vec<Vec<usize>> = Vec::new();
+    for (idx, sp) in valid_spans.iter().enumerate() {
+        let sp_yc = (sp.bbox.y0 + sp.bbox.y1) * 0.5;
+        let sp_h = sp.bbox.height().max(0.010);
+        if let Some(last_row) = rows.last_mut() {
+            let mut sum_yc = 0.0f32;
+            let mut sum_h = 0.0f32;
+            for &ri in last_row.iter() {
+                let b = valid_spans[ri].bbox;
+                sum_yc += (b.y0 + b.y1) * 0.5;
+                sum_h += b.height().max(0.010);
+            }
+            let n = last_row.len() as f32;
+            let row_yc = sum_yc / n;
+            let row_h = (sum_h / n).max(sp_h);
+            if (sp_yc - row_yc).abs() <= row_h * 0.6 {
+                last_row.push(idx);
+                continue;
+            }
+        }
+        rows.push(vec![idx]);
+    }
+
+    let full_conf = Confidence::new(1.0)?;
+    let mut ocr_lines: Vec<OcrLine> = Vec::with_capacity(rows.len());
+    for (r_ord, row) in rows.iter_mut().enumerate() {
+        row.sort_by(|&a, &b| valid_spans[a].bbox.x0.total_cmp(&valid_spans[b].bbox.x0));
+        let words: Vec<OcrWord> = row
+            .iter()
+            .map(|&idx| {
+                let sp = valid_spans[idx];
+                OcrWord {
+                    text: sp.text.trim().to_string(),
+                    bbox: sp.bbox,
+                    confidence: full_conf,
+                    uncertain: false,
+                    handwriting_suspected: false,
+                    provenance: Provenance::RecoveredDirect,
+                }
+            })
+            .collect();
+        let line_bbox = union_text_span_boxes(
+            &words
+                .iter()
+                .map(|w| TextSpan {
+                    text: w.text.clone(),
+                    bbox: w.bbox,
+                    confidence: full_conf,
+                    provenance: Provenance::RecoveredDirect,
+                    is_handwritten: false,
+                })
+                .collect::<Vec<_>>(),
+        )?;
+        let line_txt = words
+            .iter()
+            .map(|w| w.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        ocr_lines.push(OcrLine {
+            text: line_txt,
+            words,
+            bbox: line_bbox,
+            confidence: full_conf,
+            reading_order: u32::try_from(r_ord).unwrap_or(u32::MAX),
+            uncertain: false,
+        });
+    }
+
+    let mut consumed_span_indices: HashSet<usize> = HashSet::new();
+    let mut blocks = Vec::new();
+    if ocr_lines.len() >= 2 {
+        if let Ok(tbl_res) = extract_tables_from_page(
+            &ocr_lines,
+            &[],
+            false,
+            &TableConfig::default(),
+            &CancelToken::new(),
+        ) {
+            for r_idx in &tbl_res.consumed_line_indices {
+                if let Some(row) = rows.get(*r_idx) {
+                    consumed_span_indices.extend(row.iter().copied());
+                }
+            }
+            for t in tbl_res.tables {
+                blocks.push(t.to_ir_block(0));
+            }
+        }
     }
 
     let mut median_font = valid_spans
@@ -320,8 +419,6 @@ fn native_spans_to_blocks(spans: &[ExtractedTextSpan]) -> DocIntelResult<Vec<Blo
         median_font[(median_font.len() - 1) / 2]
     };
 
-    let full_conf = Confidence::new(1.0)?;
-    let mut blocks = Vec::new();
     let mut cur_group: Vec<TextSpan> = Vec::new();
     let mut prev_box: Option<NormalizedBBox> = None;
     let mut cur_is_heading = false;
@@ -354,7 +451,10 @@ fn native_spans_to_blocks(spans: &[ExtractedTextSpan]) -> DocIntelResult<Vec<Blo
         Ok(())
     };
 
-    for s in valid_spans {
+    for (idx, s) in valid_spans.into_iter().enumerate() {
+        if consumed_span_indices.contains(&idx) {
+            continue;
+        }
         let is_heading = s.font_size_pt.is_some_and(|pt| pt >= body_font_pt * 1.25) && s.is_bold;
         let large_y_jump =
             prev_box.is_some_and(|pb| (s.bbox.y0 - pb.y1) > pb.height().max(0.015) * 1.2);

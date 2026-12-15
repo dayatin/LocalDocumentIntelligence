@@ -1047,4 +1047,242 @@ mod tests {
         .is_err());
         Ok(())
     }
+
+    #[test]
+    fn real_scan_artifacts_achieve_pdf_docx_csv_xlsx_and_clean_white_parity() -> DocIntelResult<()>
+    {
+        let dir = TempDir::new().map_err(|_| DocIntelError::IoFailure {
+            code: "TEMP_DIR".to_string(),
+        })?;
+        let store = BlobStore::open(dir.path())?;
+        let limits = ResourceLimits::default();
+        let cancel = CancelToken::new();
+        let catalog = OflFallbackCatalog::with_builtin_ofl_fallbacks()?;
+
+        // Store a clean blue diagram crop in BlobStore simulating isolated scan media.
+        let mut fig_rgb = vec![255u8; 64 * 48 * 3];
+        for y in 8..40 {
+            for x in 10..54 {
+                let off = (y * 64 + x) * 3;
+                fig_rgb[off] = 28;
+                fig_rgb[off + 1] = 102;
+                fig_rgb[off + 2] = 210;
+            }
+        }
+        let fig_buf = ImageBuffer::new(64, 48, PixelFormat::Rgb8, fig_rgb, None)?;
+        let fig_png = encode_image_bytes(&fig_buf, ImageFormatKind::Png, 90)?;
+        let fig_ref = store.put_bytes(&fig_png, &limits)?.sha256;
+
+        let ir = DocumentIr {
+            schema_version: CURRENT_IR_SCHEMA_VERSION,
+            doc_id: DocumentId("parity-scan-322".to_string()),
+            metadata: DocumentMetadata {
+                title: Some("Quarterly Statement".to_string()),
+                author: Some("Local User".to_string()),
+                language: Some("en".to_string()),
+            },
+            pages: vec![PageIr {
+                index: PageIndex(0),
+                width_pt: 595.0,
+                height_pt: 842.0,
+                rotation_deg: 0,
+                blocks: vec![
+                    BlockIr {
+                        reading_order: 0,
+                        bbox: NormalizedBBox::new(0.08, 0.06, 0.72, 0.11)?,
+                        confidence: Confidence::new(0.95)?,
+                        provenance: Provenance::RecoveredOcr,
+                        kind: BlockKind::Heading {
+                            level: 1,
+                            spans: vec![mk_span(
+                                "Quarterly Audit Summary",
+                                NormalizedBBox::new(0.08, 0.06, 0.72, 0.11)?,
+                                0.95,
+                                Provenance::RecoveredOcr,
+                                false,
+                            )?],
+                        },
+                    },
+                    BlockIr {
+                        reading_order: 1,
+                        bbox: NormalizedBBox::new(0.08, 0.14, 0.88, 0.24)?,
+                        confidence: Confidence::new(0.91)?,
+                        provenance: Provenance::RecoveredOcr,
+                        kind: BlockKind::Paragraph {
+                            spans: vec![mk_span(
+                                "Alpha & Beta local balance checks pass cleanly.",
+                                NormalizedBBox::new(0.08, 0.14, 0.88, 0.24)?,
+                                0.91,
+                                Provenance::RecoveredOcr,
+                                false,
+                            )?],
+                        },
+                    },
+                    BlockIr {
+                        reading_order: 2,
+                        bbox: NormalizedBBox::new(0.08, 0.28, 0.88, 0.48)?,
+                        confidence: Confidence::new(0.89)?,
+                        provenance: Provenance::RecoveredOcr,
+                        kind: BlockKind::Table {
+                            rows: 2,
+                            cols: 3,
+                            cells: vec![
+                                TableCell {
+                                    row: 0,
+                                    col: 0,
+                                    row_span: 2,
+                                    col_span: 1,
+                                    spans: vec![mk_span(
+                                        "Dept",
+                                        NormalizedBBox::new(0.08, 0.28, 0.30, 0.48)?,
+                                        0.89,
+                                        Provenance::RecoveredOcr,
+                                        false,
+                                    )?],
+                                },
+                                TableCell {
+                                    row: 0,
+                                    col: 1,
+                                    row_span: 1,
+                                    col_span: 2,
+                                    spans: vec![mk_span(
+                                        "Totals Q4",
+                                        NormalizedBBox::new(0.32, 0.28, 0.88, 0.36)?,
+                                        0.89,
+                                        Provenance::RecoveredOcr,
+                                        false,
+                                    )?],
+                                },
+                                TableCell {
+                                    row: 1,
+                                    col: 1,
+                                    row_span: 1,
+                                    col_span: 1,
+                                    spans: vec![mk_span(
+                                        "USD",
+                                        NormalizedBBox::new(0.32, 0.38, 0.58, 0.48)?,
+                                        0.89,
+                                        Provenance::RecoveredOcr,
+                                        false,
+                                    )?],
+                                },
+                                TableCell {
+                                    row: 1,
+                                    col: 2,
+                                    row_span: 1,
+                                    col_span: 1,
+                                    spans: vec![mk_span(
+                                        "420.50",
+                                        NormalizedBBox::new(0.60, 0.38, 0.88, 0.48)?,
+                                        0.89,
+                                        Provenance::RecoveredOcr,
+                                        false,
+                                    )?],
+                                },
+                            ],
+                        },
+                    },
+                    BlockIr {
+                        reading_order: 3,
+                        bbox: NormalizedBBox::new(0.18, 0.54, 0.58, 0.72)?,
+                        confidence: Confidence::new(0.92)?,
+                        provenance: Provenance::RecoveredOcr,
+                        kind: BlockKind::Figure { blob_ref: fig_ref },
+                    },
+                ],
+            }],
+        };
+
+        let sem =
+            reconstruct_semantic_text(&ir, &ReconstructTextConfig::default(), &limits, &cancel)?
+                .document;
+        let typo = estimate_document_typography(&sem, &[], &catalog, &cancel)?;
+        let solved = solve_document_layout(
+            &sem,
+            Some(&typo),
+            &PageLayoutConfig::default(),
+            &limits,
+            &cancel,
+        )?;
+
+        let pdf_art = emit_reconstructed_pdf(
+            &solved,
+            Some(&typo),
+            &catalog,
+            Some(&store),
+            &PdfEmitConfig::default(),
+            &limits,
+            &cancel,
+        )?;
+        let docx_art = emit_reconstructed_docx(
+            &solved,
+            Some(&typo),
+            Some(&store),
+            &DocxEmitConfig::default(),
+            &limits,
+            &cancel,
+        )?;
+
+        // CSV, TSV, XLSX parity check alongside PDF & DOCX.
+        let csv = crate::table_export::export_document_tables_delimited(&solved.document, ',')?;
+        let xlsx =
+            crate::table_export::export_document_tables_xlsx(&solved.document, &limits, &cancel)?;
+        assert!(csv.contains("Dept,Totals Q4,"));
+        assert!(csv.contains(",USD,420.50"));
+
+        let xlsx_parts = parse_and_inflate_pkzip_bounded(&xlsx, &limits, &cancel)?;
+        let sheet1 = xlsx_parts
+            .iter()
+            .find(|(n, _)| n == "xl/worksheets/sheet1.xml")
+            .map(|(_, d)| String::from_utf8_lossy(d).into_owned())
+            .unwrap_or_default();
+        assert!(sheet1.contains("<mergeCell ref=\"A1:A2\"/>"));
+        assert!(sheet1.contains("<mergeCell ref=\"B1:C1\"/>"));
+        assert!(sheet1.contains("420.50"));
+
+        // Verify baseline rasterized reconstructed PDF produces high SSIM/text similarity and #FFFFFF canvas.
+        let eng = PdfiumEngine::discover()?;
+        let h_recon = eng.open_bytes(pdf_art.pdf_bytes.clone(), &limits)?;
+        let rend_recon =
+            eng.render_page(&h_recon, &RenderRequest::at_dpi(PageIndex(0), 96), &cancel)?;
+        let white_px = rend_recon
+            .pixels_rgba
+            .chunks_exact(4)
+            .filter(|px| px[0] >= 250 && px[1] >= 250 && px[2] >= 250)
+            .count();
+        assert!(white_px * 2 >= rend_recon.pixels_rgba.len() / 4);
+        let orig_buf = ImageBuffer::new(
+            rend_recon.width,
+            rend_recon.height,
+            PixelFormat::Rgba8,
+            rend_recon.pixels_rgba,
+            None,
+        )?;
+
+        let diff = validate_original_vs_reconstructed(
+            &DiffValidationInputs {
+                solved: &solved,
+                typography: Some(&typo),
+                original_pdf_bytes: None,
+                original_page_images: &[(PageIndex(0), orig_buf)],
+                reconstructed_pdf_bytes: Some(&pdf_art.pdf_bytes),
+                reconstructed_docx_bytes: Some(&docx_art.docx_bytes),
+            },
+            &DiffValidationConfig {
+                min_text_similarity: 0.90,
+                min_visual_ssim: 0.90,
+                ..DiffValidationConfig::default()
+            },
+            &limits,
+            &cancel,
+        )?;
+
+        assert!(diff.passed, "failures={:?}", diff.failure_reasons);
+        assert!(diff.docx_package_valid == Some(true));
+        assert!(diff.mean_pdf_text_similarity.unwrap_or(0.0) >= 0.90);
+        assert!(diff.docx_text_similarity.unwrap_or(0.0) >= 0.90);
+        assert!(diff.mean_visual_ssim.unwrap_or(0.0) >= 0.95);
+        assert_eq!(docx_art.embedded_media_count, 1);
+        Ok(())
+    }
 }

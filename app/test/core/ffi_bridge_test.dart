@@ -1384,6 +1384,23 @@ void main() {
     final FfiOpenedPdfDocument reopened =
         await service.openPdfDocument(path: outPdf);
     expect(reopened.pageCount, equals(2));
+    final FfiRenderedPdfBitmap reconRaster = await service.renderPdfPagePreview(
+      docId: reopened.docId,
+      pageIndex: 0,
+      dpi: 96,
+    );
+    int whitePixels = 0;
+    for (int i = 0; i + 3 < reconRaster.rgbaBytes.length; i += 4) {
+      if (reconRaster.rgbaBytes[i] >= 250 &&
+          reconRaster.rgbaBytes[i + 1] >= 250 &&
+          reconRaster.rgbaBytes[i + 2] >= 250) {
+        whitePixels += 1;
+      }
+    }
+    expect(
+      whitePixels * 2,
+      greaterThanOrEqualTo(reconRaster.rgbaBytes.length ~/ 4),
+    );
     await service.closePdfDocument(reopened.docId);
 
     final String outMd =
@@ -1408,6 +1425,58 @@ void main() {
       File(outJson).readAsStringSync(),
       contains('docintel.reconstruct_diff.v1'),
     );
+
+    // Table export parity across CSV, TSV, and XLSX from reconstructed borderless table PDF.
+    final String tablePdf =
+        '${tempDir.path}${Platform.pathSeparator}reconstruct_table.pdf';
+    File(tablePdf).writeAsBytesSync(
+      _buildDartSinglePageTextPdf(
+        'BT\n/F1 12 Tf\n'
+        '72 720 Td\n(Item) Tj\n140 0 Td\n(Qty) Tj\n100 0 Td\n(Total) Tj\n'
+        'ET\n'
+        'BT\n/F1 12 Tf\n'
+        '72 695 Td\n(Widget) Tj\n140 0 Td\n(4) Tj\n100 0 Td\n(250.00) Tj\n'
+        'ET\n'
+        'BT\n/F1 12 Tf\n'
+        '72 670 Td\n(Service) Tj\n140 0 Td\n(2) Tj\n100 0 Td\n(120.00) Tj\n'
+        'ET\n',
+      ),
+      flush: true,
+    );
+    final String outCsv =
+        '${tempDir.path}${Platform.pathSeparator}tables.csv';
+    await service.exportReconstructedDocument(
+      srcPath: tablePdf,
+      dstPath: outCsv,
+      format: FfiReconstructFormat.csvTables,
+      options: opts,
+    );
+    final String csvTxt = File(outCsv).readAsStringSync();
+    expect(csvTxt, contains('Item,Qty,Total'));
+    expect(csvTxt, contains('Widget,4,250.00'));
+
+    final String outTsv =
+        '${tempDir.path}${Platform.pathSeparator}tables.tsv';
+    await service.exportReconstructedDocument(
+      srcPath: tablePdf,
+      dstPath: outTsv,
+      format: FfiReconstructFormat.tsvTables,
+      options: opts,
+    );
+    expect(File(outTsv).readAsStringSync(), contains('Service\t2\t120.00'));
+
+    final String outXlsx =
+        '${tempDir.path}${Platform.pathSeparator}tables.xlsx';
+    final FfiReconstructExportResult xlsxRes =
+        await service.exportReconstructedDocument(
+      srcPath: tablePdf,
+      dstPath: outXlsx,
+      format: FfiReconstructFormat.xlsxTables,
+      options: opts,
+    );
+    expect(xlsxRes.format, equals(FfiReconstructFormat.xlsxTables));
+    final List<int> xlsxBytes = File(outXlsx).readAsBytesSync();
+    expect(xlsxBytes.take(4).toList(), equals(<int>[0x50, 0x4b, 0x03, 0x04]));
   });
 
   test('Live FFI analyzeDocumentLocalAi, mergePdfDocumentsFfi, and splitPdfDocumentFfi execute 100% offline (v2-4.2.1)', () async {

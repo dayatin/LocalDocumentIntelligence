@@ -8,7 +8,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use docintel_core::image::{
-    preprocess_for_ocr, CoarseOrientation, ImageBuffer, OcrPreprocessConfig,
+    preprocess_for_ocr, rotate_image_coarse, CoarseOrientation, ImageBuffer, OcrPreprocessConfig,
 };
 use docintel_core::ocr::{OcrEngine, OcrOptions};
 use docintel_core::pdf::{
@@ -141,7 +141,10 @@ pub(crate) fn format_semantic_ir_to_markdown(doc: &DocumentIr) -> String {
                                 .map(|s| s.text.trim())
                                 .filter(|s| !s.is_empty())
                                 .collect();
-                            grid[r][c] = joined.join(" ").replace('|', "\\|");
+                            grid[r][c] = joined
+                                .join(" ")
+                                .replace(['\r', '\n'], " ")
+                                .replace('|', "\\|");
                         }
                     }
                     for (r_idx, row) in grid.iter().enumerate() {
@@ -350,13 +353,18 @@ pub(crate) fn run_reconstruction_pipeline(
         raw_ir = builder.build(cancel)?;
     } else {
         let (img, w_pt, h_pt) = decode_image_page_for_ocr(src_path, &limits, cancel)?;
-        orig_page_images.push((PageIndex(0), img.clone()));
         let pre = preprocess_for_ocr(
             &img,
             &OcrPreprocessConfig::restoration_defaults(),
             &limits,
             cancel,
         )?;
+        let baseline_orig = if pre.applied_coarse_rotation == CoarseOrientation::Deg0 {
+            img
+        } else {
+            rotate_image_coarse(&img, pre.applied_coarse_rotation)?
+        };
+        orig_page_images.push((PageIndex(0), baseline_orig));
         page_diagram_sources.push((PageIndex(0), pre.image.clone()));
         let (out_w_pt, out_h_pt) = match pre.applied_coarse_rotation {
             CoarseOrientation::Deg90Cw | CoarseOrientation::Deg270Cw => (h_pt, w_pt),

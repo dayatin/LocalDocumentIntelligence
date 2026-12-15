@@ -3,6 +3,7 @@
 //!
 //! Zero network dependencies permitted.
 
+use std::collections::HashSet;
 use std::fmt::Write as _;
 
 use docintel_types::ir::{BlockKind, DocumentIr, TableCell};
@@ -71,6 +72,7 @@ pub fn column_index_to_excel_letters(col_zero_based: u32) -> String {
 /// Extracts all structured [`BlockKind::Table`] blocks from `doc` in page & reading order.
 pub fn extract_document_table_sheets(doc: &DocumentIr) -> Vec<ExtractedTableSheet> {
     let mut out = Vec::new();
+    let mut used_names: HashSet<String> = HashSet::new();
     let mut table_ordinal = 1usize;
 
     for page in &doc.pages {
@@ -80,8 +82,19 @@ pub fn extract_document_table_sheets(doc: &DocumentIr) -> Vec<ExtractedTableShee
             } = &block.kind
             {
                 let (matrix, merges) = build_table_matrix(*rows, *cols, cells);
-                let safe_name = format!("Table{table_ordinal}_p{}", page.index.0 + 1);
-                let sheet_name: String = safe_name.chars().take(31).collect();
+                let mut sheet_name = sanitize_excel_sheet_name(&format!(
+                    "Table{table_ordinal}_p{}",
+                    page.index.0 + 1
+                ));
+                let mut suffix = 2usize;
+                while used_names.contains(&sheet_name) {
+                    sheet_name = sanitize_excel_sheet_name(&format!(
+                        "T{table_ordinal}_{suffix}_p{}",
+                        page.index.0 + 1
+                    ));
+                    suffix += 1;
+                }
+                used_names.insert(sheet_name.clone());
                 out.push(ExtractedTableSheet {
                     sheet_name,
                     page_index: page.index.0,
@@ -95,6 +108,22 @@ pub fn extract_document_table_sheets(doc: &DocumentIr) -> Vec<ExtractedTableShee
         }
     }
     out
+}
+
+fn sanitize_excel_sheet_name(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|ch| match ch {
+            ':' | '\\' | '/' | '?' | '*' | '[' | ']' => '_',
+            _ => ch,
+        })
+        .take(31)
+        .collect();
+    if cleaned.is_empty() {
+        "Table".to_string()
+    } else {
+        cleaned
+    }
 }
 
 /// Exports all tables in `doc` as UTF-8 RFC-4180 CSV (`','`) or TSV (`'\t'`).

@@ -656,16 +656,21 @@ fn write_table_ooxml(
 
     let r_cnt = usize::try_from(rows.max(1)).unwrap_or(1);
     let mut anchor_map: HashMap<(u32, u32), &TableCell> = HashMap::new();
-    let mut covered_map: HashMap<(u32, u32), (bool, bool)> = HashMap::new(); // (skipped_h, vmerge_continue)
+    // (skip_horizontal, vmerge_continuation_col_span)
+    let mut covered_map: HashMap<(u32, u32), (bool, u32)> = HashMap::new();
 
     for c in cells {
         anchor_map.insert((c.row, c.col), c);
+        let h_span = c.col_span.max(1);
         for dr in 0..c.row_span.max(1) {
-            for dc in 0..c.col_span.max(1) {
+            for dc in 0..h_span {
                 if dr == 0 && dc == 0 {
                     continue;
                 }
-                covered_map.insert((c.row + dr, c.col + dc), (dc > 0, dr > 0 && dc == 0));
+                covered_map.insert(
+                    (c.row + dr, c.col + dc),
+                    (dc > 0, if dr > 0 && dc == 0 { h_span } else { 0 }),
+                );
             }
         }
     }
@@ -674,14 +679,18 @@ fn write_table_ooxml(
         out.push_str("<w:tr>");
         let mut c = 0u32;
         while c < cols {
-            if let Some(&(skip_h, is_vcont)) = covered_map.get(&(r, c)) {
+            if let Some(&(skip_h, vmerge_col_span)) = covered_map.get(&(r, c)) {
                 if skip_h {
                     c += 1;
                     continue;
                 }
-                if is_vcont {
-                    out.push_str("<w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc>");
-                    c += 1;
+                if vmerge_col_span > 0 {
+                    out.push_str("<w:tc><w:tcPr>");
+                    if vmerge_col_span > 1 {
+                        let _ = write!(out, "<w:gridSpan w:val=\"{vmerge_col_span}\"/>");
+                    }
+                    out.push_str("<w:vMerge/></w:tcPr><w:p/></w:tc>");
+                    c += vmerge_col_span;
                     continue;
                 }
             }
@@ -1640,6 +1649,98 @@ mod tests {
             .err()
             .ok_or_else(|| DocIntelError::invalid_input("TEST", "expected bomb error"))?;
         assert!(matches!(err, DocIntelError::ResourceLimitExceeded { .. }));
+        Ok(())
+    }
+
+    #[test]
+    fn merged_2d_table_cells_emit_consistent_ooxml_grid_spans() -> DocIntelResult<()> {
+        let cancel = CancelToken::new();
+        let limits = ResourceLimits::default();
+        let box_t = NormalizedBBox::new(0.08, 0.12, 0.92, 0.35)?;
+        let span = |t: &str| -> DocIntelResult<TextSpan> {
+            Ok(TextSpan {
+                text: t.to_string(),
+                bbox: box_t,
+                confidence: docintel_types::Confidence::new(0.95)?,
+                provenance: Provenance::RecoveredOcr,
+                is_handwritten: false,
+            })
+        };
+        let doc = DocumentIr {
+            schema_version: CURRENT_IR_SCHEMA_VERSION,
+            doc_id: DocumentId("docx-2d-merge".to_string()),
+            metadata: DocumentMetadata::default(),
+            pages: vec![PageIr {
+                index: PageIndex(0),
+                width_pt: 595.0,
+                height_pt: 842.0,
+                rotation_deg: 0,
+                blocks: vec![BlockIr {
+                    reading_order: 0,
+                    bbox: box_t,
+                    confidence: docintel_types::Confidence::new(0.95)?,
+                    provenance: Provenance::RecoveredOcr,
+                    kind: BlockKind::Table {
+                        rows: 2,
+                        cols: 3,
+                        cells: vec![
+                            TableCell {
+                                row: 0,
+                                col: 0,
+                                row_span: 2,
+                                col_span: 2,
+                                spans: vec![span("Combined Header")?],
+                            },
+                            TableCell {
+                                row: 0,
+                                col: 2,
+                                row_span: 1,
+                                col_span: 1,
+                                spans: vec![span("Status")?],
+                            },
+                            TableCell {
+                                row: 1,
+                                col: 2,
+                                row_span: 1,
+                                col_span: 1,
+                                spans: vec![span("OK")?],
+                            },
+                        ],
+                    },
+                }],
+            }],
+        };
+        let solved = crate::page_layout::solve_document_layout(
+            &doc,
+            None,
+            &PageLayoutConfig::default(),
+            &limits,
+            &cancel,
+        )?;
+        let art = emit_reconstructed_docx(
+            &solved,
+            None,
+            None,
+            &DocxEmitConfig::default(),
+            &limits,
+            &cancel,
+        )?;
+        let rep = validate_docx_archive(&art.docx_bytes, &limits, &cancel)?;
+        assert!(rep.valid_zip_and_xml && rep.valid_ooxml_package);
+
+        let parts: HashMap<String, Vec<u8>> =
+            parse_and_inflate_pkzip_bounded(&art.docx_bytes, &limits, &cancel)?
+                .into_iter()
+                .collect();
+        let doc_xml = std::str::from_utf8(
+            parts
+                .get("word/document.xml")
+                .ok_or_else(|| DocIntelError::invalid_input("TEST", "missing document.xml"))?,
+        )
+        .unwrap_or("");
+        assert!(doc_xml.contains("<w:gridSpan w:val=\"2\"/><w:vMerge w:val=\"restart\"/>"));
+        assert!(doc_xml.contains("<w:gridSpan w:val=\"2\"/><w:vMerge/>"));
+        assert_eq!(doc_xml.matches("<w:tr>").count(), 2);
         Ok(())
     }
 }

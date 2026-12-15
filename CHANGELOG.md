@@ -1271,3 +1271,20 @@
 - `cargo fmt --all -- --check` (`0` diffs), `cargo clippy --workspace --all-targets -- -D warnings` (`0` warnings), `cargo deny --offline check` (`advisories ok, bans ok, licenses ok, sources ok`).
 - `cargo test -p docintel-reconstruct -p docintel-core -p docintel-pdf -p docintel-ffi --locked -- --test-threads=1` and `cargo test --workspace --locked -- --test-threads=1` (`262/262` across `30` test runners, `0` failed, `0` ignored).
 - `flutter analyze` (`0` issues), `flutter test --timeout 30s` (`112/112` passed), `audit_drift.py --subphase 3.2.1 --scan-stubs`, and `0` broken links across `64` tracked `.md` files.
+
+## [Subphase 3.2.2] — Reconstructed DOCX/Markdown/CSV/XLSX Parity & Split Diff Visual Fidelity (2026-12-15)
+### Fixed & Improved
+- **OOXML `.docx` 2D Merged Cells (`crates/docintel-reconstruct/src/docx_emitter.rs`):**
+  - Updated `write_table_ooxml` (`covered_map`) to track vertical-merge horizontal column span width so rows inside a 2D merged region (`row_span > 1 && col_span > 1`) emit `<w:gridSpan w:val="..."/>` alongside `<w:vMerge/>`, preserving consistent `<w:tblGrid>` column counts across every row.
+- **Native & Scan Table Extraction Parity + Sheet/Markdown Sanitization (`crates/docintel-reconstruct/src/{ir_builder,table_export}.rs`, `crates/docintel-ffi/src/reconstruct_bridge.rs`):**
+  - Updated `native_spans_to_blocks` (`ir_builder.rs`) to cluster coplanar native digital PDF spans into horizontal rows and invoke `docintel_ocr::extract_tables_from_page` identically to scanned OCR pages, enabling structured CSV, TSV, XLSX, DOCX, and Markdown table exports on both native PDFs and scanned documents.
+  - Added Excel forbidden-character sanitization (`:\/?*[]`) and collision-safe unique worksheet titles (`sanitize_excel_sheet_name`) in `extract_document_table_sheets` (`table_export.rs`).
+  - Sanitized embedded line breaks (`\r`/`\n`) inside Markdown table cells (`format_semantic_ir_to_markdown`) and aligned rotated raster scan originals (`rotate_image_coarse`) in `reconstruct_bridge.rs` before `validate_original_vs_reconstructed`.
+- **Flutter Split Diff Canvas Real-PDF Fidelity (`app/lib/features/viewer/document_viewer_controller.dart`):**
+  - Updated `_refreshSplitDiffAfterImage` to automatically materialize and clean up an app-private temporary clean-white reconstructed PDF (`_tempReconstructedPdfPath` / `_cleanupTempReconstructedPdf` on document switch/close/dispose) on first Split Diff toggle when no user-exported reconstructed PDF exists yet, and switched fallback canvas paper paint to crisp `#FFFFFF`.
+- **Tests:**
+  - Added `merged_2d_table_cells_emit_consistent_ooxml_grid_spans` (`docx_emitter.rs`), `real_scan_artifacts_achieve_pdf_docx_csv_xlsx_and_clean_white_parity` (`diff_validator.rs`), live FFI CSV/TSV/XLSX + `#FFFFFF` luminance checks (`ffi_bridge_test.dart`), and automatic Split Diff PDF preview assertion (`viewer_screen_test.dart`).
+### Verified
+- `cargo fmt --all -- --check` (`0` diffs), `cargo clippy --workspace --all-targets -- -D warnings` (`0` warnings), `cargo deny --offline check` (`advisories ok, bans ok, licenses ok, sources ok`).
+- `cargo test --workspace --locked -- --test-threads=1` (`264/264` across `30` test runners, `0` failed, `0` ignored), `verify_reconstruct.py --scope fast` (`docintel-reconstruct` `34/34`, `docintel-pdf` `32`+`1`).
+- `flutter analyze` (`0` issues), `flutter test --timeout 30s` (`112/112` passed), `audit_drift.py --subphase 3.2.2 --scan-stubs` (`Stub scan hits: 0`), and `0` broken links across `64` tracked `.md` files.

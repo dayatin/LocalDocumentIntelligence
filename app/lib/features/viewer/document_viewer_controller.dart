@@ -1079,6 +1079,10 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
   late EncodedImageFileDecoder _decodeEncodedImage;
   String? _openDocId;
   String? _lastReconstructedPdfPath;
+  String? _tempReconstructedPdfPath;
+  String? _lastReconstructModelsDir;
+  List<String> _lastReconstructLanguages = const <String>['en'];
+  bool _attemptedTempPdfPreview = false;
   StreamSubscription<FfiOcrStreamEvent>? _ocrSub;
   final Set<ui.Image> _liveImages = <ui.Image>{};
 
@@ -1124,6 +1128,20 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
     }
   }
 
+  void _cleanupTempReconstructedPdf() {
+    final String? tempPath = _tempReconstructedPdfPath;
+    _tempReconstructedPdfPath = null;
+    _attemptedTempPdfPreview = false;
+    if (tempPath != null && tempPath.isNotEmpty) {
+      try {
+        final File f = File(tempPath);
+        if (f.existsSync()) {
+          f.deleteSync();
+        }
+      } catch (_) {}
+    }
+  }
+
   void _disposeAllOwned(PdfViewerBackend backend) {
     _renderEpoch += 1;
     for (final ui.Image img in _liveImages) {
@@ -1133,6 +1151,7 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
     final String? docId = _openDocId;
     _openDocId = null;
     _lastReconstructedPdfPath = null;
+    _cleanupTempReconstructedPdf();
     if (docId != null) {
       backend.closeDocument(docId);
     }
@@ -1232,6 +1251,9 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
     final String? previousDocId = _openDocId;
     _openDocId = null;
     _lastReconstructedPdfPath = null;
+    _lastReconstructModelsDir = null;
+    _lastReconstructLanguages = const <String>['en'];
+    _cleanupTempReconstructedPdf();
     await _ocrSub?.cancel();
     _ocrSub = null;
     for (final ui.Image img in _liveImages) {
@@ -1751,10 +1773,47 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
     final int targetW = beforeImg.width.clamp(240, 1280);
     final int targetH = beforeImg.height.clamp(320, 1600);
 
-    // [V1.1-LOW-3] Prefer rasterizing the real exported reconstructed PDF page when available,
-    // falling back to the synthesized Markdown/diff layout sheet otherwise.
+    // Prefer rasterizing the real exported (or scoped temp) clean-white reconstructed PDF page,
+    // falling back to a crisp #FFFFFF layout sheet only if the PDF artifact is unavailable.
+    if ((_lastReconstructedPdfPath == null || _lastReconstructedPdfPath!.isEmpty) &&
+        !_attemptedTempPdfPreview &&
+        state.filePath != null &&
+        !state.isImageDocument &&
+        state.document != null) {
+      _attemptedTempPdfPreview = true;
+      try {
+        final String tempPath =
+            '${Directory.systemTemp.path}${Platform.pathSeparator}'
+            'docintel_split_recon_${DateTime.now().microsecondsSinceEpoch}.pdf';
+        final FfiReconstructExportResult res =
+            await _backend.exportReconstructedDocument(
+          srcPath: state.filePath!,
+          dstPath: tempPath,
+          format: FfiReconstructFormat.reconstructedPdf,
+          modelsDir: _lastReconstructModelsDir,
+          languages: _lastReconstructLanguages,
+          options: _activeReconstructOptions,
+        );
+        if (epoch != _renderEpoch || !state.showSplitDiffCanvas) {
+          try {
+            final File f = File(res.outputPath);
+            if (f.existsSync()) {
+              f.deleteSync();
+            }
+          } catch (_) {}
+          return;
+        }
+        _tempReconstructedPdfPath = res.outputPath;
+      } catch (_) {
+        // Fallback to clean layout preview canvas cleanly on transient preview error.
+      }
+    }
+
     ui.Image? rasterizedReconstructed;
-    final String? reconstructedPath = _lastReconstructedPdfPath;
+    final String? reconstructedPath =
+        (_lastReconstructedPdfPath != null && _lastReconstructedPdfPath!.isNotEmpty)
+            ? _lastReconstructedPdfPath
+            : _tempReconstructedPdfPath;
     if (reconstructedPath != null &&
         reconstructedPath.isNotEmpty &&
         File(reconstructedPath).existsSync()) {
@@ -1811,10 +1870,10 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
       );
       rasterizedReconstructed.dispose();
     } else {
-      // Paint clean reconstructed paper canvas background.
+      // Paint crisp #FFFFFF clean digital paper canvas background.
       canvas.drawRect(
         ui.Rect.fromLTWH(0, 0, targetW.toDouble(), targetH.toDouble()),
-        ui.Paint()..color = const ui.Color(0xFFFAF9F6),
+        ui.Paint()..color = const ui.Color(0xFFFFFFFF),
       );
       canvas.drawRect(
         ui.Rect.fromLTWH(0, 0, targetW.toDouble(), 34),
@@ -1917,6 +1976,9 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
       return null;
     }
     final int epoch = _renderEpoch;
+    _lastReconstructModelsDir = modelsDir;
+    _lastReconstructLanguages = List<String>.from(languages);
+    _cleanupTempReconstructedPdf();
     state = state.copyWith(
       isReconstructing: true,
       clearError: true,
@@ -1968,6 +2030,8 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
       return null;
     }
     final int epoch = _renderEpoch;
+    _lastReconstructModelsDir = modelsDir;
+    _lastReconstructLanguages = List<String>.from(languages);
     state = state.copyWith(
       isReconstructing: true,
       clearError: true,
@@ -1997,6 +2061,7 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
       };
       if (res.format == FfiReconstructFormat.reconstructedPdf) {
         _lastReconstructedPdfPath = res.outputPath;
+        _cleanupTempReconstructedPdf();
       }
       state = state.copyWith(
         isReconstructing: false,
