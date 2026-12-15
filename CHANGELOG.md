@@ -928,3 +928,11 @@
 
 ## [2026-12-14 CI Hotfix 2] - Strict Windows PowerShell Native Exit-Code Propagation (`ci.yml`, `build-platforms.yml`)
 - Added `$ErrorActionPreference = 'Stop'`, `$PSNativeCommandUseErrorActionPreference = $true`, and explicit `$LASTEXITCODE` checks across multi-command `pwsh` steps in `.github/workflows/build-platforms.yml` (`build-windows`) and `.github/workflows/ci.yml` (`offline-isolation-gate`) so non-zero exit codes from `python`, `cargo`, `flutter`, or `iscc` terminate immediately instead of being masked by subsequent commands.
+
+
+## [Subphase v1.2-0.1.1] - Universal Local OCR, Searchable PDF & Batch Processing Engine Audit & Roadmap (`VERIFIED`)
+- **Objective:** Perform a comprehensive read-only Rust & Flutter audit of existing OCR, image decoding/preprocessing, searchable PDF generation, batch scheduling, FFI, and UI/UX subsystems; publish a line-cited root-cause report; and establish a dependency-ordered `11`-subphase `v1.2` roadmap (`Stages v1.2-0` → `v1.2-4`).
+- **Changes:**
+  - `docs/audit/v1.2-universal-ocr-gap-analysis.md`: Published line-cited root-cause gap analysis covering reusable production assets, 4 critical `searchable.rs` defects, ONNX session reload/cls/batching/cache gaps, BMP/multi-page TIFF/orientation gaps, batch persistence/isolation gaps, and Flutter UI/navigation/models-dir bugs.
+  - `ROADMAP.md`, `PROJECT_STATUS.md`, `TODO.md`, `CHANGELOG.md`: Added `11` independently verifiable `v1.2` subphases (`v1.2-0.1.1`..`v1.2-4.1.1`, tickets `[V1.2-1]`..`[V1.2-11]`) with complexity ratings, time/token budgets, and semantic acceptance criteria.
+- **Verification:** `python scripts/verify_platform_matrix.py` (`5/5`), `python scripts/verify_requirements_traceability.py` (`87/87` `APPROVED`), and tracked Markdown relative link audit (`0` broken links).

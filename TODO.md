@@ -175,3 +175,19 @@
 - [ ] `[V1.1-LOW-2]` Scope Library poster card `Indexed`/`OCR Pending` status pills (`app/lib/features/library/library_screen.dart`) per individual document page status instead of workspace aggregate counts.
 - [ ] `[V1.1-LOW-3]` Render Split-Diff "After" comparison pane (`app/lib/features/viewer/document_viewer_controller.dart`) from rasterized `FfiReconstructExportResult` PDF pages in addition to synthesized Markdown/highlight layout sheets.
 - [ ] `[V1.1-LOW-4]` Route unimported `SelectedDocumentFile` `Open Viewer` shortcut (`app/lib/features/library/library_screen.dart`) through `importFilePath` consistently and propagate pre-probe errors cleanly in `BatchRestorationController.pickPdfDocument`.
+
+
+
+## 2026-12-15 — Subphase `v1.2-0.1.1` (Universal Local OCR, Searchable PDF & Batch Processing Engine Roadmap)
+
+- [x] `[V1.2-1]` Completed read-only Rust & Flutter technical audit, authored line-cited root-cause report (`docs/audit/v1.2-universal-ocr-gap-analysis.md`), and established the `11`-subphase `v1.2` roadmap (`v1.2-0.1.1`..`v1.2-4.1.1`) across `ROADMAP.md` §16, `PROJECT_STATUS.md`, `TODO.md`, and `CHANGELOG.md`.
+- [ ] `[V1.2-2]` Repair & harden `SearchablePdfGenerator` (`crates/docintel-pdf/src/searchable.rs`): collision-free font names (`/DocIntelOcrF1`, `/DocIntelOcrU*`), >254 unique Unicode glyph CMap + WinAnsi `0x80..=0x9F`, `/Rotate` + inherited `/MediaBox` coordinate transforms, and compressed streaming raster PDF assembly (`v1.2-1.1.1`).
+- [ ] `[V1.2-3]` Enable `BMP` & multi-page TIFF decoding, `90°/180°/270°` coarse orientation detection, and photo-safe `OcrPreprocessConfig` in `crates/docintel-image` (`v1.2-1.2.1`).
+- [ ] `[V1.2-4]` Wire `cls_session` 180° flip, width-bucketed mini-batching, process-wide `OcrEngineCache`, SQLite `SHA-256` content-hash OCR cache, and expanded language catalog + script detection (`v1.2-1.3.1`).
+- [ ] `[V1.2-5]` Implement unified single-image, multi-image (individual & combined), and multi-page TIFF OCR -> Searchable PDF + `TXT`/`DOCX`/`JSON`/`CSV`/figures + `OutputValidator` in `docintel-core` & `docintel-ffi` (`v1.2-2.1.1`).
+- [ ] `[V1.2-6]` Implement streaming cancellable/pausable single-page, selected-pages, and full-PDF OCR -> Searchable PDF with digital-vs-scanned detection and disk-backed intermediate page staging (`v1.2-2.2.1`).
+- [ ] `[V1.2-7]` Implement persistent SQLite mixed-batch OCR queue (PDFs + images + folders), per-document failure isolation, dynamic worker parallelism (removing `doc_exec_mutex`), pause/resume/cancel/retry/remove, throughput/ETA telemetry, and crash recovery (`v1.2-2.3.1`).
+- [ ] `[V1.2-8]` Add primary `OCR & Convert` navigation item (`Ctrl/Cmd+5`), `FilePickerService.pickFolder`, folder drag-and-drop, fix `AppSettingsStore` models-dir mismatch & `ModelsController` OCR status refresh, and build `OcrConvertScreen` (`v1.2-3.1.1`).
+- [ ] `[V1.2-9]` Build dedicated Batch Processing Centre UI (`app/lib/features/ocr/`) keeping Scan Restoration Studio intact, with live speed/ETA/page telemetry and all queue lifecycle & export controls (`v1.2-3.2.1`).
+- [ ] `[V1.2-10]` Enhance `DocumentViewerScreen` with OCR Selected Pages, Searchable PDF for images/non-Library PDFs/selected pages, View/Copy/Export Extracted Text, per-run language/DPI/preprocess options, and original-vs-OCR comparison (`v1.2-3.3.1`).
+- [ ] `[V1.2-11]` Execute all 15 offline E2E acceptance tests, corpus CER/WER, large-PDF CPU/EP benchmarks, independent review, and `v1.2.0` manifest/SBOM alignment & sign-off (`v1.2-4.1.1`).
