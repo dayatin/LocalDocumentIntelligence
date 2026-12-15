@@ -31,6 +31,7 @@ export 'generated/api.dart'
         FfiExtractedKeyValue,
         FfiHardwareCapabilityReport,
         FfiImageComparisonResult,
+        FfiImageOcrResult,
         FfiInstalledModelRecord,
         FfiInspectorBlockKind,
         FfiInspectorOverlayBlock,

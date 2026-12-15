@@ -529,17 +529,23 @@ class BatchRestorationController extends Notifier<BatchRestorationState> {
       return;
     }
     int pageCount = 1;
+    String? probeWarning;
     try {
       final FfiOpenedPdfDocument doc =
           await ref.read(docIntelFfiProvider).openPdfDocument(path: pdfFile.path);
       pageCount = doc.pageCount > 0 ? doc.pageCount : 1;
       await ref.read(docIntelFfiProvider).closePdfDocument(doc.docId);
-    } catch (_) {}
+    } catch (err) {
+      probeWarning = 'PDF page-count pre-probe fell back to page 1 ($err)';
+    }
     await loadPdfSource(
       path: pdfFile.path,
       title: pdfFile.name,
       pageCount: pageCount,
     );
+    if (probeWarning != null && state.errorMessage == null) {
+      state = state.copyWith(statusMessage: probeWarning);
+    }
   }
 
   /// Loads a PDF document source (from Viewer, Library, or file picker) and generates its preview.

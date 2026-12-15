@@ -145,6 +145,22 @@ abstract class PdfViewerBackend {
     List<int>? pageIndices,
   });
 
+  /// Runs universal image OCR and writes a searchable PDF (`[POST-V1.2-L2]`).
+  Future<FfiImageOcrResult> ocrImagesToSearchablePdf({
+    required String workspaceDir,
+    required String modelsDir,
+    required List<String> inputPaths,
+    required String outputDir,
+    String? outputStem,
+    bool combineIntoSinglePdf = true,
+    List<String> languages = const <String>['en'],
+    List<String> additionalExports = const <String>[],
+    bool enablePreprocess = true,
+    double dpi = 150.0,
+  }) {
+    throw UnimplementedError();
+  }
+
   Future<FfiReconstructionReport> reconstructDocumentPreview({
     required String srcPath,
     String? modelsDir,
@@ -484,6 +500,32 @@ class FfiPdfViewerBackend implements PdfViewerBackend {
         languages: languages,
         dpi: dpi,
         pageIndices: pageIndices,
+      );
+
+  @override
+  Future<FfiImageOcrResult> ocrImagesToSearchablePdf({
+    required String workspaceDir,
+    required String modelsDir,
+    required List<String> inputPaths,
+    required String outputDir,
+    String? outputStem,
+    bool combineIntoSinglePdf = true,
+    List<String> languages = const <String>['en'],
+    List<String> additionalExports = const <String>[],
+    bool enablePreprocess = true,
+    double dpi = 150.0,
+  }) =>
+      _ffi.ocrImagesToSearchablePdf(
+        workspaceDir: workspaceDir,
+        modelsDir: modelsDir,
+        inputPaths: inputPaths,
+        outputDir: outputDir,
+        outputStem: outputStem,
+        combineIntoSinglePdf: combineIntoSinglePdf,
+        languages: languages,
+        additionalExports: additionalExports,
+        enablePreprocess: enablePreprocess,
+        dpi: dpi,
       );
 
   @override
@@ -979,6 +1021,7 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
   late RgbaImageDecoder _decodeImage;
   late EncodedImageFileDecoder _decodeEncodedImage;
   String? _openDocId;
+  String? _lastReconstructedPdfPath;
   StreamSubscription<FfiOcrStreamEvent>? _ocrSub;
   final Set<ui.Image> _liveImages = <ui.Image>{};
 
@@ -1032,6 +1075,7 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
     _liveImages.clear();
     final String? docId = _openDocId;
     _openDocId = null;
+    _lastReconstructedPdfPath = null;
     if (docId != null) {
       backend.closeDocument(docId);
     }
@@ -1130,6 +1174,7 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
     final int epoch = ++_renderEpoch;
     final String? previousDocId = _openDocId;
     _openDocId = null;
+    _lastReconstructedPdfPath = null;
     await _ocrSub?.cancel();
     _ocrSub = null;
     for (final ui.Image img in _liveImages) {
@@ -1648,45 +1693,104 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
     final int epoch = _renderEpoch;
     final int targetW = beforeImg.width.clamp(240, 1280);
     final int targetH = beforeImg.height.clamp(320, 1600);
+
+    // [V1.1-LOW-3] Prefer rasterizing the real exported reconstructed PDF page when available,
+    // falling back to the synthesized Markdown/diff layout sheet otherwise.
+    ui.Image? rasterizedReconstructed;
+    final String? reconstructedPath = _lastReconstructedPdfPath;
+    if (reconstructedPath != null &&
+        reconstructedPath.isNotEmpty &&
+        File(reconstructedPath).existsSync()) {
+      String? tempDocId;
+      try {
+        final FfiOpenedPdfDocument reconDoc =
+            await _backend.openDocument(reconstructedPath);
+        tempDocId = reconDoc.docId;
+        if (reconDoc.pageCount > 0) {
+          final int pageIdx =
+              state.currentPageIndex.clamp(0, reconDoc.pageCount - 1);
+          final FfiRenderedPdfBitmap bmp = await _backend.renderPreview(
+            docId: reconDoc.docId,
+            pageIndex: pageIdx,
+            dpi: 96,
+            maxWidthPx: targetW,
+            maxHeightPx: targetH,
+          );
+          if (epoch == _renderEpoch) {
+            rasterizedReconstructed = await _decodeImage(
+              bmp.rgbaBytes,
+              bmp.width,
+              bmp.height,
+            );
+          }
+        }
+      } catch (_) {
+        rasterizedReconstructed = null;
+      } finally {
+        if (tempDocId != null) {
+          await _backend.closeDocument(tempDocId);
+        }
+      }
+    }
+    if (epoch != _renderEpoch) {
+      rasterizedReconstructed?.dispose();
+      return;
+    }
+
     final ui.PictureRecorder recorder = ui.PictureRecorder();
     final ui.Canvas canvas = ui.Canvas(recorder);
 
-    // Paint clean reconstructed paper canvas background.
-    canvas.drawRect(
-      ui.Rect.fromLTWH(0, 0, targetW.toDouble(), targetH.toDouble()),
-      ui.Paint()..color = const ui.Color(0xFFFAF9F6),
-    );
-    canvas.drawRect(
-      ui.Rect.fromLTWH(0, 0, targetW.toDouble(), 34),
-      ui.Paint()..color = const ui.Color(0xFFE8EDF6),
-    );
-
-    final List<String> lines = report.markdownPreview
-        .split('\n')
-        .where((String l) => l.trim().isNotEmpty)
-        .take(22)
-        .toList(growable: false);
-
-    final ui.ParagraphBuilder headerPb = ui.ParagraphBuilder(
-      ui.ParagraphStyle(fontSize: 13, fontWeight: ui.FontWeight.w700),
-    )
-      ..pushStyle(ui.TextStyle(color: const ui.Color(0xFF1E3A8A)))
-      ..addText(
-        'Reconstructed Sheet · Page ${state.currentPageIndex + 1} · ${report.directBlocksCount + report.ocrBlocksCount + report.inferredBlocksCount} blocks',
+    if (rasterizedReconstructed != null) {
+      canvas.drawImageRect(
+        rasterizedReconstructed,
+        ui.Rect.fromLTWH(
+          0,
+          0,
+          rasterizedReconstructed.width.toDouble(),
+          rasterizedReconstructed.height.toDouble(),
+        ),
+        ui.Rect.fromLTWH(0, 0, targetW.toDouble(), targetH.toDouble()),
+        ui.Paint()..filterQuality = ui.FilterQuality.medium,
       );
-    final ui.Paragraph headerPara = headerPb.build()
-      ..layout(ui.ParagraphConstraints(width: (targetW - 24).toDouble()));
-    canvas.drawParagraph(headerPara, const ui.Offset(12, 8));
+      rasterizedReconstructed.dispose();
+    } else {
+      // Paint clean reconstructed paper canvas background.
+      canvas.drawRect(
+        ui.Rect.fromLTWH(0, 0, targetW.toDouble(), targetH.toDouble()),
+        ui.Paint()..color = const ui.Color(0xFFFAF9F6),
+      );
+      canvas.drawRect(
+        ui.Rect.fromLTWH(0, 0, targetW.toDouble(), 34),
+        ui.Paint()..color = const ui.Color(0xFFE8EDF6),
+      );
 
-    final ui.ParagraphBuilder bodyPb = ui.ParagraphBuilder(
-      ui.ParagraphStyle(fontSize: 11, height: 1.35),
-    )..pushStyle(ui.TextStyle(color: const ui.Color(0xFF1F2937)));
-    for (final String line in lines) {
-      bodyPb.addText('${line.trim()}\n');
+      final List<String> lines = report.markdownPreview
+          .split('\n')
+          .where((String l) => l.trim().isNotEmpty)
+          .take(22)
+          .toList(growable: false);
+
+      final ui.ParagraphBuilder headerPb = ui.ParagraphBuilder(
+        ui.ParagraphStyle(fontSize: 13, fontWeight: ui.FontWeight.w700),
+      )
+        ..pushStyle(ui.TextStyle(color: const ui.Color(0xFF1E3A8A)))
+        ..addText(
+          'Reconstructed Sheet · Page ${state.currentPageIndex + 1} · ${report.directBlocksCount + report.ocrBlocksCount + report.inferredBlocksCount} blocks',
+        );
+      final ui.Paragraph headerPara = headerPb.build()
+        ..layout(ui.ParagraphConstraints(width: (targetW - 24).toDouble()));
+      canvas.drawParagraph(headerPara, const ui.Offset(12, 8));
+
+      final ui.ParagraphBuilder bodyPb = ui.ParagraphBuilder(
+        ui.ParagraphStyle(fontSize: 11, height: 1.35),
+      )..pushStyle(ui.TextStyle(color: const ui.Color(0xFF1F2937)));
+      for (final String line in lines) {
+        bodyPb.addText('${line.trim()}\n');
+      }
+      final ui.Paragraph bodyPara = bodyPb.build()
+        ..layout(ui.ParagraphConstraints(width: (targetW - 32).toDouble()));
+      canvas.drawParagraph(bodyPara, const ui.Offset(16, 46));
     }
-    final ui.Paragraph bodyPara = bodyPb.build()
-      ..layout(ui.ParagraphConstraints(width: (targetW - 32).toDouble()));
-    canvas.drawParagraph(bodyPara, const ui.Offset(16, 46));
 
     // Overlay matching page diff span highlights synchronized with selected/hovered order.
     for (final FfiReconstructHighlightSpan span in report.highlightedSpans) {
@@ -1834,12 +1938,19 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
         FfiReconstructFormat.tsvTables => 'TSV Tables',
         FfiReconstructFormat.xlsxTables => 'XLSX Workbook',
       };
+      if (res.format == FfiReconstructFormat.reconstructedPdf) {
+        _lastReconstructedPdfPath = res.outputPath;
+      }
       state = state.copyWith(
         isReconstructing: false,
         reconstructReport: res.report,
         reconstructStatusMessage:
             'Exported $fmtLabel (${(res.outputBytes.toInt() / 1024).ceil()} KB).',
       );
+      if (res.format == FfiReconstructFormat.reconstructedPdf &&
+          state.showSplitDiffCanvas) {
+        await _refreshSplitDiffAfterImage();
+      }
       return res;
     } catch (err) {
       if (epoch != _renderEpoch) {
@@ -1954,6 +2065,9 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
         dpi: dpi,
       );
       if (state.filePath != path || state.currentPageIndex != targetPage) {
+        if (state.filePath == path) {
+          state = state.copyWith(isRunningOcr: false);
+        }
         return null;
       }
       final int chars = res.fullText.trim().length;
@@ -2142,7 +2256,7 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
         final String outDir = dstFile.parent.path;
         final String stem = dstFile.uri.pathSegments.last
             .replaceAll(RegExp(r'\.pdf$', caseSensitive: false), '');
-        final res = await ref.read(docIntelFfiProvider).ocrImagesToSearchablePdf(
+        final res = await _backend.ocrImagesToSearchablePdf(
               workspaceDir: state.workspaceDirPath ?? '',
               modelsDir: modelsDir,
               inputPaths: <String>[path],

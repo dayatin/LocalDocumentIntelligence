@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -48,6 +49,9 @@ class _TestPdfViewerBackend extends PdfViewerBackend {
   (String, String, int)? lastSplitPdfCall;
   final List<String> searchQueries = <String>[];
   String? lastClosedDocId;
+  final List<String> openedPaths = <String>[];
+  Completer<void>? ocrPageGate;
+  List<String>? lastImageOcrInputs;
   int _nextAnnotNum = 1;
   final List<FfiPdfAnnotation> _storedAnnots = <FfiPdfAnnotation>[];
   final List<FfiPdfPageSizePt> _pageSizes = <FfiPdfPageSizePt>[
@@ -96,6 +100,7 @@ class _TestPdfViewerBackend extends PdfViewerBackend {
 
   @override
   Future<FfiOpenedPdfDocument> openDocument(String path) async {
+    openedPaths.add(path);
     return FfiOpenedPdfDocument(
       docId: 'test-doc-1',
       pageCount: _pageSizes.length,
@@ -462,6 +467,9 @@ class _TestPdfViewerBackend extends PdfViewerBackend {
     int dpi = 150,
   }) async {
     ocrPageCallCount += 1;
+    if (ocrPageGate != null) {
+      await ocrPageGate!.future;
+    }
     return FfiOcrPageResult(
       pageIndex: pageIndex,
       engineId: 'paddle_ort_v1',
@@ -483,6 +491,37 @@ class _TestPdfViewerBackend extends PdfViewerBackend {
       ),
       elapsedMs: 22.0,
       indexedInFts: ocrIndexedInFts && workspaceDir != null && docId != null,
+    );
+  }
+
+  @override
+  Future<FfiImageOcrResult> ocrImagesToSearchablePdf({
+    required String workspaceDir,
+    required String modelsDir,
+    required List<String> inputPaths,
+    required String outputDir,
+    String? outputStem,
+    bool combineIntoSinglePdf = true,
+    List<String> languages = const <String>['en'],
+    List<String> additionalExports = const <String>[],
+    bool enablePreprocess = true,
+    double dpi = 150.0,
+  }) async {
+    lastImageOcrInputs = List<String>.from(inputPaths);
+    final String outPdf = '$outputDir/${outputStem ?? 'image_searchable'}.pdf';
+    return FfiImageOcrResult(
+      searchablePdfPaths: <String>[outPdf],
+      txtPath: null,
+      docxPath: null,
+      jsonPath: null,
+      csvPaths: const <String>[],
+      markdownPath: null,
+      extractedFigurePaths: const <String>[],
+      combinedText: 'Recovered scan text',
+      totalPagesProcessed: inputPaths.length,
+      cacheHits: 0,
+      validationPassed: true,
+      elapsedMs: 14.0,
     );
   }
 
@@ -2326,5 +2365,84 @@ void main() {
     await tester.tap(find.text('Close'));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
+  });
+
+  test(
+      'DocumentViewerController routes image searchable PDF via PdfViewerBackend, clears isRunningOcr on mid-OCR page switch, and rasterizes exported reconstructed PDF (v1.2.1-1.1.1)',
+      () async {
+    final _TestPdfViewerBackend backend = _TestPdfViewerBackend();
+    final Directory tempDir = Directory.systemTemp.createTempSync('docintel_v121_');
+    addTearDown(() {
+      if (tempDir.existsSync()) {
+        tempDir.deleteSync(recursive: true);
+      }
+    });
+    final File fakeImg = File('${tempDir.path}/scan.png')
+      ..writeAsBytesSync(<int>[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+    final File reconPdf = File('${tempDir.path}/reconstructed.pdf')
+      ..writeAsStringSync('%PDF-1.4\n%%EOF\n');
+
+    final ProviderContainer container = ProviderContainer(
+      overrides: [
+        pdfViewerBackendProvider.overrideWithValue(backend),
+        rgbaImageDecoderProvider.overrideWithValue(_testSyncImageDecoder),
+        encodedImageFileDecoderProvider.overrideWithValue(
+          (String path) async => _testSyncImageDecoder(
+            Uint8List.fromList(List<int>.filled(4 * 4 * 4, 200)),
+            4,
+            4,
+          ),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    final DocumentViewerController ctrl =
+        container.read(documentViewerProvider.notifier);
+
+    // 1. Image document searchable PDF export routes through PdfViewerBackend (no direct FFI provider).
+    await ctrl.openDocument(
+      path: fakeImg.path,
+      displayName: 'scan.png',
+      mimeType: 'image/png',
+    );
+    final FfiSearchablePdfExportResult? imgExport =
+        await ctrl.exportAsSearchablePdf(
+      dstPath: '${tempDir.path}/scan_searchable.pdf',
+      modelsDir: tempDir.path,
+    );
+    expect(imgExport, isNotNull);
+    expect(backend.lastImageOcrInputs, <String>[fakeImg.path]);
+
+    // 2. Switching pages mid-OCR clears isRunningOcr so OCR controls never stick disabled.
+    await ctrl.openDocument(
+      path: '${tempDir.path}/source.pdf',
+      displayName: 'source.pdf',
+    );
+    backend.ocrPageGate = Completer<void>();
+    final Future<FfiOcrPageResult?> pendingOcr =
+        ctrl.runOcrCurrentPage(modelsDir: tempDir.path);
+    await Future<void>.delayed(Duration.zero);
+    expect(container.read(documentViewerProvider).isRunningOcr, isTrue);
+    await ctrl.goToPage(1);
+    backend.ocrPageGate!.complete();
+    final FfiOcrPageResult? staleRes = await pendingOcr;
+    expect(staleRes, isNull);
+    expect(container.read(documentViewerProvider).isRunningOcr, isFalse);
+
+    // 3. Exporting reconstructed PDF triggers real PDF rasterization in Split Diff Canvas.
+    await ctrl.runReconstructionPreview(modelsDir: tempDir.path);
+    await ctrl.toggleSplitDiffCanvas(enabled: true);
+    backend.openedPaths.clear();
+    await ctrl.exportReconstructedArtifact(
+      dstPath: reconPdf.path,
+      format: FfiReconstructFormat.reconstructedPdf,
+      modelsDir: tempDir.path,
+    );
+    expect(backend.openedPaths, contains(reconPdf.path));
+    expect(
+      container.read(documentViewerProvider).splitDiffAfterImage,
+      isNotNull,
+    );
   });
 }

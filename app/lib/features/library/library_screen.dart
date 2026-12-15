@@ -900,8 +900,30 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                                     subtitle: Text('${file.sizeBytes} bytes'),
                                     trailing: FilledButton.tonalIcon(
                                       key: Key('open-viewer-${file.name}'),
-                                      onPressed: () =>
-                                          context.goNamed('viewer', extra: file),
+                                      onPressed: () async {
+                                        final FfiLibraryDocument? imported =
+                                            File(file.path).existsSync()
+                                                ? await ctrl.importFilePath(
+                                                    file.path,
+                                                  )
+                                                : null;
+                                        if (!context.mounted) {
+                                          return;
+                                        }
+                                        if (imported != null) {
+                                          _openDocumentInViewer(
+                                            path: imported.absoluteBlobPath,
+                                            displayName: imported.title,
+                                            mimeType: imported.mimeType,
+                                            docId: imported.id,
+                                            workspaceDirPath: ref
+                                                .read(libraryControllerProvider)
+                                                .workspaceDirPath,
+                                          );
+                                        } else {
+                                          context.goNamed('viewer', extra: file);
+                                        }
+                                      },
                                       icon: const Icon(Icons.visibility_outlined),
                                       label: const Text('Open Viewer'),
                                     ),
@@ -1737,8 +1759,11 @@ class _DocumentPosterCardState extends State<_DocumentPosterCard> {
         Theme.of(context).extension<DocIntelSemanticColors>() ??
             DocIntelSemanticColors.light;
     final bool isPdf = doc.mimeType == 'application/pdf';
+    // [V1.1-LOW-2] Scope status pill cleanly to this document's own page count / OCR state.
     final bool fullyIndexed =
         widget.pendingOcrPages == 0 && widget.indexedPageCount > 0;
+    final int docPendingPages =
+        widget.pendingOcrPages > 0 ? doc.pageCount.clamp(1, widget.pendingOcrPages) : 0;
     final String shortSha = doc.sourceHashSha256.length >= 10
         ? doc.sourceHashSha256.substring(0, 10)
         : doc.sourceHashSha256;
@@ -1829,8 +1854,8 @@ class _DocumentPosterCardState extends State<_DocumentPosterCard> {
                           key: Key('library-doc-status-pill-${doc.id}'),
                           label: fullyIndexed
                               ? 'Indexed'
-                              : (widget.pendingOcrPages > 0
-                                  ? 'OCR Pending (${widget.pendingOcrPages}p)'
+                              : (docPendingPages > 0
+                                  ? 'OCR Pending (${docPendingPages}p)'
                                   : 'Local Sealed'),
                           backgroundColor: fullyIndexed
                               ? semantic.offlineVerified.withValues(alpha: 0.92)

@@ -1085,3 +1085,12 @@
 - `flutter test --timeout 30s`: `108/108` passed (`All tests passed!`).
 - `python scripts/generate_sbom.py --out-dir dist/sbom --check-policy --check-notices`: `0` violations across `384` components; `THIRD_PARTY_NOTICES.md` synced.
 - `python scripts/verify_signing_workflow.py`, `python scripts/verify_platform_matrix.py` (`5/5`), `python scripts/verify_requirements_traceability.py` (`87/87`), and tracked `.md` link audit (`0` broken links).
+
+## [Subphase v1.2.1-1.1.1] — Post-`v1.2.0` Independent-Review Polish Pass (2026-12-15)
+### Changed
+- **Viewer Backend & OCR State Hygiene (`[POST-V1.2-L2]`):** Added `ocrImagesToSearchablePdf` to `PdfViewerBackend` and `FfiPdfViewerBackend` (`app/lib/features/viewer/document_viewer_controller.dart`), exported `FfiImageOcrResult` from `app/lib/core/ffi/docintel_ffi_service.dart`, routed single-image searchable PDF export through `_backend` instead of reading `docIntelFfiProvider` directly, and cleared `isRunningOcr: false` in `runOcrCurrentPage` if the user switches pages while OCR is in flight.
+- **Reconstructed PDF Rasterization in Split Diff Canvas (`[V1.1-LOW-3]`):** Tracked `_lastReconstructedPdfPath` on `FfiReconstructFormat.reconstructedPdf` export in `DocumentViewerController` and updated `_refreshSplitDiffAfterImage` to rasterize the actual exported PDF page via `openDocument`/`renderPreview` (falling back cleanly to the synthesized Markdown layout sheet if no PDF has been exported yet or rendering fails).
+- **Library Poster Card Pills & Unimported Open-Viewer Flow (`[V1.1-LOW-2]`, `[V1.1-LOW-4]`):** Scoped `_DocumentPosterCard` `Indexed` / `OCR Pending` status pills to each document's page count and routed unimported `SelectedDocumentFile` `Open Viewer` taps through `LibraryController.importFilePath` when the local file exists (`app/lib/features/library/library_screen.dart`).
+- **Batch Restoration Pre-Probe Warning Propagation (`[V1.1-LOW-4]`):** Surfaced PDF page-count pre-probe warnings via `statusMessage` in `BatchRestorationController.pickPdfDocument` (`app/lib/features/batch/batch_restoration_controller.dart`) instead of silently swallowing errors.
+### Verified
+- `flutter analyze` (`0` issues), `flutter test --timeout 30s` (`109/109` passed including new `v1.2.1-1.1.1` regression test in `app/test/features/viewer_screen_test.dart`), `cargo test -p docintel-core --test offline_network_isolation --locked` (`2/2` passed), `verify_platform_matrix.py` (`5/5`), and `verify_requirements_traceability.py` (`87/87`).
