@@ -1053,6 +1053,24 @@ impl LocalDatabase {
         Ok(n)
     }
 
+    /// Resets all `paused` tasks in `batch_id` back to `queued` so an interrupted/paused batch resumes cleanly (`1.2.2`).
+    pub fn resume_paused_batch_ocr_tasks(
+        &self,
+        batch_id: &str,
+        now_ts: i64,
+    ) -> DocIntelResult<usize> {
+        let n = self
+            .conn
+            .execute(
+                "UPDATE batch_ocr_tasks
+                 SET status = 'queued', updated_at = ?2
+                 WHERE batch_id = ?1 AND status = 'paused'",
+                params![batch_id, now_ts],
+            )
+            .map_err(|err| map_sqlite_err("BATCH_TASK_RESUME", err))?;
+        Ok(n)
+    }
+
     /// Crash-recovery hook: transitions any stale `running` tasks left from an abrupt shutdown back to `queued`.
     pub fn recover_interrupted_batch_ocr_tasks(&self, now_ts: i64) -> DocIntelResult<usize> {
         let n = self
@@ -1469,5 +1487,50 @@ mod tests {
             Ok(Some(_))
         ));
         assert_eq!(db.clear_ocr_page_cache(), Ok(2));
+    }
+
+    #[test]
+    fn batch_ocr_task_crash_recovery_pause_resume_and_retry_persist_cleanly() {
+        let Ok(db) = LocalDatabase::open_in_memory() else {
+            return;
+        };
+        let t_run = BatchOcrTaskRecord {
+            task_id: "b1_t1".to_string(),
+            batch_id: "b1".to_string(),
+            input_path: "/tmp/a.pdf".to_string(),
+            input_kind: "pdf".to_string(),
+            page_count: 3,
+            mode_label: "full_pdf".to_string(),
+            status: "running".to_string(),
+            completed_pages: 1,
+            failed_pages: 0,
+            output_pdf_path: None,
+            companion_outputs_json: "[]".to_string(),
+            error_message: None,
+            pages_per_sec: 1.5,
+            created_at: 100,
+            updated_at: 100,
+        };
+        let mut t_pause = t_run.clone();
+        t_pause.task_id = "b1_t2".to_string();
+        t_pause.status = "paused".to_string();
+        let mut t_fail = t_run.clone();
+        t_fail.task_id = "b1_t3".to_string();
+        t_fail.status = "failed".to_string();
+        t_fail.failed_pages = 3;
+        t_fail.error_message = Some("corrupt".to_string());
+
+        assert!(db.upsert_batch_ocr_task(&t_run).is_ok());
+        assert!(db.upsert_batch_ocr_task(&t_pause).is_ok());
+        assert!(db.upsert_batch_ocr_task(&t_fail).is_ok());
+
+        // Crash recovery turns stale running -> queued while leaving paused/failed untouched.
+        assert_eq!(db.recover_interrupted_batch_ocr_tasks(200), Ok(1));
+        assert_eq!(db.resume_paused_batch_ocr_tasks("b1", 210), Ok(1));
+        assert_eq!(db.reset_failed_batch_ocr_tasks("b1", 220), Ok(1));
+
+        let rows = db.list_batch_ocr_tasks(Some("b1")).unwrap_or_default();
+        assert_eq!(rows.len(), 3);
+        assert!(rows.iter().all(|r| r.status == "queued"));
     }
 }

@@ -1,12 +1,13 @@
 //! Persistent mixed PDF/image/folder batch OCR orchestrator with per-document error isolation,
 //! pause/resume/cancel, retry-failed, and SQLite crash recovery (`v1.2-2.3.1`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::sync::mpsc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use docintel_image::{count_image_frames_from_bytes, OcrPreprocessConfig};
 use docintel_ocr::{OcrEngine, OcrOptions};
@@ -18,6 +19,10 @@ use serde::{Deserialize, Serialize};
 use crate::image_ocr::{run_image_ocr_service, ImageOcrRequest, ImageOutputMode};
 use crate::output_validator::OcrExportFormat;
 use crate::pdf_ocr::{run_pdf_ocr_service, PdfOcrMode, PdfOcrRequest};
+use crate::power::{
+    evaluate_memory_pressure, evaluate_power_thermal_policy, probe_device_power_snapshot,
+    sample_process_rss_bytes, MemoryPressureLevel, ThermalState,
+};
 
 static BATCH_TASK_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -80,6 +85,8 @@ pub struct BatchOcrConfig {
     pub additional_exports: Vec<OcrExportFormat>,
     /// Maximum concurrent workers (bounded automatically by [`DeviceTier::max_page_workers`]).
     pub max_concurrent_jobs: Option<usize>,
+    /// Optional explicit resident-memory ceiling in bytes; when exceeded, batch dispatch pauses cleanly at checkpoint.
+    pub max_rss_bytes: Option<u64>,
     /// When `true` (default), validates generated outputs via `OutputValidator`.
     pub validate_outputs: bool,
 }
@@ -94,8 +101,14 @@ impl BatchOcrConfig {
             render_dpi: 200,
             additional_exports: Vec::new(),
             max_concurrent_jobs: None,
+            max_rss_bytes: None,
             validate_outputs: true,
         }
+    }
+
+    fn rss_budget_override_mb(&self) -> Option<u32> {
+        self.max_rss_bytes
+            .map(|bytes| u32::try_from((bytes / (1024 * 1024)).max(1)).unwrap_or(u32::MAX))
     }
 
     /// Computes effective bounded worker count for the active hardware [`DeviceTier`].
@@ -128,6 +141,8 @@ pub struct BatchOcrRunReport {
     pub paused_tasks: u32,
     /// Tasks cancelled (`status == "cancelled"`).
     pub cancelled_tasks: u32,
+    /// `true` when remaining queued tasks were paused cleanly to stay within RSS/thermal caps (`1.2.2`).
+    pub paused_for_memory_pressure: bool,
     /// Total pages processed across completed tasks.
     pub total_pages_completed: u32,
     /// Rolling throughput in pages/second.
@@ -192,7 +207,9 @@ fn collect_files_from_path(root: &Path, recursive: bool, out: &mut Vec<PathBuf>)
             if recursive {
                 collect_files_from_path(&child, true, out);
             }
-        } else if child.is_file() && is_supported_extension(&child).is_some() {
+        } else if child.is_file()
+            && (is_supported_extension(&child).is_some() || file_starts_with_pdf(&child))
+        {
             out.push(child);
         }
     }
@@ -296,10 +313,35 @@ pub fn enqueue_batch_ocr_inputs(
         ));
     }
     let discovered = discover_supported_ocr_inputs(paths, recursive, limits)?;
+    let existing = db.list_batch_ocr_tasks(Some(bid))?;
+    let mut active_or_done: BTreeSet<String> = existing
+        .into_iter()
+        .filter(|t| {
+            matches!(
+                t.status.as_str(),
+                "queued" | "running" | "paused" | "completed"
+            )
+        })
+        .map(|t| {
+            let p = PathBuf::from(&t.input_path);
+            fs::canonicalize(&p)
+                .unwrap_or(p)
+                .to_string_lossy()
+                .to_string()
+        })
+        .collect();
+
     let now = unix_now_secs();
     let mut created = Vec::with_capacity(discovered.len());
 
     for item in discovered {
+        let canon = fs::canonicalize(&item.path)
+            .unwrap_or_else(|_| item.path.clone())
+            .to_string_lossy()
+            .to_string();
+        if !active_or_done.insert(canon) {
+            continue;
+        }
         let seq = BATCH_TASK_SEQ.fetch_add(1, Ordering::Relaxed);
         let task = BatchOcrTaskRecord {
             task_id: format!("{bid}_task_{now}_{seq}"),
@@ -325,11 +367,235 @@ pub fn enqueue_batch_ocr_inputs(
     Ok(created)
 }
 
-/// Executes all `queued` (or recovered `running`) tasks in `batch_id` with strict per-document
-/// error isolation, pause/resume, cancellation, SQLite persistence, and reliable ETA (`v1.2-2.3.1`).
-///
-/// One corrupt or failing document marks ONLY that task `failed` and continues processing all
-/// remaining documents in the batch.
+#[derive(Debug, Clone, Copy)]
+struct BatchRuntimePolicy {
+    worker_cap: usize,
+    cooldown: Duration,
+    pause_for_pressure: bool,
+}
+
+fn evaluate_batch_runtime_policy(
+    config: &BatchOcrConfig,
+    tier: DeviceTier,
+    effective_workers: usize,
+) -> BatchRuntimePolicy {
+    let logical = std::thread::available_parallelism()
+        .map(|n| n.get() as u32)
+        .unwrap_or(2);
+    let mut snap = probe_device_power_snapshot();
+    if snap.process_rss_bytes.is_none() {
+        snap.process_rss_bytes = sample_process_rss_bytes();
+    }
+    let decision = evaluate_power_thermal_policy(&snap, tier, logical, None);
+    let mem = evaluate_memory_pressure(
+        snap.process_rss_bytes,
+        tier,
+        config.rss_budget_override_mb(),
+    );
+    let exact_byte_cap_hit = matches!(
+        (config.max_rss_bytes, snap.process_rss_bytes),
+        (Some(cap), Some(rss)) if rss >= cap
+    );
+    let pause_for_pressure = exact_byte_cap_hit
+        || mem.level == MemoryPressureLevel::Critical
+        || decision.should_pause_for_memory_pressure
+        || decision.should_pause_for_critical_thermal;
+    if pause_for_pressure {
+        return BatchRuntimePolicy {
+            worker_cap: 0,
+            cooldown: decision.inter_page_cooldown,
+            pause_for_pressure: true,
+        };
+    }
+    let worker_cap = if mem.level == MemoryPressureLevel::Elevated
+        || decision.memory_pressure == MemoryPressureLevel::Elevated
+        || decision.thermal_state >= ThermalState::Serious
+    {
+        1
+    } else {
+        effective_workers.min(decision.max_workers.max(1))
+    };
+    BatchRuntimePolicy {
+        worker_cap,
+        cooldown: decision.inter_page_cooldown,
+        pause_for_pressure: false,
+    }
+}
+
+fn build_task_output_stems(tasks: &[BatchOcrTaskRecord]) -> Vec<Option<String>> {
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    let raw_stems: Vec<String> = tasks
+        .iter()
+        .map(|t| {
+            let stem = Path::new(&t.input_path)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("document");
+            let clean: String = stem
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            let norm = clean.trim_matches('_').to_ascii_lowercase();
+            let resolved = if norm.is_empty() {
+                "document".to_string()
+            } else {
+                norm
+            };
+            *counts.entry(resolved.clone()).or_insert(0) += 1;
+            resolved
+        })
+        .collect();
+
+    raw_stems
+        .into_iter()
+        .enumerate()
+        .map(|(idx, stem)| {
+            if counts.get(&stem).copied().unwrap_or(0) > 1 {
+                Some(format!("{stem}_t{}_searchable", idx + 1))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn collect_companion_paths(
+    txt_path: Option<PathBuf>,
+    docx_path: Option<PathBuf>,
+    json_path: Option<PathBuf>,
+    markdown_path: Option<PathBuf>,
+    csv_paths: Vec<PathBuf>,
+    extracted_figure_paths: Vec<PathBuf>,
+) -> Vec<String> {
+    let mut companions = Vec::new();
+    for opt in [txt_path, docx_path, json_path, markdown_path]
+        .into_iter()
+        .flatten()
+    {
+        companions.push(opt.to_string_lossy().to_string());
+    }
+    for p in csv_paths.into_iter().chain(extracted_figure_paths) {
+        companions.push(p.to_string_lossy().to_string());
+    }
+    companions
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_single_batch_task(
+    task: &BatchOcrTaskRecord,
+    output_stem: Option<String>,
+    config: &BatchOcrConfig,
+    ocr_engine: &dyn OcrEngine,
+    cache_db: Option<&LocalDatabase>,
+    limits: &ResourceLimits,
+    cancel: &CancelToken,
+    on_progress: &mut dyn FnMut(u32, f64),
+) -> DocIntelResult<(PathBuf, Vec<String>, u32)> {
+    let inp_path = PathBuf::from(&task.input_path);
+    if task.input_kind == "pdf" {
+        let mut req = PdfOcrRequest::new(inp_path, config.output_dir.clone());
+        req.output_stem = output_stem;
+        req.mode = PdfOcrMode::FullDocument;
+        req.render_dpi = config.render_dpi;
+        req.preprocess = config.preprocess.clone();
+        req.ocr_options = config.ocr_options.clone();
+        req.additional_exports = config.additional_exports.clone();
+        req.validate_outputs = config.validate_outputs;
+        let art = run_pdf_ocr_service(&req, ocr_engine, cache_db, limits, cancel, |prog| {
+            on_progress(prog.completed_pages, prog.pages_per_sec);
+        })?;
+        let companions = collect_companion_paths(
+            art.txt_path,
+            art.docx_path,
+            art.json_path,
+            art.markdown_path,
+            art.csv_paths,
+            Vec::new(),
+        );
+        Ok((art.searchable_pdf_path, companions, art.output_page_count))
+    } else {
+        let mut req = ImageOcrRequest::new(vec![inp_path], config.output_dir.clone());
+        req.output_stem = output_stem;
+        req.output_mode = ImageOutputMode::CombinedPdf;
+        req.preprocess = config.preprocess.clone();
+        req.ocr_options = config.ocr_options.clone();
+        req.additional_exports = config.additional_exports.clone();
+        req.validate_outputs = config.validate_outputs;
+        let art = run_image_ocr_service(&req, ocr_engine, cache_db, limits, cancel)?;
+        let pdf = art
+            .searchable_pdf_paths
+            .into_iter()
+            .next()
+            .unwrap_or_default();
+        let companions = collect_companion_paths(
+            art.txt_path,
+            art.docx_path,
+            art.json_path,
+            art.markdown_path,
+            art.csv_paths,
+            art.extracted_figure_paths,
+        );
+        Ok((pdf, companions, art.total_pages_processed))
+    }
+}
+
+fn apply_task_outcome(
+    task: &mut BatchOcrTaskRecord,
+    outcome: DocIntelResult<(PathBuf, Vec<String>, u32)>,
+    task_secs: f64,
+) -> u32 {
+    match outcome {
+        Ok((pdf_path, companions, pages_done)) => {
+            task.status = "completed".to_string();
+            task.page_count = pages_done.max(task.page_count);
+            task.completed_pages = pages_done;
+            task.failed_pages = 0;
+            task.output_pdf_path = Some(pdf_path.to_string_lossy().to_string());
+            task.companion_outputs_json =
+                serde_json::to_string(&companions).unwrap_or_else(|_| "[]".to_string());
+            task.error_message = None;
+            task.pages_per_sec = f64::from(pages_done) / task_secs.max(1e-6);
+            task.updated_at = unix_now_secs();
+            pages_done
+        }
+        Err(DocIntelError::Cancelled { .. }) => {
+            task.status = "cancelled".to_string();
+            task.updated_at = unix_now_secs();
+            0
+        }
+        Err(err) => {
+            // Strict per-document error isolation: mark ONLY this task failed and continue.
+            task.status = "failed".to_string();
+            task.failed_pages = task.page_count.max(1);
+            task.error_message = Some(err.to_string());
+            task.updated_at = unix_now_secs();
+            0
+        }
+    }
+}
+
+enum WorkerMsg {
+    Progress {
+        idx: usize,
+        completed_pages: u32,
+        pages_per_sec: f64,
+    },
+    Finished {
+        idx: usize,
+        outcome: DocIntelResult<(PathBuf, Vec<String>, u32)>,
+        elapsed_secs: f64,
+    },
+}
+
+/// Executes all `queued` (plus crash-recovered `running` and unpaused `paused`) tasks in `batch_id`
+/// with bounded concurrency, live SQLite progress checkpoints, RSS/thermal memory backoff, pause/resume,
+/// cancellation, and strict per-document error isolation (`1.2.2`).
 #[allow(clippy::too_many_arguments)]
 pub fn run_persistent_ocr_batch<F>(
     db: &LocalDatabase,
@@ -351,136 +617,192 @@ where
         code: format!("BATCH_OUTDIR_CREATE_{:?}", err.kind()),
     })?;
 
-    // Automatic crash recovery: any stale `running` task becomes `queued` again.
-    let _ = db.recover_interrupted_batch_ocr_tasks(unix_now_secs())?;
+    // Crash recovery + automatic resume of previously paused tasks when not currently paused.
+    let now = unix_now_secs();
+    let _ = db.recover_interrupted_batch_ocr_tasks(now)?;
+    if !pause_flag.load(Ordering::Acquire) {
+        let _ = db.resume_paused_batch_ocr_tasks(batch_id, now)?;
+    }
 
     let mut tasks = db.list_batch_ocr_tasks(Some(batch_id))?;
+    let stems = build_task_output_stems(&tasks);
     let mut total_pages_completed = 0u32;
-
-    for task in &mut tasks {
-        if task.status != "queued" {
-            if task.status == "completed" {
-                total_pages_completed = total_pages_completed.saturating_add(task.completed_pages);
-            }
-            continue;
+    let mut queued_indices = Vec::new();
+    for (idx, task) in tasks.iter().enumerate() {
+        if task.status == "queued" {
+            queued_indices.push(idx);
+        } else if task.status == "completed" {
+            total_pages_completed = total_pages_completed.saturating_add(task.completed_pages);
         }
+    }
 
+    let initial_policy = evaluate_batch_runtime_policy(config, device_tier, effective_workers);
+    let mut paused_for_memory_pressure = initial_policy.pause_for_pressure;
+    let mut next_cursor = 0usize;
+
+    if !initial_policy.pause_for_pressure
+        && initial_policy.worker_cap > 1
+        && queued_indices.len() > 1
+    {
+        // Bounded multi-worker execution backed by a single coordinator thread owning SQLite state.
+        let mut active_workers = 0usize;
+        std::thread::scope(|scope| -> DocIntelResult<()> {
+            let (tx, rx) = mpsc::channel::<WorkerMsg>();
+            loop {
+                let policy = evaluate_batch_runtime_policy(config, device_tier, effective_workers);
+                if policy.pause_for_pressure {
+                    paused_for_memory_pressure = true;
+                }
+                while !cancel.is_cancelled()
+                    && !pause_flag.load(Ordering::Acquire)
+                    && !policy.pause_for_pressure
+                    && active_workers < policy.worker_cap
+                    && next_cursor < queued_indices.len()
+                {
+                    if policy.cooldown > Duration::ZERO && next_cursor > 0 {
+                        std::thread::sleep(policy.cooldown);
+                    }
+                    let idx = queued_indices[next_cursor];
+                    next_cursor += 1;
+
+                    tasks[idx].status = "running".to_string();
+                    tasks[idx].error_message = None;
+                    tasks[idx].updated_at = unix_now_secs();
+                    db.upsert_batch_ocr_task(&tasks[idx])?;
+                    on_task_update(&tasks[idx]);
+
+                    let task_snapshot = tasks[idx].clone();
+                    let stem_snapshot = stems[idx].clone();
+                    let worker_tx = tx.clone();
+                    active_workers += 1;
+
+                    scope.spawn(move || {
+                        let task_start = Instant::now();
+                        let mut progress_cb = |done_pages: u32, pps: f64| {
+                            let _ = worker_tx.send(WorkerMsg::Progress {
+                                idx,
+                                completed_pages: done_pages,
+                                pages_per_sec: pps,
+                            });
+                        };
+                        let outcome = execute_single_batch_task(
+                            &task_snapshot,
+                            stem_snapshot,
+                            config,
+                            ocr_engine,
+                            None,
+                            limits,
+                            cancel,
+                            &mut progress_cb,
+                        );
+                        let _ = worker_tx.send(WorkerMsg::Finished {
+                            idx,
+                            outcome,
+                            elapsed_secs: task_start.elapsed().as_secs_f64(),
+                        });
+                    });
+                }
+
+                if active_workers == 0 {
+                    break;
+                }
+
+                match rx.recv() {
+                    Ok(WorkerMsg::Progress {
+                        idx,
+                        completed_pages,
+                        pages_per_sec,
+                    }) => {
+                        tasks[idx].completed_pages = completed_pages;
+                        tasks[idx].pages_per_sec = pages_per_sec;
+                        tasks[idx].updated_at = unix_now_secs();
+                        db.upsert_batch_ocr_task(&tasks[idx])?;
+                        on_task_update(&tasks[idx]);
+                    }
+                    Ok(WorkerMsg::Finished {
+                        idx,
+                        outcome,
+                        elapsed_secs,
+                    }) => {
+                        active_workers -= 1;
+                        let pages_done = apply_task_outcome(&mut tasks[idx], outcome, elapsed_secs);
+                        total_pages_completed = total_pages_completed.saturating_add(pages_done);
+                        db.upsert_batch_ocr_task(&tasks[idx])?;
+                        on_task_update(&tasks[idx]);
+                    }
+                    Err(_) => break,
+                }
+            }
+            Ok(())
+        })?;
+    } else if !initial_policy.pause_for_pressure {
+        // Serial execution reuses `Some(db)` for direct SQLite `ocr_page_cache` hits.
+        while next_cursor < queued_indices.len() {
+            let policy = evaluate_batch_runtime_policy(config, device_tier, effective_workers);
+            if policy.pause_for_pressure {
+                paused_for_memory_pressure = true;
+                break;
+            }
+            if cancel.is_cancelled() || pause_flag.load(Ordering::Acquire) {
+                break;
+            }
+            if policy.cooldown > Duration::ZERO && next_cursor > 0 {
+                std::thread::sleep(policy.cooldown);
+            }
+            let idx = queued_indices[next_cursor];
+            next_cursor += 1;
+
+            tasks[idx].status = "running".to_string();
+            tasks[idx].error_message = None;
+            tasks[idx].updated_at = unix_now_secs();
+            db.upsert_batch_ocr_task(&tasks[idx])?;
+            on_task_update(&tasks[idx]);
+
+            let task_start = Instant::now();
+            let task_snapshot = tasks[idx].clone();
+            let mut progress_cb = |done_pages: u32, pps: f64| {
+                tasks[idx].completed_pages = done_pages;
+                tasks[idx].pages_per_sec = pps;
+                tasks[idx].updated_at = unix_now_secs();
+                let _ = db.upsert_batch_ocr_task(&tasks[idx]);
+                on_task_update(&tasks[idx]);
+            };
+            let outcome = execute_single_batch_task(
+                &task_snapshot,
+                stems[idx].clone(),
+                config,
+                ocr_engine,
+                Some(db),
+                limits,
+                cancel,
+                &mut progress_cb,
+            );
+            let pages_done =
+                apply_task_outcome(&mut tasks[idx], outcome, task_start.elapsed().as_secs_f64());
+            total_pages_completed = total_pages_completed.saturating_add(pages_done);
+            db.upsert_batch_ocr_task(&tasks[idx])?;
+            on_task_update(&tasks[idx]);
+        }
+    }
+
+    // Persist clean paused/cancelled state for any remaining un-dispatched tasks.
+    while next_cursor < queued_indices.len() {
+        let idx = queued_indices[next_cursor];
+        next_cursor += 1;
         if cancel.is_cancelled() {
-            task.status = "cancelled".to_string();
-            task.updated_at = unix_now_secs();
-            db.upsert_batch_ocr_task(task)?;
-            on_task_update(task);
-            continue;
-        }
-        if pause_flag.load(Ordering::Acquire) {
-            task.status = "paused".to_string();
-            task.updated_at = unix_now_secs();
-            db.upsert_batch_ocr_task(task)?;
-            on_task_update(task);
-            continue;
-        }
-
-        // Transition to `running` and persist checkpoint before processing.
-        task.status = "running".to_string();
-        task.error_message = None;
-        task.updated_at = unix_now_secs();
-        db.upsert_batch_ocr_task(task)?;
-        on_task_update(task);
-
-        let task_start = Instant::now();
-        let inp_path = PathBuf::from(&task.input_path);
-        let outcome: DocIntelResult<(PathBuf, Vec<String>, u32)> = if task.input_kind == "pdf" {
-            let mut req = PdfOcrRequest::new(inp_path, config.output_dir.clone());
-            req.mode = PdfOcrMode::FullDocument;
-            req.render_dpi = config.render_dpi;
-            req.preprocess = config.preprocess.clone();
-            req.ocr_options = config.ocr_options.clone();
-            req.additional_exports = config.additional_exports.clone();
-            req.validate_outputs = config.validate_outputs;
-            run_pdf_ocr_service(&req, ocr_engine, Some(db), limits, cancel, |_| {}).map(|art| {
-                let mut companions = Vec::new();
-                if let Some(p) = art.txt_path {
-                    companions.push(p.to_string_lossy().to_string());
-                }
-                if let Some(p) = art.docx_path {
-                    companions.push(p.to_string_lossy().to_string());
-                }
-                if let Some(p) = art.json_path {
-                    companions.push(p.to_string_lossy().to_string());
-                }
-                if let Some(p) = art.markdown_path {
-                    companions.push(p.to_string_lossy().to_string());
-                }
-                for p in art.csv_paths {
-                    companions.push(p.to_string_lossy().to_string());
-                }
-                (art.searchable_pdf_path, companions, art.output_page_count)
-            })
-        } else {
-            let mut req = ImageOcrRequest::new(vec![inp_path], config.output_dir.clone());
-            req.output_mode = ImageOutputMode::CombinedPdf;
-            req.preprocess = config.preprocess.clone();
-            req.ocr_options = config.ocr_options.clone();
-            req.additional_exports = config.additional_exports.clone();
-            req.validate_outputs = config.validate_outputs;
-            run_image_ocr_service(&req, ocr_engine, Some(db), limits, cancel).map(|art| {
-                let pdf = art
-                    .searchable_pdf_paths
-                    .into_iter()
-                    .next()
-                    .unwrap_or_default();
-                let mut companions = Vec::new();
-                if let Some(p) = art.txt_path {
-                    companions.push(p.to_string_lossy().to_string());
-                }
-                if let Some(p) = art.docx_path {
-                    companions.push(p.to_string_lossy().to_string());
-                }
-                if let Some(p) = art.json_path {
-                    companions.push(p.to_string_lossy().to_string());
-                }
-                if let Some(p) = art.markdown_path {
-                    companions.push(p.to_string_lossy().to_string());
-                }
-                for p in art.csv_paths {
-                    companions.push(p.to_string_lossy().to_string());
-                }
-                for p in art.extracted_figure_paths {
-                    companions.push(p.to_string_lossy().to_string());
-                }
-                (pdf, companions, art.total_pages_processed)
-            })
-        };
-
-        let task_secs = task_start.elapsed().as_secs_f64().max(1e-6);
-        match outcome {
-            Ok((pdf_path, companions, pages_done)) => {
-                task.status = "completed".to_string();
-                task.page_count = pages_done.max(task.page_count);
-                task.completed_pages = pages_done;
-                task.failed_pages = 0;
-                task.output_pdf_path = Some(pdf_path.to_string_lossy().to_string());
-                task.companion_outputs_json =
-                    serde_json::to_string(&companions).unwrap_or_else(|_| "[]".to_string());
-                task.error_message = None;
-                task.pages_per_sec = f64::from(pages_done) / task_secs;
-                task.updated_at = unix_now_secs();
-                total_pages_completed = total_pages_completed.saturating_add(pages_done);
-            }
-            Err(DocIntelError::Cancelled { .. }) => {
-                task.status = "cancelled".to_string();
-                task.updated_at = unix_now_secs();
-            }
-            Err(err) => {
-                // Strict per-document error isolation: mark ONLY this task failed and continue.
-                task.status = "failed".to_string();
-                task.failed_pages = task.page_count.max(1);
-                task.error_message = Some(err.to_string());
-                task.updated_at = unix_now_secs();
+            tasks[idx].status = "cancelled".to_string();
+        } else if pause_flag.load(Ordering::Acquire) || paused_for_memory_pressure {
+            tasks[idx].status = "paused".to_string();
+            if paused_for_memory_pressure {
+                tasks[idx].error_message = Some(
+                    "Paused cleanly under RSS/thermal memory cap; resume when memory frees."
+                        .to_string(),
+                );
             }
         }
-        db.upsert_batch_ocr_task(task)?;
-        on_task_update(task);
+        tasks[idx].updated_at = unix_now_secs();
+        db.upsert_batch_ocr_task(&tasks[idx])?;
+        on_task_update(&tasks[idx]);
     }
 
     let final_tasks = db.list_batch_ocr_tasks(Some(batch_id))?;
@@ -522,6 +844,7 @@ where
         failed_tasks,
         paused_tasks,
         cancelled_tasks,
+        paused_for_memory_pressure,
         total_pages_completed,
         pages_per_sec,
         estimated_remaining_secs,
@@ -704,6 +1027,126 @@ mod tests {
         )?;
         assert_eq!(report2.completed_tasks, 3);
         assert_eq!(report2.failed_tasks, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn pause_resume_cancel_rss_cap_collision_safe_stems_and_dedup_harden_batch(
+    ) -> DocIntelResult<()> {
+        let dir = tempdir().map_err(|_| DocIntelError::IoFailure {
+            code: "TEMPDIR".into(),
+        })?;
+        let cancel = CancelToken::new();
+        let limits = ResourceLimits::desktop_default();
+        let inbox = dir.path().join("inbox");
+        let dir_a = inbox.join("dept_a");
+        let dir_b = inbox.join("dept_b");
+        fs::create_dir_all(&dir_a).map_err(|_| DocIntelError::IoFailure {
+            code: "MKDIR_A".into(),
+        })?;
+        fs::create_dir_all(&dir_b).map_err(|_| DocIntelError::IoFailure {
+            code: "MKDIR_B".into(),
+        })?;
+
+        let img = ImageBuffer::new(
+            120,
+            90,
+            PixelFormat::Rgb8,
+            [232u8, 232, 232].repeat(120 * 90),
+            None,
+        )?;
+        let png_bytes = encode_image_bytes(&img, ImageFormatKind::Png, 90)?;
+        fs::write(dir_a.join("invoice.png"), &png_bytes).map_err(|_| DocIntelError::IoFailure {
+            code: "WRITE_A".into(),
+        })?;
+        fs::write(dir_b.join("invoice.png"), &png_bytes).map_err(|_| DocIntelError::IoFailure {
+            code: "WRITE_B".into(),
+        })?;
+        fs::write(dir_b.join("receipt.png"), &png_bytes).map_err(|_| DocIntelError::IoFailure {
+            code: "WRITE_C".into(),
+        })?;
+
+        let db = LocalDatabase::open_in_memory()?;
+        let added1 = enqueue_batch_ocr_inputs(
+            &db,
+            "batch-harden",
+            std::slice::from_ref(&inbox),
+            true,
+            &limits,
+        )?;
+        assert_eq!(added1.len(), 3);
+        // Re-scanning the same folder skips duplicates while preserving existing tasks.
+        let added2 = enqueue_batch_ocr_inputs(&db, "batch-harden", &[inbox], true, &limits)?;
+        assert_eq!(added2.len(), 0);
+
+        let mut cfg = BatchOcrConfig::new(dir.path().join("out"));
+        cfg.max_concurrent_jobs = Some(2);
+
+        // 1. User pause_flag = true cleanly marks remaining queued tasks as `paused`.
+        let pause = AtomicBool::new(true);
+        let rep_paused = run_persistent_ocr_batch(
+            &db,
+            "batch-harden",
+            &cfg,
+            &BatchTestOcrEngine,
+            DeviceTier::HighSpecDesktop,
+            &limits,
+            &cancel,
+            &pause,
+            |_| {},
+        )?;
+        assert_eq!(rep_paused.paused_tasks, 3);
+        assert_eq!(rep_paused.completed_tasks, 0);
+
+        // 2. RSS cap enforcement pauses dispatch cleanly when max_rss_bytes is below host RSS.
+        pause.store(false, Ordering::Release);
+        if crate::power::sample_process_rss_bytes().is_some() {
+            cfg.max_rss_bytes = Some(1);
+            let rep_rss = run_persistent_ocr_batch(
+                &db,
+                "batch-harden",
+                &cfg,
+                &BatchTestOcrEngine,
+                DeviceTier::HighSpecDesktop,
+                &limits,
+                &cancel,
+                &pause,
+                |_| {},
+            )?;
+            assert!(rep_rss.paused_for_memory_pressure);
+            assert_eq!(rep_rss.paused_tasks, 3);
+        }
+
+        // 3. Clearing cap & running with pause=false auto-resumes all paused tasks -> 3 distinct PDFs!
+        cfg.max_rss_bytes = None;
+        let rep_done = run_persistent_ocr_batch(
+            &db,
+            "batch-harden",
+            &cfg,
+            &BatchTestOcrEngine,
+            DeviceTier::HighSpecDesktop,
+            &limits,
+            &cancel,
+            &pause,
+            |_| {},
+        )?;
+        assert!(!rep_done.paused_for_memory_pressure);
+        assert_eq!(rep_done.completed_tasks, 3);
+        assert_eq!(rep_done.paused_tasks, 0);
+
+        let tasks = db.list_batch_ocr_tasks(Some("batch-harden"))?;
+        let out_paths: BTreeSet<String> = tasks
+            .iter()
+            .filter_map(|t| t.output_pdf_path.clone())
+            .collect();
+        assert_eq!(
+            out_paths.len(),
+            3,
+            "colliding nested filenames must produce distinct output PDFs: {out_paths:?}"
+        );
+        for p in out_paths {
+            assert!(Path::new(&p).is_file());
+        }
         Ok(())
     }
 }

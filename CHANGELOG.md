@@ -1148,3 +1148,17 @@
 - `cargo fmt --all -- --check` (`0` diffs), `cargo clippy --workspace --all-targets -- -D warnings` (`0` warnings), `cargo deny --offline check` (`advisories ok, bans ok, licenses ok, sources ok`).
 - `cargo build -p docintel-ffi --locked` + `cargo test -p docintel-core -p docintel-ffi --locked` (`docintel-core` `30/30`, `docintel-ffi` `33/33`).
 - `flutter analyze` (`No issues found`) + `flutter test --timeout 30s` (`112/112` passed incl. live `ffi_bridge_test.dart`).
+
+## [Subphase 1.2.2] — `BatchOcrOrchestrator` Concurrency, Recovery & RSS Hardening (2026-12-15)
+### Changed
+- **SQLite Resume Helper (`crates/docintel-storage/src/db.rs`):**
+  - Added `LocalDatabase::resume_paused_batch_ocr_tasks` to restore `paused` tasks in a batch back to `queued` cleanly on resume while keeping `failed`/`cancelled`/`completed` untouched.
+- **Hardened Mixed-Folder Batch Orchestrator (`crates/docintel-core/src/batch_ocr.rs`):**
+  - Wired `std::thread::scope` + `mpsc` coordinator bounded concurrent workers (`effective_workers > 1`) with exclusive single-thread SQLite persistence, live mid-document page progress checkpoints, and sequential `ocr_page_cache` reuse when single-worker/memory-constrained.
+  - Added `BatchOcrConfig::max_rss_bytes` and dynamic `evaluate_batch_runtime_policy` checking `sample_process_rss_bytes()` / `evaluate_memory_pressure` / thermal policy to clamp workers (`1`) under `Elevated` pressure and pause cleanly at checkpoint under `Critical` RSS/thermal pressure (`BatchOcrRunReport::paused_for_memory_pressure`).
+  - Added automatic `recover_interrupted_batch_ocr_tasks` (`running` -> `queued`) + `resume_paused_batch_ocr_tasks` (`paused` -> `queued` when unpaused), collision-safe output stems (`build_task_output_stems`) for duplicate filenames across nested subdirectories, extensionless `%PDF-` subfolder discovery, and idempotent active/completed task deduplication in `enqueue_batch_ocr_inputs`.
+- **Tests (`crates/docintel-core/src/batch_ocr.rs`, `crates/docintel-core/tests/crash_recovery_audit.rs`, `crates/docintel-storage/src/db.rs`):**
+  - Verified bounded worker peak concurrency (`<= 2`), file-backed SQLite crash-recovery & pause/resume across DB close/reopen, RSS cap pause/resume, nested colliding filenames, duplicate enqueue skip, and per-document error isolation on corrupt PDFs.
+### Verified
+- `cargo fmt --all -- --check` (`0` diffs), `cargo clippy --workspace --all-targets -- -D warnings` (`0` warnings), `cargo deny --offline check` (`advisories ok, bans ok, licenses ok, sources ok`).
+- `cargo test -p docintel-core -p docintel-storage --locked` (`docintel-core` `32/32`, `docintel-storage` `11/11`) and `cargo test --workspace --locked` (`236/236` passed, `0` failed, `0` ignored).
