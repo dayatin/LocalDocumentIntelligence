@@ -1,11 +1,13 @@
 ---
-description: Contextual rule enforcing Rust memory safety, panic-safe FFI boundaries, ResourceLimits, and cooperative cancellation.
+trigger: glob
+glob: "crates/**/*.rs"
+description: Rust memory safety, panic-free workspace lints, catch_unwind FFI boundary, ResourceLimits, and cooperative cancellation.
 ---
 
 # Rust Safety & FFI Boundary Rule
 
-1. **No Panics on Untrusted Data:** Never call `.unwrap()`, `.expect()`, or unchecked slice indexing on untrusted PDF, image, archive, OCR, or FFI inputs. Return typed `DocIntelError`.
-2. **FFI Panic Guard:** Every `docintel-ffi` entry point and C/C++ binding wrapper (PDFium, ONNX Runtime, optional OpenCV) MUST catch panics (`std::panic::catch_unwind`) and keep `unsafe` blocks minimal and documented with `// SAFETY:` comments.
-3. **ResourceLimits First:** Validate dimensions, pixel count, archive ratio/bytes, and PDF nesting depth against `ResourceLimits` **before** allocating decode buffers.
-4. **Cooperative Cancellation:** Check `cancel.is_cancelled()` between every page, tile, and inference step so cancellation completes within Tier A/B/C latency budgets (<= 150 ms).
-5. **License Hygiene:** Never add `GPL`, `AGPL`, `SSPL`, `CC-BY-NC`, or unlicensed crates; run `cargo deny check` whenever `Cargo.toml` or `Cargo.lock` changes.
+1. **Zero Panic Policy:** Obey `#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]` across all workspace crates. Return typed `DocIntelError`; never use `.unwrap()`, `.expect()`, or unchecked slice indexing on untrusted inputs.
+2. **FFI Panic Isolation:** Wrap every `docintel-ffi` entry point and C/C++ wrapper (PDFium, ONNX Runtime) with `std::panic::catch_unwind`. Keep `unsafe` blocks minimal and annotated with `// SAFETY:` comments.
+3. **Pre-Decode ResourceLimits:** Validate image dimensions, pixel count, PDF nesting/size caps, archive ratios, and relative paths via `ResourceLimits` **before** allocating decode buffers.
+4. **Cooperative Cancellation & Streaming:** Check `CancelToken::is_cancelled()` between every page, tile, and inference step; stream large PDFs one page bitmap at a time rather than loading full documents into RAM.
+5. **License Gate:** Reject `GPL`, `AGPL`, `SSPL`, `CC-BY-NC`, and unlicensed crates; re-run `cargo deny --offline check` after any `Cargo.toml` or `Cargo.lock` change.

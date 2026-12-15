@@ -4,48 +4,25 @@ description: Global Engineering Contract for the Local-First Cross-Platform Docu
 
 # Global Engineering Contract (`AGENTS.md`)
 
-All AI agents, subagents, and human contributors MUST obey this contract across every stage, phase, and subphase.
+All agents and contributors MUST obey these non-negotiable invariants across every stage and subphase.
 
-## 1. Mission & Non-Negotiable Architecture
+## 1. Architecture & Zero-Egress Security
 
-- **Product:** Privacy-first, offline-capable, cross-platform Document Intelligence Platform targeting **Android, iOS/iPadOS, Windows, Linux, and macOS**.
-- **Stack (`ADR-001`..`ADR-008`):**
-  - UI: Flutter / Dart (`flutter_riverpod`, `go_router`, Material 3 adaptive).
-  - Core: Modular Rust workspace (`crates/docintel-*`) exposed solely via `docintel-ffi` (`flutter_rust_bridge` v2).
-  - PDF: Hybrid PDFium (`pdfium-render`) + pure-Rust `lopdf` / `pdf-writer`. **NEVER** add AGPL/GPL engines (MuPDF, Poppler).
-  - Image: Pure-Rust primary (`image`, `imageproc`, `fast_image_resize`, `ndarray`, `rayon`); OpenCV (`Apache-2.0`, `OPENCV_ENABLE_NONFREE=OFF`) is strictly optional and benchmark-gated.
-  - OCR & AI: ONNX Runtime (`ort`) with PaddleOCR ONNX models (+ optional Tesseract fallback) and dynamic hardware EPs (CoreML, XNNPACK, DirectML) + mandatory CPU fallback.
-  - Storage: Bundled SQLite (`rusqlite` + FTS5) + content-addressed local blob store + optional SQLCipher encryption.
-  - Python is **development, benchmarking, and model-prep ONLY** — never a production runtime dependency.
+- **Offline-First 5-OS Stack (`ADR-001`..`ADR-011`):** Flutter/Dart (`flutter_riverpod`, `go_router`, Material 3) over a single `docintel-ffi` (`flutter_rust_bridge` v2) bridge into 11 modular `crates/docintel-*` Rust crates.
+- **PDF & Image Engines:** Hybrid PDFium (`pdfium-render`) + pure-Rust `lopdf`/`pdf-writer` (never `GPL`/`AGPL` engines like MuPDF or Poppler). Pure-Rust image restoration (`docintel-image`) with color-photo preservation.
+- **OCR, AI & Reconstruction:** Local ONNX Runtime (`ort`) + PaddleOCR ONNX (+ optional Tesseract fallback) and hardware EPs (CoreML, XNNPACK, DirectML) with CPU fallback; provenance-aware `DocumentIr` reconstruction emitting digital `#FFFFFF` PDFs/DOCX/MD/XLSX/CSV. Python is **dev/scripts ONLY**.
+- **Zero Document-Data Egress:** Document bytes, images, OCR text, filenames, and telemetry MUST NEVER leave the device. All 10 non-updater crates have **zero HTTP/socket/TLS crates** (`cargo deny --offline` enforced).
+- **Isolated Updater:** Only `docintel-models` may perform opt-in HTTPS model downloads gated by `Offline Lock` and verified via **Ed25519 + SHA-256**; it never receives document objects.
+- **Rust Safety & FFI:** `#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]` workspace-wide; wrap every C/C++ and `docintel-ffi` boundary in `std::panic::catch_unwind`. Validate untrusted inputs against `ResourceLimits`, check `CancelToken`, use RAII temp dirs, and redact logs/errors.
 
-## 2. Privacy & Zero-Egress Security Contract
+## 2. Quality & No-Mock Discipline
 
-1. **Zero Document-Data Egress:** Document contents, page images, OCR text, thumbnails, filenames, and document-derived telemetry MUST NEVER be transmitted over the network.
-2. **Compile-Time Network Isolation:** Every processing, orchestration, storage, and FFI crate (`docintel-types`, `docintel-storage`, `docintel-pdf`, `docintel-image`, `docintel-ai`, `docintel-ocr`, `docintel-reconstruct`, `docintel-core`, `docintel-ffi`) MUST have **zero HTTP/socket/network dependencies** (enforced via `cargo-deny`).
-3. **Isolated Updater:** Only `docintel-models` may perform optional, user-initiated HTTPS downloads for signed model manifests, weights, language packs, and app updates. It must never receive document objects.
-4. **Supply-Chain Integrity:** Verify **Ed25519 signature + SHA-256 checksum** before installing any model or update; stage atomically with rollback on failure.
-5. **Untrusted Input Hardening:** Enforce `ResourceLimits` (max image dimensions/pixels, archive byte/ratio bomb limits, PDF nesting/size caps, canonicalized paths) before decoding untrusted inputs. Isolate C/C++ FFI behind minimal audited `unsafe` blocks with `catch_unwind` at every FFI boundary.
-6. **Local Hygiene:** Store working files in OS app-private directories, clean up temp files via RAII, and redact document text/paths from structured logs and error messages.
+- **Real Implementations Only:** Zero stubs (`todo!()`, `unimplemented!()`, fake returns, inert UI `onPressed: () {}`). Preserve working features; keep `TODO.md` and `CHANGELOG.md` **append-only**.
+- **No Mock-Only Sign-Off:** OCR and reconstruction subphases MUST verify against **real scanned PDF/image fixtures** (non-empty accurate text, clean-white metrics, isolated figures, valid PDF/DOCX), never exit codes or mocks alone.
 
-## 3. Implementation & Quality Discipline
+## 3. Strict Single-Subphase Gate & Budgets
 
-- **Real Implementations Only:** No mock, dummy, placeholder, simulated, or hardcoded production logic. No fake success responses. No silently ignored errors. No inert UI controls.
-- **Licensing:** Follow Tier 1–3 policy (`docs/audit/0.1.3-dependency-licensing-security-audit.md`). Reject `GPL`, `AGPL`, `SSPL`, `CC-BY-NC`, and unlicensed crates/models. Pin lockfiles and native artifacts by SHA-256.
-- **Testing & Coverage:** Target **>= 95% meaningful test coverage** on critical processing and business logic. Validate semantic outputs (page count, ordering, text accuracy, schema-valid exports), not merely exit codes. Never claim completion without executed command/test evidence.
-- **Performance:** Minimize allocations/copies, use bounded concurrency and memory-aware streaming (especially for mobile Tier A <= 450 MB RSS), provide deterministic CPU fallbacks, and benchmark before/after optimizations.
-- **Append-Only History:** `TODO.md` and `CHANGELOG.md` are **append-only**. Never overwrite or delete historical entries; record corrections as dated additions. Never delete working functionality without explicit approval.
-
-## 4. Strict Subphase Approval Gate (Mandatory)
-
-1. Work on **exactly ONE subphase at a time** (see `ROADMAP.md` and `PROJECT_STATUS.md`).
-2. Before starting a subphase, declare: objective, assigned agents, expected/max time, expected/max token budget, and acceptance criteria.
-3. Complete implementation, tests, independent review, and documentation updates for that subphase.
-4. Update `PROJECT_STATUS.md` (`VERIFIED` until user approves → `APPROVED`).
-5. Deliver the 15-point Subphase Completion Report with verifiable evidence, then **STOP** and wait for explicit user approval before starting the next subphase.
-6. Never automatically continue into the next subphase, even if it appears obvious or trivial.
-
-## 5. Budget Control & AI Deviation Course Correction
-
-- **Budget Thresholds:** At **70%** reassess progress/risks; at **85%** drop optional work and prioritize acceptance criteria; at **100%** hard-stop new scope and report blocker + recovery plan. Never fabricate hidden token counts; label proxy estimates clearly as `(est.)`.
-- **Deviation Detection:** Immediately interrupt and re-anchor upon detecting scope creep, unrequested features, redundant analysis, unauthorized architecture changes, mock/fake tests, ignored failures, license violations, or regressions.
-- **Context Efficiency:** Reuse `AGENTS.md`, `.agents/rules/`, `.agents/skills/`, and project docs on demand rather than reloading redundant instructions.
+1. Execute **EXACTLY ONE** subphase per turn via **Explore → Plan → Execute → Verify**.
+2. Check budget thresholds: **70%** reassess, **85%** drop optional work, **100%** hard-stop and escalate (`(est.)` proxy counts). Trigger `@course-correction-audit` (`drift-corrector`) on >70% budget, scope drift, stubs, or >2 consecutive failures.
+3. Update `SUBPHASE_TRACKER.md` (status, verify output, actuals vs. budget) and `PROJECT_STATUS.md` before finishing.
+4. Deliver the Subphase Completion Report, **HARD STOP**, and wait for explicit **`PROCEED TO <ID>`** before starting the next subphase.
