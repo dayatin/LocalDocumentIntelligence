@@ -1123,3 +1123,12 @@
   - Added end-to-end remediation widget tests covering inline Offline Lock toggle, detected Tesseract activation, local bundle import, starter pack unlock+download, and instant cross-screen OCR readiness updates.
 ### Verified
 - `flutter analyze` (`No issues found`), `flutter test --timeout 30s` (`111/111` passed across all core & feature test suites).
+
+## [Subphase 1.1.3] — Offline Real-Scan OCR Integration Verification (2026-12-15)
+### Added
+- **Zero-Mock Real-Scan Integration Suite (`crates/docintel-core/tests/offline_real_scan_ocr.rs`):**
+  - Loads live `OrtRuntime` + `LocalOcrModelRegistry` + `PaddleOrtRuntimeLink` + `PaddleOcrEngine` + `OcrEngineCache` offline with `0` mocked OCR engines.
+  - Verifies 2-page scanned-only PDF and scanned PNG fixtures start with `0` native embedded characters (`ocr_status: "pending"`, `avg_confidence: None`, `0` FTS5 hits), run end-to-end through `run_pdf_ocr_service` and `run_image_ocr_service`, recover accurate text (`CER < 0.015`) with calibrated confidence (`> 0.70`), produce valid PDFium-extractable searchable PDF (`3 Tr`) and TXT/JSON exports, hit `ocr_page_cache` on re-run, and transition `LocalDatabase` state from `"pending"` (`OCR Pending`) to `"ocr_done"` (`Indexed`, `2` FTS5 pages, accurate BM25 search hits), plus `tests/corpus/clean/sample_3page.pdf` smoke coverage.
+### Verified
+- `cargo fmt --all -- --check` (`0` diffs), `cargo clippy --workspace --all-targets -- -D warnings` (`0` warnings), `cargo deny --offline check` (`advisories ok, bans ok, licenses ok, sources ok`).
+- `cargo test --workspace --locked` (`232/232` passed across `18` active test runners including `docintel-core` `30/30` and `offline_real_scan_ocr` `2/2`, `0` failed, `0` ignored).
