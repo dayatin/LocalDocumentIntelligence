@@ -1,0 +1,1042 @@
+//! Streaming local PDF OCR service supporting Full Document, Single Page, and Selected Pages
+//! modes with smart digital-vs-scanned detection, SQLite `SHA-256` OCR page caching, companion
+//! exports, and automatic `OutputValidator` verification (`v1.2-2.2.1`).
+//!
+//! Never holds more than one rendered page bitmap in RAM at a time and never overwrites original
+//! input PDFs.
+
+use std::collections::BTreeSet;
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use docintel_image::{preprocess_for_ocr, ImageBuffer, OcrPreprocessConfig, PixelFormat};
+use docintel_ocr::{
+    export_ocr_to_json_pretty, export_ocr_to_markdown, OcrBlock, OcrBlockKind, OcrEngine, OcrLine,
+    OcrOptions, OcrWord, PageOcrResult, UncertaintyReport,
+};
+use docintel_pdf::{
+    extract_page_text, extract_pages_from_bytes, overlay_invisible_text_layer_on_pdf, PdfEngine,
+    PdfiumEngine, RenderRequest, SearchablePageTextLayer,
+};
+use docintel_reconstruct::{
+    emit_reconstructed_docx, solve_document_layout, DocumentIrBuilder, DocxEmitConfig,
+    IrBuildConfig, PageIrSource, PageLayoutConfig,
+};
+use docintel_storage::{sha256_file, sha256_hex, LocalDatabase, OcrPageCacheEntry};
+use docintel_types::{
+    CancelToken, Confidence, DocIntelError, DocIntelResult, DocumentId, DocumentMetadata,
+    NormalizedBBox, PageIndex, Provenance, ResourceLimits,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::ocr_pipeline::ocr_page_to_searchable_layer;
+use crate::output_validator::{
+    validate_companion_export_file, validate_searchable_pdf_output, OcrExportFormat,
+    OutputValidationReport,
+};
+
+/// Which pages of the source PDF to process and include in the new output PDF.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum PdfOcrMode {
+    /// Process every eligible page of the PDF and emit a new full-length searchable PDF.
+    #[default]
+    FullDocument,
+    /// Process a single page and emit a new 1-page searchable PDF.
+    SinglePage(PageIndex),
+    /// Process only the selected pages (deduplicated in original document order) and emit a new
+    /// searchable PDF containing those pages.
+    SelectedPages(Vec<PageIndex>),
+}
+
+/// Action taken for an individual page during [`run_pdf_ocr_service`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum PdfPageAction {
+    /// Page already had a usable embedded digital text layer; text was extracted directly.
+    ExtractedExistingText {
+        /// Number of non-whitespace embedded characters found.
+        char_count: usize,
+    },
+    /// Page had no usable text layer (or `force_ocr_all_pages` was enabled); OCR was applied.
+    OcrApplied {
+        /// True when the result was served from SQLite `SHA-256` `ocr_page_cache`.
+        cache_hit: bool,
+        /// Number of recognized words.
+        word_count: usize,
+        /// Mean OCR confidence (`0.0..=1.0`).
+        mean_confidence: f32,
+    },
+}
+
+/// Per-page processing summary returned in [`PdfOcrOutputArtifact`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PdfPageOcrSummary {
+    /// Zero-based page index in the original input PDF.
+    pub source_page_index: PageIndex,
+    /// Zero-based page index in the generated output PDF.
+    pub output_page_index: PageIndex,
+    /// Whether existing digital text was preserved or OCR was executed.
+    pub action: PdfPageAction,
+}
+
+/// Streaming progress update emitted after each page finishes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PdfOcrProgress {
+    /// Number of target pages completed so far.
+    pub completed_pages: u32,
+    /// Total target pages scheduled for this PDF operation.
+    pub total_pages: u32,
+    /// Original PDF page index that just finished.
+    pub current_page_index: PageIndex,
+    /// Observed rolling throughput in pages/second.
+    pub pages_per_sec: f64,
+}
+
+/// Request configuration for [`run_pdf_ocr_service`].
+#[derive(Debug, Clone)]
+pub struct PdfOcrRequest {
+    /// Path to the existing local PDF file (never overwritten).
+    pub input_pdf_path: PathBuf,
+    /// Output directory where the new searchable PDF and optional exports are written.
+    pub output_dir: PathBuf,
+    /// Optional output filename stem (defaults to `<input_stem>_searchable`).
+    pub output_stem: Option<String>,
+    /// Full document, single page, or selected pages mode.
+    pub mode: PdfOcrMode,
+    /// Render DPI for scanned pages (`72..=600`, default `200`).
+    pub render_dpi: u16,
+    /// Optional upper pixel dimension cap for adaptive memory safety (`default Some(2800)`).
+    pub max_render_side_px: Option<u32>,
+    /// Minimum non-whitespace embedded characters required to treat a page as already digital
+    /// (`default 24`).
+    pub min_existing_text_chars: usize,
+    /// When `true`, forces OCR even on pages that already have embedded text (`default false`).
+    pub force_ocr_all_pages: bool,
+    /// Optional photo-safe OCR preprocessing applied to rendered scanned pages.
+    pub preprocess: Option<OcrPreprocessConfig>,
+    /// Local OCR engine options.
+    pub ocr_options: OcrOptions,
+    /// Additional companion exports (`TXT`, `DOCX`, `JSON`, `CSV`, `Markdown`).
+    pub additional_exports: Vec<OcrExportFormat>,
+    /// When `true` (default), verifies generated outputs via [`validate_searchable_pdf_output`].
+    pub validate_outputs: bool,
+}
+
+impl PdfOcrRequest {
+    /// Creates a default full-document PDF OCR request writing outputs to `output_dir`.
+    pub fn new(input_pdf_path: PathBuf, output_dir: PathBuf) -> Self {
+        Self {
+            input_pdf_path,
+            output_dir,
+            output_stem: None,
+            mode: PdfOcrMode::FullDocument,
+            render_dpi: 200,
+            max_render_side_px: Some(2_800),
+            min_existing_text_chars: 24,
+            force_ocr_all_pages: false,
+            preprocess: None,
+            ocr_options: OcrOptions::default(),
+            additional_exports: Vec::new(),
+            validate_outputs: true,
+        }
+    }
+}
+
+/// Complete output artifact returned by [`run_pdf_ocr_service`].
+#[derive(Debug, Clone)]
+pub struct PdfOcrOutputArtifact {
+    /// Path to the newly generated searchable PDF.
+    pub searchable_pdf_path: PathBuf,
+    /// Optional plain-text export path (`.txt`).
+    pub txt_path: Option<PathBuf>,
+    /// Optional editable Word export path (`.docx`).
+    pub docx_path: Option<PathBuf>,
+    /// Optional structured JSON export path (`.json`).
+    pub json_path: Option<PathBuf>,
+    /// Optional RFC-4180 CSV table export paths (`.csv`).
+    pub csv_paths: Vec<PathBuf>,
+    /// Optional Markdown export path (`.md`).
+    pub markdown_path: Option<PathBuf>,
+    /// Per-page digital-vs-OCR breakdown.
+    pub page_summaries: Vec<PdfPageOcrSummary>,
+    /// Structured per-page text/OCR results in output page order.
+    pub pages: Vec<PageOcrResult>,
+    /// Total pages in the source PDF.
+    pub total_source_pages: u32,
+    /// Total pages in the generated output PDF.
+    pub output_page_count: u32,
+    /// Pages whose native digital text layer was preserved without running OCR.
+    pub digital_pages_skipped: u32,
+    /// Scanned pages where OCR was applied (including cache hits).
+    pub scanned_pages_ocred: u32,
+    /// Scanned pages served from SQLite `SHA-256` `ocr_page_cache`.
+    pub cache_hits: u32,
+    /// Output verification report (when `validate_outputs == true`).
+    pub validation: Option<OutputValidationReport>,
+    /// Total wall-clock elapsed time in milliseconds.
+    pub elapsed_ms: f64,
+}
+
+fn unix_now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_secs()).unwrap_or(0))
+        .unwrap_or(0)
+}
+
+fn canonical_language_key(languages: &[String]) -> String {
+    let mut norm: Vec<String> = languages
+        .iter()
+        .map(|l| l.trim().to_ascii_lowercase())
+        .filter(|l| !l.is_empty())
+        .collect();
+    if norm.is_empty() {
+        return "en".to_string();
+    }
+    norm.sort();
+    norm.dedup();
+    norm.join("+")
+}
+
+fn sanitize_stem(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches('_');
+    if trimmed.is_empty() {
+        "document".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn write_bytes_atomic(dest: &Path, bytes: &[u8]) -> DocIntelResult<()> {
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|err| DocIntelError::IoFailure {
+            code: format!("PDF_OCR_DIR_CREATE_{:?}", err.kind()),
+        })?;
+    }
+    let tmp_name = format!(
+        ".{}.tmp.{}",
+        dest.file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("docintel_pdf_out"),
+        unix_now_secs()
+    );
+    let tmp_path = dest.with_file_name(tmp_name);
+    {
+        let mut f = File::create(&tmp_path).map_err(|err| DocIntelError::IoFailure {
+            code: format!("PDF_OCR_TMP_CREATE_{:?}", err.kind()),
+        })?;
+        f.write_all(bytes).map_err(|err| DocIntelError::IoFailure {
+            code: format!("PDF_OCR_TMP_WRITE_{:?}", err.kind()),
+        })?;
+        f.sync_all().map_err(|err| DocIntelError::IoFailure {
+            code: format!("PDF_OCR_TMP_SYNC_{:?}", err.kind()),
+        })?;
+    }
+    if dest.exists() {
+        let _ = fs::remove_file(dest);
+    }
+    fs::rename(&tmp_path, dest).map_err(|err| {
+        let _ = fs::remove_file(&tmp_path);
+        DocIntelError::IoFailure {
+            code: format!("PDF_OCR_TMP_RENAME_{:?}", err.kind()),
+        }
+    })
+}
+
+fn safe_non_clobbering_pdf_path(candidate: PathBuf, input_pdf: &Path) -> PathBuf {
+    let collides = candidate == input_pdf
+        || match (
+            fs::canonicalize(&candidate).ok(),
+            fs::canonicalize(input_pdf).ok(),
+        ) {
+            (Some(a), Some(b)) => a == b,
+            _ => false,
+        };
+    if !collides {
+        return candidate;
+    }
+    let stem = candidate
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("document");
+    candidate.with_file_name(format!("{stem}_searchable.pdf"))
+}
+
+fn resolve_target_pages(mode: &PdfOcrMode, total_pages: u32) -> DocIntelResult<Vec<PageIndex>> {
+    if total_pages == 0 {
+        return Err(DocIntelError::invalid_input(
+            "EMPTY_SOURCE_PDF",
+            "source PDF contains zero pages",
+        ));
+    }
+    match mode {
+        PdfOcrMode::FullDocument => Ok((0..total_pages).map(PageIndex).collect()),
+        PdfOcrMode::SinglePage(idx) => {
+            if idx.0 >= total_pages {
+                return Err(DocIntelError::invalid_input(
+                    "PDF_PAGE_OUT_OF_RANGE",
+                    format!(
+                        "requested page index {} exceeds source PDF page count {total_pages}",
+                        idx.0
+                    ),
+                ));
+            }
+            Ok(vec![*idx])
+        }
+        PdfOcrMode::SelectedPages(indices) => {
+            if indices.is_empty() {
+                return Err(DocIntelError::invalid_input(
+                    "EMPTY_SELECTED_PAGES",
+                    "at least one page index must be selected for SelectedPages OCR",
+                ));
+            }
+            let mut ordered = BTreeSet::new();
+            for &idx in indices {
+                if idx.0 >= total_pages {
+                    return Err(DocIntelError::invalid_input(
+                        "PDF_PAGE_OUT_OF_RANGE",
+                        format!(
+                            "selected page index {} exceeds source PDF page count {total_pages}",
+                            idx.0
+                        ),
+                    ));
+                }
+                ordered.insert(idx.0);
+            }
+            Ok(ordered.into_iter().map(PageIndex).collect())
+        }
+    }
+}
+
+fn rgba_to_rgb_image_buffer(width: u32, height: u32, rgba: &[u8]) -> DocIntelResult<ImageBuffer> {
+    let mut rgb = Vec::with_capacity((width as usize) * (height as usize) * 3);
+    for px in rgba.chunks_exact(4) {
+        rgb.push(px[0]);
+        rgb.push(px[1]);
+        rgb.push(px[2]);
+    }
+    ImageBuffer::new(width, height, PixelFormat::Rgb8, rgb, None)
+}
+
+fn digital_text_to_page_ocr_result(
+    output_page_index: PageIndex,
+    full_text: String,
+    languages: &[String],
+) -> DocIntelResult<PageOcrResult> {
+    let trimmed = full_text.trim().to_string();
+    let mut lines = Vec::new();
+    let total_lines = trimmed.lines().count().max(1);
+    for (line_idx, raw) in trimmed.lines().enumerate() {
+        let line_text = raw.trim();
+        if line_text.is_empty() {
+            continue;
+        }
+        let y0 = (line_idx as f32 / total_lines as f32).clamp(0.0, 0.98);
+        let y1 = (((line_idx + 1) as f32) / total_lines as f32).clamp(y0 + 0.01, 1.0);
+        let line_bbox = NormalizedBBox::new(0.05, y0, 0.95, y1)?;
+        let full_conf = Confidence::new(1.0)?;
+        let words: Vec<OcrWord> = line_text
+            .split_whitespace()
+            .map(|tok| OcrWord {
+                text: tok.to_string(),
+                bbox: line_bbox,
+                confidence: full_conf,
+                provenance: Provenance::RecoveredDirect,
+                uncertain: false,
+                handwriting_suspected: false,
+            })
+            .collect();
+        lines.push(OcrLine {
+            text: line_text.to_string(),
+            words,
+            bbox: line_bbox,
+            confidence: Confidence::new(1.0)?,
+            reading_order: u32::try_from(line_idx).unwrap_or(u32::MAX),
+            uncertain: false,
+        });
+    }
+    let blocks = if lines.is_empty() {
+        Vec::new()
+    } else {
+        vec![OcrBlock {
+            block_id: format!("digital_p{}", output_page_index.0),
+            kind: OcrBlockKind::Text,
+            lines,
+            bbox: NormalizedBBox::new(0.05, 0.05, 0.95, 0.95)?,
+            confidence: Confidence::new(1.0)?,
+            reading_order: 0,
+            column_index: 0,
+        }]
+    };
+    Ok(PageOcrResult {
+        page_index: output_page_index,
+        engine_id: "pdfium_native_text".to_string(),
+        languages_applied: languages.to_vec(),
+        full_text: trimmed,
+        blocks,
+        tables: Vec::new(),
+        formulas: Vec::new(),
+        mean_confidence: Confidence::new(1.0)?,
+        uncertain_word_count: 0,
+        handwritten_word_count: 0,
+        uncertainty_report: UncertaintyReport::default(),
+        elapsed_ms: 0.0,
+        provenance: Provenance::RecoveredDirect,
+    })
+}
+
+fn recognize_page_with_optional_cache(
+    img: &ImageBuffer,
+    output_page_index: PageIndex,
+    engine: &dyn OcrEngine,
+    opts: &OcrOptions,
+    cache_db: Option<&LocalDatabase>,
+    cancel: &CancelToken,
+) -> DocIntelResult<(PageOcrResult, bool)> {
+    let lang_key = canonical_language_key(&opts.languages);
+    let engine_ver = engine.engine_id();
+    let content_sha = if cache_db.is_some() {
+        Some(sha256_hex(&img.data))
+    } else {
+        None
+    };
+
+    if let (Some(db), Some(sha)) = (cache_db, content_sha.as_deref()) {
+        if let Ok(Some(entry)) = db.get_ocr_page_cache(sha, engine_ver, &lang_key, unix_now_secs())
+        {
+            if let Ok(mut cached_page) = serde_json::from_str::<PageOcrResult>(&entry.ocr_json) {
+                cached_page.page_index = output_page_index;
+                return Ok((cached_page, true));
+            }
+        }
+    }
+
+    let mut result = engine.recognize_page(img, opts, cancel)?;
+    result.page_index = output_page_index;
+
+    if let (Some(db), Some(sha)) = (cache_db, content_sha) {
+        if let Ok(json) = serde_json::to_string(&result) {
+            let now = unix_now_secs();
+            let _ = db.put_ocr_page_cache(&OcrPageCacheEntry {
+                content_sha256: sha,
+                engine_version: engine_ver.to_string(),
+                language_key: lang_key,
+                ocr_json: json,
+                mean_confidence: f64::from(result.mean_confidence.value()),
+                created_at: now,
+                last_accessed_at: now,
+            });
+        }
+    }
+
+    Ok((result, false))
+}
+
+/// Runs streaming local PDF OCR in `FullDocument`, `SinglePage`, or `SelectedPages` mode (`v1.2-2.2.1`).
+///
+/// Renders and OCRs at most one page bitmap at a time so multi-hundred-page PDFs remain bounded
+/// in RAM, skips pages that already contain a usable digital text layer unless
+/// `request.force_ocr_all_pages` is set, preserves original page dimensions/order in a new
+/// searchable PDF, emits optional companion exports, and validates output integrity.
+pub fn run_pdf_ocr_service<F>(
+    request: &PdfOcrRequest,
+    ocr_engine: &dyn OcrEngine,
+    cache_db: Option<&LocalDatabase>,
+    limits: &ResourceLimits,
+    cancel: &CancelToken,
+    mut on_progress: F,
+) -> DocIntelResult<PdfOcrOutputArtifact>
+where
+    F: FnMut(PdfOcrProgress),
+{
+    let started = Instant::now();
+    cancel.check("pdf_ocr_start")?;
+    if !request.input_pdf_path.is_file() {
+        return Err(DocIntelError::invalid_input(
+            "PDF_OCR_INPUT_NOT_FOUND",
+            "input PDF file does not exist",
+        ));
+    }
+    if request.render_dpi < 72 || request.render_dpi > 600 {
+        return Err(DocIntelError::invalid_input(
+            "INVALID_PDF_OCR_DPI",
+            "render_dpi must be within 72..=600",
+        ));
+    }
+    request.ocr_options.validate()?;
+
+    fs::create_dir_all(&request.output_dir).map_err(|err| DocIntelError::IoFailure {
+        code: format!("PDF_OCR_OUTDIR_{:?}", err.kind()),
+    })?;
+
+    let original_sha = sha256_file(&request.input_pdf_path)?;
+    let pdf_engine = PdfiumEngine::discover()?;
+    let handle = pdf_engine.open(&request.input_pdf_path, limits)?;
+    let total_source_pages = pdf_engine.page_count(&handle)?;
+    let target_pages = resolve_target_pages(&request.mode, total_source_pages)?;
+    let output_page_count = u32::try_from(target_pages.len()).unwrap_or(u32::MAX);
+
+    let mut page_summaries = Vec::with_capacity(target_pages.len());
+    let mut pages_out = Vec::with_capacity(target_pages.len());
+    let mut output_dims_pt: Vec<(f32, f32)> = Vec::with_capacity(target_pages.len());
+    let mut layers_to_overlay: Vec<SearchablePageTextLayer> = Vec::new();
+    let mut digital_pages_skipped = 0u32;
+    let mut scanned_pages_ocred = 0u32;
+    let mut cache_hits = 0u32;
+
+    for (out_idx_usize, &src_page_idx) in target_pages.iter().enumerate() {
+        cancel.check("pdf_ocr_page_loop")?;
+        let out_page_idx = PageIndex(u32::try_from(out_idx_usize).unwrap_or(u32::MAX));
+        let dim = handle
+            .page_sizes_pt()
+            .get(src_page_idx.0 as usize)
+            .map(|s| (s.width_pt, s.height_pt))
+            .unwrap_or((595.0, 842.0));
+        output_dims_pt.push(dim);
+
+        let existing = extract_page_text(&pdf_engine, &handle, src_page_idx, cancel)?;
+        let non_ws_chars = existing
+            .full_text
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .count();
+
+        if !request.force_ocr_all_pages && non_ws_chars >= request.min_existing_text_chars {
+            digital_pages_skipped += 1;
+            let digital_page = digital_text_to_page_ocr_result(
+                out_page_idx,
+                existing.full_text,
+                &request.ocr_options.languages,
+            )?;
+            page_summaries.push(PdfPageOcrSummary {
+                source_page_index: src_page_idx,
+                output_page_index: out_page_idx,
+                action: PdfPageAction::ExtractedExistingText {
+                    char_count: non_ws_chars,
+                },
+            });
+            pages_out.push(digital_page);
+        } else {
+            // Stream-render ONE page bitmap, OCR it, and drop the bitmap immediately.
+            let mut render_req = RenderRequest::at_dpi(src_page_idx, request.render_dpi);
+            render_req.max_width_px = request.max_render_side_px;
+            render_req.max_height_px = request.max_render_side_px;
+            let rendered = pdf_engine.render_page(&handle, &render_req, cancel)?;
+            let rgb_img =
+                rgba_to_rgb_image_buffer(rendered.width, rendered.height, &rendered.pixels_rgba)?;
+            drop(rendered);
+
+            let ocr_img = if let Some(ref pre_cfg) = request.preprocess {
+                preprocess_for_ocr(&rgb_img, pre_cfg, limits, cancel)?.image
+            } else {
+                rgb_img
+            };
+
+            let (page_ocr, was_hit) = recognize_page_with_optional_cache(
+                &ocr_img,
+                out_page_idx,
+                ocr_engine,
+                &request.ocr_options,
+                cache_db,
+                cancel,
+            )?;
+            drop(ocr_img);
+
+            scanned_pages_ocred += 1;
+            if was_hit {
+                cache_hits += 1;
+            }
+            let word_count: usize = page_ocr
+                .blocks
+                .iter()
+                .flat_map(|b| b.lines.iter())
+                .map(|l| l.words.len())
+                .sum();
+            let mean_conf = page_ocr.mean_confidence.value();
+
+            let layer = ocr_page_to_searchable_layer(&page_ocr);
+            if !layer.words.is_empty() {
+                layers_to_overlay.push(layer);
+            }
+            page_summaries.push(PdfPageOcrSummary {
+                source_page_index: src_page_idx,
+                output_page_index: out_page_idx,
+                action: PdfPageAction::OcrApplied {
+                    cache_hit: was_hit,
+                    word_count,
+                    mean_confidence: mean_conf,
+                },
+            });
+            pages_out.push(page_ocr);
+        }
+
+        let completed = u32::try_from(out_idx_usize + 1).unwrap_or(u32::MAX);
+        let secs = started.elapsed().as_secs_f64().max(1e-6);
+        on_progress(PdfOcrProgress {
+            completed_pages: completed,
+            total_pages: output_page_count,
+            current_page_index: src_page_idx,
+            pages_per_sec: f64::from(completed) / secs,
+        });
+    }
+
+    // Build the base PDF bytes (full copy for FullDocument, or exact subset for Single/Selected).
+    let src_bytes = fs::read(&request.input_pdf_path).map_err(|err| DocIntelError::IoFailure {
+        code: format!("PDF_OCR_READ_SRC_{:?}", err.kind()),
+    })?;
+    let base_pdf_bytes = match request.mode {
+        PdfOcrMode::FullDocument => src_bytes,
+        PdfOcrMode::SinglePage(_) | PdfOcrMode::SelectedPages(_) => {
+            extract_pages_from_bytes(&src_bytes, &target_pages, limits)?
+        }
+    };
+
+    let final_pdf_bytes = if layers_to_overlay.is_empty() {
+        base_pdf_bytes
+    } else {
+        overlay_invisible_text_layer_on_pdf(&base_pdf_bytes, &layers_to_overlay, limits, cancel)?
+    };
+
+    let primary_stem = request
+        .output_stem
+        .as_deref()
+        .map(sanitize_stem)
+        .unwrap_or_else(|| {
+            let base = request
+                .input_pdf_path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("document");
+            let suffix = match &request.mode {
+                PdfOcrMode::FullDocument => "searchable".to_string(),
+                PdfOcrMode::SinglePage(p) => format!("page_{}_searchable", p.0 + 1),
+                PdfOcrMode::SelectedPages(v) => format!("selected_{}p_searchable", v.len()),
+            };
+            format!("{}_{}", sanitize_stem(base), suffix)
+        });
+
+    let searchable_pdf_path = safe_non_clobbering_pdf_path(
+        request.output_dir.join(format!("{primary_stem}.pdf")),
+        &request.input_pdf_path,
+    );
+    write_bytes_atomic(&searchable_pdf_path, &final_pdf_bytes)?;
+
+    let any_text = pages_out.iter().any(|p| !p.full_text.trim().is_empty());
+    let validation = if request.validate_outputs {
+        let report = validate_searchable_pdf_output(
+            &searchable_pdf_path,
+            output_page_count,
+            any_text,
+            Some((request.input_pdf_path.as_path(), original_sha.as_str())),
+            limits,
+            cancel,
+        )?;
+        if !report.passed {
+            return Err(DocIntelError::EngineFailure {
+                subsystem: "core".to_string(),
+                code: "PDF_OCR_VALIDATION_FAILED".to_string(),
+                detail: report.issues.join("; "),
+            });
+        }
+        Some(report)
+    } else {
+        None
+    };
+
+    // Companion exports (TXT, DOCX, JSON, CSV, Markdown).
+    let mut txt_path = None;
+    let mut docx_path = None;
+    let mut json_path = None;
+    let mut csv_paths = Vec::new();
+    let mut markdown_path = None;
+
+    for &fmt in &request.additional_exports {
+        cancel.check("pdf_ocr_export")?;
+        match fmt {
+            OcrExportFormat::Txt => {
+                let mut buf = String::new();
+                for (idx, p) in pages_out.iter().enumerate() {
+                    if idx > 0 {
+                        buf.push_str("\n\n--- Page ");
+                        buf.push_str(&(idx + 1).to_string());
+                        buf.push_str(" ---\n\n");
+                    }
+                    buf.push_str(p.full_text.trim());
+                }
+                let out_path = request.output_dir.join(format!("{primary_stem}.txt"));
+                write_bytes_atomic(&out_path, buf.as_bytes())?;
+                if request.validate_outputs {
+                    validate_companion_export_file(
+                        &out_path,
+                        OcrExportFormat::Txt,
+                        limits,
+                        cancel,
+                    )?;
+                }
+                txt_path = Some(out_path);
+            }
+            OcrExportFormat::Json => {
+                let json = export_ocr_to_json_pretty(&pages_out, Some(&primary_stem))?;
+                let out_path = request.output_dir.join(format!("{primary_stem}.json"));
+                write_bytes_atomic(&out_path, json.as_bytes())?;
+                if request.validate_outputs {
+                    validate_companion_export_file(
+                        &out_path,
+                        OcrExportFormat::Json,
+                        limits,
+                        cancel,
+                    )?;
+                }
+                json_path = Some(out_path);
+            }
+            OcrExportFormat::Markdown => {
+                let md = export_ocr_to_markdown(&pages_out, true);
+                let out_path = request.output_dir.join(format!("{primary_stem}.md"));
+                write_bytes_atomic(&out_path, md.as_bytes())?;
+                if request.validate_outputs {
+                    validate_companion_export_file(
+                        &out_path,
+                        OcrExportFormat::Markdown,
+                        limits,
+                        cancel,
+                    )?;
+                }
+                markdown_path = Some(out_path);
+            }
+            OcrExportFormat::Csv => {
+                let mut table_seq = 0usize;
+                for (p_idx, page) in pages_out.iter().enumerate() {
+                    for tbl in &page.tables {
+                        table_seq += 1;
+                        let out_path = request.output_dir.join(format!(
+                            "{primary_stem}_p{:03}_table_{:02}.csv",
+                            p_idx + 1,
+                            table_seq
+                        ));
+                        write_bytes_atomic(&out_path, tbl.to_csv().as_bytes())?;
+                        if request.validate_outputs {
+                            validate_companion_export_file(
+                                &out_path,
+                                OcrExportFormat::Csv,
+                                limits,
+                                cancel,
+                            )?;
+                        }
+                        csv_paths.push(out_path);
+                    }
+                }
+            }
+            OcrExportFormat::Docx => {
+                let doc_id = DocumentId(format!("pdf-ocr-{primary_stem}"));
+                let mut builder = DocumentIrBuilder::new(
+                    doc_id,
+                    DocumentMetadata {
+                        title: Some(primary_stem.clone()),
+                        ..DocumentMetadata::default()
+                    },
+                    IrBuildConfig::default(),
+                    *limits,
+                )?;
+                for (idx, page) in pages_out.iter().enumerate() {
+                    let (w_pt, h_pt) = output_dims_pt.get(idx).copied().unwrap_or((595.0, 842.0));
+                    builder.add_page(PageIrSource::OcrScan {
+                        page_index: PageIndex(u32::try_from(idx).unwrap_or(u32::MAX)),
+                        width_pt: w_pt,
+                        height_pt: h_pt,
+                        rotation_deg: 0,
+                        ocr: page.clone(),
+                    })?;
+                }
+                let ir = builder.build(cancel)?;
+                let layout =
+                    solve_document_layout(&ir, None, &PageLayoutConfig::default(), limits, cancel)?;
+                let docx = emit_reconstructed_docx(
+                    &layout,
+                    None,
+                    None,
+                    &DocxEmitConfig::default(),
+                    limits,
+                    cancel,
+                )?;
+                let out_path = request.output_dir.join(format!("{primary_stem}.docx"));
+                write_bytes_atomic(&out_path, &docx.docx_bytes)?;
+                if request.validate_outputs {
+                    validate_companion_export_file(
+                        &out_path,
+                        OcrExportFormat::Docx,
+                        limits,
+                        cancel,
+                    )?;
+                }
+                docx_path = Some(out_path);
+            }
+            OcrExportFormat::ExtractedFigures => {}
+        }
+    }
+
+    Ok(PdfOcrOutputArtifact {
+        searchable_pdf_path,
+        txt_path,
+        docx_path,
+        json_path,
+        csv_paths,
+        markdown_path,
+        page_summaries,
+        pages: pages_out,
+        total_source_pages,
+        output_page_count,
+        digital_pages_skipped,
+        scanned_pages_ocred,
+        cache_hits,
+        validation,
+        elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+    use docintel_pdf::{
+        build_searchable_pdf_from_rgb_pages, InvisibleTextSpan, SearchableRasterPage,
+    };
+    use tempfile::tempdir;
+
+    struct DeterministicPdfTestOcr {
+        calls: AtomicUsize,
+    }
+
+    impl DeterministicPdfTestOcr {
+        fn new() -> Self {
+            Self {
+                calls: AtomicUsize::new(0),
+            }
+        }
+    }
+
+    impl OcrEngine for DeterministicPdfTestOcr {
+        fn engine_id(&self) -> &'static str {
+            "pdf_test_ocr_v1"
+        }
+
+        fn recognize_page(
+            &self,
+            _img: &ImageBuffer,
+            opts: &OcrOptions,
+            cancel: &CancelToken,
+        ) -> DocIntelResult<PageOcrResult> {
+            cancel.check("pdf_test_ocr")?;
+            let seq = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+            let text = format!("ScannedPageOcrToken{seq} VerifiedOffline");
+            let bbox = NormalizedBBox::new(0.10, 0.15, 0.85, 0.25)?;
+            let word = OcrWord {
+                text: text.clone(),
+                bbox,
+                confidence: Confidence::new(0.94)?,
+                provenance: Provenance::RecoveredOcr,
+                uncertain: false,
+                handwriting_suspected: false,
+            };
+            let line = OcrLine {
+                text: text.clone(),
+                words: vec![word],
+                bbox,
+                confidence: Confidence::new(0.94)?,
+                reading_order: 0,
+                uncertain: false,
+            };
+            let block = OcrBlock {
+                block_id: format!("b{seq}"),
+                kind: OcrBlockKind::Text,
+                lines: vec![line],
+                bbox,
+                confidence: Confidence::new(0.94)?,
+                reading_order: 0,
+                column_index: 0,
+            };
+            Ok(PageOcrResult {
+                page_index: PageIndex(0),
+                engine_id: self.engine_id().to_string(),
+                languages_applied: opts.languages.clone(),
+                full_text: text,
+                blocks: vec![block],
+                tables: Vec::new(),
+                formulas: Vec::new(),
+                mean_confidence: Confidence::new(0.94)?,
+                uncertain_word_count: 0,
+                handwritten_word_count: 0,
+                uncertainty_report: UncertaintyReport::default(),
+                elapsed_ms: 1.0,
+                provenance: Provenance::RecoveredOcr,
+            })
+        }
+    }
+
+    fn build_mixed_4page_pdf(cancel: &CancelToken) -> DocIntelResult<Vec<u8>> {
+        let p0_rgb = [245u8, 245, 245].repeat(120 * 160);
+        let p1_rgb = [235u8, 235, 240].repeat(120 * 160);
+        let p2_rgb = [240u8, 245, 235].repeat(120 * 160);
+        let p3_rgb = [230u8, 235, 230].repeat(120 * 160);
+
+        let digital_words_0 = vec![InvisibleTextSpan {
+            text: "DigitalNativePageZeroAlreadyHasEmbeddedTextLayer".to_string(),
+            bbox: NormalizedBBox::new(0.08, 0.12, 0.90, 0.22)?,
+        }];
+        let digital_words_2 = vec![InvisibleTextSpan {
+            text: "DigitalNativePageTwoAlreadyHasEmbeddedTextLayer".to_string(),
+            bbox: NormalizedBBox::new(0.08, 0.12, 0.90, 0.22)?,
+        }];
+        let empty_words: Vec<InvisibleTextSpan> = Vec::new();
+
+        build_searchable_pdf_from_rgb_pages(
+            &[
+                SearchableRasterPage {
+                    rgb_bytes: &p0_rgb,
+                    width_px: 120,
+                    height_px: 160,
+                    dpi: 72.0,
+                    words: &digital_words_0,
+                },
+                SearchableRasterPage {
+                    rgb_bytes: &p1_rgb,
+                    width_px: 120,
+                    height_px: 160,
+                    dpi: 72.0,
+                    words: &empty_words,
+                },
+                SearchableRasterPage {
+                    rgb_bytes: &p2_rgb,
+                    width_px: 120,
+                    height_px: 160,
+                    dpi: 72.0,
+                    words: &digital_words_2,
+                },
+                SearchableRasterPage {
+                    rgb_bytes: &p3_rgb,
+                    width_px: 120,
+                    height_px: 160,
+                    dpi: 72.0,
+                    words: &empty_words,
+                },
+            ],
+            cancel,
+        )
+    }
+
+    #[test]
+    fn mixed_pdf_full_single_and_selected_modes_preserve_digital_text_and_ocr_scans(
+    ) -> DocIntelResult<()> {
+        let dir = tempdir().map_err(|_| DocIntelError::IoFailure {
+            code: "TEMPDIR".into(),
+        })?;
+        let cancel = CancelToken::new();
+        let limits = ResourceLimits::desktop_default();
+        let src_pdf = dir.path().join("mixed_4p.pdf");
+        fs::write(&src_pdf, build_mixed_4page_pdf(&cancel)?).map_err(|_| {
+            DocIntelError::IoFailure {
+                code: "WRITE_PDF".into(),
+            }
+        })?;
+
+        let ocr = DeterministicPdfTestOcr::new();
+
+        // A. FullDocument: skips 2 digital pages, OCRs 2 scanned pages.
+        let mut full_req = PdfOcrRequest::new(src_pdf.clone(), dir.path().join("full_out"));
+        full_req.render_dpi = 96;
+        full_req.additional_exports = vec![
+            OcrExportFormat::Txt,
+            OcrExportFormat::Docx,
+            OcrExportFormat::Json,
+            OcrExportFormat::Markdown,
+        ];
+        let mut progress_events = 0u32;
+        let full = run_pdf_ocr_service(&full_req, &ocr, None, &limits, &cancel, |_| {
+            progress_events += 1;
+        })?;
+        assert_eq!(progress_events, 4);
+        assert_eq!(full.total_source_pages, 4);
+        assert_eq!(full.output_page_count, 4);
+        assert_eq!(full.digital_pages_skipped, 2);
+        assert_eq!(full.scanned_pages_ocred, 2);
+        let val = full.validation.as_ref().ok_or_else(|| {
+            DocIntelError::invalid_input("MISSING_VALIDATION", "expected validation report")
+        })?;
+        assert!(val.passed);
+        assert_eq!(val.page_count, 4);
+        assert_eq!(val.pages_with_text, 4);
+        assert_eq!(val.original_unchanged, Some(true));
+        assert!(full.txt_path.as_ref().is_some_and(|p| p.is_file()));
+        assert!(full.docx_path.as_ref().is_some_and(|p| p.is_file()));
+        assert!(full.json_path.as_ref().is_some_and(|p| p.is_file()));
+        assert!(full.markdown_path.as_ref().is_some_and(|p| p.is_file()));
+
+        // B. SinglePage(1): produces a 1-page searchable PDF for scanned page 2.
+        let mut single_req = PdfOcrRequest::new(src_pdf.clone(), dir.path().join("single_out"));
+        single_req.render_dpi = 96;
+        single_req.mode = PdfOcrMode::SinglePage(PageIndex(1));
+        let single = run_pdf_ocr_service(&single_req, &ocr, None, &limits, &cancel, |_| {})?;
+        assert_eq!(single.output_page_count, 1);
+        assert_eq!(single.scanned_pages_ocred, 1);
+        assert!(single
+            .validation
+            .as_ref()
+            .is_some_and(|v| v.passed && v.page_count == 1));
+
+        // C. SelectedPages([3, 1, 3]): deduplicates & preserves original order [1, 3] -> 2 pages.
+        let mut sel_req = PdfOcrRequest::new(src_pdf, dir.path().join("selected_out"));
+        sel_req.render_dpi = 96;
+        sel_req.mode = PdfOcrMode::SelectedPages(vec![PageIndex(3), PageIndex(1), PageIndex(3)]);
+        let sel = run_pdf_ocr_service(&sel_req, &ocr, None, &limits, &cancel, |_| {})?;
+        assert_eq!(sel.output_page_count, 2);
+        assert_eq!(sel.page_summaries[0].source_page_index, PageIndex(1));
+        assert_eq!(sel.page_summaries[1].source_page_index, PageIndex(3));
+        assert!(sel
+            .validation
+            .as_ref()
+            .is_some_and(|v| v.passed && v.page_count == 2));
+        Ok(())
+    }
+
+    #[test]
+    fn streaming_pdf_ocr_reuses_sqlite_sha256_cache_across_runs() -> DocIntelResult<()> {
+        let dir = tempdir().map_err(|_| DocIntelError::IoFailure {
+            code: "TEMPDIR".into(),
+        })?;
+        let cancel = CancelToken::new();
+        let limits = ResourceLimits::desktop_default();
+        let src_pdf = dir.path().join("cached_scan.pdf");
+        fs::write(&src_pdf, build_mixed_4page_pdf(&cancel)?).map_err(|_| {
+            DocIntelError::IoFailure {
+                code: "WRITE_PDF".into(),
+            }
+        })?;
+
+        let db = LocalDatabase::open_in_memory()?;
+        let ocr = DeterministicPdfTestOcr::new();
+        let mut req = PdfOcrRequest::new(src_pdf, dir.path().join("cached_out"));
+        req.render_dpi = 96;
+
+        let first = run_pdf_ocr_service(&req, &ocr, Some(&db), &limits, &cancel, |_| {})?;
+        assert_eq!(first.scanned_pages_ocred, 2);
+        assert_eq!(first.cache_hits, 0);
+        assert_eq!(ocr.calls.load(Ordering::SeqCst), 2);
+
+        let second = run_pdf_ocr_service(&req, &ocr, Some(&db), &limits, &cancel, |_| {})?;
+        assert_eq!(second.scanned_pages_ocred, 2);
+        assert_eq!(second.cache_hits, 2);
+        assert_eq!(ocr.calls.load(Ordering::SeqCst), 2);
+        Ok(())
+    }
+}

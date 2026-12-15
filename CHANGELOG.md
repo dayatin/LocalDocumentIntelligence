@@ -995,3 +995,16 @@
 - `cargo test --workspace --locked`: `225/225` passed (`0` failed, `0` ignored) across `27` test runners (including `24/24` `docintel-core` tests).
 - `python scripts/generate_sbom.py --out-dir dist/sbom --check-policy --check-notices`: `0` violations across `384` components; `THIRD_PARTY_NOTICES.md` synced.
 - `python scripts/verify_platform_matrix.py` (`5/5`), `python scripts/verify_requirements_traceability.py` (`87/87`), and tracked `.md` link audit (`0` broken links).
+
+## [Subphase v1.2-2.2.1] — 2026-12-15
+
+### Added
+- **Streaming PDF OCR Service (`crates/docintel-core/src/pdf_ocr.rs`, `lib.rs`):** Added `PdfOcrMode` (`FullDocument`, `SinglePage`, `SelectedPages`), `PdfPageAction`, `PdfPageOcrSummary`, `PdfOcrProgress`, `PdfOcrRequest`, `PdfOcrOutputArtifact`, and `run_pdf_ocr_service`. Automatically detects pages with existing embedded digital text (`>= min_existing_text_chars`) to preserve native text without redundant OCR, streams scanned pages one bitmap at a time with adaptive `max_render_side_px` clamping, optional photo-safe preprocessing, and SQLite `SHA-256` `ocr_page_cache` reuse, emits new non-clobbering searchable PDFs preserving exact page order and dimensions plus companion TXT/DOCX/JSON/CSV/Markdown exports, and verifies all outputs via `OutputValidator`.
+
+### Verification
+- `cargo fmt --all -- --check`: passed (`0` diffs).
+- `cargo clippy --workspace --all-targets -- -D warnings`: passed (`0` warnings).
+- `cargo deny --offline check --hide-inclusion-graph`: `advisories ok, bans ok, licenses ok, sources ok`.
+- `cargo test --workspace --locked`: `227/227` passed (`0` failed, `0` ignored) across `27` test runners (including `26/26` `docintel-core` tests).
+- `python scripts/generate_sbom.py --out-dir dist/sbom --check-policy --check-notices`: `0` violations across `384` components; `THIRD_PARTY_NOTICES.md` synced.
+- `python scripts/verify_platform_matrix.py` (`5/5`), `python scripts/verify_requirements_traceability.py` (`87/87`), and tracked `.md` link audit (`0` broken links).

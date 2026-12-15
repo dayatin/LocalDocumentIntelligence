@@ -7,6 +7,7 @@ pub mod intelligence_pipeline;
 pub mod logging;
 pub mod ocr_pipeline;
 pub mod output_validator;
+pub mod pdf_ocr;
 pub mod power;
 pub mod scheduler;
 
@@ -34,6 +35,10 @@ pub use ocr_pipeline::{
 pub use output_validator::{
     validate_companion_export_file, validate_searchable_pdf_output, OcrExportFormat,
     OutputValidationReport,
+};
+pub use pdf_ocr::{
+    run_pdf_ocr_service, PdfOcrMode, PdfOcrOutputArtifact, PdfOcrProgress, PdfOcrRequest,
+    PdfPageAction, PdfPageOcrSummary,
 };
 pub use power::{
     classify_temperature_celsius, default_model_tier_for_device, evaluate_memory_pressure,
