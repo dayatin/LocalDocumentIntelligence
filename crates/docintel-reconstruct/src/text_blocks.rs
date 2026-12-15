@@ -626,7 +626,8 @@ fn split_paragraph_lists(
             continue;
         }
 
-        // Check whether an un-markered line continues an open list item (hanging indent or wrapped text).
+        // Check whether an un-markered line continues an open list item (hanging indent or mid-sentence
+        // wrapped line). A line dropping back to the marker margin after terminal punctuation starts prose.
         let mut appended_to_list = false;
         if let Some(PendingGroup::List {
             marker_x0,
@@ -644,7 +645,15 @@ fn split_paragraph_lists(
                 .reduce(f32::min)
                 .unwrap_or(0.0);
             let gap = cur_y0 - prev_y1;
-            if gap <= line_h.max(0.01) * 1.45 && line_x0 >= *marker_x0 - 0.008 {
+            let prev_ended_sentence = item_lines
+                .last()
+                .map(|l| ends_with_sentence_terminal(&join_spans_line_text(l)))
+                .unwrap_or(false);
+            let returned_to_margin = line_x0 <= *marker_x0 + 0.008 && prev_ended_sentence;
+            if !returned_to_margin
+                && gap <= line_h.max(0.01) * 1.45
+                && line_x0 >= *marker_x0 - 0.008
+            {
                 item_lines.push(line.clone());
                 appended_to_list = true;
             }
@@ -2086,6 +2095,67 @@ mod tests {
                 && extract_block_plain_text(&b.kind)
                     == "Scanned architectural narrative continues cleanly."
         }));
+        Ok(())
+    }
+
+    #[test]
+    fn list_item_terminated_at_margin_splits_following_paragraph() -> DocIntelResult<()> {
+        let limits = ResourceLimits::default();
+        let cancel = CancelToken::new();
+        let conf = Confidence::new(0.95)?;
+        let span = |text: &str, x0: f32, y0: f32, x1: f32, y1: f32| -> DocIntelResult<TextSpan> {
+            Ok(TextSpan {
+                text: text.to_string(),
+                bbox: NormalizedBBox::new(x0, y0, x1, y1)?,
+                confidence: conf,
+                provenance: Provenance::RecoveredOcr,
+                is_handwritten: false,
+            })
+        };
+        let spans = vec![
+            span("1. Configure offline pipeline.", 0.10, 0.20, 0.72, 0.23)?,
+            span("2. Run local validation.", 0.10, 0.24, 0.68, 0.27)?,
+            span(
+                "Summary prose immediately follows the ordered steps.",
+                0.10,
+                0.28,
+                0.86,
+                0.31,
+            )?,
+        ];
+        let para = BlockIr {
+            reading_order: 0,
+            bbox: NormalizedBBox::new(0.10, 0.20, 0.86, 0.31)?,
+            confidence: conf,
+            provenance: Provenance::RecoveredOcr,
+            kind: BlockKind::Paragraph { spans },
+        };
+        let doc = DocumentIr {
+            schema_version: CURRENT_IR_SCHEMA_VERSION,
+            doc_id: DocumentId("doc-312-list-tail".to_string()),
+            metadata: DocumentMetadata::default(),
+            pages: vec![PageIr {
+                index: PageIndex(0),
+                width_pt: 595.0,
+                height_pt: 842.0,
+                rotation_deg: 0,
+                blocks: vec![para],
+            }],
+        };
+
+        let res =
+            reconstruct_semantic_text(&doc, &ReconstructTextConfig::default(), &limits, &cancel)?;
+        let blks = &res.document.pages[0].blocks;
+        assert_eq!(blks.len(), 3, "got blocks: {blks:?}");
+        assert!(matches!(
+            blks[0].kind,
+            BlockKind::ListItem { ordered: true, .. }
+        ));
+        assert!(matches!(
+            blks[1].kind,
+            BlockKind::ListItem { ordered: true, .. }
+        ));
+        assert!(matches!(blks[2].kind, BlockKind::Paragraph { .. }));
         Ok(())
     }
 }

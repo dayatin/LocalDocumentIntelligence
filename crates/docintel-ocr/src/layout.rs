@@ -466,6 +466,23 @@ fn group_lines_into_blocks(
         let curr_is_heading = is_heading_line(curr, median_line_h, config);
         let curr_is_list = starts_with_list_marker(&curr.text);
         let curr_is_caption = starts_with_caption_prefix(&curr.text);
+        let prev_is_formula = contains_formula_markers(&prev.text);
+        let curr_is_formula = contains_formula_markers(&curr.text);
+
+        let block_started_as_list = starts_with_list_marker(&lines[current[0]].text);
+        let prev_ended_sentence =
+            matches!(prev.text.trim_end().chars().last(), Some('.' | '?' | '!'));
+        let list_returned_to_prose = block_started_as_list
+            && !curr_is_list
+            && prev_ended_sentence
+            && curr.bbox.x0 <= lines[current[0]].bbox.x0 + 0.008;
+
+        let heading_scale_change = prev_is_heading
+            && curr_is_heading
+            && (prev.bbox.height().max(curr.bbox.height())
+                / prev.bbox.height().min(curr.bbox.height()).max(1e-4)
+                >= 1.15
+                || vertical_gap > median_line_h * 0.55);
 
         let prev_width = prev.bbox.width();
         let short_prev_and_indented = prev_width < col_width * 0.72
@@ -474,8 +491,11 @@ fn group_lines_into_blocks(
 
         let should_split = large_vertical_break
             || (prev_is_heading != curr_is_heading)
+            || heading_scale_change
             || curr_is_list
+            || list_returned_to_prose
             || curr_is_caption
+            || (prev_is_formula != curr_is_formula)
             || short_prev_and_indented;
 
         if should_split {
@@ -757,6 +777,32 @@ mod tests {
         assert_eq!(res.blocks[3].kind, OcrBlockKind::Formula);
         assert_eq!(res.blocks[4].kind, OcrBlockKind::ListItem);
         assert_eq!(res.blocks[5].kind, OcrBlockKind::Caption);
+        Ok(())
+    }
+
+    #[test]
+    fn splits_consecutive_headings_trailing_prose_after_list_and_display_formula(
+    ) -> DocIntelResult<()> {
+        let lines = vec![
+            make_line("Chapter One", 0.10, 0.06, 0.60, 0.125)?, // large H1 (h=0.065)
+            make_line("1.1 Overview", 0.10, 0.135, 0.45, 0.18)?, // smaller H2 (h=0.045)
+            make_line("- First bullet point ends here.", 0.10, 0.22, 0.68, 0.25)?, // list item
+            make_line(
+                "Summary paragraph continues cleanly below the list.",
+                0.10,
+                0.26,
+                0.85,
+                0.29,
+            )?, // body prose at margin
+            make_line("∑ y = x + 1", 0.25, 0.30, 0.55, 0.33)?,  // inline formula
+        ];
+        let res = analyze_page_layout(lines, &LayoutConfig::default())?;
+        assert_eq!(res.blocks.len(), 5, "got blocks: {:?}", res.blocks);
+        assert_eq!(res.blocks[0].kind, OcrBlockKind::Heading);
+        assert_eq!(res.blocks[1].kind, OcrBlockKind::Heading);
+        assert_eq!(res.blocks[2].kind, OcrBlockKind::ListItem);
+        assert_eq!(res.blocks[3].kind, OcrBlockKind::Text);
+        assert_eq!(res.blocks[4].kind, OcrBlockKind::Formula);
         Ok(())
     }
 }

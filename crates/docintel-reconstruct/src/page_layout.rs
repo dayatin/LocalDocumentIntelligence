@@ -424,9 +424,26 @@ fn solve_single_page(
         });
     }
 
-    // Partition body blocks into vertical zones, then horizontal column corridors inside each zone.
-    let (zones, mut body_blocks) =
-        partition_and_solve_body(&body_raw, page_typo, &geometry, config)?;
+    // Partition body blocks into vertical zones, then horizontal column corridors inside each zone,
+    // staying strictly clear of running headers above and running footers below.
+    let header_floor_pt = header_blocks
+        .iter()
+        .map(|h| h.rect_pt.bottom_pt() + config.min_block_vertical_gap_pt * 0.5)
+        .reduce(f32::max);
+    let footer_ceiling_pt = footers_raw
+        .iter()
+        .map(|f| {
+            bbox_to_rect_pt(&f.bbox, eff_w, eff_h).top_pt - config.min_block_vertical_gap_pt * 0.5
+        })
+        .reduce(f32::min);
+    let (zones, mut body_blocks) = partition_and_solve_body(
+        &body_raw,
+        page_typo,
+        &geometry,
+        header_floor_pt,
+        footer_ceiling_pt,
+        config,
+    )?;
 
     let body_offset = u32::try_from(header_blocks.len()).unwrap_or(0);
     for (idx, p) in body_blocks.iter_mut().enumerate() {
@@ -544,11 +561,22 @@ fn partition_and_solve_body(
     body_raw: &[&BlockIr],
     page_typo: &[&ResolvedBlockTypography],
     geom: &PageGeometryPt,
+    header_floor_pt: Option<f32>,
+    footer_ceiling_pt: Option<f32>,
     config: &PageLayoutConfig,
 ) -> DocIntelResult<(Vec<SolvedLayoutZone>, Vec<SolvedBlockPlacement>)> {
     if body_raw.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
+
+    let top_floor_pt = match (config.enforce_no_overlap, header_floor_pt) {
+        (true, Some(hf)) => geom.margin_top_pt.max(hf),
+        _ => geom.margin_top_pt,
+    };
+    let bottom_ceiling_pt = match (config.enforce_no_overlap, footer_ceiling_pt) {
+        (true, Some(fc)) if fc > top_floor_pt + 24.0 => fc.min(geom.height_pt - 2.0),
+        _ => geom.height_pt - 2.0,
+    };
 
     let mut items: Vec<BodyItem> = body_raw
         .iter()
@@ -584,7 +612,7 @@ fn partition_and_solve_body(
 
     let mut solved_zones = Vec::with_capacity(raw_bands.len());
     let mut solved_placements = Vec::with_capacity(items.len());
-    let mut prev_zone_bottom_pt = geom.margin_top_pt;
+    let mut prev_zone_bottom_pt = top_floor_pt;
 
     for (z_idx, zone_indices) in raw_bands.into_iter().enumerate() {
         let mut tracks = assign_column_tracks(&items, &zone_indices, geom, config);
@@ -600,7 +628,7 @@ fn partition_and_solve_body(
             .reduce(f32::min)
             .unwrap_or(prev_zone_bottom_pt)
             .max(if z_idx == 0 {
-                geom.margin_top_pt
+                top_floor_pt
             } else {
                 prev_zone_bottom_pt + config.min_block_vertical_gap_pt
             });
@@ -621,7 +649,7 @@ fn partition_and_solve_body(
             track_meta.push((track_x, (track_r - track_x).max(1.0)));
 
             let mut cursor_y = if z_idx == 0 {
-                geom.margin_top_pt
+                top_floor_pt
             } else {
                 prev_zone_bottom_pt
             };
@@ -640,11 +668,11 @@ fn partition_and_solve_body(
                 let space_before_pt;
 
                 if pos_in_col == 0 && z_idx == 0 {
-                    if placed_top < geom.margin_top_pt {
-                        placed_top = geom.margin_top_pt;
+                    if placed_top < top_floor_pt {
+                        placed_top = top_floor_pt;
                         was_reflowed = true;
                     }
-                    space_before_pt = (placed_top - geom.margin_top_pt).max(0.0);
+                    space_before_pt = (placed_top - top_floor_pt).max(0.0);
                 } else if config.enforce_no_overlap && placed_top < cursor_y + gap_required {
                     placed_top = cursor_y + gap_required;
                     was_reflowed = true;
@@ -653,17 +681,31 @@ fn partition_and_solve_body(
                     space_before_pt = (placed_top - cursor_y).max(0.0);
                 }
 
-                // Clamp bottom inside usable page ceiling while keeping positive height.
-                let max_bottom = (geom.height_pt - 2.0).max(placed_top + 2.0);
-                let placed_h = orig_rect
-                    .height_pt
-                    .min((max_bottom - placed_top).max(2.0))
-                    .max(2.0);
+                // Expand tight OCR text boxes if measured line wrapping needs more vertical room,
+                // then clamp cleanly inside the usable body ceiling above any page footer.
+                let placed_w = orig_rect.width_pt.max(2.0);
+                let required_wrap_lines = match &it.blk.kind {
+                    BlockKind::Heading { .. }
+                    | BlockKind::Paragraph { .. }
+                    | BlockKind::ListItem { .. } => {
+                        let txt = extract_block_plain_text(&it.blk.kind);
+                        if txt.trim().is_empty() {
+                            0.0
+                        } else {
+                            let lines_w = (it.measured_width_pt / placed_w.max(12.0)).ceil();
+                            lines_w * it.line_height_pt.max(8.0)
+                        }
+                    }
+                    _ => 0.0,
+                };
+                let max_bottom = bottom_ceiling_pt.max(placed_top + 2.0);
+                let desired_h = orig_rect.height_pt.max(required_wrap_lines);
+                let placed_h = desired_h.min((max_bottom - placed_top).max(2.0)).max(2.0);
 
                 let final_rect = BlockRectPt {
                     x_pt: orig_rect.x_pt,
                     top_pt: placed_top,
-                    width_pt: orig_rect.width_pt.max(2.0),
+                    width_pt: placed_w,
                     height_pt: placed_h,
                 };
                 cursor_y = final_rect.bottom_pt();
@@ -706,7 +748,64 @@ fn partition_and_solve_body(
         prev_zone_bottom_pt = zone_bottom_pt;
     }
 
+    if config.enforce_no_overlap && solved_placements.len() > 1 {
+        resolve_residual_body_collisions(&mut solved_placements, geom, bottom_ceiling_pt, config)?;
+    }
+
     Ok((solved_zones, solved_placements))
+}
+
+fn resolve_residual_body_collisions(
+    placements: &mut [SolvedBlockPlacement],
+    geom: &PageGeometryPt,
+    bottom_ceiling_pt: f32,
+    config: &PageLayoutConfig,
+) -> DocIntelResult<()> {
+    let mut order: Vec<usize> = (0..placements.len()).collect();
+    order.sort_by(|&a, &b| {
+        placements[a]
+            .zone_index
+            .cmp(&placements[b].zone_index)
+            .then_with(|| {
+                placements[a]
+                    .rect_pt
+                    .top_pt
+                    .total_cmp(&placements[b].rect_pt.top_pt)
+            })
+            .then_with(|| {
+                placements[a]
+                    .rect_pt
+                    .x_pt
+                    .total_cmp(&placements[b].rect_pt.x_pt)
+            })
+    });
+
+    for pos in 1..order.len() {
+        let j = order[pos];
+        let mut required_top = placements[j].rect_pt.top_pt;
+        for &i in &order[..pos] {
+            let a = placements[i].rect_pt;
+            let b = placements[j].rect_pt;
+            let h_overlap = (a.right_pt().min(b.right_pt()) - a.x_pt.max(b.x_pt)).max(0.0);
+            if h_overlap > 1.0 && a.bottom_pt() > required_top - 0.5 {
+                required_top = required_top.max(a.bottom_pt() + config.min_block_vertical_gap_pt);
+            }
+        }
+        if required_top > placements[j].rect_pt.top_pt {
+            let max_bottom = bottom_ceiling_pt.max(required_top + 2.0);
+            let new_h = placements[j]
+                .rect_pt
+                .height_pt
+                .min((max_bottom - required_top).max(2.0))
+                .max(2.0);
+            placements[j].rect_pt.top_pt = required_top;
+            placements[j].rect_pt.height_pt = new_h;
+            placements[j].was_reflowed = true;
+            placements[j].normalized_bbox =
+                rect_pt_to_normalized_bbox(&placements[j].rect_pt, geom.width_pt, geom.height_pt)?;
+        }
+    }
+    Ok(())
 }
 
 fn group_into_vertical_zones(
@@ -741,9 +840,11 @@ fn group_into_vertical_zones(
             it.rect.top_pt < cur_max_bottom - config.min_block_vertical_gap_pt * 0.5;
         let same_side_by_side_zone = !cur_is_spanning && !is_wide_banner && overlaps_vertically;
         let continues_column_cluster = if !cur_is_spanning && !is_wide_banner {
-            // Also keep blocks in same column corridor below a multi-column block until a spanning banner interrupts!
-            zone_has_column_partner(items, &cur_zone, it, config.min_column_gutter_pt)
-                || overlaps_vertically
+            // Keep multi-column partners grouped only while they remain inside/near the active Y band
+            // so subsequent single-column headings or paragraphs below the columns start a clean zone.
+            it.rect.top_pt <= cur_max_bottom + config.min_block_vertical_gap_pt * 3.0
+                && (zone_has_column_partner(items, &cur_zone, it, config.min_column_gutter_pt)
+                    || overlaps_vertically)
         } else {
             false
         };
@@ -1157,6 +1258,67 @@ mod tests {
         )?;
         assert!((empty_solved.pages[0].geometry.margin_left_pt - 54.0).abs() < 1e-3);
         assert_eq!(empty_solved.summary.collision_pairs, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn resolves_header_footer_intercolumn_collisions_and_narrow_heading_below_columns(
+    ) -> DocIntelResult<()> {
+        let limits = ResourceLimits::default();
+        let cancel = CancelToken::new();
+        let catalog = OflFallbackCatalog::with_builtin_ofl_fallbacks()?;
+
+        // Header extends down to y=0.09; first LeftCol paragraph starts inside header at y=0.08!
+        // RightCol reaches y=0.45, while LeftCol stops at y=0.28. Then a narrow heading aligned
+        // with LeftCol ("Section 2 Notes") sits cleanly below both columns at y=0.52.
+        let doc = DocumentIr {
+            schema_version: CURRENT_IR_SCHEMA_VERSION,
+            doc_id: DocumentId("doc-312-page-layout".to_string()),
+            metadata: DocumentMetadata::default(),
+            pages: vec![PageIr {
+                index: PageIndex(0),
+                width_pt: 595.0,
+                height_pt: 842.0,
+                rotation_deg: 0,
+                blocks: vec![
+                    span_blk(0, "Tall Document Header", 0.10, 0.02, 0.90, 0.09, "header")?,
+                    span_blk(1, "Left Column Lead", 0.08, 0.08, 0.48, 0.28, "para")?,
+                    span_blk(2, "Right Column Tall", 0.46, 0.14, 0.92, 0.45, "para")?,
+                    span_blk(3, "Section 2 Notes", 0.08, 0.52, 0.42, 0.56, "h1")?,
+                    span_blk(4, "Section 2 Body Text", 0.08, 0.58, 0.90, 0.72, "para")?,
+                    span_blk(5, "Page Footer", 0.40, 0.94, 0.60, 0.97, "footer")?,
+                ],
+            }],
+        };
+
+        let typo = estimate_document_typography(&doc, &[], &catalog, &cancel)?;
+        let solved = solve_document_layout(
+            &doc,
+            Some(&typo),
+            &PageLayoutConfig::default(),
+            &limits,
+            &cancel,
+        )?;
+        let p = &solved.pages[0];
+        assert_eq!(p.body_collision_pairs, 0);
+        // Header clearance pushed body[0] below header bottom (0.09 * 842 = 75.78 pt).
+        assert!(p.body_blocks[0].rect_pt.top_pt >= p.header_blocks[0].rect_pt.bottom_pt());
+
+        // "Section 2 Notes" must come AFTER both multi-column blocks ("Right Column Tall")!
+        let ordered_texts: Vec<String> = p
+            .body_blocks
+            .iter()
+            .map(|b| extract_block_plain_text(&b.block.kind))
+            .collect();
+        assert_eq!(
+            ordered_texts,
+            vec![
+                "Left Column Lead",
+                "Right Column Tall",
+                "Section 2 Notes",
+                "Section 2 Body Text",
+            ]
+        );
         Ok(())
     }
 }

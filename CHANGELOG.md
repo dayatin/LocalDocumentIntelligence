@@ -1237,3 +1237,19 @@
 ### Verified
 - `cargo fmt --all -- --check` (`0` diffs), `cargo clippy --workspace --all-targets -- -D warnings` (`0` warnings), `cargo deny --offline check` (`advisories ok, bans ok, licenses ok, sources ok`), and `audit_drift.py` (`Stub scan hits: 0`).
 - `cargo test -p docintel-reconstruct --locked` (`29/29`), `cargo test -p docintel-reconstruct -p docintel-ffi --locked -- --test-threads=1` (`34/34` `docintel-ffi`, `29/29` `docintel-reconstruct`), and `cargo test --workspace --locked -- --test-threads=1` (`257/257` across `30` test runners, `0` failed, `0` ignored).
+
+## [Subphase 3.1.2] — Multi-Column XY-Cut, Table Lane Partitioning & Zero-Overlap Page Layout (2026-12-15)
+### Fixed & Improved
+- **Borderless Table Precision & Non-Overlapping Column Lanes (`crates/docintel-ocr/src/table.rs`):**
+  - Added `looks_like_two_column_prose` guard inside `detect_borderless_tables` rejecting coplanar sentence-width two-column prose paragraphs while keeping genuine short key-value pairs and 3+ column tables intact.
+  - Updated `build_borderless_table` to clamp touching/overlapping `col_lanes` at their horizontal midpoint and assign every row `CellCluster` uniquely to its single best-matching column lane so adjacent cells never overlap or duplicate text.
+- **XY-Cut Line Grouping & List Boundary Splitting (`crates/docintel-ocr/src/layout.rs`, `crates/docintel-reconstruct/src/text_blocks.rs`):**
+  - Updated `group_lines_into_blocks` (`layout.rs`) to split consecutive headings separated by font-scale ratio (`>= 1.15`) or vertical gap, split margin-aligned body prose returning after sentence-terminated list items, and split display/inline formula transitions cleanly.
+  - Updated `split_paragraph_lists` (`text_blocks.rs`) so margin-aligned prose immediately below a sentence-terminated list item emits as `BlockKind::Paragraph` instead of merging into the preceding `ListItem`.
+- **Header/Footer Clearance & Zero-Collision Multi-Column Page Layout (`crates/docintel-reconstruct/src/page_layout.rs`):**
+  - Added running-header floor (`header_floor_pt`) and footer ceiling (`footer_ceiling_pt`) bounds inside `solve_single_page` / `partition_and_solve_body`, pre-expanded wrapped text block heights (`required_wrap_lines`) prior to placement, bounded `group_into_vertical_zones` column-partner continuation within `cur_max_bottom + 3*min_block_vertical_gap_pt` so narrow headings below multi-column sections preserve column reading order, and added deterministic `resolve_residual_body_collisions` guaranteeing zero overlapping body placements.
+- **Tests:**
+  - Added `two_column_sentence_prose_is_rejected_and_borderless_lanes_never_overlap` (`table.rs`), `splits_consecutive_headings_trailing_prose_after_list_and_display_formula` (`layout.rs`), `list_item_terminated_at_margin_splits_following_paragraph` (`text_blocks.rs`), and `resolves_header_footer_intercolumn_collisions_and_narrow_heading_below_columns` (`page_layout.rs`).
+### Verified
+- `cargo fmt --all -- --check` (`0` diffs), `cargo clippy --workspace --all-targets -- -D warnings` (`0` warnings), `cargo deny --offline check` (`advisories ok, bans ok, licenses ok, sources ok`), and `audit_drift.py` (`Stub scan hits: 0`).
+- `cargo test -p docintel-ocr -p docintel-reconstruct --locked` (`docintel-ocr` `26/26`, `docintel-reconstruct` `31/31`) and `cargo test --workspace --locked -- --test-threads=1` (`261/261` across `30` test runners, `0` failed, `0` ignored).

@@ -1032,7 +1032,9 @@ fn detect_borderless_tables(
             }
         }
 
-        if end - r_idx >= config.min_borderless_rows {
+        if end - r_idx >= config.min_borderless_rows
+            && !looks_like_two_column_prose(&rows[r_idx..end])
+        {
             if let Some(tbl) = build_borderless_table(&rows[r_idx..end], rtl, tbl_seq, consumed)? {
                 tbl_seq += 1;
                 out.push(tbl);
@@ -1115,6 +1117,32 @@ fn clusters_share_columns(ref_clusters: &[CellCluster], cand: &[CellCluster]) ->
     hits >= cand.len().min(ref_clusters.len()).max(2)
 }
 
+/// Rejects true two-column body prose (long sentence-width coplanar columns with no inline tab
+/// splits) so multi-column articles are routed cleanly through XY-cut prose layout.
+fn looks_like_two_column_prose(rows: &[TabularRow]) -> bool {
+    if rows.is_empty() {
+        return false;
+    }
+    let all_two_col = rows
+        .iter()
+        .all(|r| !r.was_single_line_multi_cluster && r.clusters.len() == 2);
+    if !all_two_col {
+        return false;
+    }
+    let mut total_words = 0usize;
+    let mut wide_clusters = 0usize;
+    let total_clusters = rows.len() * 2;
+    for r in rows {
+        for c in &r.clusters {
+            total_words += c.text.split_whitespace().count();
+            if c.bbox.width() >= 0.30 {
+                wide_clusters += 1;
+            }
+        }
+    }
+    (total_words as f32 / total_clusters as f32) >= 5.0 || wide_clusters * 2 >= total_clusters
+}
+
 fn build_borderless_table(
     rows: &[TabularRow],
     rtl: bool,
@@ -1146,13 +1174,23 @@ fn build_borderless_table(
     if col_lanes.len() < 2 {
         return Ok(None);
     }
-    col_lanes.sort_by(|a, b| {
-        if rtl {
-            b.1.total_cmp(&a.1)
-        } else {
-            a.0.total_cmp(&b.0)
+    col_lanes.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+    // Clamp touching or overlapping adjacent column lanes cleanly at their midpoint so table
+    // column bboxes never intersect and each cluster maps to exactly one lane.
+    for idx in 0..col_lanes.len().saturating_sub(1) {
+        if col_lanes[idx].1 > col_lanes[idx + 1].0 {
+            let mid = ((col_lanes[idx].1 + col_lanes[idx + 1].0) * 0.5).clamp(
+                col_lanes[idx].0 + 0.002,
+                (col_lanes[idx + 1].1 - 0.002).max(col_lanes[idx].0 + 0.002),
+            );
+            col_lanes[idx].1 = mid;
+            col_lanes[idx + 1].0 = mid;
         }
-    });
+    }
+    if rtl {
+        col_lanes.reverse();
+    }
 
     let num_rows = rows.len();
     let num_cols = col_lanes.len();
@@ -1167,18 +1205,31 @@ fn build_borderless_table(
     for (r_idx, row) in rows.iter().enumerate() {
         tbl_y0 = tbl_y0.min(row.y0);
         tbl_y1 = tbl_y1.max(row.y1);
+
+        // Pre-assign every cluster in this row to its single best column lane (nearest midpoint / max overlap).
+        let mut per_col: Vec<Vec<&CellCluster>> = vec![Vec::new(); num_cols];
+        for cl in &row.clusters {
+            let cl_mid = (cl.bbox.x0 + cl.bbox.x1) * 0.5;
+            let best_col = col_lanes
+                .iter()
+                .enumerate()
+                .min_by(|(_, a), (_, b)| {
+                    let ov_a = (a.1.min(cl.bbox.x1) - a.0.max(cl.bbox.x0)).max(0.0);
+                    let ov_b = (b.1.min(cl.bbox.x1) - b.0.max(cl.bbox.x0)).max(0.0);
+                    let da = ((a.0 + a.1) * 0.5 - cl_mid).abs();
+                    let db = ((b.0 + b.1) * 0.5 - cl_mid).abs();
+                    ov_b.total_cmp(&ov_a).then_with(|| da.total_cmp(&db))
+                })
+                .map(|(idx, _)| idx)
+                .unwrap_or(0);
+            per_col[best_col].push(cl);
+        }
+
         for (c_idx, &(lx0, lx1)) in col_lanes.iter().enumerate() {
             tbl_x0 = tbl_x0.min(lx0);
             tbl_x1 = tbl_x1.max(lx1);
 
-            let mut matched_clusters: Vec<&CellCluster> = row
-                .clusters
-                .iter()
-                .filter(|cl| {
-                    let mid = (cl.bbox.x0 + cl.bbox.x1) * 0.5;
-                    mid >= lx0 - 0.01 && mid <= lx1 + 0.01
-                })
-                .collect();
+            let mut matched_clusters = std::mem::take(&mut per_col[c_idx]);
             matched_clusters.sort_by(|a, b| {
                 if rtl {
                     b.bbox.x1.total_cmp(&a.bbox.x1)
@@ -1510,6 +1561,94 @@ mod tests {
             extract_tables_from_page(&[], &[], false, &TableConfig::default(), &cancel_now)
                 .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn two_column_sentence_prose_is_rejected_and_borderless_lanes_never_overlap(
+    ) -> DocIntelResult<()> {
+        let cancel = CancelToken::new();
+
+        // 1. Two-column academic prose with coplanar long sentences (>= 5 words each side) must not
+        //    be falsely converted into a 2-column borderless table.
+        let academic_prose = vec![
+            mk_line_words(vec![mk_word(
+                "Transformers process tokens across stacked layers.",
+                0.06,
+                0.20,
+                0.46,
+                0.23,
+                0.95,
+            )?])?,
+            mk_line_words(vec![mk_word(
+                "Diffusion models iteratively refine noisy images.",
+                0.54,
+                0.20,
+                0.94,
+                0.23,
+                0.95,
+            )?])?,
+            mk_line_words(vec![mk_word(
+                "Self attention captures long range context well.",
+                0.06,
+                0.24,
+                0.46,
+                0.27,
+                0.95,
+            )?])?,
+            mk_line_words(vec![mk_word(
+                "Latent decoding reduces memory bandwidth requirements.",
+                0.54,
+                0.24,
+                0.94,
+                0.27,
+                0.95,
+            )?])?,
+        ];
+        let prose_tables = extract_tables_from_page(
+            &academic_prose,
+            &[],
+            false,
+            &TableConfig::default(),
+            &cancel,
+        )?;
+        assert!(
+            prose_tables.tables.is_empty(),
+            "two-column sentence prose must stay prose, got {:?}",
+            prose_tables.tables
+        );
+
+        // 2. Borderless table with slightly encroaching adjacent cell boundaries must partition lanes
+        //    without any horizontal cell bbox overlap or text duplication.
+        let tight_table = vec![
+            mk_line_words(vec![
+                mk_word("Metric", 0.08, 0.40, 0.25, 0.43, 0.96)?,
+                mk_word("Train", 0.34, 0.40, 0.48, 0.43, 0.95)?,
+                mk_word("Eval", 0.62, 0.40, 0.78, 0.43, 0.95)?,
+            ])?,
+            mk_line_words(vec![
+                mk_word("Accuracy_Score_Long", 0.08, 0.45, 0.36, 0.48, 0.94)?,
+                mk_word("98.4%", 0.38, 0.45, 0.50, 0.48, 0.96)?,
+                mk_word("97.9%", 0.62, 0.45, 0.76, 0.48, 0.96)?,
+            ])?,
+        ];
+        let tbl_res =
+            extract_tables_from_page(&tight_table, &[], false, &TableConfig::default(), &cancel)?;
+        assert_eq!(tbl_res.tables.len(), 1);
+        let t = &tbl_res.tables[0];
+        assert_eq!(t.cols, 3);
+        for row in 0..t.rows {
+            let mut row_cells: Vec<_> = t.cells.iter().filter(|c| c.row == row).collect();
+            row_cells.sort_by_key(|c| c.col);
+            for w in row_cells.windows(2) {
+                assert!(
+                    w[0].bbox.x1 <= w[1].bbox.x0 + 1e-5,
+                    "table cells overlapped horizontally: {:?} vs {:?}",
+                    w[0].bbox,
+                    w[1].bbox
+                );
+            }
+        }
         Ok(())
     }
 }
