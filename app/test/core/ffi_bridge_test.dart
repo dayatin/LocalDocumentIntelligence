@@ -1105,6 +1105,62 @@ void main() {
       pageIndex: 0,
     );
     expect(inspected.recoveredDirectCount, greaterThanOrEqualTo(1));
+
+    // 7. Universal PdfOcrService (full / single / selected) + ImageOcrService (BMP + 2-frame TIFF) via FFI (1.2.1).
+    final String universalOut = '${tmp.path}${sep}universal_out';
+    final FfiPdfOcrResult fullPdfRes = await service.ocrPdfToSearchablePdf(
+      workspaceDir: wsDir,
+      modelsDir: modelsDir,
+      inputPdfPath: scannedPdfPath,
+      outputDir: universalOut,
+      outputStem: 'dart_full_pdf',
+      mode: 'full',
+      additionalExports: const <String>['txt'],
+      enablePreprocess: false,
+      renderDpi: 150,
+    );
+    expect(fullPdfRes.outputPageCount, 1);
+    expect(fullPdfRes.validationPassed, isTrue);
+    expect(fullPdfRes.combinedText.trim(), isNotEmpty);
+    expect(File(fullPdfRes.searchablePdfPath).existsSync(), isTrue);
+    expect(fullPdfRes.txtPath != null && File(fullPdfRes.txtPath!).existsSync(), isTrue);
+
+    final FfiPdfOcrResult selectedPdfRes = await service.ocrPdfToSearchablePdf(
+      workspaceDir: wsDir,
+      modelsDir: modelsDir,
+      inputPdfPath: scannedPdfPath,
+      outputDir: universalOut,
+      outputStem: 'dart_selected_p0',
+      mode: 'selected',
+      selectedPages: const <int>[0],
+      enablePreprocess: false,
+      renderDpi: 150,
+    );
+    expect(selectedPdfRes.outputPageCount, 1);
+    expect(selectedPdfRes.validationPassed, isTrue);
+
+    final File bmpScan = File('${tmp.path}${sep}scan_modal.bmp')
+      ..writeAsBytesSync(_buildDartScannedBmp(240, 120));
+    final File tiffScan = File('${tmp.path}${sep}scan_multipage.tiff')
+      ..writeAsBytesSync(_buildDartTwoPageTiff(240, 120));
+    final FfiImageOcrResult imgCombined = await service.ocrImagesToSearchablePdf(
+      workspaceDir: wsDir,
+      modelsDir: modelsDir,
+      inputPaths: <String>[bmpScan.path, tiffScan.path],
+      outputDir: universalOut,
+      outputStem: 'dart_bmp_tiff_combined',
+      combineIntoSinglePdf: true,
+      enablePreprocess: false,
+      dpi: 150.0,
+    );
+    expect(imgCombined.totalPagesProcessed, 3);
+    expect(imgCombined.searchablePdfPaths, hasLength(1));
+    expect(imgCombined.validationPassed, isTrue);
+    expect(imgCombined.combinedText.trim(), isNotEmpty);
+    final FfiOpenedPdfDocument imgPdfDoc =
+        await service.openPdfDocument(path: imgCombined.searchablePdfPaths.first);
+    expect(imgPdfDoc.pageCount, 3);
+    await service.closePdfDocument(imgPdfDoc.docId);
   });
 
   test(
@@ -1721,6 +1777,103 @@ Uint8List _buildDartTwoPageTextPdf() {
         .codeUnits,
   );
   return Uint8List.fromList(pdf);
+}
+
+Uint8List _buildDartScannedRgb(int w, int h) {
+  final Uint8List rgb = Uint8List.fromList(List<int>.filled(w * h * 3, 248));
+  for (int y = 44; y < 72 && y < h; y++) {
+    for (int x = 60; x < 140 && x < w; x++) {
+      final int off = (y * w + x) * 3;
+      rgb[off] = 8;
+      rgb[off + 1] = 8;
+      rgb[off + 2] = 8;
+    }
+  }
+  return rgb;
+}
+
+Uint8List _buildDartScannedBmp(int w, int h) {
+  final Uint8List rgb = _buildDartScannedRgb(w, h);
+  final int rowBytes = w * 3;
+  final int paddedRow = (rowBytes + 3) & ~3;
+  final int imgSize = paddedRow * h;
+  final int fileSize = 54 + imgSize;
+  final ByteData hdr = ByteData(54);
+  hdr.setUint8(0, 0x42);
+  hdr.setUint8(1, 0x4D);
+  hdr.setUint32(2, fileSize, Endian.little);
+  hdr.setUint32(10, 54, Endian.little);
+  hdr.setUint32(14, 40, Endian.little);
+  hdr.setInt32(18, w, Endian.little);
+  hdr.setInt32(22, -h, Endian.little); // top-down
+  hdr.setUint16(26, 1, Endian.little);
+  hdr.setUint16(28, 24, Endian.little);
+  hdr.setUint32(34, imgSize, Endian.little);
+
+  final BytesBuilder out = BytesBuilder(copy: false)
+    ..add(hdr.buffer.asUint8List());
+  for (int y = 0; y < h; y++) {
+    for (int x = 0; x < w; x++) {
+      final int off = (y * w + x) * 3;
+      out.addByte(rgb[off + 2]);
+      out.addByte(rgb[off + 1]);
+      out.addByte(rgb[off]);
+    }
+    for (int pad = rowBytes; pad < paddedRow; pad++) {
+      out.addByte(0);
+    }
+  }
+  return out.toBytes();
+}
+
+Uint8List _buildDartTwoPageTiff(int w, int h) {
+  final Uint8List rgb = _buildDartScannedRgb(w, h);
+  final BytesBuilder out = BytesBuilder(copy: false);
+  void u16(int v) => out.add(<int>[v & 0xff, (v >> 8) & 0xff]);
+  void u32(int v) => out.add(<int>[
+        v & 0xff,
+        (v >> 8) & 0xff,
+        (v >> 16) & 0xff,
+        (v >> 24) & 0xff,
+      ]);
+  void entry(int tag, int ty, int count, int val) {
+    u16(tag);
+    u16(ty);
+    u32(count);
+    u32(val);
+  }
+
+  out.add(<int>[0x49, 0x49, 0x2a, 0x00]);
+  u32(8);
+
+  const int ifdSize = 114;
+  final int bps0 = 8 + ifdSize;
+  final int strip0 = bps0 + 6;
+  final int ifd1 = strip0 + rgb.length;
+  final int bps1 = ifd1 + ifdSize;
+  final int strip1 = bps1 + 6;
+
+  void writePage(int bpsOff, int stripOff, int nextIfd) {
+    u16(9);
+    entry(256, 4, 1, w);
+    entry(257, 4, 1, h);
+    entry(258, 3, 3, bpsOff);
+    entry(259, 3, 1, 1);
+    entry(262, 3, 1, 2);
+    entry(273, 4, 1, stripOff);
+    entry(277, 3, 1, 3);
+    entry(278, 4, 1, h);
+    entry(279, 4, 1, rgb.length);
+    u32(nextIfd);
+    u16(8);
+    u16(8);
+    u16(8);
+    out.add(rgb);
+  }
+
+  writePage(bps0, strip0, ifd1);
+  writePage(bps1, strip1, 0);
+  return out.toBytes();
 }
 
 void _pbVarint(int n, List<int> out) {

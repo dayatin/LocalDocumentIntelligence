@@ -90,6 +90,7 @@ export 'generated/api.dart'
         FfiPdfMergeResult,
         FfiPdfMetadata,
         FfiPdfMetadataPatch,
+        FfiPdfOcrResult,
         FfiPdfPageSizePt,
         FfiPdfRedactionBox,
         FfiPdfRedactionResult,

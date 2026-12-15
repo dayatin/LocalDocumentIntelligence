@@ -161,6 +161,24 @@ abstract class PdfViewerBackend {
     throw UnimplementedError();
   }
 
+  /// Runs universal PDF OCR (`"full"`, `"single"`, or `"selected"` mode) (`1.2.1`).
+  Future<FfiPdfOcrResult> ocrPdfToSearchablePdf({
+    required String workspaceDir,
+    required String modelsDir,
+    required String inputPdfPath,
+    required String outputDir,
+    String? outputStem,
+    String mode = 'full',
+    List<int> selectedPages = const <int>[],
+    List<String> languages = const <String>['en'],
+    List<String> additionalExports = const <String>[],
+    bool enablePreprocess = true,
+    bool forceOcrAllPages = false,
+    int renderDpi = 200,
+  }) {
+    throw UnimplementedError();
+  }
+
   Future<FfiReconstructionReport> reconstructDocumentPreview({
     required String srcPath,
     String? modelsDir,
@@ -526,6 +544,36 @@ class FfiPdfViewerBackend implements PdfViewerBackend {
         additionalExports: additionalExports,
         enablePreprocess: enablePreprocess,
         dpi: dpi,
+      );
+
+  @override
+  Future<FfiPdfOcrResult> ocrPdfToSearchablePdf({
+    required String workspaceDir,
+    required String modelsDir,
+    required String inputPdfPath,
+    required String outputDir,
+    String? outputStem,
+    String mode = 'full',
+    List<int> selectedPages = const <int>[],
+    List<String> languages = const <String>['en'],
+    List<String> additionalExports = const <String>[],
+    bool enablePreprocess = true,
+    bool forceOcrAllPages = false,
+    int renderDpi = 200,
+  }) =>
+      _ffi.ocrPdfToSearchablePdf(
+        workspaceDir: workspaceDir,
+        modelsDir: modelsDir,
+        inputPdfPath: inputPdfPath,
+        outputDir: outputDir,
+        outputStem: outputStem,
+        mode: mode,
+        selectedPages: selectedPages,
+        languages: languages,
+        additionalExports: additionalExports,
+        enablePreprocess: enablePreprocess,
+        forceOcrAllPages: forceOcrAllPages,
+        renderDpi: renderDpi,
       );
 
   @override
@@ -2251,24 +2299,50 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
       clearOcrStatusMessage: true,
     );
     try {
+      final FfiOcrEngineStatus knownStatus = state.ocrEngineStatus ??
+          await _backend
+              .getOcrEngineStatus(modelsDir: modelsDir)
+              .catchError((_) => const FfiOcrEngineStatus(
+                    ready: true,
+                    ortAvailable: true,
+                    ortLibraryPath: null,
+                    tesseractAvailable: false,
+                    tesseractBinaryPath: null,
+                    readyPackIds: <String>[],
+                    supportedLanguages: <String>[],
+                    activeBackend: 'paddle_ort_v1',
+                    diagnosticMessage: null,
+                  ));
+      final String activeEngine = knownStatus.activeBackend.isNotEmpty
+          ? knownStatus.activeBackend
+          : 'paddle_ort_v1';
+      final File dstFile = File(dstPath);
+      final String outDir = dstFile.parent.path;
+      final String fileName = dstPath.split(RegExp(r'[/\\]')).last;
+      final String stem = fileName
+          .replaceAll(RegExp(r'\.pdf$', caseSensitive: false), '')
+          .trim();
+
       if (state.isImageDocument) {
-        final File dstFile = File(dstPath);
-        final String outDir = dstFile.parent.path;
-        final String stem = dstFile.uri.pathSegments.last
-            .replaceAll(RegExp(r'\.pdf$', caseSensitive: false), '');
         final res = await _backend.ocrImagesToSearchablePdf(
-              workspaceDir: state.workspaceDirPath ?? '',
-              modelsDir: modelsDir,
-              inputPaths: <String>[path],
-              outputDir: outDir,
-              outputStem: stem.isEmpty ? 'image_searchable' : stem,
-              combineIntoSinglePdf: true,
-              languages: languages,
-              dpi: dpi.toDouble(),
-            );
-        final String outPath = res.searchablePdfPaths.isNotEmpty
+          workspaceDir: state.workspaceDirPath ?? '',
+          modelsDir: modelsDir,
+          inputPaths: <String>[path],
+          outputDir: outDir,
+          outputStem: stem.isEmpty ? 'image_searchable' : stem,
+          combineIntoSinglePdf: true,
+          languages: languages,
+          dpi: dpi.toDouble(),
+        );
+        String outPath = res.searchablePdfPaths.isNotEmpty
             ? res.searchablePdfPaths.first
             : dstPath;
+        if (outPath != dstPath &&
+            outPath.toLowerCase() != path.toLowerCase() &&
+            File(outPath).existsSync()) {
+          File(outPath).copySync(dstPath);
+          outPath = dstPath;
+        }
         final int outLen =
             File(outPath).existsSync() ? File(outPath).lengthSync() : 0;
         final FfiSearchablePdfExportResult wrapped = FfiSearchablePdfExportResult(
@@ -2276,13 +2350,50 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
           pageCount: res.totalPagesProcessed,
           ocrPagesApplied: res.totalPagesProcessed,
           outputBytes: BigInt.from(outLen),
-          engineId: 'paddle_ort_v1',
+          engineId: activeEngine,
           elapsedMs: res.elapsedMs,
         );
         state = state.copyWith(
           isRunningOcr: false,
           ocrStatusMessage:
               'Exported Image Searchable PDF (${wrapped.ocrPagesApplied}/${wrapped.pageCount} pages).',
+        );
+        return wrapped;
+      }
+
+      if (pageIndices != null && pageIndices.isNotEmpty) {
+        final res = await _backend.ocrPdfToSearchablePdf(
+          workspaceDir: state.workspaceDirPath ?? '',
+          modelsDir: modelsDir,
+          inputPdfPath: path,
+          outputDir: outDir,
+          outputStem: stem.isEmpty ? 'selected_searchable' : stem,
+          mode: pageIndices.length == 1 ? 'single' : 'selected',
+          selectedPages: pageIndices,
+          languages: languages,
+          renderDpi: dpi,
+        );
+        String outPath = res.searchablePdfPath;
+        if (outPath != dstPath &&
+            outPath.toLowerCase() != path.toLowerCase() &&
+            File(outPath).existsSync()) {
+          File(outPath).copySync(dstPath);
+          outPath = dstPath;
+        }
+        final int outLen =
+            File(outPath).existsSync() ? File(outPath).lengthSync() : 0;
+        final FfiSearchablePdfExportResult wrapped = FfiSearchablePdfExportResult(
+          outputPath: outPath,
+          pageCount: res.outputPageCount,
+          ocrPagesApplied: res.scannedPagesOcred,
+          outputBytes: BigInt.from(outLen),
+          engineId: activeEngine,
+          elapsedMs: res.elapsedMs,
+        );
+        state = state.copyWith(
+          isRunningOcr: false,
+          ocrStatusMessage:
+              'Exported Selected Searchable PDF (${wrapped.ocrPagesApplied}/${wrapped.pageCount} OCR pages).',
         );
         return wrapped;
       }

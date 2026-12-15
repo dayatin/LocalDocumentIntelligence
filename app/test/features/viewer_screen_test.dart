@@ -52,6 +52,8 @@ class _TestPdfViewerBackend extends PdfViewerBackend {
   final List<String> openedPaths = <String>[];
   Completer<void>? ocrPageGate;
   List<String>? lastImageOcrInputs;
+  String? lastPdfOcrMode;
+  List<int>? lastPdfOcrSelectedPages;
   int _nextAnnotNum = 1;
   final List<FfiPdfAnnotation> _storedAnnots = <FfiPdfAnnotation>[];
   final List<FfiPdfPageSizePt> _pageSizes = <FfiPdfPageSizePt>[
@@ -522,6 +524,45 @@ class _TestPdfViewerBackend extends PdfViewerBackend {
       cacheHits: 0,
       validationPassed: true,
       elapsedMs: 14.0,
+    );
+  }
+
+  @override
+  Future<FfiPdfOcrResult> ocrPdfToSearchablePdf({
+    required String workspaceDir,
+    required String modelsDir,
+    required String inputPdfPath,
+    required String outputDir,
+    String? outputStem,
+    String mode = 'full',
+    List<int> selectedPages = const <int>[],
+    List<String> languages = const <String>['en'],
+    List<String> additionalExports = const <String>[],
+    bool enablePreprocess = true,
+    bool forceOcrAllPages = false,
+    int renderDpi = 200,
+  }) async {
+    lastPdfOcrMode = mode;
+    lastPdfOcrSelectedPages = List<int>.from(selectedPages);
+    final String outPdf = '$outputDir/${outputStem ?? 'pdf_searchable'}.pdf';
+    lastSearchableDstPath = outPdf;
+    final int outPages =
+        selectedPages.isNotEmpty ? selectedPages.length : _pageSizes.length;
+    return FfiPdfOcrResult(
+      searchablePdfPath: outPdf,
+      txtPath: null,
+      docxPath: null,
+      jsonPath: null,
+      csvPaths: const <String>[],
+      markdownPath: null,
+      combinedText: 'Selected PDF OCR text',
+      totalSourcePages: _pageSizes.length,
+      outputPageCount: outPages,
+      digitalPagesSkipped: 0,
+      scannedPagesOcred: outPages,
+      cacheHits: 0,
+      validationPassed: true,
+      elapsedMs: 18.0,
     );
   }
 
@@ -2355,6 +2396,8 @@ void main() {
     await tester.tap(find.byKey(const Key('viewer-ocr-selected-pages-confirm')));
     await tester.pumpAndSettle();
     expect(backend.lastSearchableDstPath, 'C:/tmp/selected_out.pdf');
+    expect(backend.lastPdfOcrMode, 'selected');
+    expect(backend.lastPdfOcrSelectedPages, <int>[0, 1]);
 
     // Open View Extracted Text from OCR menu.
     await tester.tap(find.byKey(const Key('viewer-ocr-menu-button')));

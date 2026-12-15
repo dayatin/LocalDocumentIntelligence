@@ -1132,3 +1132,19 @@
 ### Verified
 - `cargo fmt --all -- --check` (`0` diffs), `cargo clippy --workspace --all-targets -- -D warnings` (`0` warnings), `cargo deny --offline check` (`advisories ok, bans ok, licenses ok, sources ok`).
 - `cargo test --workspace --locked` (`232/232` passed across `18` active test runners including `docintel-core` `30/30` and `offline_real_scan_ocr` `2/2`, `0` failed, `0` ignored).
+
+## [Subphase 1.2.1] — End-to-End Multi-Modal PDF & Image OCR Wiring (`docintel-ffi`, `OCR & Convert`, `Viewer`) (2026-12-15)
+### Changed
+- **Workspace EP & Engine Cache Wiring (`crates/docintel-ffi/src/api.rs`):**
+  - Updated `ocr_images_to_searchable_pdf` and `ocr_pdf_to_searchable_pdf` to resolve `resolve_workspace_ep_pref` from `workspace_dir` and propagate `ep_pref` into `OcrOptions` and `get_or_build_local_ocr_engine_with_ep`; upgraded `export_searchable_pdf` to reuse cached engines via `get_or_build_local_ocr_engine_with_ep`.
+- **Viewer Selected-Page & Image Searchable PDF Wiring (`app/lib/core/ffi/docintel_ffi_service.dart`, `app/lib/features/viewer/document_viewer_controller.dart`):**
+  - Exported `FfiPdfOcrResult` and added `ocrPdfToSearchablePdf` to `PdfViewerBackend` / `FfiPdfViewerBackend`.
+  - Updated `DocumentViewerController.exportAsSearchablePdf` to route selected-page PDF exports (`pageIndices`) through `PdfOcrService` (`ocrPdfToSearchablePdf`), populate real active backend names from `getOcrEngineStatus`, and guarantee exact save destination writes when stem sanitization alters filenames.
+- **`OCR & Convert` Validation & Viewer Handoff (`app/lib/features/ocr_convert/ocr_convert_controller.dart`, `ocr_convert_screen.dart`):**
+  - Added PDF-vs-image mode mismatch guards, mixed-batch guidance toward Batch Processing Centre, and `Open` in Viewer buttons (`ocr-open-output-pdf-*`) using `ViewerLaunchArgs` on every generated searchable PDF.
+- **Tests (`crates/docintel-ffi/src/api.rs`, `app/test/core/ffi_bridge_test.dart`, `app/test/features/ocr_convert_screen_test.dart`, `app/test/features/viewer_screen_test.dart`):**
+  - Added Rust FFI and live `docintel_ffi.dll` integration tests covering `Full`/`SinglePage`/`SelectedPages` PDF OCR plus `PNG`, `JPEG`, `WebP`, `BMP`, and multi-page (`2`-IFD) `TIFF` combined & individual PDF generation, alongside Viewer & `OcrConvertScreen` widget tests.
+### Verified
+- `cargo fmt --all -- --check` (`0` diffs), `cargo clippy --workspace --all-targets -- -D warnings` (`0` warnings), `cargo deny --offline check` (`advisories ok, bans ok, licenses ok, sources ok`).
+- `cargo build -p docintel-ffi --locked` + `cargo test -p docintel-core -p docintel-ffi --locked` (`docintel-core` `30/30`, `docintel-ffi` `33/33`).
+- `flutter analyze` (`No issues found`) + `flutter test --timeout 30s` (`112/112` passed incl. live `ffi_bridge_test.dart`).

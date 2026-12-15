@@ -290,13 +290,18 @@ class OcrConvertController extends Notifier<OcrConvertState> {
       }
     }
     OcrConvertMode nextMode = state.mode;
+    bool mixedTypes = false;
     if (next.isNotEmpty) {
-      final bool allImages = next.every((String p) => !p.toLowerCase().endsWith('.pdf'));
-      if (allImages) {
+      final bool hasPdf =
+          next.any((String p) => p.toLowerCase().endsWith('.pdf'));
+      final bool hasImages =
+          next.any((String p) => !p.toLowerCase().endsWith('.pdf'));
+      mixedTypes = hasPdf && hasImages;
+      if (!hasPdf && hasImages) {
         nextMode = next.length > 1
             ? OcrConvertMode.ocrMultipleImages
             : OcrConvertMode.ocrSingleImage;
-      } else if (next.first.toLowerCase().endsWith('.pdf') && !state.mode.isPdfMode) {
+      } else if (hasPdf && !state.mode.isPdfMode) {
         nextMode = OcrConvertMode.ocrPdf;
       }
     }
@@ -304,7 +309,9 @@ class OcrConvertController extends Notifier<OcrConvertState> {
       inputPaths: next,
       mode: nextMode,
       clearError: true,
-      statusMessage: 'Queued ${next.length} local file(s) for offline OCR.',
+      statusMessage: mixedTypes
+          ? 'Queued ${next.length} mixed PDF/image file(s). Use "Send to Batch Centre" to process all types together.'
+          : 'Queued ${next.length} local file(s) for offline OCR.',
     );
   }
 
@@ -411,10 +418,18 @@ class OcrConvertController extends Notifier<OcrConvertState> {
       final List<String> exports = state.additionalExports.toList()..sort();
 
       if (state.mode.isPdfMode) {
-        final String pdfPath = state.inputPaths.firstWhere(
-          (String p) => p.toLowerCase().endsWith('.pdf'),
-          orElse: () => state.inputPaths.first,
-        );
+        final String? pdfPath = state.inputPaths
+            .where((String p) => p.toLowerCase().endsWith('.pdf'))
+            .cast<String?>()
+            .firstWhere((_) => true, orElse: () => null);
+        if (pdfPath == null) {
+          state = state.copyWith(
+            isRunning: false,
+            errorMessage:
+                'Add a local .pdf file for PDF OCR modes, or switch to Single/Multi-Image OCR.',
+          );
+          return;
+        }
         String modeTag = 'full';
         List<int> selectedPages = const <int>[];
         if (state.mode == OcrConvertMode.ocrSinglePage) {
@@ -470,9 +485,20 @@ class OcrConvertController extends Notifier<OcrConvertState> {
               '${res.digitalPagesSkipped} digital preserved, ${res.scannedPagesOcred} OCRed).',
         );
       } else {
+        final List<String> onlyImages = state.inputPaths
+            .where((String p) => !p.toLowerCase().endsWith('.pdf'))
+            .toList();
+        if (onlyImages.isEmpty) {
+          state = state.copyWith(
+            isRunning: false,
+            errorMessage:
+                'Add PNG, JPG, TIFF, BMP, or WebP images for Image OCR modes, or switch to a PDF OCR mode.',
+          );
+          return;
+        }
         final List<String> imageInputs = state.mode == OcrConvertMode.ocrSingleImage
-            ? <String>[state.inputPaths.first]
-            : state.inputPaths;
+            ? <String>[onlyImages.first]
+            : onlyImages;
         final ffi_api.FfiImageOcrResult res = await ffi.ocrImagesToSearchablePdf(
           workspaceDir: dirs.workspaceDir,
           modelsDir: dirs.modelsDir,

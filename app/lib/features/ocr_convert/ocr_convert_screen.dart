@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/navigation/app_destinations.dart';
+import '../../core/navigation/app_router.dart';
 import '../../core/platform/file_picker_service.dart';
 import '../../core/theme/app_tokens.dart';
 import '../../core/widgets/adaptive_drop_zone.dart';
@@ -593,13 +594,28 @@ class _OcrConvertScreenState extends ConsumerState<OcrConvertScreen> {
                               ?.copyWith(color: scheme.onSurfaceVariant),
                         ),
                         const SizedBox(height: AppTokens.spaceSm),
-                        for (final String p in state.outputPdfPaths)
+                        for (int i = 0; i < state.outputPdfPaths.length; i++)
                           ListTile(
                             dense: true,
                             contentPadding: EdgeInsets.zero,
                             leading: const Icon(Icons.picture_as_pdf_outlined),
-                            title: Text(_basename(p)),
-                            subtitle: Text(p),
+                            title: Text(_basename(state.outputPdfPaths[i])),
+                            subtitle: Text(state.outputPdfPaths[i]),
+                            trailing: OutlinedButton.icon(
+                              key: Key('ocr-open-output-pdf-$i'),
+                              onPressed: () {
+                                final String p = state.outputPdfPaths[i];
+                                GoRouter.maybeOf(context)?.push(
+                                  '/library/viewer',
+                                  extra: ViewerLaunchArgs(
+                                    filePath: p,
+                                    displayName: _basename(p),
+                                  ),
+                                );
+                              },
+                              icon: const Icon(Icons.visibility_outlined, size: 16),
+                              label: const Text('Open'),
+                            ),
                           ),
                         for (final String p in state.companionOutputPaths)
                           ListTile(

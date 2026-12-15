@@ -5508,7 +5508,12 @@ pub fn export_searchable_pdf(
         })?;
         let cancel = CancelToken::new();
         let langs = ocr_bridge::normalize_ocr_languages(&languages);
-        let ocr_engine = ocr_bridge::build_local_ocr_engine(&models_dir, &langs, device_tier)?;
+        let ocr_engine = ocr_bridge::get_or_build_local_ocr_engine_with_ep(
+            &models_dir,
+            &langs,
+            device_tier,
+            docintel_core::ai::ExecutionProviderPref::Auto,
+        )?;
         let engine_id = ocr_engine.engine_id().to_string();
 
         let (pdf_engine, handle) = open_or_reuse_pdf_for_path(src, &limits)?;
@@ -6931,12 +6936,11 @@ pub fn ocr_images_to_searchable_pdf(
         let limits = ResourceLimits::for_tier(tier);
         let cancel = CancelToken::new();
         let langs = ocr_bridge::normalize_ocr_languages(&languages);
-        let engine = ocr_bridge::get_or_build_local_ocr_engine_with_ep(
-            &models_dir,
-            &langs,
-            tier,
-            docintel_core::ai::ExecutionProviderPref::Auto,
-        )?;
+        let ep_pref = resolve_workspace_ep_pref(
+            (!workspace_dir.trim().is_empty()).then_some(workspace_dir.trim()),
+        );
+        let engine =
+            ocr_bridge::get_or_build_local_ocr_engine_with_ep(&models_dir, &langs, tier, ep_pref)?;
         let db = if workspace_dir.trim().is_empty() {
             None
         } else {
@@ -6955,6 +6959,7 @@ pub fn ocr_images_to_searchable_pdf(
         };
         req.dpi = dpi.clamp(72.0, 600.0);
         req.ocr_options.languages = langs;
+        req.ocr_options.ep_pref = ep_pref;
         req.preprocess = enable_preprocess.then(docintel_core::image::OcrPreprocessConfig::default);
         req.additional_exports = parse_ocr_export_formats(&additional_exports);
 
@@ -7025,12 +7030,11 @@ pub fn ocr_pdf_to_searchable_pdf(
         let limits = ResourceLimits::for_tier(tier);
         let cancel = CancelToken::new();
         let langs = ocr_bridge::normalize_ocr_languages(&languages);
-        let engine = ocr_bridge::get_or_build_local_ocr_engine_with_ep(
-            &models_dir,
-            &langs,
-            tier,
-            docintel_core::ai::ExecutionProviderPref::Auto,
-        )?;
+        let ep_pref = resolve_workspace_ep_pref(
+            (!workspace_dir.trim().is_empty()).then_some(workspace_dir.trim()),
+        );
+        let engine =
+            ocr_bridge::get_or_build_local_ocr_engine_with_ep(&models_dir, &langs, tier, ep_pref)?;
         let db = if workspace_dir.trim().is_empty() {
             None
         } else {
@@ -7060,6 +7064,7 @@ pub fn ocr_pdf_to_searchable_pdf(
         req.render_dpi = render_dpi.clamp(72, 600);
         req.force_ocr_all_pages = force_ocr_all_pages;
         req.ocr_options.languages = langs;
+        req.ocr_options.ep_pref = ep_pref;
         req.preprocess = enable_preprocess.then(docintel_core::image::OcrPreprocessConfig::default);
         req.additional_exports = parse_ocr_export_formats(&additional_exports);
 
@@ -10128,5 +10133,353 @@ mod tests {
                 .iter()
                 .any(|c| c.provider == rep.best_ep && c.selected && c.parity_passed));
         }
+    }
+
+    fn build_two_page_uncompressed_rgb_tiff(w: u32, h: u32, rgb0: &[u8], rgb1: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let push_entry = |buf: &mut Vec<u8>, tag: u16, ty: u16, count: u32, val: u32| {
+            buf.extend_from_slice(&tag.to_le_bytes());
+            buf.extend_from_slice(&ty.to_le_bytes());
+            buf.extend_from_slice(&count.to_le_bytes());
+            buf.extend_from_slice(&val.to_le_bytes());
+        };
+        // Little-endian baseline TIFF header ("II", 42, first IFD offset = 8).
+        out.extend_from_slice(b"II\x2a\x00");
+        out.extend_from_slice(&8u32.to_le_bytes());
+
+        // Layout for each page: 9-entry IFD (2 + 9*12 + 4 = 114 bytes), followed by 6-byte
+        // BitsPerSample=[8,8,8], then raw RGB8 strip data.
+        let ifd0_off = 8u32;
+        let bps0_off = ifd0_off + 114;
+        let strip0_off = bps0_off + 6;
+        let ifd1_off = strip0_off + (rgb0.len() as u32);
+        let bps1_off = ifd1_off + 114;
+        let strip1_off = bps1_off + 6;
+
+        // IFD 0
+        out.extend_from_slice(&9u16.to_le_bytes());
+        push_entry(&mut out, 256, 4, 1, w); // ImageWidth
+        push_entry(&mut out, 257, 4, 1, h); // ImageLength
+        push_entry(&mut out, 258, 3, 3, bps0_off); // BitsPerSample
+        push_entry(&mut out, 259, 3, 1, 1); // Compression = Uncompressed
+        push_entry(&mut out, 262, 3, 1, 2); // PhotometricInterpretation = RGB
+        push_entry(&mut out, 273, 4, 1, strip0_off); // StripOffsets
+        push_entry(&mut out, 277, 3, 1, 3); // SamplesPerPixel
+        push_entry(&mut out, 278, 4, 1, h); // RowsPerStrip
+        push_entry(&mut out, 279, 4, 1, rgb0.len() as u32); // StripByteCounts
+        out.extend_from_slice(&ifd1_off.to_le_bytes());
+        for b in [8u16, 8, 8] {
+            out.extend_from_slice(&b.to_le_bytes());
+        }
+        out.extend_from_slice(rgb0);
+
+        // IFD 1
+        out.extend_from_slice(&9u16.to_le_bytes());
+        push_entry(&mut out, 256, 4, 1, w);
+        push_entry(&mut out, 257, 4, 1, h);
+        push_entry(&mut out, 258, 3, 3, bps1_off);
+        push_entry(&mut out, 259, 3, 1, 1);
+        push_entry(&mut out, 262, 3, 1, 2);
+        push_entry(&mut out, 273, 4, 1, strip1_off);
+        push_entry(&mut out, 277, 3, 1, 3);
+        push_entry(&mut out, 278, 4, 1, h);
+        push_entry(&mut out, 279, 4, 1, rgb1.len() as u32);
+        out.extend_from_slice(&0u32.to_le_bytes());
+        for b in [8u16, 8, 8] {
+            out.extend_from_slice(&b.to_le_bytes());
+        }
+        out.extend_from_slice(rgb1);
+        out
+    }
+
+    #[test]
+    fn universal_pdf_and_multimodal_image_ocr_ffi_work_end_to_end() {
+        let dir = std::env::temp_dir().join(format!(
+            "docintel_ffi_121_modal_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ws_dir = dir.join("ws");
+        let models_dir = dir.join("models");
+        let bundle_src = dir.join("bundle_src");
+        let out_dir = dir.join("out");
+        assert!(std::fs::create_dir_all(&ws_dir).is_ok());
+        assert!(std::fs::create_dir_all(&models_dir).is_ok());
+        assert!(std::fs::create_dir_all(&bundle_src).is_ok());
+        assert!(std::fs::create_dir_all(&out_dir).is_ok());
+
+        let ws_str = ws_dir.to_string_lossy().to_string();
+        let models_str = models_dir.to_string_lossy().to_string();
+        let out_str = out_dir.to_string_lossy().to_string();
+
+        // Persist CPU workspace setting to confirm `resolve_workspace_ep_pref` wiring.
+        assert!(save_workspace_settings(
+            ws_str.clone(),
+            FfiWorkspaceSettings {
+                preferred_ep: "cpu".to_string(),
+                default_ocr_dpi: 150,
+                default_ocr_languages: vec!["en".to_string()],
+                default_export_format: "pdf".to_string(),
+                zero_egress_verified: true,
+                offline_subsystem_count: 8,
+            },
+        )
+        .is_ok());
+
+        let det_bytes = build_test_det_onnx();
+        let rec_bytes = build_test_rec_onnx();
+        let dict_bytes = b"O\nK\n";
+        assert!(std::fs::write(bundle_src.join("det.onnx"), &det_bytes).is_ok());
+        assert!(std::fs::write(bundle_src.join("rec.onnx"), &rec_bytes).is_ok());
+        assert!(std::fs::write(bundle_src.join("dict.txt"), dict_bytes).is_ok());
+        let manifest_json = format!(
+            r#"{{
+  "schema_version": 1,
+  "package_id": "ppocr-modal-en",
+  "version": "4.0.0",
+  "kind": "ocr_bundle",
+  "tier": "tiny",
+  "license": "Apache-2.0",
+  "languages": ["en"],
+  "files": [
+    {{ "relative_path": "det.onnx", "sha256": "{}", "size_bytes": {} }},
+    {{ "relative_path": "rec.onnx", "sha256": "{}", "size_bytes": {} }},
+    {{ "relative_path": "dict.txt", "sha256": "{}", "size_bytes": {} }}
+  ]
+}}"#,
+            docintel_core::ocr::sha256_hex(&det_bytes),
+            det_bytes.len(),
+            docintel_core::ocr::sha256_hex(&rec_bytes),
+            rec_bytes.len(),
+            docintel_core::ocr::sha256_hex(dict_bytes),
+            dict_bytes.len(),
+        );
+        assert!(std::fs::write(bundle_src.join("manifest.json"), manifest_json).is_ok());
+        assert!(import_offline_model_bundle(
+            models_str.clone(),
+            bundle_src.to_string_lossy().to_string()
+        )
+        .is_ok());
+
+        // 1. PdfOcrService via FFI: FullDocument, SinglePage, SelectedPages + negative guard.
+        let pdf_path = dir.join("scanned_2p.pdf");
+        assert!(std::fs::write(&pdf_path, build_two_page_scanned_image_pdf()).is_ok());
+        let pdf_str = pdf_path.to_string_lossy().to_string();
+
+        let full_res = ocr_pdf_to_searchable_pdf(
+            ws_str.clone(),
+            models_str.clone(),
+            pdf_str.clone(),
+            out_str.clone(),
+            Some("full_2p".to_string()),
+            "full".to_string(),
+            Vec::new(),
+            vec!["en".to_string()],
+            vec!["txt".to_string(), "json".to_string()],
+            false,
+            false,
+            150,
+        );
+        assert!(full_res.is_ok(), "full PDF OCR failed: {full_res:?}");
+        if let Ok(full_ok) = full_res {
+            assert_eq!(full_ok.total_source_pages, 2);
+            assert_eq!(full_ok.output_page_count, 2);
+            assert_eq!(full_ok.scanned_pages_ocred, 2);
+            assert!(full_ok.validation_passed);
+            assert!(!full_ok.combined_text.trim().is_empty());
+            assert!(Path::new(&full_ok.searchable_pdf_path).is_file());
+            assert!(full_ok
+                .txt_path
+                .as_ref()
+                .is_some_and(|p| Path::new(p).is_file()));
+            assert!(full_ok
+                .json_path
+                .as_ref()
+                .is_some_and(|p| Path::new(p).is_file()));
+        }
+
+        let single_res = ocr_pdf_to_searchable_pdf(
+            ws_str.clone(),
+            models_str.clone(),
+            pdf_str.clone(),
+            out_str.clone(),
+            Some("single_p2".to_string()),
+            "single".to_string(),
+            vec![1],
+            vec!["en".to_string()],
+            Vec::new(),
+            false,
+            false,
+            150,
+        );
+        assert!(single_res.is_ok(), "single page OCR failed: {single_res:?}");
+        if let Ok(single_ok) = single_res {
+            assert_eq!(single_ok.total_source_pages, 2);
+            assert_eq!(single_ok.output_page_count, 1);
+            assert!(single_ok.validation_passed);
+            assert!(!single_ok.combined_text.trim().is_empty());
+        }
+
+        let selected_res = ocr_pdf_to_searchable_pdf(
+            ws_str.clone(),
+            models_str.clone(),
+            pdf_str.clone(),
+            out_str.clone(),
+            Some("selected_p1".to_string()),
+            "selected".to_string(),
+            vec![0],
+            vec!["en".to_string()],
+            Vec::new(),
+            false,
+            false,
+            150,
+        );
+        assert!(
+            selected_res.is_ok(),
+            "selected page OCR failed: {selected_res:?}"
+        );
+        if let Ok(sel_ok) = selected_res {
+            assert_eq!(sel_ok.output_page_count, 1);
+            assert!(sel_ok.validation_passed);
+        }
+
+        let empty_single = ocr_pdf_to_searchable_pdf(
+            ws_str.clone(),
+            models_str.clone(),
+            pdf_str,
+            out_str.clone(),
+            None,
+            "single".to_string(),
+            Vec::new(),
+            vec!["en".to_string()],
+            Vec::new(),
+            false,
+            false,
+            150,
+        );
+        assert!(empty_single.is_err());
+
+        // 2. ImageOcrService via FFI: PNG, JPEG, WebP, BMP, and 2-frame multi-page TIFF!
+        let w = 240u32;
+        let h = 120u32;
+        let mut rgb = vec![248u8; (w * h * 3) as usize];
+        for y in 44..72usize {
+            for x in 60..140usize {
+                let off = (y * (w as usize) + x) * 3;
+                rgb[off] = 8;
+                rgb[off + 1] = 8;
+                rgb[off + 2] = 8;
+            }
+        }
+        let scan_buf = ImageBuffer::new(w, h, PixelFormat::Rgb8, rgb.clone(), None);
+        assert!(scan_buf.is_ok());
+        let Ok(scan_img) = scan_buf else {
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        };
+
+        let png_p = dir.join("scan_1.png");
+        let jpg_p = dir.join("scan_2.jpg");
+        let webp_p = dir.join("scan_3.webp");
+        let bmp_p = dir.join("scan_4.bmp");
+        let tiff_p = dir.join("scan_5_multipage.tiff");
+
+        assert!(std::fs::write(
+            &png_p,
+            docintel_core::image::encode_image_bytes(&scan_img, ImageFormatKind::Png, 90)
+                .unwrap_or_default(),
+        )
+        .is_ok());
+        assert!(std::fs::write(
+            &jpg_p,
+            docintel_core::image::encode_image_bytes(&scan_img, ImageFormatKind::Jpeg, 95)
+                .unwrap_or_default(),
+        )
+        .is_ok());
+        assert!(std::fs::write(
+            &webp_p,
+            docintel_core::image::encode_image_bytes(&scan_img, ImageFormatKind::WebP, 95)
+                .unwrap_or_default(),
+        )
+        .is_ok());
+        assert!(std::fs::write(
+            &bmp_p,
+            docintel_core::image::encode_image_bytes(&scan_img, ImageFormatKind::Bmp, 90)
+                .unwrap_or_default(),
+        )
+        .is_ok());
+        assert!(std::fs::write(
+            &tiff_p,
+            build_two_page_uncompressed_rgb_tiff(w, h, &rgb, &rgb),
+        )
+        .is_ok());
+
+        let modal_inputs = vec![
+            png_p.to_string_lossy().to_string(),
+            jpg_p.to_string_lossy().to_string(),
+            webp_p.to_string_lossy().to_string(),
+            bmp_p.to_string_lossy().to_string(),
+            tiff_p.to_string_lossy().to_string(),
+        ];
+
+        // Combined mode merges PNG + JPEG + WebP + BMP + 2-page TIFF into 1 6-page searchable PDF.
+        let combined_res = ocr_images_to_searchable_pdf(
+            ws_str.clone(),
+            models_str.clone(),
+            modal_inputs.clone(),
+            out_str.clone(),
+            Some("all_modal_combined".to_string()),
+            true,
+            vec!["en".to_string()],
+            vec!["txt".to_string()],
+            false,
+            150.0,
+        );
+        assert!(
+            combined_res.is_ok(),
+            "multimodal combined image OCR failed: {combined_res:?}"
+        );
+        if let Ok(c_ok) = combined_res {
+            assert_eq!(c_ok.total_pages_processed, 6);
+            assert_eq!(c_ok.searchable_pdf_paths.len(), 1);
+            assert!(c_ok.validation_passed);
+            assert!(!c_ok.combined_text.trim().is_empty());
+            if let Ok(pdf_rt) = PdfiumEngine::discover() {
+                if let Ok(h_pdf) = pdf_rt.open(
+                    Path::new(&c_ok.searchable_pdf_paths[0]),
+                    &ResourceLimits::default(),
+                ) {
+                    assert_eq!(pdf_rt.page_count(&h_pdf).unwrap_or(0), 6);
+                }
+            }
+        }
+
+        // Individual mode produces 5 PDFs (with the 2-frame TIFF staying a 2-page PDF).
+        let indiv_res = ocr_images_to_searchable_pdf(
+            ws_str,
+            models_str,
+            modal_inputs,
+            out_str,
+            None,
+            false,
+            vec!["en".to_string()],
+            Vec::new(),
+            false,
+            150.0,
+        );
+        assert!(
+            indiv_res.is_ok(),
+            "multimodal individual image OCR failed: {indiv_res:?}"
+        );
+        if let Ok(i_ok) = indiv_res {
+            assert_eq!(i_ok.total_pages_processed, 6);
+            assert_eq!(i_ok.searchable_pdf_paths.len(), 5);
+            assert!(i_ok.validation_passed);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

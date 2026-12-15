@@ -20,6 +20,8 @@ class _FakeOcrConvertFfi extends DocIntelFfiService {
   String? lastPdfMode;
   List<int> lastSelectedPages = const <int>[];
   List<String> lastAdditionalExports = const <String>[];
+  bool lastCombineIntoSinglePdf = true;
+  List<String> lastImageInputs = const <String>[];
 
   @override
   Future<void> ensureInitialized({ExternalLibrary? externalLibrary}) async {}
@@ -94,8 +96,17 @@ class _FakeOcrConvertFfi extends DocIntelFfiService {
     double dpi = 150.0,
   }) async {
     imageCalls++;
+    lastCombineIntoSinglePdf = combineIntoSinglePdf;
+    lastImageInputs = List<String>.from(inputPaths);
+    lastAdditionalExports = List<String>.from(additionalExports);
+    final List<String> outPdfs = combineIntoSinglePdf
+        ? <String>['$outputDir/images_searchable.pdf']
+        : <String>[
+            for (int i = 0; i < inputPaths.length; i++)
+              '$outputDir/image_${i}_searchable.pdf',
+          ];
     return ffi_api.FfiImageOcrResult(
-      searchablePdfPaths: <String>['$outputDir/images_searchable.pdf'],
+      searchablePdfPaths: outPdfs,
       txtPath: '$outputDir/images_searchable.txt',
       docxPath: null,
       jsonPath: null,
@@ -241,10 +252,86 @@ void main() {
       expect(fakeFfi.lastSelectedPages, <int>[0, 2, 3]);
       expect(fakeFfi.lastAdditionalExports, contains('docx'));
       expect(find.byKey(const Key('ocr-convert-results-card')), findsOneWidget);
+      expect(find.byKey(const Key('ocr-open-output-pdf-0')), findsOneWidget);
       expect(
         find.textContaining('Recovered Offline Invoice Total 420.00'),
         findsOneWidget,
       );
+    },
+  );
+
+  testWidgets(
+    'OcrConvertScreen handles multi-modal TIFF/BMP images, individual PDF output toggle, and PDF-vs-image validation guard (1.2.1)',
+    (WidgetTester tester) async {
+      final Directory tmp =
+          Directory.systemTemp.createTempSync('docintel_ocr_img_ui_');
+      addTearDown(() {
+        if (tmp.existsSync()) {
+          tmp.deleteSync(recursive: true);
+        }
+      });
+
+      final File tiffFile = File('${tmp.path}/scan_multi.tiff')
+        ..writeAsBytesSync(<int>[0x49, 0x49, 0x2a, 0x00]);
+      final File bmpFile = File('${tmp.path}/scan_two.bmp')
+        ..writeAsBytesSync(<int>[0x42, 0x4d]);
+      final _FakeOcrConvertFfi fakeFfi = _FakeOcrConvertFfi();
+      final _FakeFileBackend fakeFiles = _FakeFileBackend(
+        <XFile>[XFile(tiffFile.path), XFile(bmpFile.path)],
+      );
+
+      await tester.binding.setSurfaceSize(const Size(1280, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            docIntelFfiProvider.overrideWithValue(fakeFfi),
+            appPathResolverProvider.overrideWithValue(
+              AppPathResolver.rootedAt(tmp),
+            ),
+            filePickerServiceProvider
+                .overrideWithValue(FilePickerService(fakeFiles)),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            home: const Scaffold(body: OcrConvertScreen()),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('ocr-convert-add-files')));
+      await tester.pumpAndSettle();
+
+      // Switch to PDF mode while only images are queued -> must guard clearly without calling FFI.
+      await tester.tap(find.byKey(const Key('ocr-mode-ocrPdf')));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.byKey(const Key('ocr-convert-run-button')));
+      await tester.tap(find.byKey(const Key('ocr-convert-run-button')));
+      await tester.pumpAndSettle();
+      expect(fakeFfi.pdfCalls, 0);
+      expect(find.byKey(const Key('ocr-convert-error-text')), findsOneWidget);
+
+      // Switch back to Multi-Image mode, disable Combine PDFs, and run OCR -> 2 individual PDFs.
+      await tester.ensureVisible(find.byKey(const Key('ocr-mode-ocrMultipleImages')));
+      await tester.tap(find.byKey(const Key('ocr-mode-ocrMultipleImages')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('ocr-combine-images-switch')));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.byKey(const Key('ocr-convert-run-button')));
+      await tester.tap(find.byKey(const Key('ocr-convert-run-button')));
+      await tester.pump();
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 50)),
+      );
+      await tester.pumpAndSettle();
+
+      expect(fakeFfi.imageCalls, 1);
+      expect(fakeFfi.lastCombineIntoSinglePdf, isFalse);
+      expect(fakeFfi.lastImageInputs, <String>[tiffFile.path, bmpFile.path]);
+      expect(find.byKey(const Key('ocr-open-output-pdf-0')), findsOneWidget);
+      expect(find.byKey(const Key('ocr-open-output-pdf-1')), findsOneWidget);
     },
   );
 }
