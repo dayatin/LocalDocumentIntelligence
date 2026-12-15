@@ -440,6 +440,9 @@ pub fn encode_image_bytes(
         ImageFormatKind::WebP => dyn_img
             .write_to(&mut cursor, ImageFormat::WebP)
             .map_err(|err| image_err("WEBP_ENCODE_FAILED", format!("WebP encode failed: {err}"))),
+        ImageFormatKind::Bmp => dyn_img
+            .write_to(&mut cursor, ImageFormat::Bmp)
+            .map_err(|err| image_err("BMP_ENCODE_FAILED", format!("BMP encode failed: {err}"))),
     }?;
     Ok(cursor.into_inner())
 }
@@ -506,6 +509,7 @@ pub fn infer_output_format(path: &Path, fallback: ImageFormatKind) -> ImageForma
         Some("jpg" | "jpeg") => ImageFormatKind::Jpeg,
         Some("tif" | "tiff") => ImageFormatKind::Tiff,
         Some("webp") => ImageFormatKind::WebP,
+        Some("bmp") => ImageFormatKind::Bmp,
         _ => fallback,
     }
 }

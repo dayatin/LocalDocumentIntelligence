@@ -655,6 +655,7 @@ dependencies = [
  "docintel-types",
  "image",
  "tempfile",
+ "tiff",
 ]
 
 [[package]]

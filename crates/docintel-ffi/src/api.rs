@@ -4154,6 +4154,7 @@ pub fn import_library_document(
                 Some(ImageFormatKind::Jpeg) => "image/jpeg",
                 Some(ImageFormatKind::Tiff) => "image/tiff",
                 Some(ImageFormatKind::WebP) => "image/webp",
+                Some(ImageFormatKind::Bmp) => "image/bmp",
                 None => "application/octet-stream",
             };
             let doc_title = title

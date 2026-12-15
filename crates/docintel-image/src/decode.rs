@@ -146,6 +146,276 @@ pub fn decode_image_from_file(
     decode_image_from_bytes(&bytes, options, limits, cancel)
 }
 
+/// Counts the number of image frames/pages in `bytes` (`1` for PNG/JPEG/BMP/WebP; `>= 1` for
+/// multi-page TIFF containers) while enforcing `ResourceLimits` without allocating pixel buffers.
+pub fn count_image_frames_from_bytes(bytes: &[u8], limits: &ResourceLimits) -> DocIntelResult<u32> {
+    let header = inspect_image_header(bytes, limits)?;
+    if header.format != ImageFormatKind::Tiff {
+        return Ok(1);
+    }
+
+    let mut tiff_limits = tiff::decoder::Limits::default();
+    tiff_limits.decoding_buffer_size =
+        usize::try_from(limits.max_image_total_pixels.saturating_mul(8)).unwrap_or(usize::MAX);
+    let mut decoder = tiff::decoder::Decoder::new(Cursor::new(bytes))
+        .map_err(|err| {
+            DocIntelError::invalid_input(
+                "MALFORMED_TIFF",
+                format!("failed opening TIFF container: {err}"),
+            )
+        })?
+        .with_limits(tiff_limits);
+
+    let mut count = 1u32;
+    let max_frames = limits.max_pdf_pages_per_batch.max(1);
+    while decoder.more_images() {
+        if count >= max_frames {
+            return Err(DocIntelError::limit_exceeded(
+                "max_image_frames",
+                u64::from(count + 1),
+                u64::from(max_frames),
+            ));
+        }
+        decoder.next_image().map_err(|err| {
+            DocIntelError::invalid_input(
+                "MALFORMED_TIFF_IFD",
+                format!("failed advancing to TIFF frame {count}: {err}"),
+            )
+        })?;
+        count += 1;
+    }
+    Ok(count)
+}
+
+/// Decodes a single zero-based frame (`frame_index`) from single-image or multi-page TIFF bytes.
+pub fn decode_image_frame_from_bytes(
+    bytes: &[u8],
+    frame_index: u32,
+    options: &ImageDecodeOptions,
+    limits: &ResourceLimits,
+    cancel: &CancelToken,
+) -> DocIntelResult<ImageBuffer> {
+    cancel.check("image_decode_frame_start")?;
+    let max_bytes = options
+        .max_compressed_bytes
+        .unwrap_or(limits.max_pdf_file_bytes);
+    let (_dec, header) =
+        prepare_validated_decoder(bytes, options.normalize_exif, max_bytes, limits)?;
+
+    if header.format != ImageFormatKind::Tiff {
+        if frame_index != 0 {
+            return Err(DocIntelError::invalid_input(
+                "INVALID_FRAME_INDEX",
+                format!("frame_index {frame_index} out of range for single-frame image"),
+            ));
+        }
+        return decode_image_from_bytes(bytes, options, limits, cancel);
+    }
+
+    let mut tiff_limits = tiff::decoder::Limits::default();
+    tiff_limits.decoding_buffer_size =
+        usize::try_from(limits.max_image_total_pixels.saturating_mul(8)).unwrap_or(usize::MAX);
+    let mut decoder = tiff::decoder::Decoder::new(Cursor::new(bytes))
+        .map_err(|err| {
+            DocIntelError::invalid_input(
+                "MALFORMED_TIFF",
+                format!("failed opening TIFF container: {err}"),
+            )
+        })?
+        .with_limits(tiff_limits);
+
+    let target_idx = usize::try_from(frame_index).map_err(|_| {
+        DocIntelError::invalid_input("INVALID_FRAME_INDEX", "TIFF frame index overflow")
+    })?;
+    if frame_index >= limits.max_pdf_pages_per_batch.max(1) {
+        return Err(DocIntelError::limit_exceeded(
+            "max_image_frames",
+            u64::from(frame_index + 1),
+            u64::from(limits.max_pdf_pages_per_batch.max(1)),
+        ));
+    }
+    decoder.seek_to_image(target_idx).map_err(|err| {
+        DocIntelError::invalid_input(
+            "INVALID_FRAME_INDEX",
+            format!("failed seeking to TIFF frame {frame_index}: {err}"),
+        )
+    })?;
+
+    decode_current_tiff_frame(&mut decoder, options, limits, cancel)
+}
+
+/// Decodes all frames of a single-image or multi-page TIFF payload into upright [`ImageBuffer`]s.
+pub fn decode_image_frames_from_bytes(
+    bytes: &[u8],
+    options: &ImageDecodeOptions,
+    limits: &ResourceLimits,
+    cancel: &CancelToken,
+) -> DocIntelResult<Vec<ImageBuffer>> {
+    cancel.check("image_decode_frames_start")?;
+    let total = count_image_frames_from_bytes(bytes, limits)?;
+    if total == 1 {
+        return Ok(vec![decode_image_from_bytes(
+            bytes, options, limits, cancel,
+        )?]);
+    }
+    let mut frames = Vec::with_capacity(usize::try_from(total).unwrap_or(1));
+    for idx in 0..total {
+        cancel.check("image_decode_frames_iter")?;
+        frames.push(decode_image_frame_from_bytes(
+            bytes, idx, options, limits, cancel,
+        )?);
+    }
+    Ok(frames)
+}
+
+/// Reads a local image file (including multi-page TIFF) and decodes all frames under `ResourceLimits`.
+pub fn decode_image_frames_from_file(
+    path: &Path,
+    options: &ImageDecodeOptions,
+    limits: &ResourceLimits,
+    cancel: &CancelToken,
+) -> DocIntelResult<Vec<ImageBuffer>> {
+    cancel.check("image_decode_frames_stat")?;
+    let max_bytes = options
+        .max_compressed_bytes
+        .unwrap_or(limits.max_pdf_file_bytes);
+    let meta = fs::metadata(path).map_err(|err| DocIntelError::IoFailure {
+        code: format!("IMAGE_STAT_{:?}", err.kind()),
+    })?;
+    if meta.len() > max_bytes {
+        return Err(DocIntelError::limit_exceeded(
+            "max_image_file_bytes",
+            meta.len(),
+            max_bytes,
+        ));
+    }
+    let bytes = fs::read(path).map_err(|err| DocIntelError::IoFailure {
+        code: format!("IMAGE_READ_{:?}", err.kind()),
+    })?;
+    decode_image_frames_from_bytes(&bytes, options, limits, cancel)
+}
+
+fn decode_current_tiff_frame<R: std::io::Read + std::io::Seek>(
+    decoder: &mut tiff::decoder::Decoder<R>,
+    options: &ImageDecodeOptions,
+    limits: &ResourceLimits,
+    cancel: &CancelToken,
+) -> DocIntelResult<ImageBuffer> {
+    cancel.check("tiff_frame_header")?;
+    let (raw_w, raw_h) = decoder.dimensions().map_err(|err| {
+        DocIntelError::invalid_input(
+            "MALFORMED_TIFF_DIM",
+            format!("failed reading TIFF frame dimensions: {err}"),
+        )
+    })?;
+    limits.validate_image_dimensions(raw_w, raw_h)?;
+
+    let colortype = decoder.colortype().map_err(|err| {
+        DocIntelError::invalid_input(
+            "MALFORMED_TIFF_COLOR",
+            format!("unsupported TIFF frame color type: {err}"),
+        )
+    })?;
+    let orient = decoder
+        .get_tag_u32(tiff::tags::Tag::Orientation)
+        .ok()
+        .and_then(|v| u8::try_from(v).ok())
+        .and_then(ExifOrientationTag::from_u8)
+        .unwrap_or(ExifOrientationTag::TopLeft);
+
+    cancel.check("tiff_frame_decode")?;
+    let decoded = decoder.read_image().map_err(|err| {
+        DocIntelError::invalid_input(
+            "MALFORMED_TIFF_PIXELS",
+            format!("failed decoding TIFF frame pixels: {err}"),
+        )
+    })?;
+
+    let raw_u8: Vec<u8> = match decoded {
+        tiff::decoder::DecodingResult::U8(buf) => buf,
+        tiff::decoder::DecodingResult::U16(buf) => {
+            buf.into_iter().map(|v| (v >> 8) as u8).collect()
+        }
+        _ => {
+            return Err(DocIntelError::invalid_input(
+                "UNSUPPORTED_TIFF_SAMPLE_FMT",
+                "only 8-bit and 16-bit integer TIFF frames are supported",
+            ));
+        }
+    };
+
+    let mut dyn_img = match colortype {
+        tiff::ColorType::Gray(_) => {
+            image::GrayImage::from_raw(raw_w, raw_h, raw_u8).map(DynamicImage::ImageLuma8)
+        }
+        tiff::ColorType::RGB(_) => {
+            image::RgbImage::from_raw(raw_w, raw_h, raw_u8).map(DynamicImage::ImageRgb8)
+        }
+        tiff::ColorType::RGBA(_) => {
+            image::RgbaImage::from_raw(raw_w, raw_h, raw_u8).map(DynamicImage::ImageRgba8)
+        }
+        tiff::ColorType::GrayA(_) => {
+            image::GrayAlphaImage::from_raw(raw_w, raw_h, raw_u8).map(DynamicImage::ImageLumaA8)
+        }
+        other => {
+            return Err(DocIntelError::invalid_input(
+                "UNSUPPORTED_TIFF_COLOR",
+                format!("unsupported TIFF color type: {other:?}"),
+            ));
+        }
+    }
+    .ok_or_else(|| {
+        DocIntelError::invalid_input(
+            "TIFF_BUFFER_LEN_MISMATCH",
+            "decoded TIFF pixel buffer length did not match frame dimensions",
+        )
+    })?;
+
+    if options.normalize_exif && orient != ExifOrientationTag::TopLeft {
+        dyn_img.apply_orientation(orient.to_image_orientation());
+    }
+
+    let (final_w, final_h, raw_bytes) = match options.target_format {
+        PixelFormat::Rgba8 => {
+            let rgba = dyn_img.into_rgba8();
+            (rgba.width(), rgba.height(), rgba.into_raw())
+        }
+        PixelFormat::Rgb8 => {
+            let rgb = dyn_img.into_rgb8();
+            (rgb.width(), rgb.height(), rgb.into_raw())
+        }
+        PixelFormat::Gray8 => {
+            let luma = dyn_img.into_luma8();
+            (luma.width(), luma.height(), luma.into_raw())
+        }
+    };
+
+    limits.validate_image_dimensions(final_w, final_h)?;
+    let (oriented_w, oriented_h) = if options.normalize_exif && orient.swaps_axes() {
+        (raw_h, raw_w)
+    } else {
+        (raw_w, raw_h)
+    };
+    let header = ImageHeaderInfo {
+        format: ImageFormatKind::Tiff,
+        raw_width: raw_w,
+        raw_height: raw_h,
+        oriented_width: oriented_w,
+        oriented_height: oriented_h,
+        color_type_label: format!("{colortype:?}"),
+        exif_orientation: orient,
+        has_icc_profile: false,
+        icc_profile_bytes: 0,
+    };
+    ImageBuffer::new(
+        final_w,
+        final_h,
+        options.target_format,
+        raw_bytes,
+        Some(header),
+    )
+}
+
 fn prepare_validated_decoder<'a>(
     bytes: &'a [u8],
     normalize_exif: bool,
@@ -184,7 +454,7 @@ fn prepare_validated_decoder<'a>(
     let kind = ImageFormatKind::from_image_format(detected).ok_or_else(|| {
         DocIntelError::invalid_input(
             "UNSUPPORTED_IMAGE_FORMAT",
-            "only PNG, JPEG, TIFF, and WebP containers are supported",
+            "only PNG, JPEG, TIFF, BMP, and WebP containers are supported",
         )
     })?;
 
@@ -375,8 +645,9 @@ mod tests {
             (ImageFormat::Jpeg, ImageFormatKind::Jpeg),
             (ImageFormat::Tiff, ImageFormatKind::Tiff),
             (ImageFormat::WebP, ImageFormatKind::WebP),
+            (ImageFormat::Bmp, ImageFormatKind::Bmp),
         ] {
-            let encoded_input = if fmt == ImageFormat::Jpeg {
+            let encoded_input = if matches!(fmt, ImageFormat::Jpeg | ImageFormat::Bmp) {
                 DynamicImage::ImageRgb8(dyn_rgba.to_rgb8())
             } else {
                 dyn_rgba.clone()
@@ -548,5 +819,57 @@ mod tests {
             );
             assert!(matches!(canceled_res, Err(DocIntelError::Cancelled { .. })));
         }
+    }
+
+    #[test]
+    fn decodes_multipage_tiff_frames_and_enforces_frame_bounds() -> DocIntelResult<()> {
+        let limits = ResourceLimits::mobile_default();
+        let cancel = CancelToken::new();
+
+        // Build a 3-page RGB8 TIFF where each page has a distinct solid color and size.
+        let mut tiff_buf = Cursor::new(Vec::new());
+        {
+            let mut enc = tiff::encoder::TiffEncoder::new(&mut tiff_buf)
+                .map_err(|err| DocIntelError::invalid_input("TIFF_TEST_ENC", err.to_string()))?;
+            let p0 = [220u8, 30, 30].repeat(16 * 12);
+            enc.write_image::<tiff::encoder::colortype::RGB8>(16, 12, &p0)
+                .map_err(|err| DocIntelError::invalid_input("TIFF_TEST_P0", err.to_string()))?;
+            let p1 = [30u8, 210, 40].repeat(20 * 14);
+            enc.write_image::<tiff::encoder::colortype::RGB8>(20, 14, &p1)
+                .map_err(|err| DocIntelError::invalid_input("TIFF_TEST_P1", err.to_string()))?;
+            let p2 = [30u8, 60, 230].repeat(12 * 18);
+            enc.write_image::<tiff::encoder::colortype::RGB8>(12, 18, &p2)
+                .map_err(|err| DocIntelError::invalid_input("TIFF_TEST_P2", err.to_string()))?;
+        }
+        let tiff_bytes = tiff_buf.into_inner();
+
+        assert_eq!(count_image_frames_from_bytes(&tiff_bytes, &limits)?, 3);
+        let frames = decode_image_frames_from_bytes(
+            &tiff_bytes,
+            &ImageDecodeOptions {
+                target_format: PixelFormat::Rgb8,
+                ..ImageDecodeOptions::default()
+            },
+            &limits,
+            &cancel,
+        )?;
+        assert_eq!(frames.len(), 3);
+        assert_eq!((frames[0].width, frames[0].height), (16, 12));
+        assert!(frames[0].data[0] > 200 && frames[0].data[1] < 50);
+        assert_eq!((frames[1].width, frames[1].height), (20, 14));
+        assert!(frames[1].data[1] > 190 && frames[1].data[0] < 50);
+        assert_eq!((frames[2].width, frames[2].height), (12, 18));
+        assert!(frames[2].data[2] > 200 && frames[2].data[0] < 50);
+
+        // Out-of-range frame index fails cleanly.
+        assert!(decode_image_frame_from_bytes(
+            &tiff_bytes,
+            3,
+            &ImageDecodeOptions::default(),
+            &limits,
+            &cancel
+        )
+        .is_err());
+        Ok(())
     }
 }

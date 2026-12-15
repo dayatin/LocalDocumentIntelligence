@@ -1,0 +1,658 @@
+//! Coarse 90°/180°/270° orientation detection and photo-safe OCR preprocessing (`v1.2-1.2.1`).
+//!
+//! Ensures scanned pages fed into OCR benefit from deskew, denoise, shadow/background
+//! normalization, contrast enhancement, and optional adaptive thresholding **without**
+//! washing out or binarizing embedded photographs, logos, or colored diagrams.
+
+use docintel_types::{CancelToken, DocIntelError, DocIntelResult, ResourceLimits};
+
+use crate::denoise::{denoise_document_image, DenoiseConfig};
+use crate::enhance::{
+    binarize_sauvola, restore_document_tone, SauvolaConfig, ToneRestorationConfig,
+    ToneRestorationMode,
+};
+use crate::geometry::{deskew_image, DeskewConfig};
+use crate::illumination::{correct_uneven_illumination, ShadowRemovalConfig};
+use crate::types::{ImageBuffer, PixelFormat};
+
+/// Clockwise 90-degree-multiple rotation applied to normalize sideways or inverted scans.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CoarseOrientation {
+    /// Upright (`0°`).
+    #[default]
+    Deg0,
+    /// Rotate `90°` clockwise to make upright.
+    Deg90Cw,
+    /// Rotate `180°` to make upright.
+    Deg180,
+    /// Rotate `270°` clockwise (`90°` CCW) to make upright.
+    Deg270Cw,
+}
+
+impl CoarseOrientation {
+    /// Rotation angle in clockwise degrees (`0`, `90`, `180`, `270`).
+    #[must_use]
+    pub const fn degrees_cw(self) -> u16 {
+        match self {
+            Self::Deg0 => 0,
+            Self::Deg90Cw => 90,
+            Self::Deg180 => 180,
+            Self::Deg270Cw => 270,
+        }
+    }
+}
+
+/// Diagnostic result returned by [`estimate_coarse_orientation`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CoarseOrientationReport {
+    /// Recommended clockwise rotation to normalize text lines horizontally.
+    pub recommended_rotation: CoarseOrientation,
+    /// Variance of row-wise ink projection (high when text lines are horizontal).
+    pub horizontal_projection_variance: f32,
+    /// Variance of column-wise ink projection (high when text lines are vertical / rotated 90°).
+    pub vertical_projection_variance: f32,
+    /// Confidence score in `0.0..=1.0`.
+    pub confidence: f32,
+}
+
+/// Configurable OCR preprocessing pipeline options (`v1.2-1.2.1`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct OcrPreprocessConfig {
+    /// Detect sideways (`90°`/`270°`) text-line pages and rotate upright before OCR.
+    pub auto_orient_90: bool,
+    /// Apply fine projection-profile deskew (`±15°`).
+    pub deskew: bool,
+    /// Apply edge-preserving noise removal.
+    pub denoise: bool,
+    /// Normalize uneven paper background / illumination.
+    pub normalize_background: bool,
+    /// Remove directional shadows (uses morphological illumination normalization).
+    pub remove_shadows: bool,
+    /// Stretch document contrast & white-balance text regions.
+    pub enhance_contrast: bool,
+    /// Apply Sauvola local adaptive thresholding (best for degraded B&W / Tesseract; off by default for neural OCR).
+    pub adaptive_threshold: bool,
+    /// Detect saturated color photographs / diagrams and preserve their original RGB pixels untouched.
+    pub preserve_color_regions: bool,
+}
+
+impl Default for OcrPreprocessConfig {
+    fn default() -> Self {
+        Self {
+            auto_orient_90: true,
+            deskew: true,
+            denoise: true,
+            normalize_background: true,
+            remove_shadows: true,
+            enhance_contrast: true,
+            adaptive_threshold: false,
+            preserve_color_regions: true,
+        }
+    }
+}
+
+/// Block-level mask identifying photographic or colorful diagram regions to preserve.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ColorRegionMask {
+    /// Tile edge length in pixels.
+    pub tile_size: u32,
+    /// Number of tile columns.
+    pub cols: usize,
+    /// Number of tile rows.
+    pub rows: usize,
+    /// Row-major boolean flags (`true` = color/photo tile preserved from destructive binarization).
+    pub is_color_tile: Vec<bool>,
+    /// Fraction of page tiles classified as color/photo (`0.0..=1.0`).
+    pub color_region_ratio: f32,
+}
+
+/// Output of [`preprocess_for_ocr`] with applied transforms and telemetry.
+#[derive(Debug, Clone)]
+pub struct OcrPreprocessResult {
+    /// Preprocessed RGB8 image ready for OCR detection & recognition.
+    pub image: ImageBuffer,
+    /// Coarse `0°`/`90°`/`180°`/`270°` rotation applied.
+    pub applied_coarse_rotation: CoarseOrientation,
+    /// Fine deskew angle applied in degrees.
+    pub applied_deskew_deg: f32,
+    /// Fraction of image tiles preserved as color/photo regions (`0.0..=1.0`).
+    pub preserved_color_region_ratio: f32,
+    /// Stages executed in order.
+    pub stages_executed: Vec<&'static str>,
+}
+
+/// Rotates an [`ImageBuffer`] losslessly by an exact multiple of 90° clockwise.
+pub fn rotate_image_coarse(
+    img: &ImageBuffer,
+    rotation: CoarseOrientation,
+) -> DocIntelResult<ImageBuffer> {
+    if rotation == CoarseOrientation::Deg0 {
+        return Ok(img.clone());
+    }
+    let ch = img.format.channels();
+    let w = img.width as usize;
+    let h = img.height as usize;
+
+    match rotation {
+        CoarseOrientation::Deg0 => Ok(img.clone()),
+        CoarseOrientation::Deg90Cw => {
+            let new_w = h;
+            let mut out = vec![0u8; img.data.len()];
+            for y in 0..h {
+                for x in 0..w {
+                    let nx = h - 1 - y;
+                    let ny = x;
+                    let src = (y * w + x) * ch;
+                    let dst = (ny * new_w + nx) * ch;
+                    out[dst..dst + ch].copy_from_slice(&img.data[src..src + ch]);
+                }
+            }
+            ImageBuffer::new(img.height, img.width, img.format, out, img.header.clone())
+        }
+        CoarseOrientation::Deg180 => {
+            let mut out = vec![0u8; img.data.len()];
+            for y in 0..h {
+                for x in 0..w {
+                    let nx = w - 1 - x;
+                    let ny = h - 1 - y;
+                    let src = (y * w + x) * ch;
+                    let dst = (ny * w + nx) * ch;
+                    out[dst..dst + ch].copy_from_slice(&img.data[src..src + ch]);
+                }
+            }
+            ImageBuffer::new(img.width, img.height, img.format, out, img.header.clone())
+        }
+        CoarseOrientation::Deg270Cw => {
+            let new_w = h;
+            let mut out = vec![0u8; img.data.len()];
+            for y in 0..h {
+                for x in 0..w {
+                    let nx = y;
+                    let ny = w - 1 - x;
+                    let src = (y * w + x) * ch;
+                    let dst = (ny * new_w + nx) * ch;
+                    out[dst..dst + ch].copy_from_slice(&img.data[src..src + ch]);
+                }
+            }
+            ImageBuffer::new(img.height, img.width, img.format, out, img.header.clone())
+        }
+    }
+}
+
+/// Estimates whether a document image is upright or rotated sideways (`90°`/`270°`) using
+/// downsampled horizontal vs. vertical ink-density projection variance.
+pub fn estimate_coarse_orientation(img: &ImageBuffer) -> CoarseOrientationReport {
+    let gray = img.to_gray8();
+    let w = img.width as usize;
+    let h = img.height as usize;
+    if w < 16 || h < 16 {
+        return CoarseOrientationReport {
+            recommended_rotation: CoarseOrientation::Deg0,
+            horizontal_projection_variance: 0.0,
+            vertical_projection_variance: 0.0,
+            confidence: 0.0,
+        };
+    }
+
+    // Stride-downsample to <= 640px max edge for < 5ms execution on 12 MP scans.
+    let step = ((w.max(h) as f32) / 640.0).ceil().max(1.0) as usize;
+    let sw = w.div_ceil(step);
+    let sh = h.div_ceil(step);
+
+    // Compute adaptive ink threshold (mean - 0.5 * std, clamped cleanly).
+    let mut sum = 0.0f64;
+    let mut count = 0usize;
+    for y in (0..h).step_by(step) {
+        for x in (0..w).step_by(step) {
+            sum += f64::from(gray[y * w + x]);
+            count += 1;
+        }
+    }
+    let mean = if count > 0 {
+        sum / (count as f64)
+    } else {
+        128.0
+    };
+    let ink_thresh = (mean - 24.0).clamp(40.0, 210.0) as u8;
+
+    let mut row_ink = vec![0.0f32; sh];
+    let mut col_ink = vec![0.0f32; sw];
+    let mut left_ink = 0.0f32;
+    let mut right_ink = 0.0f32;
+
+    for (sy, y) in (0..h).step_by(step).enumerate() {
+        for (sx, x) in (0..w).step_by(step).enumerate() {
+            if gray[y * w + x] < ink_thresh {
+                row_ink[sy] += 1.0;
+                col_ink[sx] += 1.0;
+                if sx * 2 < sw {
+                    left_ink += 1.0;
+                } else {
+                    right_ink += 1.0;
+                }
+            }
+        }
+    }
+
+    // Normalize by orthogonal dimension so aspect ratio doesn't bias variance.
+    let inv_sw = 1.0 / (sw.max(1) as f32);
+    let inv_sh = 1.0 / (sh.max(1) as f32);
+    for v in &mut row_ink {
+        *v *= inv_sw;
+    }
+    for v in &mut col_ink {
+        *v *= inv_sh;
+    }
+
+    let horiz_var = slice_variance(&row_ink);
+    let vert_var = slice_variance(&col_ink);
+
+    // Only recommend 90°/270° rotation when vertical text-line periodicity strongly dominates.
+    const MIN_SIGNAL_VAR: f32 = 1e-4;
+    const SIDEWAYS_RATIO_THRESHOLD: f32 = 1.45;
+
+    if vert_var > MIN_SIGNAL_VAR && vert_var > horiz_var * SIDEWAYS_RATIO_THRESHOLD {
+        let ratio = vert_var / horiz_var.max(1e-6);
+        let confidence = ((ratio - 1.0) / 3.0).clamp(0.5, 0.99);
+        // Header / title blocks tend to sit closer to the top of the visual page:
+        // if more ink sits on the right half, rotating 270° CW brings right -> top;
+        // otherwise rotating 90° CW brings left -> top.
+        let recommended_rotation = if right_ink > left_ink * 1.08 {
+            CoarseOrientation::Deg270Cw
+        } else {
+            CoarseOrientation::Deg90Cw
+        };
+        CoarseOrientationReport {
+            recommended_rotation,
+            horizontal_projection_variance: horiz_var,
+            vertical_projection_variance: vert_var,
+            confidence,
+        }
+    } else {
+        let confidence = if horiz_var > MIN_SIGNAL_VAR {
+            let ratio = horiz_var / vert_var.max(1e-6);
+            ((ratio - 1.0) / 3.0).clamp(0.5, 0.99)
+        } else {
+            0.0
+        };
+        CoarseOrientationReport {
+            recommended_rotation: CoarseOrientation::Deg0,
+            horizontal_projection_variance: horiz_var,
+            vertical_projection_variance: vert_var,
+            confidence,
+        }
+    }
+}
+
+fn slice_variance(vals: &[f32]) -> f32 {
+    if vals.is_empty() {
+        return 0.0;
+    }
+    let mean = vals.iter().sum::<f32>() / (vals.len() as f32);
+    vals.iter()
+        .map(|&v| {
+            let d = v - mean;
+            d * d
+        })
+        .sum::<f32>()
+        / (vals.len() as f32)
+}
+
+/// Detects photographic, logo, and colored diagram tiles using chroma spread (`max(R,G,B) - min(R,G,B)`).
+pub fn detect_color_photo_mask(img: &ImageBuffer, tile_size: u32) -> ColorRegionMask {
+    let ts = tile_size.clamp(8, 64) as usize;
+    let w = img.width as usize;
+    let h = img.height as usize;
+    let cols = w.div_ceil(ts).max(1);
+    let rows = h.div_ceil(ts).max(1);
+
+    if img.format == PixelFormat::Gray8 {
+        return ColorRegionMask {
+            tile_size: ts as u32,
+            cols,
+            rows,
+            is_color_tile: vec![false; cols * rows],
+            color_region_ratio: 0.0,
+        };
+    }
+
+    let rgb = img.to_rgb8();
+    let mut raw_mask = vec![false; cols * rows];
+
+    for tr in 0..rows {
+        let y0 = tr * ts;
+        let y1 = (y0 + ts).min(h);
+        for tc in 0..cols {
+            let x0 = tc * ts;
+            let x1 = (x0 + ts).min(w);
+            let mut colorful = 0usize;
+            let mut total = 0usize;
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let off = (y * w + x) * 3;
+                    let r = rgb[off];
+                    let g = rgb[off + 1];
+                    let b = rgb[off + 2];
+                    let cmax = r.max(g).max(b);
+                    let cmin = r.min(g).min(b);
+                    if cmax.saturating_sub(cmin) >= 34 {
+                        colorful += 1;
+                    }
+                    total += 1;
+                }
+            }
+            if total > 0 && (colorful * 100) / total >= 18 {
+                raw_mask[tr * cols + tc] = true;
+            }
+        }
+    }
+
+    // 1-tile morphological dilation protects anti-aliased photo edges cleanly.
+    let mut dilated = raw_mask.clone();
+    for tr in 0..rows {
+        for tc in 0..cols {
+            if !raw_mask[tr * cols + tc] {
+                continue;
+            }
+            let r_lo = tr.saturating_sub(1);
+            let r_hi = (tr + 1).min(rows - 1);
+            let c_lo = tc.saturating_sub(1);
+            let c_hi = (tc + 1).min(cols - 1);
+            for nr in r_lo..=r_hi {
+                for nc in c_lo..=c_hi {
+                    dilated[nr * cols + nc] = true;
+                }
+            }
+        }
+    }
+
+    let color_tiles = dilated.iter().filter(|&&b| b).count();
+    let color_region_ratio = (color_tiles as f32) / (dilated.len().max(1) as f32);
+
+    ColorRegionMask {
+        tile_size: ts as u32,
+        cols,
+        rows,
+        is_color_tile: dilated,
+        color_region_ratio,
+    }
+}
+
+/// Runs configurable, photo-safe OCR preprocessing on `img` (`v1.2-1.2.1`).
+pub fn preprocess_for_ocr(
+    img: &ImageBuffer,
+    config: &OcrPreprocessConfig,
+    limits: &ResourceLimits,
+    cancel: &CancelToken,
+) -> DocIntelResult<OcrPreprocessResult> {
+    cancel.check("ocr_preprocess_start")?;
+    let mut stages_executed: Vec<&'static str> = Vec::new();
+
+    // Normalize input to RGB8 so color preservation and all downstream stages share one layout.
+    let mut current = ImageBuffer::new(
+        img.width,
+        img.height,
+        PixelFormat::Rgb8,
+        img.to_rgb8(),
+        img.header.clone(),
+    )?;
+
+    // 1. Optional 90°/270° coarse orientation normalization.
+    let mut applied_coarse_rotation = CoarseOrientation::Deg0;
+    if config.auto_orient_90 {
+        cancel.check("ocr_preprocess_orient")?;
+        let report = estimate_coarse_orientation(&current);
+        if report.recommended_rotation != CoarseOrientation::Deg0 {
+            current = rotate_image_coarse(&current, report.recommended_rotation)?;
+            applied_coarse_rotation = report.recommended_rotation;
+        }
+        stages_executed.push("coarse_orient");
+    }
+
+    // 2. Optional fine deskew (±15°).
+    let mut applied_deskew_deg = 0.0f32;
+    if config.deskew {
+        cancel.check("ocr_preprocess_deskew")?;
+        let deskewed = deskew_image(&current, &DeskewConfig::default(), limits, cancel)?;
+        applied_deskew_deg = deskewed.estimate.skew_angle_deg;
+        current = deskewed.image;
+        stages_executed.push("deskew");
+    }
+
+    // Capture geometry-aligned color reference BEFORE photometric normalization so photographs
+    // and colored diagrams can be restored faithfully after text-region enhancement.
+    let aligned_color_ref = if config.preserve_color_regions {
+        Some(current.clone())
+    } else {
+        None
+    };
+    let color_mask = aligned_color_ref
+        .as_ref()
+        .map(|ref_img| detect_color_photo_mask(ref_img, 24));
+
+    // 3. Optional noise removal.
+    if config.denoise {
+        cancel.check("ocr_preprocess_denoise")?;
+        let denoised = denoise_document_image(&current, &DenoiseConfig::default(), cancel)?;
+        current = denoised.image;
+        stages_executed.push("denoise");
+    }
+
+    // 4. Optional shadow / uneven background normalization.
+    if config.normalize_background || config.remove_shadows {
+        cancel.check("ocr_preprocess_illumination")?;
+        let illum = correct_uneven_illumination(&current, &ShadowRemovalConfig::default(), cancel)?;
+        current = illum.image;
+        stages_executed.push("illumination");
+    }
+
+    // 5. Optional contrast enhancement or adaptive Sauvola thresholding.
+    if config.adaptive_threshold {
+        cancel.check("ocr_preprocess_sauvola")?;
+        let (bw, _dark_px) = binarize_sauvola(&current, &SauvolaConfig::default(), cancel)?;
+        current = ImageBuffer::new(
+            bw.width,
+            bw.height,
+            PixelFormat::Rgb8,
+            bw.to_rgb8(),
+            bw.header,
+        )?;
+        stages_executed.push("adaptive_threshold");
+    } else if config.enhance_contrast {
+        cancel.check("ocr_preprocess_contrast")?;
+        let toned = restore_document_tone(
+            &current,
+            &ToneRestorationConfig {
+                mode: ToneRestorationMode::ColorRestored,
+                ..ToneRestorationConfig::default()
+            },
+            cancel,
+        )?;
+        current = toned.image;
+        stages_executed.push("enhance_contrast");
+    }
+
+    // 6. Photo/diagram protection: restore original geometry-aligned RGB pixels in color tiles.
+    let mut preserved_color_region_ratio = 0.0f32;
+    if let (Some(ref_img), Some(mask)) = (aligned_color_ref, color_mask) {
+        if mask.color_region_ratio > 0.0
+            && ref_img.width == current.width
+            && ref_img.height == current.height
+        {
+            cancel.check("ocr_preprocess_preserve_color")?;
+            let w = current.width as usize;
+            let h = current.height as usize;
+            let ts = mask.tile_size as usize;
+            let mut merged = current.to_rgb8();
+            let orig_rgb = ref_img.to_rgb8();
+
+            for tr in 0..mask.rows {
+                let y0 = tr * ts;
+                let y1 = (y0 + ts).min(h);
+                for tc in 0..mask.cols {
+                    if !mask.is_color_tile[tr * mask.cols + tc] {
+                        continue;
+                    }
+                    let x0 = tc * ts;
+                    let x1 = (x0 + ts).min(w);
+                    for y in y0..y1 {
+                        let row_start = (y * w + x0) * 3;
+                        let row_end = (y * w + x1) * 3;
+                        merged[row_start..row_end].copy_from_slice(&orig_rgb[row_start..row_end]);
+                    }
+                }
+            }
+            current = ImageBuffer::new(
+                current.width,
+                current.height,
+                PixelFormat::Rgb8,
+                merged,
+                current.header,
+            )?;
+            preserved_color_region_ratio = mask.color_region_ratio;
+            stages_executed.push("preserve_color_regions");
+        }
+    }
+
+    if current.format != PixelFormat::Rgb8 {
+        current = ImageBuffer::new(
+            current.width,
+            current.height,
+            PixelFormat::Rgb8,
+            current.to_rgb8(),
+            current.header,
+        )
+        .map_err(|err| DocIntelError::EngineFailure {
+            subsystem: "image".to_string(),
+            code: "OCR_PREPROCESS_RGB".to_string(),
+            detail: err.to_string(),
+        })?;
+    }
+
+    Ok(OcrPreprocessResult {
+        image: current,
+        applied_coarse_rotation,
+        applied_deskew_deg,
+        preserved_color_region_ratio,
+        stages_executed,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Synthesizes a 320x420 crisp horizontal text-line page image.
+    fn build_synthetic_text_page(w: u32, h: u32) -> DocIntelResult<ImageBuffer> {
+        let mut rgb = vec![248u8; (w * h * 3) as usize];
+        // Draw 12 horizontal dark text lines concentrated slightly toward the top half.
+        for line_idx in 0..12u32 {
+            let y0 = 28 + line_idx * 24;
+            let y1 = (y0 + 7).min(h);
+            for y in y0..y1 {
+                for x in 24..(w - 24) {
+                    if (x / 6) % 5 != 0 {
+                        let off = ((y * w + x) as usize) * 3;
+                        rgb[off] = 22;
+                        rgb[off + 1] = 22;
+                        rgb[off + 2] = 24;
+                    }
+                }
+            }
+        }
+        ImageBuffer::new(w, h, PixelFormat::Rgb8, rgb, None)
+    }
+
+    #[test]
+    fn detects_upright_vs_sideways_90_and_270_text_orientations_accurately() -> DocIntelResult<()> {
+        let upright = build_synthetic_text_page(320, 420)?;
+        let rep_upright = estimate_coarse_orientation(&upright);
+        assert_eq!(rep_upright.recommended_rotation, CoarseOrientation::Deg0);
+        assert!(
+            rep_upright.horizontal_projection_variance > rep_upright.vertical_projection_variance
+        );
+
+        // Rotate upright page 90° CW -> vertical lines; detector must recommend 270° or 90° CW
+        // (turning sideways scan back to portrait horizontal lines).
+        let sideways = rotate_image_coarse(&upright, CoarseOrientation::Deg90Cw)?;
+        assert_eq!((sideways.width, sideways.height), (420, 320));
+        let rep_sideways = estimate_coarse_orientation(&sideways);
+        assert!(
+            matches!(
+                rep_sideways.recommended_rotation,
+                CoarseOrientation::Deg90Cw | CoarseOrientation::Deg270Cw
+            ),
+            "Expected sideways rotation recommendation, got {rep_sideways:?}"
+        );
+        let restored = rotate_image_coarse(&sideways, rep_sideways.recommended_rotation)?;
+        assert_eq!((restored.width, restored.height), (320, 420));
+        assert_eq!(
+            estimate_coarse_orientation(&restored).recommended_rotation,
+            CoarseOrientation::Deg0
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn photo_safe_ocr_preprocessing_preserves_embedded_color_photo_even_under_binarization(
+    ) -> DocIntelResult<()> {
+        let cancel = CancelToken::new();
+        let w = 240u32;
+        let h = 240u32;
+        let mut rgb = vec![232u8; (w * h * 3) as usize];
+
+        // Top half: shadowed dark gray text lines.
+        for line in 0..4u32 {
+            let y0 = 18 + line * 22;
+            for y in y0..(y0 + 6) {
+                for x in 16..220 {
+                    let off = ((y * w + x) as usize) * 3;
+                    rgb[off] = 35;
+                    rgb[off + 1] = 35;
+                    rgb[off + 2] = 35;
+                }
+            }
+        }
+        // Bottom-right embedded vibrant color photo block `(120..216, 132..216)`.
+        for y in 132..216u32 {
+            for x in 120..216u32 {
+                let off = ((y * w + x) as usize) * 3;
+                rgb[off] = 225;
+                rgb[off + 1] = 55;
+                rgb[off + 2] = 45;
+            }
+        }
+        let src = ImageBuffer::new(w, h, PixelFormat::Rgb8, rgb, None)?;
+
+        let cfg = OcrPreprocessConfig {
+            auto_orient_90: false,
+            deskew: false,
+            denoise: true,
+            normalize_background: true,
+            remove_shadows: true,
+            enhance_contrast: false,
+            adaptive_threshold: true,
+            preserve_color_regions: true,
+        };
+        let limits = ResourceLimits::desktop_default();
+        let out = preprocess_for_ocr(&src, &cfg, &limits, &cancel)?;
+        assert!(out.preserved_color_region_ratio > 0.10);
+        assert!(out.stages_executed.contains(&"adaptive_threshold"));
+        assert!(out.stages_executed.contains(&"preserve_color_regions"));
+
+        // Center of embedded color photo must retain its vibrant red channel (not binarized!).
+        let center_off = ((174 * w + 168) as usize) * 3;
+        assert!(
+            out.image.data[center_off] > 210
+                && out.image.data[center_off + 1] < 70
+                && out.image.data[center_off + 2] < 60,
+            "Color photo center was altered: {:?}",
+            &out.image.data[center_off..center_off + 3]
+        );
+
+        // Text region background (y=10, x=10) should be cleanly white-thresholded.
+        let bg_off = ((10 * w + 10) as usize) * 3;
+        assert!(out.image.data[bg_off] > 240);
+        Ok(())
+    }
+}

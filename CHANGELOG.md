@@ -950,3 +950,18 @@
     - Added streaming `SearchablePdfWriter` (`RasterImageCompression::Flate` & `Jpeg`, compressed content streams, `finish_to_file_atomic`) so only 1 uncompressed page frame is ever held in RAM.
     - Added 4 PDFium round-trip tests verifying `/F1`/`/F3` immunity, 320 unique CJK chars + WinAnsi `0x80..=0x9F`, `/Rotate 0/90/180/270` + inherited Letter `/MediaBox`, and `Flate`/`Jpeg` >= 5x compression.
 - **Verification:** `cargo fmt --all -- --check` ok, `cargo clippy --workspace --all-targets -- -D warnings` (`0`), `cargo deny --offline check --hide-inclusion-graph` ok, `cargo test --workspace --locked` (`217/217` across `27` runners), `generate_sbom.py --check-policy --check-notices` (`384` components, `0` violations), `verify_platform_matrix.py` (`5/5`), `verify_requirements_traceability.py` (`87/87` `APPROVED`), and `0` broken tracked `.md` links.
+
+## [Subphase v1.2-1.2.1] — 2026-12-15
+
+### Added
+- **BMP Format Support (`Cargo.toml`, `crates/docintel-image/src/{types,decode,pipeline}.rs`, `crates/docintel-ffi/src/api.rs`):** Enabled `"bmp"` in workspace `image` features, added `ImageFormatKind::Bmp` (`extension() => "bmp"`, `"image/bmp"` MIME in `import_library_document`), and verified BMP decode/encode round-trip.
+- **Multi-Page TIFF Frame Decoding (`crates/docintel-image/Cargo.toml`, `crates/docintel-image/src/decode.rs`):** Wired already-locked `tiff = "0.11"` (zero new third-party crates) to add `count_image_frames_from_bytes`, `decode_image_frame_from_bytes`, `decode_image_frames_from_bytes`, and `decode_image_frames_from_file` with `ResourceLimits` (`max_pdf_pages_per_batch`, pixel caps, `tiff::decoder::Limits`), EXIF orientation normalization, and `CancelToken` checks.
+- **Coarse 90°/180°/270° Orientation & Photo-Safe OCR Preprocessing (`crates/docintel-image/src/ocr_preprocess.rs`, `lib.rs`):** Added `CoarseOrientation`, `CoarseOrientationReport`, `estimate_coarse_orientation`, `rotate_image_coarse`, `OcrPreprocessConfig`, `ColorRegionMask`, `detect_color_photo_mask`, and `preprocess_for_ocr` (configurable orientation, deskew, denoise, illumination/shadow normalization, contrast enhancement, and Sauvola binarization while preserving embedded color photographs/diagrams).
+
+### Verification
+- `cargo fmt --all -- --check`: passed (`0` diffs).
+- `cargo clippy --workspace --all-targets -- -D warnings`: passed (`0` warnings).
+- `cargo deny --offline check --hide-inclusion-graph`: `advisories ok, bans ok, licenses ok, sources ok`.
+- `cargo test --workspace --locked`: `220/220` passed (`0` failed, `0` ignored) across `27` test runners (including `30/30` `docintel-image` unit tests).
+- `python scripts/generate_sbom.py --out-dir dist/sbom --check-policy --check-notices`: `0` violations across `384` components; `THIRD_PARTY_NOTICES.md` synced.
+- `python scripts/verify_platform_matrix.py` (`5/5`), `python scripts/verify_requirements_traceability.py` (`87/87`), and tracked `.md` link audit (`0` broken links).

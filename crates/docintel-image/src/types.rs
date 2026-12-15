@@ -11,10 +11,12 @@ pub enum ImageFormatKind {
     Png,
     /// ISO JPEG / JFIF.
     Jpeg,
-    /// Baseline / LZW / PackBits TIFF.
+    /// Baseline / LZW / PackBits / multi-page TIFF.
     Tiff,
     /// Lossy / lossless WebP.
     WebP,
+    /// Uncompressed / RLE Windows BMP.
+    Bmp,
 }
 
 impl ImageFormatKind {
@@ -25,6 +27,7 @@ impl ImageFormatKind {
             ImageFormat::Jpeg => Some(Self::Jpeg),
             ImageFormat::Tiff => Some(Self::Tiff),
             ImageFormat::WebP => Some(Self::WebP),
+            ImageFormat::Bmp => Some(Self::Bmp),
             _ => None,
         }
     }
@@ -36,6 +39,7 @@ impl ImageFormatKind {
             Self::Jpeg => "jpg",
             Self::Tiff => "tiff",
             Self::WebP => "webp",
+            Self::Bmp => "bmp",
         }
     }
 }

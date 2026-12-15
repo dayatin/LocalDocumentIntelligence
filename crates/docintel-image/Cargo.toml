@@ -13,5 +13,6 @@ workspace = true
 docintel-types.workspace = true
 image.workspace = true
 tempfile.workspace = true
+tiff.workspace = true
 
 [dev-dependencies]

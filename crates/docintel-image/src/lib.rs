@@ -8,6 +8,7 @@ pub mod denoise;
 pub mod enhance;
 pub mod geometry;
 pub mod illumination;
+pub mod ocr_preprocess;
 pub mod pipeline;
 pub mod sharpen;
 pub mod types;
@@ -17,8 +18,9 @@ pub use crop::{
     PageDetectionResult, PageQuad, Point2f,
 };
 pub use decode::{
-    decode_image_from_bytes, decode_image_from_file, inspect_image_header, ImageDecodeOptions,
-    PureRustImageDecoder,
+    count_image_frames_from_bytes, decode_image_frame_from_bytes, decode_image_frames_from_bytes,
+    decode_image_frames_from_file, decode_image_from_bytes, decode_image_from_file,
+    inspect_image_header, ImageDecodeOptions, PureRustImageDecoder,
 };
 pub use denoise::{
     compute_quality_metrics, denoise_document_image, DenoiseConfig, DenoiseReport, DenoiseResult,
@@ -36,6 +38,11 @@ pub use geometry::{
 pub use illumination::{
     correct_uneven_illumination, BackgroundUniformityReport, IlluminationResult,
     ShadowRemovalConfig,
+};
+pub use ocr_preprocess::{
+    detect_color_photo_mask, estimate_coarse_orientation, preprocess_for_ocr, rotate_image_coarse,
+    CoarseOrientation, CoarseOrientationReport, ColorRegionMask, OcrPreprocessConfig,
+    OcrPreprocessResult,
 };
 pub use pipeline::{
     encode_image_bytes, infer_output_format, persist_image_atomic, restore_document_image,
