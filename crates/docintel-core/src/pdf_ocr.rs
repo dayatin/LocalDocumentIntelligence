@@ -23,14 +23,21 @@ use docintel_ocr::{
     OcrOptions, OcrWord, PageOcrResult, UncertaintyReport,
 };
 use docintel_pdf::{
-    extract_page_text, extract_pages_from_bytes, overlay_invisible_text_layer_on_pdf, PdfEngine,
+    extract_page_images, extract_page_text, extract_pages_from_bytes,
+    overlay_invisible_text_layer_on_pdf, ExtractedImageObject, ExtractedPageText, PdfEngine,
     PdfiumEngine, RenderRequest, SearchablePageTextLayer,
 };
 use docintel_reconstruct::{
-    emit_reconstructed_docx, solve_document_layout, DocumentIrBuilder, DocxEmitConfig,
-    IrBuildConfig, PageIrSource, PageLayoutConfig,
+    detect_and_crop_page_diagrams, emit_reconstructed_docx, emit_reconstructed_pdf,
+    estimate_document_typography, is_full_page_scan_bbox, normalize_document_tables,
+    preserve_pdf_images_to_blobs, reconstruct_semantic_text, solve_document_layout,
+    DocumentIrBuilder, DocxEmitConfig, IrBuildConfig, OflFallbackCatalog, PageIrSource,
+    PageLayoutConfig, PdfEmitConfig, PreserveMediaConfig, ReconstructTextConfig,
 };
-use docintel_storage::{sha256_file, sha256_hex, LocalDatabase, OcrPageCacheEntry};
+use docintel_storage::{
+    sha256_file, sha256_hex, BlobStore, LocalDatabase, OcrPageCacheEntry, TempWorkspaceManager,
+};
+use docintel_types::ir::BlockIr;
 use docintel_types::{
     CancelToken, Confidence, DocIntelError, DocIntelResult, DocumentId, DocumentMetadata,
     NormalizedBBox, PageIndex, Provenance, ResourceLimits,
@@ -99,6 +106,18 @@ pub struct PdfOcrProgress {
     pub pages_per_sec: f64,
 }
 
+/// PDF output synthesis mode for [`PdfOcrRequest`] and [`crate::ImageOcrRequest`] (`3.2.1`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum PdfSynthesisMode {
+    /// Synthesize a clean `#FFFFFF` digital reconstructed PDF (`docintel-reconstruct::emit_reconstructed_pdf`)
+    /// with reflowed `OFL-1.1` typography, structured tables, and isolated restored diagrams (default).
+    #[default]
+    CleanDigitalReconstructed,
+    /// Preserve the original raster scan appearance with an invisible (`3 Tr`) searchable text
+    /// layer (`SearchablePdfWriter` / `overlay_invisible_text_layer_on_pdf`).
+    PreserveOriginalScan,
+}
+
 /// Request configuration for [`run_pdf_ocr_service`].
 #[derive(Debug, Clone)]
 pub struct PdfOcrRequest {
@@ -106,10 +125,12 @@ pub struct PdfOcrRequest {
     pub input_pdf_path: PathBuf,
     /// Output directory where the new searchable PDF and optional exports are written.
     pub output_dir: PathBuf,
-    /// Optional output filename stem (defaults to `<input_stem>_searchable`).
+    /// Optional output filename stem (defaults to `<input_stem>_digital` or `<input_stem>_searchable`).
     pub output_stem: Option<String>,
     /// Full document, single page, or selected pages mode.
     pub mode: PdfOcrMode,
+    /// Clean `#FFFFFF` digital reconstructed PDF (default) vs original-scan raster overlay.
+    pub synthesis_mode: PdfSynthesisMode,
     /// Render DPI for scanned pages (`72..=600`, default `200`).
     pub render_dpi: u16,
     /// Optional upper pixel dimension cap for adaptive memory safety (`default Some(2800)`).
@@ -137,6 +158,7 @@ impl PdfOcrRequest {
             output_dir,
             output_stem: None,
             mode: PdfOcrMode::FullDocument,
+            synthesis_mode: PdfSynthesisMode::CleanDigitalReconstructed,
             render_dpi: 200,
             max_render_side_px: Some(2_800),
             min_existing_text_chars: 24,
@@ -452,6 +474,214 @@ fn recognize_page_with_optional_cache(
     Ok((result, false))
 }
 
+pub(crate) enum SynthPageInput {
+    NativePdf {
+        text: ExtractedPageText,
+        images: Vec<ExtractedImageObject>,
+        dim: (f32, f32),
+    },
+    OcrScan {
+        ocr: PageOcrResult,
+        dim: (f32, f32),
+        isolated_figures: Vec<BlockIr>,
+    },
+}
+
+/// Output buffers emitted by `synthesize_reconstructed_pdf_and_docx`.
+#[derive(Debug, Default)]
+pub(crate) struct SynthesizedArtifacts {
+    pub pdf_bytes: Option<Vec<u8>>,
+    pub docx_bytes: Option<Vec<u8>>,
+}
+
+/// Output format toggles for `synthesize_reconstructed_pdf_and_docx`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SynthesisTargets {
+    pub emit_pdf: bool,
+    pub emit_docx: bool,
+}
+
+/// Crops non-text figures/diagrams from a single in-RAM restored scan image into `store`,
+/// returning `BlockIr` figures with exact normalized bounds so the full-page bitmap can drop at once.
+pub(crate) fn isolate_single_ocr_page_figures(
+    page_index: PageIndex,
+    page_size_pt: (f32, f32),
+    page_ocr: &PageOcrResult,
+    page_img: &ImageBuffer,
+    store: &BlobStore,
+    limits: &ResourceLimits,
+    cancel: &CancelToken,
+) -> DocIntelResult<Vec<BlockIr>> {
+    let mut builder = DocumentIrBuilder::new(
+        DocumentId(format!("diag-p{}", page_index.0)),
+        DocumentMetadata::default(),
+        IrBuildConfig::default(),
+        *limits,
+    )?;
+    builder.add_page(PageIrSource::OcrScan {
+        page_index,
+        width_pt: page_size_pt.0,
+        height_pt: page_size_pt.1,
+        rotation_deg: 0,
+        ocr: page_ocr.clone(),
+    })?;
+    let mut single_doc = builder.build(cancel)?;
+    let _ = detect_and_crop_page_diagrams(
+        &mut single_doc,
+        page_index,
+        page_img,
+        store,
+        &PreserveMediaConfig::default(),
+        limits,
+        cancel,
+    )?;
+    let figures = single_doc
+        .pages
+        .into_iter()
+        .next()
+        .map(|p| {
+            p.blocks
+                .into_iter()
+                .filter(|b| matches!(b.kind, docintel_types::ir::BlockKind::Figure { .. }))
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(figures)
+}
+
+/// Synthesizes clean `#FFFFFF` digital reconstructed PDF and/or DOCX bytes from mixed
+/// native-digital and scanned-OCR pages backed by `store`.
+pub(crate) fn synthesize_reconstructed_pdf_and_docx(
+    doc_id: &str,
+    title: &str,
+    pages: Vec<SynthPageInput>,
+    store: Option<&BlobStore>,
+    targets: SynthesisTargets,
+    limits: &ResourceLimits,
+    cancel: &CancelToken,
+) -> DocIntelResult<SynthesizedArtifacts> {
+    let mut builder = DocumentIrBuilder::new(
+        DocumentId(doc_id.to_string()),
+        DocumentMetadata {
+            title: Some(title.to_string()),
+            ..DocumentMetadata::default()
+        },
+        IrBuildConfig::default(),
+        *limits,
+    )?;
+
+    let mut page_images: Vec<(PageIndex, Vec<ExtractedImageObject>)> = Vec::new();
+    let mut per_page_figures: Vec<Vec<BlockIr>> = Vec::with_capacity(pages.len());
+
+    for (idx, p) in pages.into_iter().enumerate() {
+        let p_idx = PageIndex(u32::try_from(idx).unwrap_or(u32::MAX));
+        match p {
+            SynthPageInput::NativePdf { text, images, dim } => {
+                if !images.is_empty() {
+                    page_images.push((p_idx, images.clone()));
+                }
+                builder.add_page(PageIrSource::NativePdf {
+                    page_index: p_idx,
+                    width_pt: dim.0,
+                    height_pt: dim.1,
+                    rotation_deg: 0,
+                    text,
+                    images,
+                    figure_blob_refs: std::collections::HashMap::new(),
+                })?;
+                per_page_figures.push(Vec::new());
+            }
+            SynthPageInput::OcrScan {
+                ocr,
+                dim,
+                isolated_figures,
+            } => {
+                builder.add_page(PageIrSource::OcrScan {
+                    page_index: p_idx,
+                    width_pt: dim.0,
+                    height_pt: dim.1,
+                    rotation_deg: 0,
+                    ocr,
+                })?;
+                per_page_figures.push(isolated_figures);
+            }
+        }
+    }
+
+    let mut raw_ir = builder.build(cancel)?;
+    for (p_ir, figs) in raw_ir.pages.iter_mut().zip(per_page_figures) {
+        if !figs.is_empty() {
+            p_ir.blocks.extend(figs);
+        }
+    }
+
+    let mut sem_doc =
+        reconstruct_semantic_text(&raw_ir, &ReconstructTextConfig::default(), limits, cancel)?
+            .document;
+
+    let media_cfg = PreserveMediaConfig::default();
+    if let Some(blob_store) = store {
+        if !page_images.is_empty() {
+            let _ = preserve_pdf_images_to_blobs(
+                &mut sem_doc,
+                &page_images,
+                blob_store,
+                limits,
+                cancel,
+            )?;
+        }
+    }
+    let _ = normalize_document_tables(&mut sem_doc, &media_cfg, cancel)?;
+
+    let catalog = OflFallbackCatalog::with_builtin_ofl_fallbacks()?;
+    let typo = estimate_document_typography(&sem_doc, &[], &catalog, cancel)?;
+    let solved = solve_document_layout(
+        &sem_doc,
+        Some(&typo),
+        &PageLayoutConfig::default(),
+        limits,
+        cancel,
+    )?;
+
+    let pdf_bytes = if targets.emit_pdf {
+        Some(
+            emit_reconstructed_pdf(
+                &solved,
+                Some(&typo),
+                &catalog,
+                store,
+                &PdfEmitConfig::default(),
+                limits,
+                cancel,
+            )?
+            .pdf_bytes,
+        )
+    } else {
+        None
+    };
+
+    let docx_bytes = if targets.emit_docx {
+        Some(
+            emit_reconstructed_docx(
+                &solved,
+                Some(&typo),
+                store,
+                &DocxEmitConfig::default(),
+                limits,
+                cancel,
+            )?
+            .docx_bytes,
+        )
+    } else {
+        None
+    };
+
+    Ok(SynthesizedArtifacts {
+        pdf_bytes,
+        docx_bytes,
+    })
+}
+
 /// Runs streaming local PDF OCR in `FullDocument`, `SinglePage`, or `SelectedPages` mode (`v1.2-2.2.1`).
 ///
 /// Renders and OCRs at most one page bitmap at a time so multi-hundred-page PDFs remain bounded
@@ -496,9 +726,30 @@ where
     let target_pages = resolve_target_pages(&request.mode, total_source_pages)?;
     let output_page_count = u32::try_from(target_pages.len()).unwrap_or(u32::MAX);
 
+    let wants_clean_digital_pdf =
+        request.synthesis_mode == PdfSynthesisMode::CleanDigitalReconstructed;
+    let wants_docx = request.additional_exports.contains(&OcrExportFormat::Docx);
+    let need_synthesis = wants_clean_digital_pdf || wants_docx;
+    let synth_temp = if need_synthesis {
+        Some(
+            TempWorkspaceManager::new(std::env::temp_dir().join("docintel_ocr_synth"))?
+                .create_workspace("pdf_ocr_synth")?,
+        )
+    } else {
+        None
+    };
+    let synth_store = match synth_temp.as_ref() {
+        Some(tmp) => Some(BlobStore::open(tmp.path())?),
+        None => None,
+    };
+
     let mut page_summaries = Vec::with_capacity(target_pages.len());
     let mut pages_out = Vec::with_capacity(target_pages.len());
-    let mut output_dims_pt: Vec<(f32, f32)> = Vec::with_capacity(target_pages.len());
+    let mut synth_inputs: Vec<SynthPageInput> = if need_synthesis {
+        Vec::with_capacity(target_pages.len())
+    } else {
+        Vec::new()
+    };
     let mut layers_to_overlay: Vec<SearchablePageTextLayer> = Vec::new();
     let mut digital_pages_skipped = 0u32;
     let mut scanned_pages_ocred = 0u32;
@@ -512,7 +763,6 @@ where
             .get(src_page_idx.0 as usize)
             .map(|s| (s.width_pt, s.height_pt))
             .unwrap_or((595.0, 842.0));
-        output_dims_pt.push(dim);
 
         let existing = extract_page_text(&pdf_engine, &handle, src_page_idx, cancel)?;
         let non_ws_chars = existing
@@ -523,6 +773,18 @@ where
 
         if !request.force_ocr_all_pages && non_ws_chars >= request.min_existing_text_chars {
             digital_pages_skipped += 1;
+            if need_synthesis {
+                let imgs: Vec<ExtractedImageObject> =
+                    extract_page_images(&pdf_engine, &handle, src_page_idx, cancel)?
+                        .into_iter()
+                        .filter(|img| !is_full_page_scan_bbox(&img.bbox))
+                        .collect();
+                synth_inputs.push(SynthPageInput::NativePdf {
+                    text: existing.clone(),
+                    images: imgs,
+                    dim,
+                });
+            }
             let digital_page = digital_text_to_page_ocr_result(
                 out_page_idx,
                 existing.full_text,
@@ -537,7 +799,7 @@ where
             });
             pages_out.push(digital_page);
         } else {
-            // Stream-render ONE page bitmap, OCR it, and drop the bitmap immediately.
+            // Stream-render ONE page bitmap, OCR it, crop sub-page diagrams if reconstructing, then drop!
             let mut render_req = RenderRequest::at_dpi(src_page_idx, request.render_dpi);
             render_req.max_width_px = request.max_render_side_px;
             render_req.max_height_px = request.max_render_side_px;
@@ -566,6 +828,22 @@ where
                 cache_db,
                 cancel,
             )?;
+            if let Some(ref store) = synth_store {
+                let isolated_figures = isolate_single_ocr_page_figures(
+                    out_page_idx,
+                    dim,
+                    &page_ocr,
+                    &ocr_img,
+                    store,
+                    limits,
+                    cancel,
+                )?;
+                synth_inputs.push(SynthPageInput::OcrScan {
+                    ocr: page_ocr.clone(),
+                    dim,
+                    isolated_figures,
+                });
+            }
             drop(ocr_img);
 
             scanned_pages_ocred += 1;
@@ -580,20 +858,24 @@ where
                 .sum();
             let mean_conf = page_ocr.mean_confidence.value();
 
-            let mut layer = ocr_page_to_searchable_layer(&page_ocr);
-            if applied_coarse_rotation != CoarseOrientation::Deg0 || applied_crop_bounds.is_some() {
-                for w in &mut layer.words {
-                    if let Ok(mapped) = map_normalized_bbox_from_crop_and_rotation(
-                        w.bbox,
-                        applied_crop_bounds,
-                        applied_coarse_rotation,
-                    ) {
-                        w.bbox = mapped;
+            if !wants_clean_digital_pdf {
+                let mut layer = ocr_page_to_searchable_layer(&page_ocr);
+                if applied_coarse_rotation != CoarseOrientation::Deg0
+                    || applied_crop_bounds.is_some()
+                {
+                    for w in &mut layer.words {
+                        if let Ok(mapped) = map_normalized_bbox_from_crop_and_rotation(
+                            w.bbox,
+                            applied_crop_bounds,
+                            applied_coarse_rotation,
+                        ) {
+                            w.bbox = mapped;
+                        }
                     }
                 }
-            }
-            if !layer.words.is_empty() {
-                layers_to_overlay.push(layer);
+                if !layer.words.is_empty() {
+                    layers_to_overlay.push(layer);
+                }
             }
             page_summaries.push(PdfPageOcrSummary {
                 source_page_index: src_page_idx,
@@ -617,23 +899,6 @@ where
         });
     }
 
-    // Build the base PDF bytes (full copy for FullDocument, or exact subset for Single/Selected).
-    let src_bytes = fs::read(&request.input_pdf_path).map_err(|err| DocIntelError::IoFailure {
-        code: format!("PDF_OCR_READ_SRC_{:?}", err.kind()),
-    })?;
-    let base_pdf_bytes = match request.mode {
-        PdfOcrMode::FullDocument => src_bytes,
-        PdfOcrMode::SinglePage(_) | PdfOcrMode::SelectedPages(_) => {
-            extract_pages_from_bytes(&src_bytes, &target_pages, limits)?
-        }
-    };
-
-    let final_pdf_bytes = if layers_to_overlay.is_empty() {
-        base_pdf_bytes
-    } else {
-        overlay_invisible_text_layer_on_pdf(&base_pdf_bytes, &layers_to_overlay, limits, cancel)?
-    };
-
     let primary_stem = request
         .output_stem
         .as_deref()
@@ -644,13 +909,63 @@ where
                 .file_stem()
                 .and_then(|s| s.to_str())
                 .unwrap_or("document");
+            let mode_tag = match request.synthesis_mode {
+                PdfSynthesisMode::CleanDigitalReconstructed => "digital",
+                PdfSynthesisMode::PreserveOriginalScan => "searchable",
+            };
             let suffix = match &request.mode {
-                PdfOcrMode::FullDocument => "searchable".to_string(),
-                PdfOcrMode::SinglePage(p) => format!("page_{}_searchable", p.0 + 1),
-                PdfOcrMode::SelectedPages(v) => format!("selected_{}p_searchable", v.len()),
+                PdfOcrMode::FullDocument => mode_tag.to_string(),
+                PdfOcrMode::SinglePage(p) => format!("page_{}_{mode_tag}", p.0 + 1),
+                PdfOcrMode::SelectedPages(v) => format!("selected_{}p_{mode_tag}", v.len()),
             };
             format!("{}_{}", sanitize_stem(base), suffix)
         });
+
+    let SynthesizedArtifacts {
+        pdf_bytes: synthesized_pdf_opt,
+        docx_bytes: synthesized_docx_opt,
+    } = if need_synthesis {
+        synthesize_reconstructed_pdf_and_docx(
+            &format!("pdf-ocr-{primary_stem}"),
+            &primary_stem,
+            synth_inputs,
+            synth_store.as_ref(),
+            SynthesisTargets {
+                emit_pdf: wants_clean_digital_pdf,
+                emit_docx: wants_docx,
+            },
+            limits,
+            cancel,
+        )?
+    } else {
+        SynthesizedArtifacts::default()
+    };
+
+    let final_pdf_bytes = if let Some(digital_pdf) = synthesized_pdf_opt {
+        digital_pdf
+    } else {
+        // Explicit "Preserve Original Scan": copy original/selected pages & overlay invisible 3 Tr text layer.
+        let src_bytes =
+            fs::read(&request.input_pdf_path).map_err(|err| DocIntelError::IoFailure {
+                code: format!("PDF_OCR_READ_SRC_{:?}", err.kind()),
+            })?;
+        let base_pdf_bytes = match request.mode {
+            PdfOcrMode::FullDocument => src_bytes,
+            PdfOcrMode::SinglePage(_) | PdfOcrMode::SelectedPages(_) => {
+                extract_pages_from_bytes(&src_bytes, &target_pages, limits)?
+            }
+        };
+        if layers_to_overlay.is_empty() {
+            base_pdf_bytes
+        } else {
+            overlay_invisible_text_layer_on_pdf(
+                &base_pdf_bytes,
+                &layers_to_overlay,
+                limits,
+                cancel,
+            )?
+        }
+    };
 
     let searchable_pdf_path = safe_non_clobbering_pdf_path(
         request.output_dir.join(format!("{primary_stem}.pdf")),
@@ -764,48 +1079,19 @@ where
                 }
             }
             OcrExportFormat::Docx => {
-                let doc_id = DocumentId(format!("pdf-ocr-{primary_stem}"));
-                let mut builder = DocumentIrBuilder::new(
-                    doc_id,
-                    DocumentMetadata {
-                        title: Some(primary_stem.clone()),
-                        ..DocumentMetadata::default()
-                    },
-                    IrBuildConfig::default(),
-                    *limits,
-                )?;
-                for (idx, page) in pages_out.iter().enumerate() {
-                    let (w_pt, h_pt) = output_dims_pt.get(idx).copied().unwrap_or((595.0, 842.0));
-                    builder.add_page(PageIrSource::OcrScan {
-                        page_index: PageIndex(u32::try_from(idx).unwrap_or(u32::MAX)),
-                        width_pt: w_pt,
-                        height_pt: h_pt,
-                        rotation_deg: 0,
-                        ocr: page.clone(),
-                    })?;
+                if let Some(ref docx_bytes) = synthesized_docx_opt {
+                    let out_path = request.output_dir.join(format!("{primary_stem}.docx"));
+                    write_bytes_atomic(&out_path, docx_bytes)?;
+                    if request.validate_outputs {
+                        validate_companion_export_file(
+                            &out_path,
+                            OcrExportFormat::Docx,
+                            limits,
+                            cancel,
+                        )?;
+                    }
+                    docx_path = Some(out_path);
                 }
-                let ir = builder.build(cancel)?;
-                let layout =
-                    solve_document_layout(&ir, None, &PageLayoutConfig::default(), limits, cancel)?;
-                let docx = emit_reconstructed_docx(
-                    &layout,
-                    None,
-                    None,
-                    &DocxEmitConfig::default(),
-                    limits,
-                    cancel,
-                )?;
-                let out_path = request.output_dir.join(format!("{primary_stem}.docx"));
-                write_bytes_atomic(&out_path, &docx.docx_bytes)?;
-                if request.validate_outputs {
-                    validate_companion_export_file(
-                        &out_path,
-                        OcrExportFormat::Docx,
-                        limits,
-                        cancel,
-                    )?;
-                }
-                docx_path = Some(out_path);
             }
             OcrExportFormat::ExtractedFigures => {}
         }
@@ -1366,7 +1652,7 @@ mod tests {
         }
 
         let engine = LightCaptureOcr(std::sync::Mutex::new(Vec::new()));
-        let mut req = PdfOcrRequest::new(pdf_path, dir.path().join("out"));
+        let mut req = PdfOcrRequest::new(pdf_path.clone(), dir.path().join("out"));
         req.render_dpi = 150;
         let art = run_pdf_ocr_service(&req, &engine, None, &limits, &cancel, |_| {})?;
         assert_eq!(art.scanned_pages_ocred, 1);
@@ -1376,6 +1662,45 @@ mod tests {
         assert_eq!(samples[0].0, [255, 255, 255]);
         assert_eq!(samples[0].1, [255, 255, 255]);
         assert!(samples[0].2[0] > 180 && samples[0].2[2] < 75);
+
+        // Default CleanDigitalReconstructed synthesizes clean `#FFFFFF` PDF canvas vs PreserveOriginalScan overlay.
+        let pdf_engine = PdfiumEngine::discover()?;
+        let clean_handle = pdf_engine.open(&art.searchable_pdf_path, &limits)?;
+        let clean_rendered = pdf_engine.render_page(
+            &clean_handle,
+            &RenderRequest::at_dpi(PageIndex(0), 96),
+            &cancel,
+        )?;
+        let clean_white = clean_rendered
+            .pixels_rgba
+            .chunks_exact(4)
+            .filter(|px| px[0] >= 250 && px[1] >= 250 && px[2] >= 250)
+            .count();
+        assert!(
+            clean_white * 2 >= clean_rendered.pixels_rgba.len() / 4,
+            "default PDF OCR must emit clean #FFFFFF digital canvas, got {clean_white} white px"
+        );
+
+        let mut preserve_req = PdfOcrRequest::new(pdf_path, dir.path().join("out_preserve"));
+        preserve_req.render_dpi = 150;
+        preserve_req.synthesis_mode = PdfSynthesisMode::PreserveOriginalScan;
+        let preserve_art =
+            run_pdf_ocr_service(&preserve_req, &engine, None, &limits, &cancel, |_| {})?;
+        let pres_handle = pdf_engine.open(&preserve_art.searchable_pdf_path, &limits)?;
+        let pres_rendered = pdf_engine.render_page(
+            &pres_handle,
+            &RenderRequest::at_dpi(PageIndex(0), 96),
+            &cancel,
+        )?;
+        let pres_white = pres_rendered
+            .pixels_rgba
+            .chunks_exact(4)
+            .filter(|px| px[0] >= 250 && px[1] >= 250 && px[2] >= 250)
+            .count();
+        assert!(
+            pres_white * 10 < pres_rendered.pixels_rgba.len() / 4,
+            "PreserveOriginalScan must preserve warm shadowed scan raster, got {pres_white} white px"
+        );
         Ok(())
     }
 }

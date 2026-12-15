@@ -770,6 +770,7 @@ class _FailingViewerBackend extends PdfViewerBackend {
     List<String> languages = const <String>['en'],
     int dpi = 150,
     List<int>? pageIndices,
+    bool preserveOriginalScan = false,
   }) async {
     throw StateError('exportSearchablePdf boom');
   }

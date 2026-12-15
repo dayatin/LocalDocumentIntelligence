@@ -193,6 +193,7 @@ abstract class RustLibApi extends BaseApi {
     required int dpi,
     Uint32List? pageIndices,
     required FfiDeviceTier tier,
+    required bool preserveOriginalScan,
   });
 
   Future<int> crateApiExtractPdfPagesFfi({
@@ -311,6 +312,7 @@ abstract class RustLibApi extends BaseApi {
     required List<String> additionalExports,
     required bool enablePreprocess,
     required double dpi,
+    required bool preserveOriginalScan,
   });
 
   Future<FfiOcrPageResult> crateApiOcrPdfPage({
@@ -337,6 +339,7 @@ abstract class RustLibApi extends BaseApi {
     required bool enablePreprocess,
     required bool forceOcrAllPages,
     required int renderDpi,
+    required bool preserveOriginalScan,
   });
 
   Future<FfiOpenedPdfDocument> crateApiOpenPdfDocument({
@@ -1307,6 +1310,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required int dpi,
     Uint32List? pageIndices,
     required FfiDeviceTier tier,
+    required bool preserveOriginalScan,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -1319,6 +1323,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_u_32(dpi, serializer);
           sse_encode_opt_list_prim_u_32_strict(pageIndices, serializer);
           sse_encode_ffi_device_tier(tier, serializer);
+          sse_encode_bool(preserveOriginalScan, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -1339,6 +1344,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           dpi,
           pageIndices,
           tier,
+          preserveOriginalScan,
         ],
         apiImpl: this,
       ),
@@ -1356,6 +1362,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           "dpi",
           "pageIndices",
           "tier",
+          "preserveOriginalScan",
         ],
       );
 
@@ -2163,6 +2170,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required List<String> additionalExports,
     required bool enablePreprocess,
     required double dpi,
+    required bool preserveOriginalScan,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -2178,6 +2186,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_list_String(additionalExports, serializer);
           sse_encode_bool(enablePreprocess, serializer);
           sse_encode_f_32(dpi, serializer);
+          sse_encode_bool(preserveOriginalScan, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -2201,6 +2210,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           additionalExports,
           enablePreprocess,
           dpi,
+          preserveOriginalScan,
         ],
         apiImpl: this,
       ),
@@ -2221,6 +2231,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           "additionalExports",
           "enablePreprocess",
           "dpi",
+          "preserveOriginalScan",
         ],
       );
 
@@ -2302,6 +2313,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required bool enablePreprocess,
     required bool forceOcrAllPages,
     required int renderDpi,
+    required bool preserveOriginalScan,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -2319,6 +2331,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_bool(enablePreprocess, serializer);
           sse_encode_bool(forceOcrAllPages, serializer);
           sse_encode_u_16(renderDpi, serializer);
+          sse_encode_bool(preserveOriginalScan, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -2344,6 +2357,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           enablePreprocess,
           forceOcrAllPages,
           renderDpi,
+          preserveOriginalScan,
         ],
         apiImpl: this,
       ),
@@ -2366,6 +2380,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           "enablePreprocess",
           "forceOcrAllPages",
           "renderDpi",
+          "preserveOriginalScan",
         ],
       );
 

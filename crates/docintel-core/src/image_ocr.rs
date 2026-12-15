@@ -23,14 +23,11 @@ use docintel_ocr::{
     export_ocr_to_json_pretty, export_ocr_to_markdown, OcrEngine, OcrOptions, PageOcrResult,
 };
 use docintel_pdf::{RasterImageCompression, SearchablePdfWriter, SearchableRasterPage};
-use docintel_reconstruct::{
-    emit_reconstructed_docx, solve_document_layout, DocumentIrBuilder, DocxEmitConfig,
-    IrBuildConfig, PageIrSource, PageLayoutConfig,
+use docintel_storage::{
+    sha256_file, sha256_hex, BlobStore, LocalDatabase, OcrPageCacheEntry, TempWorkspaceManager,
 };
-use docintel_storage::{sha256_file, sha256_hex, LocalDatabase, OcrPageCacheEntry};
 use docintel_types::{
-    CancelToken, DocIntelError, DocIntelResult, DocumentId, DocumentMetadata, NormalizedBBox,
-    PageIndex, ResourceLimits,
+    CancelToken, DocIntelError, DocIntelResult, NormalizedBBox, PageIndex, ResourceLimits,
 };
 use serde::{Deserialize, Serialize};
 
@@ -38,6 +35,10 @@ use crate::ocr_pipeline::ocr_page_to_searchable_layer;
 use crate::output_validator::{
     validate_companion_export_file, validate_searchable_pdf_output, OcrExportFormat,
     OutputValidationReport,
+};
+use crate::pdf_ocr::{
+    isolate_single_ocr_page_figures, synthesize_reconstructed_pdf_and_docx, PdfSynthesisMode,
+    SynthPageInput, SynthesisTargets, SynthesizedArtifacts,
 };
 
 /// Whether multiple input images produce one combined searchable PDF or one PDF per input file.
@@ -61,7 +62,9 @@ pub struct ImageOcrRequest {
     pub output_stem: Option<String>,
     /// Combined single PDF vs. individual searchable PDFs per input file.
     pub output_mode: ImageOutputMode,
-    /// Raster stream compression used inside generated searchable PDFs.
+    /// Clean `#FFFFFF` digital reconstructed PDF (default) vs original-scan raster overlay.
+    pub synthesis_mode: PdfSynthesisMode,
+    /// Raster stream compression used inside generated searchable PDFs (`PreserveOriginalScan` mode).
     pub compression: RasterImageCompression,
     /// Target DPI used to convert pixel dimensions into PDF points (`72 * px / dpi`, default `150.0`).
     pub dpi: f32,
@@ -83,6 +86,7 @@ impl ImageOcrRequest {
             output_dir,
             output_stem: None,
             output_mode: ImageOutputMode::CombinedPdf,
+            synthesis_mode: PdfSynthesisMode::CleanDigitalReconstructed,
             compression: RasterImageCompression::default(),
             dpi: 150.0,
             preprocess: Some(OcrPreprocessConfig::restoration_defaults()),
@@ -375,7 +379,11 @@ pub fn run_image_ocr_service(
                 .file_stem()
                 .and_then(|s| s.to_str())
                 .unwrap_or("ocr_document");
-            format!("{}_searchable", sanitize_stem(first))
+            let suffix = match request.synthesis_mode {
+                PdfSynthesisMode::CleanDigitalReconstructed => "digital",
+                PdfSynthesisMode::PreserveOriginalScan => "searchable",
+            };
+            format!("{}_{}", sanitize_stem(first), suffix)
         });
 
     let decode_opts = ImageDecodeOptions {
@@ -386,20 +394,37 @@ pub fn run_image_ocr_service(
     let extract_figures = request
         .additional_exports
         .contains(&OcrExportFormat::ExtractedFigures);
+    let wants_clean_digital_pdf =
+        request.synthesis_mode == PdfSynthesisMode::CleanDigitalReconstructed;
+    let wants_docx = request.additional_exports.contains(&OcrExportFormat::Docx);
+    let need_synthesis = wants_clean_digital_pdf || wants_docx;
+    let synth_temp = if need_synthesis {
+        Some(
+            TempWorkspaceManager::new(std::env::temp_dir().join("docintel_ocr_synth"))?
+                .create_workspace("img_ocr_synth")?,
+        )
+    } else {
+        None
+    };
+    let synth_store = match synth_temp.as_ref() {
+        Some(tmp) => Some(BlobStore::open(tmp.path())?),
+        None => None,
+    };
 
     let mut all_pages: Vec<PageOcrResult> = Vec::new();
-    let mut all_page_dims_pt: Vec<(f32, f32)> = Vec::new();
+    let mut combined_synth_inputs: Vec<SynthPageInput> = Vec::new();
     let mut searchable_pdf_paths: Vec<PathBuf> = Vec::new();
     let mut validations: Vec<OutputValidationReport> = Vec::new();
     let mut extracted_figure_paths: Vec<PathBuf> = Vec::new();
     let mut cache_hits = 0u32;
     let mut global_page_index = 0u32;
 
-    let mut combined_writer = if request.output_mode == ImageOutputMode::CombinedPdf {
-        Some(SearchablePdfWriter::new(request.compression))
-    } else {
-        None
-    };
+    let mut combined_writer =
+        if !wants_clean_digital_pdf && request.output_mode == ImageOutputMode::CombinedPdf {
+            Some(SearchablePdfWriter::new(request.compression))
+        } else {
+            None
+        };
 
     for (file_idx, inp_path) in request.input_paths.iter().enumerate() {
         cancel.check("image_ocr_file")?;
@@ -420,11 +445,13 @@ pub fn run_image_ocr_service(
         })?;
         let frame_count = count_image_frames_from_bytes(&raw_bytes, limits)?;
 
-        let mut individual_writer = if request.output_mode == ImageOutputMode::IndividualPdfs {
-            Some(SearchablePdfWriter::new(request.compression))
-        } else {
-            None
-        };
+        let mut individual_writer =
+            if !wants_clean_digital_pdf && request.output_mode == ImageOutputMode::IndividualPdfs {
+                Some(SearchablePdfWriter::new(request.compression))
+            } else {
+                None
+            };
+        let mut individual_synth_inputs: Vec<SynthPageInput> = Vec::new();
         let mut file_has_text = false;
 
         for frame_idx in 0..frame_count {
@@ -473,54 +500,116 @@ pub fn run_image_ocr_service(
                 }
             }
 
-            let rgb_bytes = ocr_img.to_rgb8();
-            let layer = ocr_page_to_searchable_layer(&page_ocr);
             let w_pt = (ocr_img.width as f32 * 72.0 / request.dpi).max(1.0);
             let h_pt = (ocr_img.height as f32 * 72.0 / request.dpi).max(1.0);
-            all_page_dims_pt.push((w_pt, h_pt));
 
-            if let Some(ref mut writer) = combined_writer {
-                writer.push_rgb_page(
-                    SearchableRasterPage {
-                        rgb_bytes: &rgb_bytes,
-                        width_px: ocr_img.width,
-                        height_px: ocr_img.height,
-                        dpi: request.dpi,
-                        words: &layer.words,
-                    },
-                    cancel,
-                )?;
+            if let Some(ref store) = synth_store {
+                // Prepare clean isolated sub-page diagrams into BlobStore for Combined / Individual PDF + DOCX.
+                if request.output_mode == ImageOutputMode::IndividualPdfs && wants_clean_digital_pdf
+                {
+                    let mut ind_ocr = page_ocr.clone();
+                    ind_ocr.page_index = PageIndex(frame_idx);
+                    let ind_figs = isolate_single_ocr_page_figures(
+                        PageIndex(frame_idx),
+                        (w_pt, h_pt),
+                        &ind_ocr,
+                        &ocr_img,
+                        store,
+                        limits,
+                        cancel,
+                    )?;
+                    individual_synth_inputs.push(SynthPageInput::OcrScan {
+                        ocr: ind_ocr,
+                        dim: (w_pt, h_pt),
+                        isolated_figures: ind_figs,
+                    });
+                }
+                if request.output_mode == ImageOutputMode::CombinedPdf || wants_docx {
+                    let comb_figs = isolate_single_ocr_page_figures(
+                        PageIndex(global_page_index),
+                        (w_pt, h_pt),
+                        &page_ocr,
+                        &ocr_img,
+                        store,
+                        limits,
+                        cancel,
+                    )?;
+                    combined_synth_inputs.push(SynthPageInput::OcrScan {
+                        ocr: page_ocr.clone(),
+                        dim: (w_pt, h_pt),
+                        isolated_figures: comb_figs,
+                    });
+                }
             }
-            if let Some(ref mut writer) = individual_writer {
-                writer.push_rgb_page(
-                    SearchableRasterPage {
-                        rgb_bytes: &rgb_bytes,
-                        width_px: ocr_img.width,
-                        height_px: ocr_img.height,
-                        dpi: request.dpi,
-                        words: &layer.words,
-                    },
-                    cancel,
-                )?;
+
+            if combined_writer.is_some() || individual_writer.is_some() {
+                let rgb_bytes = ocr_img.to_rgb8();
+                let layer = ocr_page_to_searchable_layer(&page_ocr);
+                if let Some(ref mut writer) = combined_writer {
+                    writer.push_rgb_page(
+                        SearchableRasterPage {
+                            rgb_bytes: &rgb_bytes,
+                            width_px: ocr_img.width,
+                            height_px: ocr_img.height,
+                            dpi: request.dpi,
+                            words: &layer.words,
+                        },
+                        cancel,
+                    )?;
+                }
+                if let Some(ref mut writer) = individual_writer {
+                    writer.push_rgb_page(
+                        SearchableRasterPage {
+                            rgb_bytes: &rgb_bytes,
+                            width_px: ocr_img.width,
+                            height_px: ocr_img.height,
+                            dpi: request.dpi,
+                            words: &layer.words,
+                        },
+                        cancel,
+                    )?;
+                }
             }
 
             all_pages.push(page_ocr);
             global_page_index += 1;
         }
 
-        if let Some(writer) = individual_writer {
+        if request.output_mode == ImageOutputMode::IndividualPdfs {
             let file_stem = inp_path
                 .file_stem()
                 .and_then(|s| s.to_str())
                 .map(sanitize_stem)
                 .unwrap_or_else(|| format!("image_{:03}", file_idx + 1));
+            let suffix = match request.synthesis_mode {
+                PdfSynthesisMode::CleanDigitalReconstructed => "digital",
+                PdfSynthesisMode::PreserveOriginalScan => "searchable",
+            };
             let pdf_path = safe_non_clobbering_path(
-                request
-                    .output_dir
-                    .join(format!("{file_stem}_searchable.pdf")),
+                request.output_dir.join(format!("{file_stem}_{suffix}.pdf")),
                 &request.input_paths,
             );
-            writer.finish_to_file_atomic(&pdf_path, limits, cancel)?;
+            if let Some(writer) = individual_writer {
+                writer.finish_to_file_atomic(&pdf_path, limits, cancel)?;
+            } else {
+                let SynthesizedArtifacts {
+                    pdf_bytes: pdf_opt, ..
+                } = synthesize_reconstructed_pdf_and_docx(
+                    &format!("img-ocr-{file_stem}"),
+                    &file_stem,
+                    individual_synth_inputs,
+                    synth_store.as_ref(),
+                    SynthesisTargets {
+                        emit_pdf: true,
+                        emit_docx: false,
+                    },
+                    limits,
+                    cancel,
+                )?;
+                if let Some(bytes) = pdf_opt {
+                    write_bytes_atomic(&pdf_path, &bytes)?;
+                }
+            }
             if request.validate_outputs {
                 let (orig_p, orig_sha) = &input_hashes[file_idx];
                 let report = validate_searchable_pdf_output(
@@ -544,12 +633,37 @@ pub fn run_image_ocr_service(
         }
     }
 
-    if let Some(writer) = combined_writer {
+    let SynthesizedArtifacts {
+        pdf_bytes: combined_pdf_opt,
+        docx_bytes: synthesized_docx_opt,
+    } = if need_synthesis {
+        synthesize_reconstructed_pdf_and_docx(
+            &format!("img-ocr-{primary_stem}"),
+            &primary_stem,
+            combined_synth_inputs,
+            synth_store.as_ref(),
+            SynthesisTargets {
+                emit_pdf: wants_clean_digital_pdf
+                    && request.output_mode == ImageOutputMode::CombinedPdf,
+                emit_docx: wants_docx,
+            },
+            limits,
+            cancel,
+        )?
+    } else {
+        SynthesizedArtifacts::default()
+    };
+
+    if request.output_mode == ImageOutputMode::CombinedPdf {
         let pdf_path = safe_non_clobbering_path(
             request.output_dir.join(format!("{primary_stem}.pdf")),
             &request.input_paths,
         );
-        writer.finish_to_file_atomic(&pdf_path, limits, cancel)?;
+        if let Some(writer) = combined_writer {
+            writer.finish_to_file_atomic(&pdf_path, limits, cancel)?;
+        } else if let Some(bytes) = combined_pdf_opt {
+            write_bytes_atomic(&pdf_path, &bytes)?;
+        }
         let any_text = all_pages.iter().any(|p| !p.full_text.trim().is_empty());
         if request.validate_outputs {
             let first_guard = input_hashes.first().map(|(p, s)| (p.as_path(), s.as_str()));
@@ -658,48 +772,19 @@ pub fn run_image_ocr_service(
                 }
             }
             OcrExportFormat::Docx => {
-                let doc_id = DocumentId(format!("img-ocr-{primary_stem}"));
-                let mut builder = DocumentIrBuilder::new(
-                    doc_id,
-                    DocumentMetadata {
-                        title: Some(primary_stem.clone()),
-                        ..DocumentMetadata::default()
-                    },
-                    IrBuildConfig::default(),
-                    *limits,
-                )?;
-                for (idx, page) in all_pages.iter().enumerate() {
-                    let (w_pt, h_pt) = all_page_dims_pt.get(idx).copied().unwrap_or((595.0, 842.0));
-                    builder.add_page(PageIrSource::OcrScan {
-                        page_index: PageIndex(u32::try_from(idx).unwrap_or(u32::MAX)),
-                        width_pt: w_pt,
-                        height_pt: h_pt,
-                        rotation_deg: 0,
-                        ocr: page.clone(),
-                    })?;
+                if let Some(ref docx_bytes) = synthesized_docx_opt {
+                    let out_path = request.output_dir.join(format!("{primary_stem}.docx"));
+                    write_bytes_atomic(&out_path, docx_bytes)?;
+                    if request.validate_outputs {
+                        validate_companion_export_file(
+                            &out_path,
+                            OcrExportFormat::Docx,
+                            limits,
+                            cancel,
+                        )?;
+                    }
+                    docx_path = Some(out_path);
                 }
-                let ir = builder.build(cancel)?;
-                let layout =
-                    solve_document_layout(&ir, None, &PageLayoutConfig::default(), limits, cancel)?;
-                let docx = emit_reconstructed_docx(
-                    &layout,
-                    None,
-                    None,
-                    &DocxEmitConfig::default(),
-                    limits,
-                    cancel,
-                )?;
-                let out_path = request.output_dir.join(format!("{primary_stem}.docx"));
-                write_bytes_atomic(&out_path, &docx.docx_bytes)?;
-                if request.validate_outputs {
-                    validate_companion_export_file(
-                        &out_path,
-                        OcrExportFormat::Docx,
-                        limits,
-                        cancel,
-                    )?;
-                }
-                docx_path = Some(out_path);
             }
             OcrExportFormat::ExtractedFigures => {}
         }
@@ -1244,6 +1329,39 @@ mod tests {
         assert_eq!(samples[0].0, [255, 255, 255]);
         assert_eq!(samples[0].1, [255, 255, 255]);
         assert!(samples[0].2[2] > 180 && samples[0].2[0] < 70);
+
+        // Default ImageOcrRequest synthesizes clean `#FFFFFF` digital PDF; PreserveOriginalScan retains raster appearance.
+        use docintel_pdf::PdfEngine;
+        let pdf_engine = docintel_pdf::PdfiumEngine::discover()?;
+        let clean_handle = pdf_engine.open(&art.searchable_pdf_paths[0], &limits)?;
+        let clean_rendered = pdf_engine.render_page(
+            &clean_handle,
+            &docintel_pdf::RenderRequest::at_dpi(PageIndex(0), 96),
+            &cancel,
+        )?;
+        let clean_white = clean_rendered
+            .pixels_rgba
+            .chunks_exact(4)
+            .filter(|px| px[0] >= 250 && px[1] >= 250 && px[2] >= 250)
+            .count();
+        assert!(
+            clean_white * 2 >= clean_rendered.pixels_rgba.len() / 4,
+            "default Image OCR must emit clean #FFFFFF digital canvas, got {clean_white} white px"
+        );
+
+        let mut preserve_req = ImageOcrRequest::new(
+            vec![dir.path().join("shadowed_photo_page.png")],
+            dir.path().join("out_preserve"),
+        );
+        preserve_req.synthesis_mode = PdfSynthesisMode::PreserveOriginalScan;
+        let preserve_art = run_image_ocr_service(&preserve_req, &engine, None, &limits, &cancel)?;
+        let pres_handle = pdf_engine.open(&preserve_art.searchable_pdf_paths[0], &limits)?;
+        let pres_rendered = pdf_engine.render_page(
+            &pres_handle,
+            &docintel_pdf::RenderRequest::at_dpi(PageIndex(0), 96),
+            &cancel,
+        )?;
+        assert_ne!(pres_rendered.pixels_rgba, clean_rendered.pixels_rgba);
         Ok(())
     }
 }

@@ -1253,3 +1253,21 @@
 ### Verified
 - `cargo fmt --all -- --check` (`0` diffs), `cargo clippy --workspace --all-targets -- -D warnings` (`0` warnings), `cargo deny --offline check` (`advisories ok, bans ok, licenses ok, sources ok`), and `audit_drift.py` (`Stub scan hits: 0`).
 - `cargo test -p docintel-ocr -p docintel-reconstruct --locked` (`docintel-ocr` `26/26`, `docintel-reconstruct` `31/31`) and `cargo test --workspace --locked -- --test-threads=1` (`261/261` across `30` test runners, `0` failed, `0` ignored).
+
+## [Subphase 3.2.1] — Clean-White Digital PDF Synthesis Default & Original Scan Overlay Toggle (2026-12-15)
+### Added & Changed
+- **Shared Unicode Type3 Atlas & Clean-White Digital Canvas (`crates/docintel-pdf/src/searchable.rs`, `crates/docintel-reconstruct/src/{pdf_emitter,page_layout}.rs`):**
+  - Exported `OCR_UNICODE_FONT_PREFIX`, `UnicodeType3Atlas` (`alloc_slot`, `encode_runs`, `write_into_pdf_writer`) with explicit `1000 0 0 -200 1000 800 d1` Type3 glyph bounds so even isolated single-character Unicode glyphs extract reliably via PDFium without visual artifacts.
+  - Emitted explicit `#FFFFFF` (`1.0, 1.0, 1.0`) digital page background fills first on every reconstructed page, added `UnicodeType3Atlas` fallback encoding + `measure_rendered_line_pt` auto-fit scaling in `pdf_emitter.rs`, and scaled compact page margins in `page_layout.rs` so narrow/short scans remain readable and non-OFL Unicode scripts (Greek, Cyrillic, CJK, Devanagari) survive losslessly.
+- **First-Class Clean Digital Default in Core OCR Services (`crates/docintel-core/src/{pdf_ocr,image_ocr,lib}.rs`):**
+  - Added `PdfSynthesisMode::{CleanDigitalReconstructed, PreserveOriginalScan}` (defaulting to `CleanDigitalReconstructed`) to `PdfOcrRequest` and `ImageOcrRequest`.
+  - Added streaming per-page `isolate_single_ocr_page_figures` + `synthesize_reconstructed_pdf_and_docx` helpers backed by `TempWorkspaceManager` `BlobStore` so full-page scans drop immediately after isolation (preserving ~30 MB 120-page RSS) while emitting `#FFFFFF` reconstructed PDFs (+ preserved native-digital pages and isolated restored diagrams), keeping `SearchablePdfWriter` / `overlay_invisible_text_layer_on_pdf` selectable via `PreserveOriginalScan`.
+- **FFI & Flutter UI Wiring (`crates/docintel-ffi/src/{api,frb_generated}.rs`, `app/lib/core/ffi/*`, `app/lib/features/{ocr_convert,viewer}/*`):**
+  - Added `preserve_original_scan: bool` (default `false`) to `export_searchable_pdf`, `ocr_pdf_to_searchable_pdf`, and `ocr_images_to_searchable_pdf`, regenerated FRB v2 Dart bindings, and rebuilt `docintel_ffi.dll`.
+  - Updated `OcrConvertController` / `OcrConvertScreen` (`Clean Digital PDF (Primary)` default + `ocr-preserve-original-scan-switch` `Preserve Original Scan (3 Tr Overlay)`) and `DocumentViewerController` / `DocumentViewerScreen` (`Export Clean Digital PDF` default + `viewer-export-preserve-scan-menuitem` / `inspector-export-preserve-scan-button`).
+- **Tests:**
+  - Added `clean_digital_pdf_preserves_multilingual_unicode_text_losslessly` (`pdf_emitter.rs`), `#FFFFFF` canvas vs `PreserveOriginalScan` raster assertions in `pdf_ocr.rs` & `image_ocr.rs`, live FFI default & overlay checks in `ffi_bridge_test.dart`, and widget assertions in `ocr_convert_screen_test.dart` & `viewer_screen_test.dart`.
+### Verified
+- `cargo fmt --all -- --check` (`0` diffs), `cargo clippy --workspace --all-targets -- -D warnings` (`0` warnings), `cargo deny --offline check` (`advisories ok, bans ok, licenses ok, sources ok`).
+- `cargo test -p docintel-reconstruct -p docintel-core -p docintel-pdf -p docintel-ffi --locked -- --test-threads=1` and `cargo test --workspace --locked -- --test-threads=1` (`262/262` across `30` test runners, `0` failed, `0` ignored).
+- `flutter analyze` (`0` issues), `flutter test --timeout 30s` (`112/112` passed), `audit_drift.py --subphase 3.2.1 --scan-stubs`, and `0` broken links across `64` tracked `.md` files.

@@ -21,6 +21,7 @@ class _FakeOcrConvertFfi extends DocIntelFfiService {
   List<int> lastSelectedPages = const <int>[];
   List<String> lastAdditionalExports = const <String>[];
   bool lastCombineIntoSinglePdf = true;
+  bool? lastPreserveOriginalScan;
   List<String> lastImageInputs = const <String>[];
 
   @override
@@ -56,12 +57,14 @@ class _FakeOcrConvertFfi extends DocIntelFfiService {
     List<String> additionalExports = const <String>[],
     bool enablePreprocess = true,
     bool forceOcrAllPages = false,
+    bool preserveOriginalScan = false,
     int renderDpi = 200,
   }) async {
     pdfCalls++;
     lastPdfMode = mode;
     lastSelectedPages = selectedPages;
     lastAdditionalExports = additionalExports;
+    lastPreserveOriginalScan = preserveOriginalScan;
     return ffi_api.FfiPdfOcrResult(
       searchablePdfPath: '$outputDir/scan_searchable.pdf',
       txtPath: '$outputDir/scan_searchable.txt',
@@ -93,12 +96,14 @@ class _FakeOcrConvertFfi extends DocIntelFfiService {
     List<String> languages = const <String>['en'],
     List<String> additionalExports = const <String>[],
     bool enablePreprocess = true,
+    bool preserveOriginalScan = false,
     double dpi = 150.0,
   }) async {
     imageCalls++;
     lastCombineIntoSinglePdf = combineIntoSinglePdf;
     lastImageInputs = List<String>.from(inputPaths);
     lastAdditionalExports = List<String>.from(additionalExports);
+    lastPreserveOriginalScan = preserveOriginalScan;
     final List<String> outPdfs = combineIntoSinglePdf
         ? <String>['$outputDir/images_searchable.pdf']
         : <String>[
@@ -251,6 +256,7 @@ void main() {
       expect(fakeFfi.lastPdfMode, 'selected');
       expect(fakeFfi.lastSelectedPages, <int>[0, 2, 3]);
       expect(fakeFfi.lastAdditionalExports, contains('docx'));
+      expect(fakeFfi.lastPreserveOriginalScan, isFalse);
       expect(find.byKey(const Key('ocr-convert-results-card')), findsOneWidget);
       expect(find.byKey(const Key('ocr-open-output-pdf-0')), findsOneWidget);
       expect(
@@ -313,11 +319,17 @@ void main() {
       expect(fakeFfi.pdfCalls, 0);
       expect(find.byKey(const Key('ocr-convert-error-text')), findsOneWidget);
 
-      // Switch back to Multi-Image mode, disable Combine PDFs, and run OCR -> 2 individual PDFs.
+      // Switch back to Multi-Image mode, disable Combine PDFs, opt into Preserve Original Scan, and run OCR -> 2 individual PDFs.
       await tester.ensureVisible(find.byKey(const Key('ocr-mode-ocrMultipleImages')));
       await tester.tap(find.byKey(const Key('ocr-mode-ocrMultipleImages')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('ocr-combine-images-switch')));
+      await tester.ensureVisible(
+        find.byKey(const Key('ocr-preserve-original-scan-switch')),
+      );
+      await tester.tap(
+        find.byKey(const Key('ocr-preserve-original-scan-switch')),
+      );
       await tester.pumpAndSettle();
       await tester.ensureVisible(find.byKey(const Key('ocr-convert-run-button')));
       await tester.tap(find.byKey(const Key('ocr-convert-run-button')));
@@ -329,6 +341,7 @@ void main() {
 
       expect(fakeFfi.imageCalls, 1);
       expect(fakeFfi.lastCombineIntoSinglePdf, isFalse);
+      expect(fakeFfi.lastPreserveOriginalScan, isTrue);
       expect(fakeFfi.lastImageInputs, <String>[tiffFile.path, bmpFile.path]);
       expect(find.byKey(const Key('ocr-open-output-pdf-0')), findsOneWidget);
       expect(find.byKey(const Key('ocr-open-output-pdf-1')), findsOneWidget);

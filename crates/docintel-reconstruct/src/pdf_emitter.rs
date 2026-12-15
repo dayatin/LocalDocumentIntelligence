@@ -7,6 +7,7 @@ use std::io::Write;
 
 use docintel_image::{decode_image_from_bytes, ImageDecodeOptions, PixelFormat};
 use docintel_pdf::limits_guard::validate_pdf_bytes;
+use docintel_pdf::searchable::{UnicodeType3Atlas, OCR_UNICODE_FONT_PREFIX};
 use docintel_storage::BlobStore;
 use docintel_types::ir::BlockKind;
 use docintel_types::{CancelToken, DocIntelError, DocIntelResult, ResourceLimits};
@@ -203,13 +204,30 @@ pub fn emit_reconstructed_pdf(
     // 3. Emit page streams and page dictionary entries.
     let mut page_ids = Vec::with_capacity(layout.pages.len().max(1));
     let mut tables_drawn_count = 0u32;
+    let mut unicode_atlas = UnicodeType3Atlas::default();
+
+    struct PendingPage<'a> {
+        page_id: Ref,
+        content_id: Ref,
+        img_refs: Vec<(&'a str, Ref)>,
+        width_pt: f32,
+        height_pt: f32,
+    }
+    let mut pending_pages: Vec<PendingPage<'_>> = Vec::new();
 
     if layout.pages.is_empty() {
         let p_id = Ref::new(next_id);
         next_id += 1;
         let c_id = Ref::new(next_id);
         next_id += 1;
-        pdf.stream(c_id, b"").finish();
+        let mut content = Content::new();
+        content.save_state();
+        content.set_fill_rgb(1.0, 1.0, 1.0);
+        content.rect(0.0, 0.0, 595.0, 842.0);
+        content.fill_nonzero();
+        content.restore_state();
+        let blank_bytes = content.finish();
+        pdf.stream(c_id, blank_bytes.as_slice()).finish();
         let mut page = pdf.page(p_id);
         page.parent(page_tree_id);
         page.media_box(Rect::new(0.0, 0.0, 595.0, 842.0));
@@ -226,6 +244,13 @@ pub fn emit_reconstructed_pdf(
 
             let geom = &solved_page.geometry;
             let mut content = Content::new();
+            // Synthesize explicit clean `#FFFFFF` digital page canvas before drawing content.
+            content.save_state();
+            content.set_fill_rgb(1.0, 1.0, 1.0);
+            content.rect(0.0, 0.0, geom.width_pt, geom.height_pt);
+            content.fill_nonzero();
+            content.restore_state();
+
             let mut page_img_refs: Vec<(&str, Ref)> = Vec::new();
 
             // Emit running headers, body blocks, and footers.
@@ -250,6 +275,7 @@ pub fn emit_reconstructed_pdf(
                     b_typo,
                     geom,
                     &font_refs,
+                    &mut unicode_atlas,
                     &img_objects,
                     &mut page_img_refs,
                     config,
@@ -261,11 +287,26 @@ pub fn emit_reconstructed_pdf(
 
             let stream_bytes = content.finish();
             pdf.stream(content_id, stream_bytes.as_slice()).finish();
+            pending_pages.push(PendingPage {
+                page_id,
+                content_id,
+                img_refs: page_img_refs,
+                width_pt: geom.width_pt,
+                height_pt: geom.height_pt,
+            });
+        }
 
-            let mut page_writer = pdf.page(page_id);
+        let u_fonts = unicode_atlas.write_into_pdf_writer(&mut pdf, &mut || {
+            let r = Ref::new(next_id);
+            next_id += 1;
+            r
+        });
+
+        for pending in pending_pages {
+            let mut page_writer = pdf.page(pending.page_id);
             page_writer.parent(page_tree_id);
-            page_writer.media_box(Rect::new(0.0, 0.0, geom.width_pt, geom.height_pt));
-            page_writer.contents(content_id);
+            page_writer.media_box(Rect::new(0.0, 0.0, pending.width_pt, pending.height_pt));
+            page_writer.contents(pending.content_id);
             let mut resources = page_writer.resources();
             {
                 let mut f_dict = resources.fonts();
@@ -275,11 +316,14 @@ pub fn emit_reconstructed_pdf(
                 if let Some(t1_ref) = fallback_type1_ref {
                     f_dict.pair(Name(b"F0"), t1_ref);
                 }
+                for (u_name, u_ref) in &u_fonts {
+                    f_dict.pair(Name(u_name.as_bytes()), *u_ref);
+                }
                 f_dict.finish();
             }
-            if !page_img_refs.is_empty() {
+            if !pending.img_refs.is_empty() {
                 let mut x_dict = resources.x_objects();
-                for (r_name, x_ref) in page_img_refs {
+                for (r_name, x_ref) in pending.img_refs {
                     x_dict.pair(Name(r_name.as_bytes()), x_ref);
                 }
                 x_dict.finish();
@@ -381,6 +425,7 @@ fn draw_placement_to_pdf_stream<'a>(
     typo: Option<&ResolvedBlockTypography>,
     geom: &PageGeometryPt,
     font_refs: &BTreeMap<FallbackFontRole, (String, Ref, &FallbackFontAsset)>,
+    unicode_atlas: &mut UnicodeType3Atlas,
     img_objects: &'a HashMap<String, PreparedImageXObject>,
     page_img_refs: &mut Vec<(&'a str, Ref)>,
     config: &PdfEmitConfig,
@@ -503,6 +548,7 @@ fn draw_placement_to_pdf_stream<'a>(
                         cell_role
                     },
                     font_refs,
+                    unicode_atlas,
                 );
             }
             true
@@ -510,16 +556,16 @@ fn draw_placement_to_pdf_stream<'a>(
         _ => {
             let text = extract_block_plain_text(&placement.block.kind);
             if !text.trim().is_empty() {
-                let baseline_y = (ury - font_size_pt).max(lly + 1.0);
                 draw_wrapped_text_lines(
                     content,
                     &text,
                     llx,
-                    baseline_y,
+                    ury,
                     rect.width_pt.max(24.0),
                     font_size_pt,
                     role,
                     font_refs,
+                    unicode_atlas,
                 );
             }
             false
@@ -532,11 +578,12 @@ fn draw_wrapped_text_lines(
     content: &mut Content,
     text: &str,
     x_pt: f32,
-    start_y_pt: f32,
+    box_top_y_pt: f32,
     max_width_pt: f32,
     font_size_pt: f32,
     preferred_role: FallbackFontRole,
     font_refs: &BTreeMap<FallbackFontRole, (String, Ref, &FallbackFontAsset)>,
+    unicode_atlas: &mut UnicodeType3Atlas,
 ) {
     let selected = font_refs
         .get(&preferred_role)
@@ -544,39 +591,111 @@ fn draw_wrapped_text_lines(
         .or_else(|| font_refs.values().next());
 
     let normalized_txt = normalize_for_embedded_font(text, selected.map(|s| s.2));
-    let lines = wrap_text_for_width(
-        &normalized_txt,
-        max_width_pt,
-        font_size_pt,
-        selected.map(|s| s.2),
-    );
-    let leading = selected
-        .map(|s| s.2.metrics.measure_line_height_pt(font_size_pt))
-        .unwrap_or(font_size_pt * 1.25)
-        .max(font_size_pt * 1.05);
+    let asset_opt = selected.map(|s| s.2);
+    let mut eff_font_size_pt = font_size_pt.max(4.0);
+    let mut lines = wrap_text_for_width(&normalized_txt, max_width_pt, eff_font_size_pt, asset_opt);
+    let mut leading = asset_opt
+        .map(|a| a.metrics.measure_line_height_pt(eff_font_size_pt))
+        .unwrap_or(eff_font_size_pt * 1.25)
+        .max(eff_font_size_pt * 1.05);
+
+    let avail_h_pt = (box_top_y_pt - 1.5).max(8.0);
+    while eff_font_size_pt > 4.0 {
+        let max_line_w = lines
+            .iter()
+            .map(|l| measure_rendered_line_pt(l, eff_font_size_pt, asset_opt))
+            .fold(0.0f32, f32::max);
+        let fits_h = (lines.len() as f32) * leading <= avail_h_pt;
+        let fits_w = max_line_w <= max_width_pt.max(8.0);
+        if fits_h && fits_w {
+            break;
+        }
+        eff_font_size_pt = (eff_font_size_pt * 0.78).max(4.0);
+        lines = wrap_text_for_width(&normalized_txt, max_width_pt, eff_font_size_pt, asset_opt);
+        leading = asset_opt
+            .map(|a| a.metrics.measure_line_height_pt(eff_font_size_pt))
+            .unwrap_or(eff_font_size_pt * 1.25)
+            .max(eff_font_size_pt * 1.05);
+    }
+
+    let start_y_pt = (box_top_y_pt - eff_font_size_pt * 0.85).max(1.5);
 
     content.save_state();
     content.set_fill_rgb(0.08, 0.10, 0.14);
 
     for (idx, line) in lines.iter().enumerate() {
         let line_y = start_y_pt - (idx as f32) * leading;
-        if line_y < 4.0 {
+        if line_y < 0.5 {
             break;
         }
         content.begin_text();
-        if let Some((res_name, _, asset)) = selected {
-            content.set_font(Name(res_name.as_bytes()), font_size_pt);
-            content.next_line(x_pt, line_y);
-            let encoded = encode_text_as_glyph_ids_be(line, asset);
-            content.show(Str(&encoded));
-        } else {
-            content.set_font(Name(b"F0"), font_size_pt);
-            content.next_line(x_pt, line_y);
-            content.show(Str(line.as_bytes()));
+        content.next_line(x_pt, line_y);
+
+        let is_primary_char = |ch: char| -> bool {
+            match selected {
+                Some((_, _, asset)) => asset.metrics.cmap.contains_key(&(ch as u32)),
+                None => ch.is_ascii() && !ch.is_control(),
+            }
+        };
+
+        let mut pos = 0usize;
+        while pos < line.len() {
+            let Some(ch0) = line[pos..].chars().next() else {
+                break;
+            };
+            let primary = is_primary_char(ch0);
+            let start = pos;
+            pos += ch0.len_utf8();
+            while pos < line.len() {
+                if let Some(ch) = line[pos..].chars().next() {
+                    if is_primary_char(ch) != primary {
+                        break;
+                    }
+                    pos += ch.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            let seg = &line[start..pos];
+            if primary {
+                if let Some((res_name, _, asset)) = selected {
+                    content.set_font(Name(res_name.as_bytes()), eff_font_size_pt);
+                    let encoded = encode_text_as_glyph_ids_be(seg, asset);
+                    content.show(Str(&encoded));
+                } else {
+                    content.set_font(Name(b"F0"), eff_font_size_pt);
+                    content.show(Str(seg.as_bytes()));
+                }
+            } else {
+                for (plane_idx, codes) in unicode_atlas.encode_runs(seg) {
+                    let u_name = format!("{OCR_UNICODE_FONT_PREFIX}{plane_idx}");
+                    content.set_font(Name(u_name.as_bytes()), eff_font_size_pt);
+                    content.show(Str(&codes));
+                }
+            }
         }
         content.end_text();
     }
     content.restore_state();
+}
+
+fn measure_rendered_line_pt(
+    line: &str,
+    font_size_pt: f32,
+    asset: Option<&FallbackFontAsset>,
+) -> f32 {
+    line.chars()
+        .map(|ch| match asset {
+            Some(a) if a.metrics.cmap.contains_key(&(ch as u32)) => a
+                .metrics
+                .measure_text_width_pt(&ch.to_string(), font_size_pt),
+            Some(_) | None if !ch.is_ascii() || ch.is_control() => font_size_pt,
+            None => 0.55 * font_size_pt,
+            Some(a) => a
+                .metrics
+                .measure_text_width_pt(&ch.to_string(), font_size_pt),
+        })
+        .sum()
 }
 
 fn normalize_for_embedded_font(text: &str, asset: Option<&FallbackFontAsset>) -> String {
@@ -587,14 +706,8 @@ fn normalize_for_embedded_font(text: &str, asset: Option<&FallbackFontAsset>) ->
             continue;
         }
         match ch {
-            '•' | '◦' | '▪' | '‣' => out.push('*'),
-            '–' | '—' | '\u{2212}' => out.push('-'),
-            '‘' | '’' => out.push('\''),
-            '“' | '”' => out.push('"'),
             '\u{00A0}' | '\t' | '\n' | '\r' => out.push(' '),
-            '×' => out.push('x'),
-            c if c.is_ascii() => out.push(c),
-            _ => out.push('?'),
+            other => out.push(other),
         }
     }
     out
@@ -606,12 +719,7 @@ fn wrap_text_for_width(
     font_size_pt: f32,
     asset: Option<&FallbackFontAsset>,
 ) -> Vec<String> {
-    let measure = |s: &str| -> f32 {
-        match asset {
-            Some(a) => a.metrics.measure_text_width_pt(s, font_size_pt),
-            None => (s.chars().count() as f32) * 0.55 * font_size_pt,
-        }
-    };
+    let measure = |s: &str| -> f32 { measure_rendered_line_pt(s, font_size_pt, asset) };
 
     let words: Vec<&str> = text.split_whitespace().collect();
     if words.is_empty() {
@@ -867,6 +975,85 @@ mod tests {
         assert!(
             blue_fig_pixels > 500,
             "expected blue embedded Figure pixels in rendered PDF, got {blue_fig_pixels}"
+        );
+
+        // Verify explicit pure `#FFFFFF` digital background outside ink/figure regions.
+        let white_bg_pixels = rendered
+            .pixels_rgba
+            .chunks_exact(4)
+            .filter(|px| px[0] == 255 && px[1] == 255 && px[2] == 255)
+            .count();
+        assert!(
+            white_bg_pixels * 2 >= rendered.pixels_rgba.len() / 4,
+            "expected >=50% explicit #FFFFFF canvas in digital reconstructed PDF, got {white_bg_pixels}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn clean_digital_pdf_preserves_multilingual_unicode_text_losslessly() -> DocIntelResult<()> {
+        let cancel = CancelToken::new();
+        let limits = ResourceLimits::default();
+        let catalog = OflFallbackCatalog::with_builtin_ofl_fallbacks()?;
+        let conf = Confidence::new(0.95)?;
+
+        let doc = DocumentIr {
+            schema_version: CURRENT_IR_SCHEMA_VERSION,
+            doc_id: DocumentId("doc-321-unicode".to_string()),
+            metadata: DocumentMetadata::default(),
+            pages: vec![PageIr {
+                index: PageIndex(0),
+                width_pt: 595.0,
+                height_pt: 842.0,
+                rotation_deg: 0,
+                blocks: vec![BlockIr {
+                    reading_order: 0,
+                    bbox: NormalizedBBox::new(0.08, 0.10, 0.90, 0.25)?,
+                    confidence: conf,
+                    provenance: Provenance::RecoveredOcr,
+                    kind: BlockKind::Paragraph {
+                        spans: vec![TextSpan {
+                            text: "DocIntel Ελληνικά Ω Кириллица 中文 हिन्दी".to_string(),
+                            bbox: NormalizedBBox::new(0.08, 0.10, 0.90, 0.125)?,
+                            confidence: conf,
+                            provenance: Provenance::RecoveredOcr,
+                            is_handwritten: false,
+                        }],
+                    },
+                }],
+            }],
+        };
+
+        let typo = estimate_document_typography(&doc, &[], &catalog, &cancel)?;
+        let solved = solve_document_layout(
+            &doc,
+            Some(&typo),
+            &PageLayoutConfig::default(),
+            &limits,
+            &cancel,
+        )?;
+        let emitted = emit_reconstructed_pdf(
+            &solved,
+            Some(&typo),
+            &catalog,
+            None,
+            &PdfEmitConfig::default(),
+            &limits,
+            &cancel,
+        )?;
+
+        let engine = PdfiumEngine::discover()?;
+        let handle = engine.open_bytes(emitted.pdf_bytes, &limits)?;
+        let extracted = extract_page_text(&engine, &handle, PageIndex(0), &cancel)?;
+        assert!(
+            extracted.full_text.contains("DocIntel")
+                && extracted.full_text.contains("Ελληνικά")
+                && extracted.full_text.contains('Ω')
+                && extracted.full_text.contains("Кириллица")
+                && extracted.full_text.contains("中文")
+                && extracted.full_text.contains("हिन्दी"),
+            "Unicode scripts lost in clean digital PDF: {:?}",
+            extracted.full_text
         );
         Ok(())
     }

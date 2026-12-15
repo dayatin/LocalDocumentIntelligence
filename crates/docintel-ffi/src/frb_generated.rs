@@ -756,6 +756,7 @@ fn wire__crate__api__export_searchable_pdf_impl(
             let api_dpi = <u32>::sse_decode(&mut deserializer);
             let api_page_indices = <Option<Vec<u32>>>::sse_decode(&mut deserializer);
             let api_tier = <crate::api::FfiDeviceTier>::sse_decode(&mut deserializer);
+            let api_preserve_original_scan = <bool>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, String>((move || {
@@ -767,6 +768,7 @@ fn wire__crate__api__export_searchable_pdf_impl(
                         api_dpi,
                         api_page_indices,
                         api_tier,
+                        api_preserve_original_scan,
                     )?;
                     Ok(output_ok)
                 })())
@@ -1623,6 +1625,7 @@ fn wire__crate__api__ocr_images_to_searchable_pdf_impl(
             let api_additional_exports = <Vec<String>>::sse_decode(&mut deserializer);
             let api_enable_preprocess = <bool>::sse_decode(&mut deserializer);
             let api_dpi = <f32>::sse_decode(&mut deserializer);
+            let api_preserve_original_scan = <bool>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, String>((move || {
@@ -1637,6 +1640,7 @@ fn wire__crate__api__ocr_images_to_searchable_pdf_impl(
                         api_additional_exports,
                         api_enable_preprocess,
                         api_dpi,
+                        api_preserve_original_scan,
                     )?;
                     Ok(output_ok)
                 })())
@@ -1727,6 +1731,7 @@ fn wire__crate__api__ocr_pdf_to_searchable_pdf_impl(
             let api_enable_preprocess = <bool>::sse_decode(&mut deserializer);
             let api_force_ocr_all_pages = <bool>::sse_decode(&mut deserializer);
             let api_render_dpi = <u16>::sse_decode(&mut deserializer);
+            let api_preserve_original_scan = <bool>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, String>((move || {
@@ -1743,6 +1748,7 @@ fn wire__crate__api__ocr_pdf_to_searchable_pdf_impl(
                         api_enable_preprocess,
                         api_force_ocr_all_pages,
                         api_render_dpi,
+                        api_preserve_original_scan,
                     )?;
                     Ok(output_ok)
                 })())

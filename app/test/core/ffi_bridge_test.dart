@@ -1084,7 +1084,28 @@ void main() {
       isTrue,
     );
 
-    // 6. Export searchable PDF (3 Tr overlay) and confirm inspectPdfPageProcessing sees text.
+    // 6. Export Clean Digital PDF by default and explicit Preserve Original Scan (3 Tr overlay) via FFI.
+    final String cleanDigitalPdf = '${tmp.path}${sep}clean_digital_dart.pdf';
+    final FfiSearchablePdfExportResult cleanExportRes =
+        await service.exportSearchablePdf(
+      srcPath: scannedPdfPath,
+      dstPath: cleanDigitalPdf,
+      modelsDir: modelsDir,
+      languages: const <String>['en'],
+      dpi: 150,
+    );
+    expect(cleanExportRes.pageCount, 1);
+    expect(cleanExportRes.ocrPagesApplied, 1);
+    expect(cleanExportRes.outputBytes.toInt(), greaterThan(0));
+    expect(File(cleanDigitalPdf).existsSync(), isTrue);
+
+    final FfiPageProcessingInspection cleanInspected =
+        await service.inspectPdfPageProcessing(
+      path: cleanDigitalPdf,
+      pageIndex: 0,
+    );
+    expect(cleanInspected.recoveredDirectCount, greaterThanOrEqualTo(1));
+
     final String searchablePdf = '${tmp.path}${sep}searchable_dart.pdf';
     final FfiSearchablePdfExportResult exportRes =
         await service.exportSearchablePdf(
@@ -1093,6 +1114,7 @@ void main() {
       modelsDir: modelsDir,
       languages: const <String>['en'],
       dpi: 150,
+      preserveOriginalScan: true,
     );
     expect(exportRes.pageCount, 1);
     expect(exportRes.ocrPagesApplied, 1);

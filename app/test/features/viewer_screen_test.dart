@@ -54,6 +54,7 @@ class _TestPdfViewerBackend extends PdfViewerBackend {
   List<String>? lastImageOcrInputs;
   String? lastPdfOcrMode;
   List<int>? lastPdfOcrSelectedPages;
+  bool? lastPreserveOriginalScan;
   int _nextAnnotNum = 1;
   final List<FfiPdfAnnotation> _storedAnnots = <FfiPdfAnnotation>[];
   final List<FfiPdfPageSizePt> _pageSizes = <FfiPdfPageSizePt>[
@@ -507,9 +508,11 @@ class _TestPdfViewerBackend extends PdfViewerBackend {
     List<String> languages = const <String>['en'],
     List<String> additionalExports = const <String>[],
     bool enablePreprocess = true,
+    bool preserveOriginalScan = false,
     double dpi = 150.0,
   }) async {
     lastImageOcrInputs = List<String>.from(inputPaths);
+    lastPreserveOriginalScan = preserveOriginalScan;
     final String outPdf = '$outputDir/${outputStem ?? 'image_searchable'}.pdf';
     return FfiImageOcrResult(
       searchablePdfPaths: <String>[outPdf],
@@ -540,10 +543,12 @@ class _TestPdfViewerBackend extends PdfViewerBackend {
     List<String> additionalExports = const <String>[],
     bool enablePreprocess = true,
     bool forceOcrAllPages = false,
+    bool preserveOriginalScan = false,
     int renderDpi = 200,
   }) async {
     lastPdfOcrMode = mode;
     lastPdfOcrSelectedPages = List<int>.from(selectedPages);
+    lastPreserveOriginalScan = preserveOriginalScan;
     final String outPdf = '$outputDir/${outputStem ?? 'pdf_searchable'}.pdf';
     lastSearchableDstPath = outPdf;
     final int outPages =
@@ -631,8 +636,10 @@ class _TestPdfViewerBackend extends PdfViewerBackend {
     List<String> languages = const <String>['en'],
     int dpi = 150,
     List<int>? pageIndices,
+    bool preserveOriginalScan = false,
   }) async {
     lastSearchableDstPath = dstPath;
+    lastPreserveOriginalScan = preserveOriginalScan;
     final int pages = _pageSizes.length;
     return FfiSearchablePdfExportResult(
       outputPath: dstPath,
@@ -1667,13 +1674,21 @@ void main() {
     );
     expect(find.textContaining('FTS5'), findsWidgets);
 
-    // Searchable PDF export from Inspector calls save-path picker + backend export.
+    // Clean Digital PDF export (default) + Preserve Original Scan overlay from Inspector.
     final Finder exportSearchableBtn =
         find.byKey(const Key('inspector-export-searchable-button'));
     await tester.ensureVisible(exportSearchableBtn);
     await tester.tap(exportSearchableBtn);
     await tester.pumpAndSettle();
     expect(backend.lastSearchableDstPath, 'C:/tmp/out_searchable.pdf');
+    expect(backend.lastPreserveOriginalScan, isFalse);
+
+    final Finder exportPreserveScanBtn =
+        find.byKey(const Key('inspector-export-preserve-scan-button'));
+    await tester.ensureVisible(exportPreserveScanBtn);
+    await tester.tap(exportPreserveScanBtn);
+    await tester.pumpAndSettle();
+    expect(backend.lastPreserveOriginalScan, isTrue);
 
     // Missing OCR model diagnostic surfaces cleanly when engine not ready.
     backend.ocrEngineReady = false;

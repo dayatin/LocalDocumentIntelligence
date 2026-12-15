@@ -519,6 +519,7 @@ class _FakeLibraryFfiService extends DocIntelFfiService {
     int dpi = 150,
     List<int>? pageIndices,
     FfiDeviceTier? tier,
+    bool preserveOriginalScan = false,
   }) async {
     lastSearchableDstPath = dstPath;
     return FfiSearchablePdfExportResult(

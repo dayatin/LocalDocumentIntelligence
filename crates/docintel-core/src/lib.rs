@@ -44,7 +44,7 @@ pub use output_validator::{
 };
 pub use pdf_ocr::{
     run_pdf_ocr_service, PdfOcrMode, PdfOcrOutputArtifact, PdfOcrProgress, PdfOcrRequest,
-    PdfPageAction, PdfPageOcrSummary,
+    PdfPageAction, PdfPageOcrSummary, PdfSynthesisMode,
 };
 pub use power::{
     classify_temperature_celsius, default_model_tier_for_device, evaluate_memory_pressure,

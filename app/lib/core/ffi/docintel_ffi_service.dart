@@ -977,6 +977,7 @@ class DocIntelFfiService {
     int dpi = 150,
     List<int>? pageIndices,
     ffi_api.FfiDeviceTier? tier,
+    bool preserveOriginalScan = false,
   }) async {
     await ensureInitialized();
     return ffi_api.exportSearchablePdf(
@@ -987,6 +988,7 @@ class DocIntelFfiService {
       dpi: dpi,
       pageIndices: pageIndices == null ? null : Uint32List.fromList(pageIndices),
       tier: tier ?? effectiveDeviceTier,
+      preserveOriginalScan: preserveOriginalScan,
     );
   }
 
@@ -1230,6 +1232,7 @@ class DocIntelFfiService {
     List<String> additionalExports = const <String>[],
     bool enablePreprocess = true,
     double dpi = 150.0,
+    bool preserveOriginalScan = false,
   }) async {
     await ensureInitialized();
     return ffi_api.ocrImagesToSearchablePdf(
@@ -1243,6 +1246,7 @@ class DocIntelFfiService {
       additionalExports: additionalExports,
       enablePreprocess: enablePreprocess,
       dpi: dpi,
+      preserveOriginalScan: preserveOriginalScan,
     );
   }
 
@@ -1259,6 +1263,7 @@ class DocIntelFfiService {
     bool enablePreprocess = true,
     bool forceOcrAllPages = false,
     int renderDpi = 200,
+    bool preserveOriginalScan = false,
   }) async {
     await ensureInitialized();
     return ffi_api.ocrPdfToSearchablePdf(
@@ -1274,6 +1279,7 @@ class DocIntelFfiService {
       enablePreprocess: enablePreprocess,
       forceOcrAllPages: forceOcrAllPages,
       renderDpi: renderDpi,
+      preserveOriginalScan: preserveOriginalScan,
     );
   }
 

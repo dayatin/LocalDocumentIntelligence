@@ -8,7 +8,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'api.freezed.dart';
 
-// These functions are ignored because they are not marked as `pub`: `apply_restoration_tuning`, `boxes_overlap`, `build_search_snippet`, `build_tuned_restoration_config`, `canonicalize_best_effort`, `clone_pdf_session`, `dir_bytes_and_files`, `emit_event`, `finalize_comparison_and_persist`, `fnv1a_hash`, `format_diff_reason_label`, `format_provenance_label`, `invalidate_cached_pdf_path`, `is_paused`, `map_batch_task_to_ffi`, `new`, `normalize_accent_palette`, `normalize_export_format`, `normalize_preferred_ep`, `normalize_theme_mode`, `now_epoch_secs_i64`, `ocr_block_kind_label`, `open_library_stores`, `open_or_reuse_pdf_for_path`, `page_ocr_to_ffi`, `parse_execution_provider_pref`, `parse_ocr_export_formats`, `probed_host_device_tier`, `register`, `resolve_workspace_ep_pref`, `run_streaming_batch_core`, `run_streaming_model_download_core`, `run_streaming_ocr_core`, `set_paused`, `to_ffi_library_doc`, `to_ffi_reconstruct_report`, `to_run_config`, `verify_offline_subsystems`, `wait_while_paused`, `wake`, `with_pdf_runtime`
+// These functions are ignored because they are not marked as `pub`: `apply_restoration_tuning`, `boxes_overlap`, `build_search_snippet`, `build_tuned_restoration_config`, `canonicalize_best_effort`, `clone_pdf_session`, `dir_bytes_and_files`, `emit_event`, `finalize_comparison_and_persist`, `fnv1a_hash`, `format_diff_reason_label`, `format_provenance_label`, `invalidate_cached_pdf_path`, `is_paused`, `map_batch_task_to_ffi`, `new`, `normalize_accent_palette`, `normalize_export_format`, `normalize_preferred_ep`, `normalize_theme_mode`, `now_epoch_secs_i64`, `ocr_block_kind_label`, `open_library_stores`, `open_or_reuse_pdf_for_path`, `open_workspace_db`, `page_ocr_to_ffi`, `parse_execution_provider_pref`, `parse_ocr_export_formats`, `probed_host_device_tier`, `register`, `resolve_workspace_ep_pref`, `run_streaming_batch_core`, `run_streaming_model_download_core`, `run_streaming_ocr_core`, `set_paused`, `to_ffi_library_doc`, `to_ffi_reconstruct_report`, `to_run_config`, `unix_timestamp_secs`, `verify_offline_subsystems`, `wait_while_paused`, `wake`, `with_pdf_runtime`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `ActiveBatchControl`, `JobPauseSignal`, `JobRegistrationGuard`, `PdfSessionEntry`, `PdfSessionRuntime`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`
 
@@ -688,6 +688,7 @@ Future<FfiSearchablePdfExportResult> exportSearchablePdf({
   required int dpi,
   Uint32List? pageIndices,
   required FfiDeviceTier tier,
+  required bool preserveOriginalScan,
 }) => RustLib.instance.api.crateApiExportSearchablePdf(
   srcPath: srcPath,
   dstPath: dstPath,
@@ -696,6 +697,7 @@ Future<FfiSearchablePdfExportResult> exportSearchablePdf({
   dpi: dpi,
   pageIndices: pageIndices,
   tier: tier,
+  preserveOriginalScan: preserveOriginalScan,
 );
 
 /// Runs complete offline reconstruction (IR -> semantic layout -> DOCX + PDF + Markdown + diff report)
@@ -870,6 +872,7 @@ Future<FfiImageOcrResult> ocrImagesToSearchablePdf({
   required List<String> additionalExports,
   required bool enablePreprocess,
   required double dpi,
+  required bool preserveOriginalScan,
 }) => RustLib.instance.api.crateApiOcrImagesToSearchablePdf(
   workspaceDir: workspaceDir,
   modelsDir: modelsDir,
@@ -881,6 +884,7 @@ Future<FfiImageOcrResult> ocrImagesToSearchablePdf({
   additionalExports: additionalExports,
   enablePreprocess: enablePreprocess,
   dpi: dpi,
+  preserveOriginalScan: preserveOriginalScan,
 );
 
 /// Runs streaming local PDF OCR (`"full"`, `"single"`, or `"selected"` mode) and generates a new
@@ -898,6 +902,7 @@ Future<FfiPdfOcrResult> ocrPdfToSearchablePdf({
   required bool enablePreprocess,
   required bool forceOcrAllPages,
   required int renderDpi,
+  required bool preserveOriginalScan,
 }) => RustLib.instance.api.crateApiOcrPdfToSearchablePdf(
   workspaceDir: workspaceDir,
   modelsDir: modelsDir,
@@ -911,6 +916,7 @@ Future<FfiPdfOcrResult> ocrPdfToSearchablePdf({
   enablePreprocess: enablePreprocess,
   forceOcrAllPages: forceOcrAllPages,
   renderDpi: renderDpi,
+  preserveOriginalScan: preserveOriginalScan,
 );
 
 /// Enqueues files and/or folders into the persistent SQLite `batch_ocr_tasks` queue (`v1.2-2.3.1`).

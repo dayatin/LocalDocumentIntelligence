@@ -293,6 +293,7 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
   Future<void> _promptAndExportSearchablePdf(
     DocumentViewerState viewState, {
     List<int>? pageIndices,
+    bool preserveOriginalScan = false,
   }) async {
     if (viewState.filePath == null ||
         (!viewState.isImageDocument && viewState.document == null)) {
@@ -303,9 +304,12 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
       '',
     );
     final String stem = rawBase.trim().isEmpty ? 'document' : rawBase.trim();
+    final String variantSuffix = preserveOriginalScan
+        ? 'searchable.pdf'
+        : 'clean_digital.pdf';
     final String suffix = (pageIndices != null && pageIndices.isNotEmpty)
-        ? '_selected_${pageIndices.length}p_searchable.pdf'
-        : '_searchable.pdf';
+        ? '_selected_${pageIndices.length}p_$variantSuffix'
+        : '_$variantSuffix';
     final String? dstPath =
         await ref.read(filePickerServiceProvider).pickExportSavePath(
               suggestedName: '$stem$suffix',
@@ -328,6 +332,7 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
           languages: appSettings.defaultOcrLanguages,
           dpi: appSettings.defaultOcrDpi,
           pageIndices: pageIndices,
+          preserveOriginalScan: preserveOriginalScan,
         );
     if (!mounted || res == null) {
       return;
@@ -335,7 +340,9 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          'Exported Searchable PDF (${res.ocrPagesApplied}/${res.pageCount} OCR pages)',
+          preserveOriginalScan
+              ? 'Exported Searchable Overlay PDF (${res.ocrPagesApplied}/${res.pageCount} OCR pages)'
+              : 'Exported Clean Digital PDF (${res.ocrPagesApplied}/${res.pageCount} OCR pages)',
         ),
       ),
     );
@@ -1268,6 +1275,11 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                               _runOcrFullDocument();
                             case 'searchable':
                               _promptAndExportSearchablePdf(viewState);
+                            case 'searchable_scan':
+                              _promptAndExportSearchablePdf(
+                                viewState,
+                                preserveOriginalScan: true,
+                              );
                             case 'text':
                               _showExtractedTextDialog(viewState);
                           }
@@ -1317,7 +1329,21 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                                 dense: true,
                                 contentPadding: EdgeInsets.zero,
                                 leading: Icon(Icons.picture_as_pdf_outlined),
-                                title: Text('Export Searchable PDF'),
+                                title: Text('Export Clean Digital PDF'),
+                              ),
+                            ),
+                          if (viewState.document != null ||
+                              viewState.isImageDocument)
+                            const PopupMenuItem<String>(
+                              key: Key('viewer-export-preserve-scan-menuitem'),
+                              value: 'searchable_scan',
+                              child: ListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                leading: Icon(Icons.layers_outlined),
+                                title: Text(
+                                  'Export Searchable PDF (Preserve Original Scan)',
+                                ),
                               ),
                             ),
                           const PopupMenuItem<String>(
@@ -1701,6 +1727,11 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                                         onExportSearchablePdf: () =>
                                             _promptAndExportSearchablePdf(
                                           viewState,
+                                        ),
+                                        onExportPreserveScanPdf: () =>
+                                            _promptAndExportSearchablePdf(
+                                          viewState,
+                                          preserveOriginalScan: true,
                                         ),
                                       ),
                                     ViewerInspectorTab.reconstruct =>
@@ -3375,6 +3406,7 @@ class _ProcessingInspectorPanel extends StatelessWidget {
     this.onViewExtractedText,
     required this.onCancelOcr,
     required this.onExportSearchablePdf,
+    this.onExportPreserveScanPdf,
   });
 
   final DocumentViewerState viewState;
@@ -3388,6 +3420,7 @@ class _ProcessingInspectorPanel extends StatelessWidget {
   final VoidCallback? onViewExtractedText;
   final VoidCallback onCancelOcr;
   final VoidCallback onExportSearchablePdf;
+  final VoidCallback? onExportPreserveScanPdf;
 
   String _kindLabel(FfiInspectorBlockKind kind) => switch (kind) {
         FfiInspectorBlockKind.heading => 'Heading',
@@ -3626,7 +3659,17 @@ class _ProcessingInspectorPanel extends StatelessWidget {
                             ? null
                             : onExportSearchablePdf,
                         icon: const Icon(Icons.picture_as_pdf_outlined, size: 16),
-                        label: const Text('Searchable PDF'),
+                        label: const Text('Clean Digital PDF'),
+                      ),
+                    if ((viewState.document != null || viewState.isImageDocument) &&
+                        onExportPreserveScanPdf != null)
+                      OutlinedButton.icon(
+                        key: const Key('inspector-export-preserve-scan-button'),
+                        onPressed: viewState.isRunningOcr
+                            ? null
+                            : onExportPreserveScanPdf,
+                        icon: const Icon(Icons.layers_outlined, size: 16),
+                        label: const Text('Preserve Scan'),
                       ),
                     if (onViewExtractedText != null)
                       OutlinedButton.icon(

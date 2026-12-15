@@ -31,7 +31,7 @@ use crate::limits_guard::{persist_validated_pdf_atomic, validate_pdf_bytes};
 const OCR_WINANSI_FONT_NAME: &[u8] = b"DocIntelOcrF1";
 
 /// Prefix for collision-free multi-plane invisible Unicode Type3 fonts (`/DocIntelOcrU0`, ...).
-const OCR_UNICODE_FONT_PREFIX: &str = "DocIntelOcrU";
+pub const OCR_UNICODE_FONT_PREFIX: &str = "DocIntelOcrU";
 
 /// Maximum parent chain depth walked when resolving inherited PDF page attributes.
 const MAX_PAGE_TREE_DEPTH: usize = 32;
@@ -944,7 +944,7 @@ impl UnicodeType3Plane {
 /// Multi-plane dynamic invisible Type3 Unicode atlas supporting an arbitrary number of unique
 /// non-Latin characters per page (zero truncation past 254 glyphs, `v1.2-1.1.1`).
 #[derive(Default)]
-struct UnicodeType3Atlas {
+pub struct UnicodeType3Atlas {
     char_to_slot: HashMap<char, (usize, u8)>,
     planes: Vec<UnicodeType3Plane>,
 }
@@ -952,7 +952,8 @@ struct UnicodeType3Atlas {
 impl UnicodeType3Atlas {
     const MAX_GLYPHS_PER_PLANE: usize = 254;
 
-    fn alloc_slot(&mut self, ch: char) -> (usize, u8) {
+    /// Allocates or returns the `(plane_index, glyph_code)` slot for Unicode character `ch`.
+    pub fn alloc_slot(&mut self, ch: char) -> (usize, u8) {
         if let Some(&slot) = self.char_to_slot.get(&ch) {
             return slot;
         }
@@ -974,7 +975,7 @@ impl UnicodeType3Atlas {
     }
 
     /// Encodes `s` into contiguous `(plane_idx, codes)` runs without dropping any character.
-    fn encode_runs(&mut self, s: &str) -> Vec<(usize, Vec<u8>)> {
+    pub fn encode_runs(&mut self, s: &str) -> Vec<(usize, Vec<u8>)> {
         let mut runs: Vec<(usize, Vec<u8>)> = Vec::new();
         for ch in s.chars() {
             let (plane_idx, code) = self.alloc_slot(ch);
@@ -995,7 +996,7 @@ impl UnicodeType3Atlas {
         }
         let empty_proc_id = doc.add_object(Object::Stream(Stream::new(
             Dictionary::new(),
-            b"1000 0 d0\n".to_vec(),
+            b"1000 0 0 -200 1000 800 d1\n".to_vec(),
         )));
         self.planes
             .iter()
@@ -1008,7 +1009,8 @@ impl UnicodeType3Atlas {
             .collect()
     }
 
-    fn write_into_pdf_writer(
+    /// Writes all active Type3 Unicode planes and their `/ToUnicode` CMaps into `pdf`.
+    pub fn write_into_pdf_writer(
         &self,
         pdf: &mut Pdf,
         next_ref: &mut impl FnMut() -> Ref,
@@ -1017,7 +1019,7 @@ impl UnicodeType3Atlas {
             return Vec::new();
         }
         let proc_id = next_ref();
-        pdf.stream(proc_id, b"1000 0 d0\n");
+        pdf.stream(proc_id, b"1000 0 0 -200 1000 800 d1\n");
         self.planes
             .iter()
             .enumerate()

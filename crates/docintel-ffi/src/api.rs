@@ -5502,6 +5502,7 @@ pub fn export_searchable_pdf(
     dpi: u32,
     page_indices: Option<Vec<u32>>,
     tier: FfiDeviceTier,
+    preserve_original_scan: bool,
 ) -> Result<FfiSearchablePdfExportResult, String> {
     ffi_boundary("ocr", || {
         let start = Instant::now();
@@ -5531,9 +5532,6 @@ pub fn export_searchable_pdf(
                 limits.max_pdf_file_bytes,
             ));
         }
-        let src_bytes = std::fs::read(src).map_err(|err| DocIntelError::IoFailure {
-            code: format!("EXPORT_READ_{:?}", err.kind()),
-        })?;
         let cancel = CancelToken::new();
         let langs = ocr_bridge::normalize_ocr_languages(&languages);
         let ocr_engine = ocr_bridge::get_or_build_local_ocr_engine_with_ep(
@@ -5543,6 +5541,54 @@ pub fn export_searchable_pdf(
             docintel_core::ai::ExecutionProviderPref::Auto,
         )?;
         let engine_id = ocr_engine.engine_id().to_string();
+
+        if !preserve_original_scan {
+            let tmp = docintel_core::storage::TempWorkspaceManager::new(
+                std::env::temp_dir().join("docintel_export_clean_pdf"),
+            )?
+            .create_workspace("clean_pdf")?;
+            let mut req =
+                docintel_core::PdfOcrRequest::new(src.to_path_buf(), tmp.path().to_path_buf());
+            req.synthesis_mode = docintel_core::PdfSynthesisMode::CleanDigitalReconstructed;
+            req.render_dpi = u16::try_from(dpi).unwrap_or(200).clamp(72, 600);
+            req.ocr_options.languages = langs;
+            req.mode = match page_indices {
+                Some(list) if !list.is_empty() => {
+                    let dedup: std::collections::BTreeSet<u32> = list.into_iter().collect();
+                    docintel_core::PdfOcrMode::SelectedPages(
+                        dedup.into_iter().map(PageIndex).collect(),
+                    )
+                }
+                _ => docintel_core::PdfOcrMode::FullDocument,
+            };
+            let art = docintel_core::run_pdf_ocr_service(
+                &req,
+                ocr_engine.as_ref(),
+                None,
+                &limits,
+                &cancel,
+                |_| {},
+            )?;
+            let clean_bytes = std::fs::read(&art.searchable_pdf_path).map_err(|err| {
+                DocIntelError::IoFailure {
+                    code: format!("EXPORT_READ_SYNTH_{:?}", err.kind()),
+                }
+            })?;
+            let output_bytes = ocr_bridge::write_bytes_atomic(dst, &clean_bytes)?;
+            invalidate_cached_pdf_path(dst);
+            return Ok(FfiSearchablePdfExportResult {
+                output_path: dst.to_string_lossy().to_string(),
+                page_count: art.output_page_count,
+                ocr_pages_applied: art.scanned_pages_ocred,
+                output_bytes,
+                engine_id,
+                elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
+            });
+        }
+
+        let src_bytes = std::fs::read(src).map_err(|err| DocIntelError::IoFailure {
+            code: format!("EXPORT_READ_{:?}", err.kind()),
+        })?;
 
         let (pdf_engine, handle) = open_or_reuse_pdf_for_path(src, &limits)?;
         let total_pages = pdf_engine.page_count(&handle)?;
@@ -6958,6 +7004,7 @@ pub fn ocr_images_to_searchable_pdf(
     additional_exports: Vec<String>,
     enable_preprocess: bool,
     dpi: f32,
+    preserve_original_scan: bool,
 ) -> Result<FfiImageOcrResult, String> {
     ffi_boundary("ocr", || {
         let tier = probed_host_device_tier();
@@ -6985,10 +7032,16 @@ pub fn ocr_images_to_searchable_pdf(
         } else {
             docintel_core::ImageOutputMode::IndividualPdfs
         };
+        req.synthesis_mode = if preserve_original_scan {
+            docintel_core::PdfSynthesisMode::PreserveOriginalScan
+        } else {
+            docintel_core::PdfSynthesisMode::CleanDigitalReconstructed
+        };
         req.dpi = dpi.clamp(72.0, 600.0);
         req.ocr_options.languages = langs;
         req.ocr_options.ep_pref = ep_pref;
-        req.preprocess = enable_preprocess.then(docintel_core::image::OcrPreprocessConfig::default);
+        req.preprocess =
+            enable_preprocess.then(docintel_core::image::OcrPreprocessConfig::restoration_defaults);
         req.additional_exports = parse_ocr_export_formats(&additional_exports);
 
         let art = docintel_core::run_image_ocr_service(
@@ -7052,6 +7105,7 @@ pub fn ocr_pdf_to_searchable_pdf(
     enable_preprocess: bool,
     force_ocr_all_pages: bool,
     render_dpi: u16,
+    preserve_original_scan: bool,
 ) -> Result<FfiPdfOcrResult, String> {
     ffi_boundary("ocr", || {
         let tier = probed_host_device_tier();
@@ -7074,6 +7128,11 @@ pub fn ocr_pdf_to_searchable_pdf(
             PathBuf::from(output_dir.trim()),
         );
         req.output_stem = output_stem.filter(|s| !s.trim().is_empty());
+        req.synthesis_mode = if preserve_original_scan {
+            docintel_core::PdfSynthesisMode::PreserveOriginalScan
+        } else {
+            docintel_core::PdfSynthesisMode::CleanDigitalReconstructed
+        };
         req.mode = match mode.trim().to_ascii_lowercase().as_str() {
             "single" | "single_page" => {
                 let first = selected_pages.first().copied().ok_or_else(|| {
@@ -7093,7 +7152,8 @@ pub fn ocr_pdf_to_searchable_pdf(
         req.force_ocr_all_pages = force_ocr_all_pages;
         req.ocr_options.languages = langs;
         req.ocr_options.ep_pref = ep_pref;
-        req.preprocess = enable_preprocess.then(docintel_core::image::OcrPreprocessConfig::default);
+        req.preprocess =
+            enable_preprocess.then(docintel_core::image::OcrPreprocessConfig::restoration_defaults);
         req.additional_exports = parse_ocr_export_formats(&additional_exports);
 
         let art = docintel_core::run_pdf_ocr_service(
@@ -9016,11 +9076,12 @@ mod tests {
         let export_res = export_searchable_pdf(
             scanned_pdf_path.to_string_lossy().to_string(),
             searchable_out.to_string_lossy().to_string(),
-            models_str,
+            models_str.clone(),
             vec!["en".to_string()],
             150,
             None,
             FfiDeviceTier::StandardMobileOrLaptop,
+            false,
         );
         assert!(
             export_res.is_ok(),
@@ -10489,6 +10550,7 @@ mod tests {
             false,
             false,
             150,
+            false,
         );
         assert!(full_res.is_ok(), "full PDF OCR failed: {full_res:?}");
         if let Ok(full_ok) = full_res {
@@ -10521,6 +10583,7 @@ mod tests {
             false,
             false,
             150,
+            false,
         );
         assert!(single_res.is_ok(), "single page OCR failed: {single_res:?}");
         if let Ok(single_ok) = single_res {
@@ -10543,6 +10606,7 @@ mod tests {
             false,
             false,
             150,
+            true,
         );
         assert!(
             selected_res.is_ok(),
@@ -10566,6 +10630,7 @@ mod tests {
             false,
             false,
             150,
+            false,
         );
         assert!(empty_single.is_err());
 
@@ -10644,6 +10709,7 @@ mod tests {
             vec!["txt".to_string()],
             false,
             150.0,
+            false,
         );
         assert!(
             combined_res.is_ok(),
@@ -10676,6 +10742,7 @@ mod tests {
             Vec::new(),
             false,
             150.0,
+            true,
         );
         assert!(
             indiv_res.is_ok(),

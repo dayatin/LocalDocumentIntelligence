@@ -143,9 +143,10 @@ abstract class PdfViewerBackend {
     List<String> languages,
     int dpi,
     List<int>? pageIndices,
+    bool preserveOriginalScan = false,
   });
 
-  /// Runs universal image OCR and writes a searchable PDF (`[POST-V1.2-L2]`).
+  /// Runs universal image OCR and writes a clean digital or original-scan searchable PDF (`[POST-V1.2-L2]`).
   Future<FfiImageOcrResult> ocrImagesToSearchablePdf({
     required String workspaceDir,
     required String modelsDir,
@@ -157,6 +158,7 @@ abstract class PdfViewerBackend {
     List<String> additionalExports = const <String>[],
     bool enablePreprocess = true,
     double dpi = 150.0,
+    bool preserveOriginalScan = false,
   }) {
     throw UnimplementedError();
   }
@@ -175,6 +177,7 @@ abstract class PdfViewerBackend {
     bool enablePreprocess = true,
     bool forceOcrAllPages = false,
     int renderDpi = 200,
+    bool preserveOriginalScan = false,
   }) {
     throw UnimplementedError();
   }
@@ -510,6 +513,7 @@ class FfiPdfViewerBackend implements PdfViewerBackend {
     List<String> languages = const <String>['en'],
     int dpi = 150,
     List<int>? pageIndices,
+    bool preserveOriginalScan = false,
   }) =>
       _ffi.exportSearchablePdf(
         srcPath: srcPath,
@@ -518,6 +522,7 @@ class FfiPdfViewerBackend implements PdfViewerBackend {
         languages: languages,
         dpi: dpi,
         pageIndices: pageIndices,
+        preserveOriginalScan: preserveOriginalScan,
       );
 
   @override
@@ -532,6 +537,7 @@ class FfiPdfViewerBackend implements PdfViewerBackend {
     List<String> additionalExports = const <String>[],
     bool enablePreprocess = true,
     double dpi = 150.0,
+    bool preserveOriginalScan = false,
   }) =>
       _ffi.ocrImagesToSearchablePdf(
         workspaceDir: workspaceDir,
@@ -544,6 +550,7 @@ class FfiPdfViewerBackend implements PdfViewerBackend {
         additionalExports: additionalExports,
         enablePreprocess: enablePreprocess,
         dpi: dpi,
+        preserveOriginalScan: preserveOriginalScan,
       );
 
   @override
@@ -560,6 +567,7 @@ class FfiPdfViewerBackend implements PdfViewerBackend {
     bool enablePreprocess = true,
     bool forceOcrAllPages = false,
     int renderDpi = 200,
+    bool preserveOriginalScan = false,
   }) =>
       _ffi.ocrPdfToSearchablePdf(
         workspaceDir: workspaceDir,
@@ -574,6 +582,7 @@ class FfiPdfViewerBackend implements PdfViewerBackend {
         enablePreprocess: enablePreprocess,
         forceOcrAllPages: forceOcrAllPages,
         renderDpi: renderDpi,
+        preserveOriginalScan: preserveOriginalScan,
       );
 
   @override
@@ -2288,6 +2297,7 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
     List<String> languages = const <String>['en'],
     int dpi = 150,
     List<int>? pageIndices,
+    bool preserveOriginalScan = false,
   }) async {
     final String? path = state.filePath;
     if (path == null || (!state.isImageDocument && state.document == null)) {
@@ -2329,10 +2339,13 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
           modelsDir: modelsDir,
           inputPaths: <String>[path],
           outputDir: outDir,
-          outputStem: stem.isEmpty ? 'image_searchable' : stem,
+          outputStem: stem.isEmpty
+              ? (preserveOriginalScan ? 'image_searchable' : 'image_digital')
+              : stem,
           combineIntoSinglePdf: true,
           languages: languages,
           dpi: dpi.toDouble(),
+          preserveOriginalScan: preserveOriginalScan,
         );
         String outPath = res.searchablePdfPaths.isNotEmpty
             ? res.searchablePdfPaths.first
@@ -2367,11 +2380,14 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
           modelsDir: modelsDir,
           inputPdfPath: path,
           outputDir: outDir,
-          outputStem: stem.isEmpty ? 'selected_searchable' : stem,
+          outputStem: stem.isEmpty
+              ? (preserveOriginalScan ? 'selected_searchable' : 'selected_digital')
+              : stem,
           mode: pageIndices.length == 1 ? 'single' : 'selected',
           selectedPages: pageIndices,
           languages: languages,
           renderDpi: dpi,
+          preserveOriginalScan: preserveOriginalScan,
         );
         String outPath = res.searchablePdfPath;
         if (outPath != dstPath &&
@@ -2405,11 +2421,15 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
         languages: languages,
         dpi: dpi,
         pageIndices: pageIndices,
+        preserveOriginalScan: preserveOriginalScan,
       );
+      final String modeLabel = preserveOriginalScan
+          ? 'Searchable Overlay PDF'
+          : 'Clean Digital PDF';
       state = state.copyWith(
         isRunningOcr: false,
         ocrStatusMessage:
-            'Exported Searchable PDF (${res.ocrPagesApplied}/${res.pageCount} OCR pages, ${(res.outputBytes.toInt() / 1024).ceil()} KB).',
+            'Exported $modeLabel (${res.ocrPagesApplied}/${res.pageCount} OCR pages, ${(res.outputBytes.toInt() / 1024).ceil()} KB).',
       );
       return res;
     } catch (err) {

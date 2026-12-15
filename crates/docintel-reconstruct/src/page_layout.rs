@@ -496,8 +496,10 @@ fn compute_page_geometry(
     body_blocks: &[&BlockIr],
     config: &PageLayoutConfig,
 ) -> PageGeometryPt {
-    let max_h_margin = (width_pt * 0.25).max(config.min_margin_pt);
-    let max_v_margin = (height_pt * 0.25).max(config.min_margin_pt);
+    let eff_min_h = config.min_margin_pt.min((width_pt * 0.08).max(2.0));
+    let eff_min_v = config.min_margin_pt.min((height_pt * 0.08).max(2.0));
+    let max_h_margin = (width_pt * 0.25).max(eff_min_h);
+    let max_v_margin = (height_pt * 0.25).max(eff_min_v);
 
     let (m_left, m_right, m_top, m_bottom) = if body_blocks.is_empty() {
         (
@@ -529,10 +531,10 @@ fn compute_page_geometry(
             .unwrap_or(0.9);
 
         (
-            (min_x0 * width_pt).clamp(config.min_margin_pt, max_h_margin),
-            ((1.0 - max_x1) * width_pt).clamp(config.min_margin_pt, max_h_margin),
-            (min_y0 * height_pt).clamp(config.min_margin_pt, max_v_margin),
-            ((1.0 - max_y1) * height_pt).clamp(config.min_margin_pt, max_v_margin),
+            (min_x0 * width_pt).clamp(eff_min_h, max_h_margin),
+            ((1.0 - max_x1) * width_pt).clamp(eff_min_h, max_h_margin),
+            (min_y0 * height_pt).clamp(eff_min_v, max_v_margin),
+            ((1.0 - max_y1) * height_pt).clamp(eff_min_v, max_v_margin),
         )
     };
 

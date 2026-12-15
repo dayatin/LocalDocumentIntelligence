@@ -312,6 +312,7 @@ class _A11yViewerBackend extends PdfViewerBackend {
     List<String> languages = const <String>['en'],
     int dpi = 150,
     List<int>? pageIndices,
+    bool preserveOriginalScan = false,
   }) {
     throw UnimplementedError();
   }

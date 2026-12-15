@@ -368,9 +368,13 @@ class _OcrConvertScreenState extends ConsumerState<OcrConvertScreen> {
                         spacing: AppTokens.spaceXs,
                         runSpacing: AppTokens.spaceXs,
                         children: <Widget>[
-                          const Chip(
-                            avatar: Icon(Icons.picture_as_pdf_outlined, size: 16),
-                            label: Text('Searchable PDF (Primary)'),
+                          Chip(
+                            avatar: const Icon(Icons.picture_as_pdf_outlined, size: 16),
+                            label: Text(
+                              state.preserveOriginalScan
+                                  ? 'Original Scan Overlay PDF (Primary)'
+                                  : 'Clean Digital PDF (Primary)',
+                            ),
                           ),
                           for (final fmt in _exportFormats)
                             FilterChip(
@@ -432,6 +436,17 @@ class _OcrConvertScreenState extends ConsumerState<OcrConvertScreen> {
                           Row(
                             mainAxisSize: MainAxisSize.min,
                             children: <Widget>[
+                              Switch(
+                                key: const Key('ocr-preserve-original-scan-switch'),
+                                value: state.preserveOriginalScan,
+                                onChanged: ctrl.setPreserveOriginalScan,
+                              ),
+                              const Text('Preserve Original Scan (3 Tr Overlay)'),
+                            ],
+                          ),
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
                               const Text('DPI: '),
                               DropdownButton<int>(
                                 key: const Key('ocr-dpi-dropdown'),
@@ -480,7 +495,9 @@ class _OcrConvertScreenState extends ConsumerState<OcrConvertScreen> {
                             label: Text(
                               state.isRunning
                                   ? 'Processing Locally...'
-                                  : 'Create Searchable PDF',
+                                  : (state.preserveOriginalScan
+                                      ? 'Create Searchable Overlay PDF'
+                                      : 'Create Clean Digital PDF'),
                             ),
                           ),
                           OutlinedButton.icon(

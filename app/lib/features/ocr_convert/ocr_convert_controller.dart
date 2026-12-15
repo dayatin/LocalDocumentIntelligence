@@ -74,6 +74,7 @@ class OcrConvertState {
     this.additionalExports = const <String>{'txt'},
     this.enablePreprocess = true,
     this.forceOcrAllPages = false,
+    this.preserveOriginalScan = false,
     this.renderDpi = 200,
     this.isRunning = false,
     this.ocrEngineReady = false,
@@ -101,6 +102,7 @@ class OcrConvertState {
   final Set<String> additionalExports;
   final bool enablePreprocess;
   final bool forceOcrAllPages;
+  final bool preserveOriginalScan;
   final int renderDpi;
   final bool isRunning;
   final bool ocrEngineReady;
@@ -128,6 +130,7 @@ class OcrConvertState {
     Set<String>? additionalExports,
     bool? enablePreprocess,
     bool? forceOcrAllPages,
+    bool? preserveOriginalScan,
     int? renderDpi,
     bool? isRunning,
     bool? ocrEngineReady,
@@ -159,6 +162,7 @@ class OcrConvertState {
       additionalExports: additionalExports ?? this.additionalExports,
       enablePreprocess: enablePreprocess ?? this.enablePreprocess,
       forceOcrAllPages: forceOcrAllPages ?? this.forceOcrAllPages,
+      preserveOriginalScan: preserveOriginalScan ?? this.preserveOriginalScan,
       renderDpi: renderDpi ?? this.renderDpi,
       isRunning: isRunning ?? this.isRunning,
       ocrEngineReady: ocrEngineReady ?? this.ocrEngineReady,
@@ -252,6 +256,10 @@ class OcrConvertController extends Notifier<OcrConvertState> {
 
   void setForceOcrAllPages(bool force) {
     state = state.copyWith(forceOcrAllPages: force);
+  }
+
+  void setPreserveOriginalScan(bool preserve) {
+    state = state.copyWith(preserveOriginalScan: preserve);
   }
 
   void setRenderDpi(int dpi) {
@@ -458,6 +466,7 @@ class OcrConvertController extends Notifier<OcrConvertState> {
           additionalExports: exports,
           enablePreprocess: state.enablePreprocess,
           forceOcrAllPages: state.forceOcrAllPages,
+          preserveOriginalScan: state.preserveOriginalScan,
           renderDpi: state.renderDpi,
         );
 
@@ -481,7 +490,8 @@ class OcrConvertController extends Notifier<OcrConvertState> {
           validationPassed: res.validationPassed,
           elapsedMs: res.elapsedMs,
           statusMessage:
-              'Generated searchable PDF (${res.outputPageCount} page(s), '
+              'Generated ${state.preserveOriginalScan ? 'searchable overlay PDF (original scan)' : 'clean digital PDF'} '
+              '(${res.outputPageCount} page(s), '
               '${res.digitalPagesSkipped} digital preserved, ${res.scannedPagesOcred} OCRed).',
         );
       } else {
@@ -509,6 +519,7 @@ class OcrConvertController extends Notifier<OcrConvertState> {
           languages: state.selectedLanguages,
           additionalExports: exports,
           enablePreprocess: state.enablePreprocess,
+          preserveOriginalScan: state.preserveOriginalScan,
           dpi: state.renderDpi.toDouble(),
         );
 
@@ -533,7 +544,8 @@ class OcrConvertController extends Notifier<OcrConvertState> {
           validationPassed: res.validationPassed,
           elapsedMs: res.elapsedMs,
           statusMessage:
-              'Created ${res.searchablePdfPaths.length} searchable PDF(s) '
+              'Created ${res.searchablePdfPaths.length} '
+              '${state.preserveOriginalScan ? 'searchable overlay PDF(s) (original scan)' : 'clean digital PDF(s)'} '
               'from ${res.totalPagesProcessed} image page(s).',
         );
       }
