@@ -141,7 +141,7 @@ impl PdfOcrRequest {
             max_render_side_px: Some(2_800),
             min_existing_text_chars: 24,
             force_ocr_all_pages: false,
-            preprocess: Some(OcrPreprocessConfig::geometry_and_orientation_defaults()),
+            preprocess: Some(OcrPreprocessConfig::restoration_defaults()),
             ocr_options: OcrOptions::default(),
             additional_exports: Vec::new(),
             validate_outputs: true,
@@ -912,9 +912,23 @@ mod tests {
 
     fn build_mixed_4page_pdf(cancel: &CancelToken) -> DocIntelResult<Vec<u8>> {
         let p0_rgb = [245u8, 245, 245].repeat(120 * 160);
-        let p1_rgb = [235u8, 235, 240].repeat(120 * 160);
+        let mut p1_rgb = [242u8, 242, 246].repeat(120 * 160);
         let p2_rgb = [240u8, 245, 235].repeat(120 * 160);
-        let p3_rgb = [230u8, 235, 230].repeat(120 * 160);
+        let mut p3_rgb = [240u8, 244, 240].repeat(120 * 160);
+        // Give scanned pages 1 & 3 distinct dark ink marks so clean-white `#FFFFFF` normalization
+        // preserves distinct SHA-256 content hashes between page 1 and page 3.
+        for y in 40..46usize {
+            for x in 18..96usize {
+                let off = (y * 120 + x) * 3;
+                p1_rgb[off..off + 3].copy_from_slice(&[20, 20, 20]);
+            }
+        }
+        for y in 92..98usize {
+            for x in 24..102usize {
+                let off = (y * 120 + x) * 3;
+                p3_rgb[off..off + 3].copy_from_slice(&[20, 20, 20]);
+            }
+        }
 
         let digital_words_0 = vec![InvisibleTextSpan {
             text: "DigitalNativePageZeroAlreadyHasEmbeddedTextLayer".to_string(),
@@ -1265,6 +1279,103 @@ mod tests {
         );
         // Page 1 clean-page fallback retained exact `240x300` dimensions.
         assert_eq!(dims[1], (cw, ch));
+        Ok(())
+    }
+
+    #[test]
+    fn default_pdf_ocr_removes_shadows_whitening_paper_while_preserving_color_figures(
+    ) -> DocIntelResult<()> {
+        let dir = tempdir().map_err(|_| DocIntelError::IoFailure {
+            code: "TEMPDIR".into(),
+        })?;
+        let cancel = CancelToken::new();
+        let limits = ResourceLimits::desktop_default();
+
+        // Warm-tinted shadowed scan with dark horizontal text & embedded vibrant crimson chart.
+        let (w, h) = (260u32, 220u32);
+        let mut rgb = vec![0u8; (w * h * 3) as usize];
+        for y in 0..h {
+            let yf = y as f32 / h as f32;
+            for x in 0..w {
+                let xf = x as f32 / w as f32;
+                let mut illum = 0.96 - 0.14 * yf;
+                if xf + 0.30 * yf > 0.58 {
+                    illum *= 0.48;
+                }
+                let is_text = (y == 44 || y == 45 || y == 82 || y == 83)
+                    && (24..220).contains(&x)
+                    && (x % 10) < 6;
+                let in_chart = (128..196).contains(&x) && (120..190).contains(&y);
+                let off = ((y * w + x) * 3) as usize;
+                let (r, g, b) = if is_text {
+                    (22.0f32, 20.0f32, 18.0f32)
+                } else if in_chart {
+                    (220.0f32, 45.0f32, 48.0f32)
+                } else {
+                    (224.0f32, 202.0f32, 168.0f32)
+                };
+                rgb[off] = (r * illum).round().clamp(0.0, 255.0) as u8;
+                rgb[off + 1] = (g * illum).round().clamp(0.0, 255.0) as u8;
+                rgb[off + 2] = (b * illum).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+        let pdf_bytes = build_searchable_pdf_from_rgb_pages(
+            &[SearchableRasterPage {
+                rgb_bytes: &rgb,
+                width_px: w,
+                height_px: h,
+                dpi: 150.0,
+                words: &[],
+            }],
+            &cancel,
+        )?;
+        let pdf_path = dir.path().join("shadowed_pdf.pdf");
+        fs::write(&pdf_path, pdf_bytes).map_err(|_| DocIntelError::IoFailure {
+            code: "WRITE_PDF".into(),
+        })?;
+
+        type CapturedRgbSamples = Vec<([u8; 3], [u8; 3], [u8; 3])>;
+        struct LightCaptureOcr(std::sync::Mutex<CapturedRgbSamples>);
+        impl OcrEngine for LightCaptureOcr {
+            fn engine_id(&self) -> &'static str {
+                "light_capture"
+            }
+
+            fn recognize_page(
+                &self,
+                img: &ImageBuffer,
+                opts: &OcrOptions,
+                cancel: &CancelToken,
+            ) -> DocIntelResult<PageOcrResult> {
+                let w = img.width as usize;
+                let h = img.height as usize;
+                let px_at = |nx: usize, ny: usize| -> [u8; 3] {
+                    let x = nx.min(w - 1);
+                    let y = ny.min(h - 1);
+                    let off = (y * w + x) * 3;
+                    [img.data[off], img.data[off + 1], img.data[off + 2]]
+                };
+                let lit = px_at(20, 20);
+                let shad = px_at(w * 88 / 100, h * 28 / 100);
+                let chart = px_at(w * 62 / 100, h * 70 / 100);
+                if let Ok(mut guard) = self.0.lock() {
+                    guard.push((lit, shad, chart));
+                }
+                DeterministicPdfTestOcr::new().recognize_page(img, opts, cancel)
+            }
+        }
+
+        let engine = LightCaptureOcr(std::sync::Mutex::new(Vec::new()));
+        let mut req = PdfOcrRequest::new(pdf_path, dir.path().join("out"));
+        req.render_dpi = 150;
+        let art = run_pdf_ocr_service(&req, &engine, None, &limits, &cancel, |_| {})?;
+        assert_eq!(art.scanned_pages_ocred, 1);
+
+        let samples = engine.0.lock().map(|g| g.clone()).unwrap_or_default();
+        assert_eq!(samples.len(), 1);
+        assert_eq!(samples[0].0, [255, 255, 255]);
+        assert_eq!(samples[0].1, [255, 255, 255]);
+        assert!(samples[0].2[0] > 180 && samples[0].2[2] < 75);
         Ok(())
     }
 }

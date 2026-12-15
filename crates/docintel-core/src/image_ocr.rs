@@ -85,7 +85,7 @@ impl ImageOcrRequest {
             output_mode: ImageOutputMode::CombinedPdf,
             compression: RasterImageCompression::default(),
             dpi: 150.0,
-            preprocess: Some(OcrPreprocessConfig::geometry_and_orientation_defaults()),
+            preprocess: Some(OcrPreprocessConfig::restoration_defaults()),
             ocr_options: OcrOptions::default(),
             additional_exports: Vec::new(),
             validate_outputs: true,
@@ -1161,6 +1161,89 @@ mod tests {
             dims[0]
         );
         assert_eq!(dims[1], (cw, ch));
+        Ok(())
+    }
+
+    #[test]
+    fn default_image_ocr_removes_cast_shadows_synthesizes_ffffff_and_preserves_color_photo(
+    ) -> DocIntelResult<()> {
+        let dir = tempdir().map_err(|_| DocIntelError::IoFailure {
+            code: "TEMPDIR".into(),
+        })?;
+        let cancel = CancelToken::new();
+        let limits = ResourceLimits::desktop_default();
+
+        let (w, h) = (260u32, 220u32);
+        let mut rgb = vec![0u8; (w * h * 3) as usize];
+        for y in 0..h {
+            let yf = y as f32 / h as f32;
+            for x in 0..w {
+                let xf = x as f32 / w as f32;
+                let mut illum = 0.96 - 0.14 * yf;
+                if xf + 0.30 * yf > 0.58 {
+                    illum *= 0.48;
+                }
+                let is_text = (y == 44 || y == 45 || y == 82 || y == 83)
+                    && (24..220).contains(&x)
+                    && (x % 10) < 6;
+                let in_photo = (128..196).contains(&x) && (120..190).contains(&y);
+                let off = ((y * w + x) * 3) as usize;
+                let (r, g, b) = if is_text {
+                    (22.0f32, 20.0f32, 18.0f32)
+                } else if in_photo {
+                    (32.0f32, 110.0f32, 225.0f32)
+                } else {
+                    (224.0f32, 202.0f32, 168.0f32)
+                };
+                rgb[off] = (r * illum).round().clamp(0.0, 255.0) as u8;
+                rgb[off + 1] = (g * illum).round().clamp(0.0, 255.0) as u8;
+                rgb[off + 2] = (b * illum).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+        let img = ImageBuffer::new(w, h, PixelFormat::Rgb8, rgb, None)?;
+        let p_scan = dir.path().join("shadowed_photo_page.png");
+        fs::write(&p_scan, encode_image_bytes(&img, ImageFormatKind::Png, 90)?).map_err(|_| {
+            DocIntelError::IoFailure {
+                code: "WRITE_SCAN".into(),
+            }
+        })?;
+
+        type CapturedRgbSamples = Vec<([u8; 3], [u8; 3], [u8; 3])>;
+        struct ImgLightCaptureOcr(std::sync::Mutex<CapturedRgbSamples>);
+        impl OcrEngine for ImgLightCaptureOcr {
+            fn engine_id(&self) -> &'static str {
+                "img_light_capture"
+            }
+
+            fn recognize_page(
+                &self,
+                img: &ImageBuffer,
+                opts: &OcrOptions,
+                cancel: &CancelToken,
+            ) -> DocIntelResult<PageOcrResult> {
+                let w = img.width as usize;
+                let px_at = |x: usize, y: usize| -> [u8; 3] {
+                    let off = (y * w + x) * 3;
+                    [img.data[off], img.data[off + 1], img.data[off + 2]]
+                };
+                if let Ok(mut guard) = self.0.lock() {
+                    guard.push((px_at(20, 20), px_at(230, 60), px_at(162, 155)));
+                }
+                DeterministicTestOcrEngine::new().recognize_page(img, opts, cancel)
+            }
+        }
+
+        let engine = ImgLightCaptureOcr(std::sync::Mutex::new(Vec::new()));
+        let req = ImageOcrRequest::new(vec![p_scan], dir.path().join("out"));
+        let art = run_image_ocr_service(&req, &engine, None, &limits, &cancel)?;
+        assert_eq!(art.total_pages_processed, 1);
+        assert!(art.validations[0].passed);
+
+        let samples = engine.0.lock().map(|g| g.clone()).unwrap_or_default();
+        assert_eq!(samples.len(), 1);
+        assert_eq!(samples[0].0, [255, 255, 255]);
+        assert_eq!(samples[0].1, [255, 255, 255]);
+        assert!(samples[0].2[2] > 180 && samples[0].2[0] < 70);
         Ok(())
     }
 }

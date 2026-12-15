@@ -1195,3 +1195,18 @@
 ### Verified
 - `cargo fmt --all -- --check` (`0` diffs), `cargo clippy --workspace --all-targets -- -D warnings` (`0` warnings), `cargo deny --offline check` (`advisories ok, bans ok, licenses ok, sources ok`).
 - `cargo test -p docintel-image -p docintel-core --locked` (`docintel-image` `35/35`, `docintel-core` `23/23` unit + `13/13` integration incl. `offline_real_scan_ocr` `2/2` and `v1_2_universal_ocr_acceptance` `1/1`) and `cargo test --workspace --locked` (`246/246` across `29` test runners, `0` failed, `0` ignored).
+
+## [Subphase 2.2.1] — van Herk Shadow Removal, Sauvola `#FFFFFF` Synthesis & Color-Photo Protection (2026-12-15)
+### Changed
+- **Illumination Clean-Page Guard & Anti-Shadow Crop Safety (`crates/docintel-image/src/{illumination,crop}.rs`):**
+  - Added uniform bright-paper envelope bypass (`env_std < 3.5 && env_med >= target_paper_luma`) in `correct_uneven_illumination` so clean `#FFFFFF` digital scans are never darkened.
+  - Added `count_contrasting_border_edges >= 3` and unblurred `<= 95` luma charcoal gutter bounds in `crop.rs` so directional cast shadows never trigger false half-page crops before illumination removal.
+- **Sauvola-Guided `#FFFFFF` Synthesis & Color-Photo Protection (`crates/docintel-image/src/{enhance,ocr_preprocess,pipeline,lib}.rs`):**
+  - Added `synthesize_clean_white_background` and `clean_white_tone_config` (`enhance.rs`) lifting non-edge Sauvola background pixels to crisp `#FFFFFF` (`255`) while keeping stroke cores and 8-neighbor anti-aliased glyph boundaries sharp.
+  - Normalized `detect_color_photo_mask` by global paper white-balance chromaticity (`estimate_paper_wb_gains`) so warm tungsten/cream monochrome paper is never misclassified as a color photo while embedded photos/diagrams stay masked, extracted shared `apply_color_region_preservation`, and added `OcrPreprocessConfig::restoration_defaults()` + `whiten_background`.
+  - Wired `synthesize_clean_white_background` and `ColorRegionMask` preservation into `restore_document_image` (`pipeline.rs`, `ColorRestored` mode).
+- **Default OCR Pipeline Integration (`crates/docintel-core/src/{pdf_ocr,image_ocr}.rs`):**
+  - Switched `PdfOcrRequest::new` and `ImageOcrRequest::new` default `preprocess` to `OcrPreprocessConfig::restoration_defaults()`, and added shadowed warm-paper `#FFFFFF` + color-diagram protection tests in both crates.
+### Verified
+- `cargo fmt --all -- --check` (`0` diffs), `cargo clippy --workspace --all-targets -- -D warnings` (`0` warnings), `cargo deny --offline check` (`advisories ok, bans ok, licenses ok, sources ok`).
+- `cargo test -p docintel-image -p docintel-core --locked` (`docintel-image` `37/37`, `docintel-core` `25/25` unit + `13/13` integration incl. `offline_real_scan_ocr` `2/2` and `v1_2_universal_ocr_acceptance` `1/1`) and `cargo test --workspace --locked` (`250/250` across `29` test runners, `0` failed, `0` ignored).

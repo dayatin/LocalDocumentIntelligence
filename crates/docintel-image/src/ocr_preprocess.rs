@@ -9,8 +9,8 @@ use docintel_types::{CancelToken, DocIntelError, DocIntelResult, NormalizedBBox,
 use crate::crop::PageDetectConfig;
 use crate::denoise::{denoise_document_image, DenoiseConfig};
 use crate::enhance::{
-    binarize_sauvola, restore_document_tone, SauvolaConfig, ToneRestorationConfig,
-    ToneRestorationMode,
+    binarize_sauvola, clean_white_tone_config, restore_document_tone,
+    synthesize_clean_white_background, SauvolaConfig,
 };
 use crate::geometry::{
     auto_crop_and_flatten_page, deskew_image, AutoPageGeometryConfig, DeskewConfig,
@@ -79,6 +79,8 @@ pub struct OcrPreprocessConfig {
     pub remove_shadows: bool,
     /// Stretch document contrast & white-balance text regions.
     pub enhance_contrast: bool,
+    /// Synthesize clean `#FFFFFF` paper background via Sauvola gating while keeping ink anti-aliased (`2.2.1`).
+    pub whiten_background: bool,
     /// Apply Sauvola local adaptive thresholding (best for degraded B&W / Tesseract; off by default for neural OCR).
     pub adaptive_threshold: bool,
     /// Detect saturated color photographs / diagrams and preserve their original RGB pixels untouched.
@@ -97,6 +99,7 @@ impl Default for OcrPreprocessConfig {
             normalize_background: true,
             remove_shadows: true,
             enhance_contrast: true,
+            whiten_background: true,
             adaptive_threshold: false,
             preserve_color_regions: true,
         }
@@ -106,8 +109,8 @@ impl Default for OcrPreprocessConfig {
 impl OcrPreprocessConfig {
     /// Geometry-and-orientation default stage (`2.1.1`–`2.1.2`): auto `0°/90°/180°/270°` coarse
     /// orientation, fine projection deskew, and auto page-border crop / dark-gutter removal /
-    /// perspective flattening (with clean-page fallback), while deferring heavy illumination and
-    /// Sauvola enhancement to explicit restoration settings.
+    /// perspective flattening (with clean-page fallback), while deferring illumination and
+    /// clean-white `#FFFFFF` synthesis.
     #[must_use]
     pub const fn geometry_and_orientation_defaults() -> Self {
         Self {
@@ -120,6 +123,29 @@ impl OcrPreprocessConfig {
             normalize_background: false,
             remove_shadows: false,
             enhance_contrast: false,
+            whiten_background: false,
+            adaptive_threshold: false,
+            preserve_color_regions: true,
+        }
+    }
+
+    /// Full geometry + illumination + clean-white `#FFFFFF` OCR restoration defaults (`2.2.1`):
+    /// orientation + deskew + border/gutter/perspective crop + van Herk shadow removal +
+    /// white-balance/Sauvola `#FFFFFF` synthesis with color-photo protection (`denoise`/`Sauvola`
+    /// binary off so typography remains smoothly anti-aliased for neural OCR).
+    #[must_use]
+    pub const fn restoration_defaults() -> Self {
+        Self {
+            auto_orient_90: true,
+            deskew: true,
+            auto_crop_page: true,
+            remove_dark_margins: true,
+            rectify_perspective: true,
+            denoise: false,
+            normalize_background: true,
+            remove_shadows: true,
+            enhance_contrast: true,
+            whiten_background: true,
             adaptive_threshold: false,
             preserve_color_regions: true,
         }
@@ -197,6 +223,8 @@ pub struct OcrPreprocessResult {
     pub applied_perspective_rectification: bool,
     /// `true` if dark outer margin or book-spine gutter strips were trimmed (`2.1.2`).
     pub applied_gutter_trim: bool,
+    /// Fraction of pixels synthesized to crisp `#FFFFFF` paper (`0.0..=1.0`).
+    pub synthesized_white_bg_ratio: f64,
     /// Fraction of image tiles preserved as color/photo regions (`0.0..=1.0`).
     pub preserved_color_region_ratio: f32,
     /// Stages executed in order.
@@ -431,6 +459,7 @@ pub fn detect_color_photo_mask(img: &ImageBuffer, tile_size: u32) -> ColorRegion
     }
 
     let rgb = img.to_rgb8();
+    let paper_gains = estimate_paper_wb_gains(&rgb);
     let mut raw_mask = vec![false; cols * rows];
 
     for tr in 0..rows {
@@ -444,9 +473,17 @@ pub fn detect_color_photo_mask(img: &ImageBuffer, tile_size: u32) -> ColorRegion
             for y in y0..y1 {
                 for x in x0..x1 {
                     let off = (y * w + x) * 3;
-                    let r = rgb[off];
-                    let g = rgb[off + 1];
-                    let b = rgb[off + 2];
+                    // Normalize away global warm/cool paper lighting tint so yellow/cream
+                    // monochrome paper is never misclassified as an embedded color photo.
+                    let r = (f32::from(rgb[off]) * paper_gains[0])
+                        .round()
+                        .clamp(0.0, 255.0) as u8;
+                    let g = (f32::from(rgb[off + 1]) * paper_gains[1])
+                        .round()
+                        .clamp(0.0, 255.0) as u8;
+                    let b = (f32::from(rgb[off + 2]) * paper_gains[2])
+                        .round()
+                        .clamp(0.0, 255.0) as u8;
                     let cmax = r.max(g).max(b);
                     let cmin = r.min(g).min(b);
                     if cmax.saturating_sub(cmin) >= 34 {
@@ -490,6 +527,105 @@ pub fn detect_color_photo_mask(img: &ImageBuffer, tile_size: u32) -> ColorRegion
         is_color_tile: dilated,
         color_region_ratio,
     }
+}
+
+fn estimate_paper_wb_gains(rgb: &[u8]) -> [f32; 3] {
+    let total_px = rgb.len() / 3;
+    if total_px == 0 {
+        return [1.0, 1.0, 1.0];
+    }
+    let stride = (total_px / 8_192).max(1);
+    let mut hist = [0_u32; 256];
+    let mut sample_count = 0_u32;
+    for px in rgb.chunks_exact(3).step_by(stride) {
+        let luma = ((u16::from(px[0]) + u16::from(px[1]) + u16::from(px[2])) / 3) as usize;
+        hist[luma.min(255)] += 1;
+        sample_count += 1;
+    }
+    let cutoff = (sample_count * 75) / 100;
+    let mut cum = 0_u32;
+    let mut q75 = 180_u8;
+    for (v, &c) in hist.iter().enumerate() {
+        cum += c;
+        if cum >= cutoff {
+            q75 = v as u8;
+            break;
+        }
+    }
+
+    let mut sr = 0_u64;
+    let mut sg = 0_u64;
+    let mut sb = 0_u64;
+    let mut cnt = 0_u64;
+    for px in rgb.chunks_exact(3).step_by(stride) {
+        let luma = ((u16::from(px[0]) + u16::from(px[1]) + u16::from(px[2])) / 3) as u8;
+        if luma >= q75 && luma >= 40 {
+            sr += u64::from(px[0]);
+            sg += u64::from(px[1]);
+            sb += u64::from(px[2]);
+            cnt += 1;
+        }
+    }
+    if cnt == 0 {
+        return [1.0, 1.0, 1.0];
+    }
+    let pr = (sr as f32 / cnt as f32).max(1.0);
+    let pg = (sg as f32 / cnt as f32).max(1.0);
+    let pb = (sb as f32 / cnt as f32).max(1.0);
+    let neutral = (pr + pg + pb) / 3.0;
+    [
+        (neutral / pr).clamp(0.60, 1.65),
+        (neutral / pg).clamp(0.60, 1.65),
+        (neutral / pb).clamp(0.60, 1.65),
+    ]
+}
+
+/// Restores aligned RGB color pixels from `ref_img` inside tiles marked by `mask`, leaving enhanced
+/// `#FFFFFF` / ink pixels untouched everywhere outside color photo/diagram tiles (`2.2.1`).
+pub(crate) fn apply_color_region_preservation(
+    current: &ImageBuffer,
+    ref_img: &ImageBuffer,
+    mask: &ColorRegionMask,
+    cancel: &CancelToken,
+) -> DocIntelResult<Option<ImageBuffer>> {
+    if mask.color_region_ratio <= 0.0
+        || ref_img.width != current.width
+        || ref_img.height != current.height
+    {
+        return Ok(None);
+    }
+    cancel.check("ocr_preprocess_preserve_color")?;
+    let w = current.width as usize;
+    let h = current.height as usize;
+    let ts = mask.tile_size as usize;
+    let mut merged = current.to_rgb8();
+    let orig_rgb = ref_img.to_rgb8();
+
+    for tr in 0..mask.rows {
+        let y0 = tr * ts;
+        let y1 = (y0 + ts).min(h);
+        for tc in 0..mask.cols {
+            if !mask.is_color_tile[tr * mask.cols + tc] {
+                continue;
+            }
+            let x0 = tc * ts;
+            let x1 = (x0 + ts).min(w);
+            for y in y0..y1 {
+                let row_start = (y * w + x0) * 3;
+                let row_end = (y * w + x1) * 3;
+                merged[row_start..row_end].copy_from_slice(&orig_rgb[row_start..row_end]);
+            }
+        }
+    }
+
+    let preserved = ImageBuffer::new(
+        current.width,
+        current.height,
+        PixelFormat::Rgb8,
+        merged,
+        current.header.clone(),
+    )?;
+    Ok(Some(preserved))
 }
 
 /// Runs configurable, photo-safe OCR preprocessing on `img` (`v1.2-1.2.1`).
@@ -559,8 +695,32 @@ pub fn preprocess_for_ocr(
         }
     }
 
-    // Capture geometry-aligned color reference BEFORE photometric normalization so photographs
-    // and colored diagrams can be restored faithfully after text-region enhancement.
+    // 4. Optional noise removal.
+    if config.denoise {
+        cancel.check("ocr_preprocess_denoise")?;
+        let denoised = denoise_document_image(&current, &DenoiseConfig::default(), cancel)?;
+        current = denoised.image;
+        stages_executed.push("denoise");
+    }
+
+    // 5. Optional van Herk cast-shadow / uneven background normalization.
+    if config.normalize_background || config.remove_shadows {
+        cancel.check("ocr_preprocess_illumination")?;
+        let illum = correct_uneven_illumination(
+            &current,
+            &ShadowRemovalConfig {
+                target_paper_luma: 250,
+                ..ShadowRemovalConfig::default()
+            },
+            cancel,
+        )?;
+        current = illum.image;
+        stages_executed.push("illumination");
+    }
+
+    // Capture illumination-normalized, geometry-aligned color reference BEFORE white-balance /
+    // contrast / `#FFFFFF` Sauvola synthesis so shadowed photos/stamps are shadow-free AND keep
+    // vibrant full RGB color untouched across text whitening/binarization.
     let aligned_color_ref = if config.preserve_color_regions {
         Some(current.clone())
     } else {
@@ -570,23 +730,8 @@ pub fn preprocess_for_ocr(
         .as_ref()
         .map(|ref_img| detect_color_photo_mask(ref_img, 24));
 
-    // 3. Optional noise removal.
-    if config.denoise {
-        cancel.check("ocr_preprocess_denoise")?;
-        let denoised = denoise_document_image(&current, &DenoiseConfig::default(), cancel)?;
-        current = denoised.image;
-        stages_executed.push("denoise");
-    }
-
-    // 4. Optional shadow / uneven background normalization.
-    if config.normalize_background || config.remove_shadows {
-        cancel.check("ocr_preprocess_illumination")?;
-        let illum = correct_uneven_illumination(&current, &ShadowRemovalConfig::default(), cancel)?;
-        current = illum.image;
-        stages_executed.push("illumination");
-    }
-
-    // 5. Optional contrast enhancement or adaptive Sauvola thresholding.
+    // 6. Optional contrast/white-balance + Sauvola `#FFFFFF` synthesis or hard adaptive thresholding.
+    let mut synthesized_white_bg_ratio = 0.0f64;
     if config.adaptive_threshold {
         cancel.check("ocr_preprocess_sauvola")?;
         let (bw, _dark_px) = binarize_sauvola(&current, &SauvolaConfig::default(), cancel)?;
@@ -598,57 +743,28 @@ pub fn preprocess_for_ocr(
             bw.header,
         )?;
         stages_executed.push("adaptive_threshold");
-    } else if config.enhance_contrast {
-        cancel.check("ocr_preprocess_contrast")?;
-        let toned = restore_document_tone(
-            &current,
-            &ToneRestorationConfig {
-                mode: ToneRestorationMode::ColorRestored,
-                ..ToneRestorationConfig::default()
-            },
-            cancel,
-        )?;
-        current = toned.image;
-        stages_executed.push("enhance_contrast");
+    } else {
+        if config.enhance_contrast {
+            cancel.check("ocr_preprocess_contrast")?;
+            let toned = restore_document_tone(&current, &clean_white_tone_config(), cancel)?;
+            current = toned.image;
+            stages_executed.push("enhance_contrast");
+        }
+        if config.whiten_background {
+            cancel.check("ocr_preprocess_whiten_bg")?;
+            let (whitened, _rad, ratio) =
+                synthesize_clean_white_background(&current, &SauvolaConfig::default(), cancel)?;
+            current = whitened;
+            synthesized_white_bg_ratio = ratio;
+            stages_executed.push("whiten_background");
+        }
     }
 
-    // 6. Photo/diagram protection: restore original geometry-aligned RGB pixels in color tiles.
+    // 7. Photo/diagram protection: restore original geometry-aligned RGB pixels in color tiles.
     let mut preserved_color_region_ratio = 0.0f32;
     if let (Some(ref_img), Some(mask)) = (aligned_color_ref, color_mask) {
-        if mask.color_region_ratio > 0.0
-            && ref_img.width == current.width
-            && ref_img.height == current.height
-        {
-            cancel.check("ocr_preprocess_preserve_color")?;
-            let w = current.width as usize;
-            let h = current.height as usize;
-            let ts = mask.tile_size as usize;
-            let mut merged = current.to_rgb8();
-            let orig_rgb = ref_img.to_rgb8();
-
-            for tr in 0..mask.rows {
-                let y0 = tr * ts;
-                let y1 = (y0 + ts).min(h);
-                for tc in 0..mask.cols {
-                    if !mask.is_color_tile[tr * mask.cols + tc] {
-                        continue;
-                    }
-                    let x0 = tc * ts;
-                    let x1 = (x0 + ts).min(w);
-                    for y in y0..y1 {
-                        let row_start = (y * w + x0) * 3;
-                        let row_end = (y * w + x1) * 3;
-                        merged[row_start..row_end].copy_from_slice(&orig_rgb[row_start..row_end]);
-                    }
-                }
-            }
-            current = ImageBuffer::new(
-                current.width,
-                current.height,
-                PixelFormat::Rgb8,
-                merged,
-                current.header,
-            )?;
+        if let Some(merged) = apply_color_region_preservation(&current, &ref_img, &mask, cancel)? {
+            current = merged;
             preserved_color_region_ratio = mask.color_region_ratio;
             stages_executed.push("preserve_color_regions");
         }
@@ -676,6 +792,7 @@ pub fn preprocess_for_ocr(
         applied_crop_bounds,
         applied_perspective_rectification,
         applied_gutter_trim,
+        synthesized_white_bg_ratio,
         preserved_color_region_ratio,
         stages_executed,
     })
@@ -777,6 +894,7 @@ mod tests {
             normalize_background: true,
             remove_shadows: true,
             enhance_contrast: false,
+            whiten_background: false,
             adaptive_threshold: true,
             preserve_color_regions: true,
         };
@@ -900,6 +1018,80 @@ mod tests {
         assert!((mapped.y0 - 0.42).abs() < 1e-4);
         assert!((mapped.x1 - 0.50).abs() < 1e-4);
         assert!((mapped.y1 - 0.74).abs() < 1e-4);
+        Ok(())
+    }
+
+    #[test]
+    fn restoration_defaults_whitens_warm_shadowed_scan_to_ffffff_while_protecting_color_diagram(
+    ) -> DocIntelResult<()> {
+        let cancel = CancelToken::new();
+        let limits = ResourceLimits::desktop_default();
+        let (w, h) = (260u32, 220u32);
+        let mut rgb = vec![0u8; (w * h * 3) as usize];
+
+        for y in 0..h {
+            let yf = y as f32 / h as f32;
+            for x in 0..w {
+                let xf = x as f32 / w as f32;
+                let mut illum = 0.96 - 0.14 * yf;
+                if xf + 0.30 * yf > 0.60 {
+                    illum *= 0.50;
+                }
+                let is_text = (y == 44 || y == 45 || y == 82 || y == 83)
+                    && (24..220).contains(&x)
+                    && (x % 10) < 6;
+                let in_diagram = (128..196).contains(&x) && (120..190).contains(&y);
+                let off = ((y * w + x) * 3) as usize;
+                let (r, g, b) = if is_text {
+                    (22.0f32, 20.0f32, 18.0f32)
+                } else if in_diagram {
+                    // Embedded vibrant blue/cyan diagram inside shadowed region
+                    (32.0f32, 110.0f32, 225.0f32)
+                } else {
+                    // Warm amber-tinted book paper (`R-B = 56 >= 34` before WB normalization!)
+                    (224.0f32, 202.0f32, 168.0f32)
+                };
+                rgb[off] = (r * illum).round().clamp(0.0, 255.0) as u8;
+                rgb[off + 1] = (g * illum).round().clamp(0.0, 255.0) as u8;
+                rgb[off + 2] = (b * illum).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+        let scan = ImageBuffer::new(w, h, PixelFormat::Rgb8, rgb, None)?;
+        let out = preprocess_for_ocr(
+            &scan,
+            &OcrPreprocessConfig::restoration_defaults(),
+            &limits,
+            &cancel,
+        )?;
+        assert!(out.stages_executed.contains(&"illumination"));
+        assert!(out.stages_executed.contains(&"enhance_contrast"));
+        assert!(out.stages_executed.contains(&"whiten_background"));
+        assert!(out.stages_executed.contains(&"preserve_color_regions"));
+        assert!(out.synthesized_white_bg_ratio > 0.45);
+        // Must ONLY mask the localized diagram (`< 0.35`), NOT the entire warm-tinted page (`1.0`)!
+        assert!(
+            out.preserved_color_region_ratio > 0.04 && out.preserved_color_region_ratio < 0.35,
+            "unexpected color ratio: {}",
+            out.preserved_color_region_ratio
+        );
+
+        // Both lit-side paper (20, 20) and deep-shadowed paper (230, 60) are crisp `#FFFFFF`!
+        let lit_off = ((20 * w + 20) * 3) as usize;
+        let sh_off = ((60 * w + 230) * 3) as usize;
+        assert_eq!(&out.image.data[lit_off..lit_off + 3], &[255, 255, 255]);
+        assert_eq!(&out.image.data[sh_off..sh_off + 3], &[255, 255, 255]);
+
+        // Text ink stroke at (24, 44) (`24 % 10 == 4 < 6`) remains dark sharp ink.
+        let ink_off = ((44 * w + 24) * 3) as usize;
+        assert!(out.image.data[ink_off] < 45);
+
+        // Embedded blue diagram center (162, 155) retains vibrant blue chroma (B >> R).
+        let diag_off = ((155 * w + 162) * 3) as usize;
+        assert!(
+            out.image.data[diag_off + 2] > 180 && out.image.data[diag_off] < 70,
+            "blue diagram washed out: {:?}",
+            &out.image.data[diag_off..diag_off + 3]
+        );
         Ok(())
     }
 }

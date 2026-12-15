@@ -27,9 +27,10 @@ pub use denoise::{
     ImageQualityMetrics,
 };
 pub use enhance::{
-    apply_document_white_balance, binarize_sauvola, convert_to_grayscale, restore_document_tone,
-    stretch_document_contrast, ContrastConfig, SauvolaConfig, ToneRestorationConfig,
-    ToneRestorationMode, ToneRestorationResult, ToneRestorationStats, WhiteBalanceConfig,
+    apply_document_white_balance, binarize_sauvola, clean_white_tone_config, convert_to_grayscale,
+    restore_document_tone, stretch_document_contrast, synthesize_clean_white_background,
+    ContrastConfig, SauvolaConfig, ToneRestorationConfig, ToneRestorationMode,
+    ToneRestorationResult, ToneRestorationStats, WhiteBalanceConfig,
 };
 pub use geometry::{
     auto_crop_and_flatten_page, compute_homography, deskew_image, estimate_skew_angle,

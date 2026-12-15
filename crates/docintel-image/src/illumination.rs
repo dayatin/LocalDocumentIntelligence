@@ -113,6 +113,21 @@ pub fn correct_uneven_illumination(
     let bg_envelope = box_blur_separable(&closed, w, h, smooth_r, cancel)?;
     drop(closed);
 
+    // Clean-page guard: if the paper envelope is already uniform and at/above target luma
+    // (e.g. crisp digital `#FFFFFF` renders), preserve pixels untouched without darkening.
+    let mut env_hist = [0_u64; 256];
+    for &b in &bg_envelope {
+        env_hist[usize::from(b)] += 1;
+    }
+    let (env_std, _, env_med) = histogram_spread_stats(&env_hist, bg_envelope.len() as u64);
+    if env_std < 3.5 && env_med >= f64::from(config.target_paper_luma) {
+        let report = compute_uniformity_report(image, image, &bg_envelope, win_r);
+        return Ok(IlluminationResult {
+            image: image.clone(),
+            report,
+        });
+    }
+
     let target_f = f32::from(config.target_paper_luma);
     let floor_f = f32::from(config.min_background_floor);
     let blend = config.blend_strength;

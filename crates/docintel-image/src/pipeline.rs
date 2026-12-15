@@ -16,12 +16,16 @@ use image::{DynamicImage, GrayImage, ImageFormat, RgbImage, RgbaImage};
 use crate::crop::{crop_image_by_quad, PageDetectConfig, PageQuad};
 use crate::decode::{decode_image_from_file, ImageDecodeOptions};
 use crate::denoise::{compute_quality_metrics, denoise_document_image, DenoiseConfig};
-use crate::enhance::{restore_document_tone, ToneRestorationConfig, ToneRestorationMode};
+use crate::enhance::{
+    restore_document_tone, synthesize_clean_white_background, ToneRestorationConfig,
+    ToneRestorationMode,
+};
 use crate::geometry::{
     auto_crop_and_flatten_page, deskew_image, rectify_perspective, AutoPageGeometryConfig,
     DeskewConfig,
 };
 use crate::illumination::{correct_uneven_illumination, ShadowRemovalConfig};
+use crate::ocr_preprocess::{apply_color_region_preservation, detect_color_photo_mask};
 use crate::sharpen::{scale_document_image, sharpen_document_image, ScalingConfig, SharpenConfig};
 use crate::types::{ImageBuffer, ImageFormatKind, PixelFormat};
 
@@ -336,27 +340,55 @@ pub fn restore_document_image(
     };
     let illumination_ms = ill_t0.elapsed().as_secs_f64() * 1000.0;
 
-    // Stage 3.6: White-balance, contrast, grayscale, and/or Sauvola binarization.
+    // Capture shadow-normalized, geometry-aligned color reference & photo mask for ColorRestored mode.
+    let (color_mask, color_ref) = if config.tone.mode == ToneRestorationMode::ColorRestored {
+        let mask = detect_color_photo_mask(&illum_corrected, 24);
+        let cref = if mask.color_region_ratio > 0.0 {
+            Some(illum_corrected.clone())
+        } else {
+            None
+        };
+        (Some(mask), cref)
+    } else {
+        (None, None)
+    };
+
+    // Stage 3.6: White-balance, contrast, grayscale, Sauvola binarization, and `#FFFFFF` synthesis.
     cancel.check("pipeline_tone")?;
     let tone_t0 = Instant::now();
-    let tone_res = restore_document_tone(&illum_corrected, &config.tone, cancel)?;
+    let mut tone_res = restore_document_tone(&illum_corrected, &config.tone, cancel)?;
+    if config.enable_shadow_removal && config.tone.mode == ToneRestorationMode::ColorRestored {
+        let (whitened, _, _) =
+            synthesize_clean_white_background(&tone_res.image, &config.tone.sauvola, cancel)?;
+        tone_res.image = whitened;
+    }
     let tone_ms = tone_t0.elapsed().as_secs_f64() * 1000.0;
 
     // Stage 3.7: Scaling & edge-safe sharpening.
     cancel.check("pipeline_sharpen_scale")?;
     let ss_t0 = Instant::now();
-    let scaled = match config.scaling {
+    let (mut scaled, color_ref_scaled) = match config.scaling {
         Some(sc) => {
             let sr = scale_document_image(&tone_res.image, &sc, limits, cancel)?;
             if before_aligned.width != sr.image.width || before_aligned.height != sr.image.height {
                 before_aligned = scale_document_image(&before_aligned, &sc, limits, cancel)?.image;
             }
-            sr.image
+            let ref_s = match color_ref {
+                Some(ref r) => Some(scale_document_image(r, &sc, limits, cancel)?.image),
+                None => None,
+            };
+            (sr.image, ref_s)
         }
-        None => tone_res.image,
+        None => (tone_res.image, color_ref),
     };
 
-    let (final_image, edge_grad_before, edge_grad_after) = if config.enable_sharpen
+    if let (Some(ref ref_img), Some(ref mask)) = (&color_ref_scaled, &color_mask) {
+        if let Some(merged) = apply_color_region_preservation(&scaled, ref_img, mask, cancel)? {
+            scaled = merged;
+        }
+    }
+
+    let (mut final_image, edge_grad_before, edge_grad_after) = if config.enable_sharpen
         && config.tone.mode != ToneRestorationMode::SauvolaBinarized
     {
         let sh = sharpen_document_image(&scaled, &config.sharpen, cancel)?;
@@ -368,6 +400,12 @@ pub fn restore_document_image(
         let after_g = mean_edge_grad(&out_gray, scaled.width as usize, scaled.height as usize);
         (scaled, initial_edge, after_g)
     };
+    if let (Some(ref ref_img), Some(ref mask)) = (&color_ref_scaled, &color_mask) {
+        if let Some(merged) = apply_color_region_preservation(&final_image, ref_img, mask, cancel)?
+        {
+            final_image = merged;
+        }
+    }
     let sharpen_scale_ms = ss_t0.elapsed().as_secs_f64() * 1000.0;
 
     if config.tone.mode == ToneRestorationMode::SauvolaBinarized {

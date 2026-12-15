@@ -368,6 +368,105 @@ pub fn binarize_sauvola(
     Ok((result, radius))
 }
 
+/// Runs Sauvola local adaptive background segmentation (`binarize_sauvola`) and synthesizes
+/// clean `#FFFFFF` (`255`) paper across true background pixels while preserving crisp dark ink cores
+/// and 8-neighbor anti-aliased glyph boundaries (`2.2.1`).
+///
+/// Returns `(whitened_image, sauvola_radius_px, white_background_ratio)`.
+pub fn synthesize_clean_white_background(
+    image: &ImageBuffer,
+    config: &SauvolaConfig,
+    cancel: &CancelToken,
+) -> DocIntelResult<(ImageBuffer, usize, f64)> {
+    cancel.check("clean_white_start")?;
+    validate_sauvola_config(config)?;
+    if image.width < 2 || image.height < 2 {
+        return Err(DocIntelError::invalid_input(
+            "IMAGE_TOO_SMALL",
+            "clean-white synthesis requires at least 2x2 pixels",
+        ));
+    }
+
+    let (mask, radius) = binarize_sauvola(image, config, cancel)?;
+    let w = image.width as usize;
+    let h = image.height as usize;
+    let ch = image.format.channels();
+    let gray = image.to_gray8();
+
+    let mut out = image.data.clone();
+    let mut pure_white_px = 0_usize;
+
+    for y in 0..h {
+        if y % 64 == 0 {
+            cancel.check("clean_white_apply")?;
+        }
+        let y_lo = y.saturating_sub(1);
+        let y_hi = (y + 1).min(h - 1);
+        for x in 0..w {
+            let idx = y * w + x;
+            // Core dark strokes or low-luma filled shapes always remain untouched.
+            if mask.data[idx] == 0 || gray[idx] < 115 {
+                continue;
+            }
+            // Protect 1px anti-aliased boundary halos adjacent to core ink strokes.
+            let x_lo = x.saturating_sub(1);
+            let x_hi = (x + 1).min(w - 1);
+            let mut near_ink = false;
+            'nbr: for ny in y_lo..=y_hi {
+                for nx in x_lo..=x_hi {
+                    if mask.data[ny * w + nx] == 0 {
+                        near_ink = true;
+                        break 'nbr;
+                    }
+                }
+            }
+            if near_ink {
+                continue;
+            }
+
+            let off = idx * ch;
+            match image.format {
+                PixelFormat::Gray8 => out[off] = 255,
+                PixelFormat::Rgb8 => {
+                    out[off] = 255;
+                    out[off + 1] = 255;
+                    out[off + 2] = 255;
+                }
+                PixelFormat::Rgba8 => {
+                    out[off] = 255;
+                    out[off + 1] = 255;
+                    out[off + 2] = 255;
+                }
+            }
+            pure_white_px += 1;
+        }
+    }
+
+    let ratio = (pure_white_px as f64) / ((w * h).max(1) as f64);
+    let whitened = ImageBuffer::new(
+        image.width,
+        image.height,
+        image.format,
+        out,
+        image.header.clone(),
+    )?;
+    Ok((whitened, radius, ratio))
+}
+
+/// Returns default white-balance + contrast settings calibrated for clean `#FFFFFF` digital synthesis (`2.2.1`).
+#[must_use]
+pub fn clean_white_tone_config() -> ToneRestorationConfig {
+    ToneRestorationConfig {
+        mode: ToneRestorationMode::ColorRestored,
+        white_balance: WhiteBalanceConfig {
+            target_paper_luma: 252,
+            ..WhiteBalanceConfig::default()
+        },
+        contrast: ContrastConfig::default(),
+        sauvola: SauvolaConfig::default(),
+    }
+}
+
 /// Runs the configured end-to-end document tone restoration mode (`ColorRestored`,
 /// `GrayscaleEnhanced`, or `SauvolaBinarized`) and reports quantitative metrics.
 pub fn restore_document_tone(
@@ -900,6 +999,50 @@ mod tests {
         cancel.cancel();
         let canceled = restore_document_tone(&img, &ToneRestorationConfig::default(), &cancel);
         assert!(canceled.is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn clean_white_synthesis_lifts_textured_paper_to_pure_ffffff_preserving_ink_and_alpha(
+    ) -> DocIntelResult<()> {
+        let cancel = CancelToken::new();
+        let w = 160u32;
+        let h = 120u32;
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let is_text = (y == 40 || y == 41 || y == 70 || y == 71)
+                    && (20..140).contains(&x)
+                    && (x % 8) < 5;
+                let off = ((y * w + x) * 4) as usize;
+                if is_text {
+                    rgba[off] = 24;
+                    rgba[off + 1] = 24;
+                    rgba[off + 2] = 24;
+                } else {
+                    // Uneven off-white textured paper (`#D8D6CE..#ECEAE2`)
+                    let wave = ((x * 7 + y * 11) % 18) as u8;
+                    rgba[off] = 222 + wave;
+                    rgba[off + 1] = 219 + wave;
+                    rgba[off + 2] = 208 + wave;
+                }
+                rgba[off + 3] = 240;
+            }
+        }
+        let img = ImageBuffer::new(w, h, PixelFormat::Rgba8, rgba, None)?;
+        let (white_img, radius, ratio) =
+            synthesize_clean_white_background(&img, &SauvolaConfig::default(), &cancel)?;
+        assert!(radius >= 2);
+        assert!(ratio > 0.70, "expected majority paper whitened: {ratio}");
+        assert_eq!(white_img.format, PixelFormat::Rgba8);
+
+        // Background corner should now be pure `#FFFFFF` with preserved alpha `240`.
+        let bg_off = ((12 * w + 12) * 4) as usize;
+        assert_eq!(&white_img.data[bg_off..bg_off + 4], &[255, 255, 255, 240]);
+
+        // Text ink at (26, 40) (`26 % 8 == 2 < 5`) remains crisp dark stroke.
+        let ink_off = ((40 * w + 26) * 4) as usize;
+        assert!(white_img.data[ink_off] < 40);
         Ok(())
     }
 }

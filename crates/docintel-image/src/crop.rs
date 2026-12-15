@@ -199,10 +199,13 @@ pub fn detect_page_boundary(
     let otsu_thresh = otsu_threshold(&smoothed);
     let center_mean = sample_center_luma(&smoothed, w, h);
 
-    // Check if the entire frame is already a clean tightly cropped white/uniform page.
-    let full_frame_paper = border_stats.median >= 185.0
+    // Check if the entire frame is already a clean tightly cropped white/uniform page OR only
+    // 1-2 outer edges have directional shadow shading (not a surrounding table/desk border on >= 3 edges).
+    let contrasting_edges = count_contrasting_border_edges(&smoothed, w, h, center_mean);
+    let full_frame_paper = (border_stats.median >= 185.0
         && (center_mean - border_stats.median).abs() < 45.0
-        && border_stats.iqr < 32.0;
+        && border_stats.iqr < 32.0)
+        || contrasting_edges < 3;
 
     if full_frame_paper {
         let quad = PageQuad::full_frame();
@@ -328,8 +331,9 @@ pub fn detect_dark_margin_bounds(
         return Ok(None);
     }
 
-    // Dark border/gutter must be distinctly darker than interior paper median brightness.
-    let dark_thresh = (center_mean - 52.0).clamp(40.0, 165.0) as u8;
+    // Dark border/gutter must be genuinely dark charcoal/black border (`<= 95` luma), never
+    // cropping away readable paper falling under a soft cast shadow (~100-150 luma).
+    let dark_thresh = (center_mean - 80.0).clamp(30.0, 95.0) as u8;
     let y_lo = (h / 10).max(1);
     let y_hi = ((h * 9) / 10).min(h).max(y_lo + 1);
     let x_lo = (w / 10).max(1);
@@ -341,7 +345,7 @@ pub fn detect_dark_margin_bounds(
     let mut scratch = Vec::with_capacity(w.max(h));
     let mut left = 0usize;
     while left < max_lr
-        && col_median_luma(&smoothed, w, left, y_lo, y_hi, &mut scratch) <= dark_thresh
+        && col_median_luma(&gray_small, w, left, y_lo, y_hi, &mut scratch) <= dark_thresh
     {
         left += 1;
     }
@@ -349,7 +353,7 @@ pub fn detect_dark_margin_bounds(
     let mut right = 0usize;
     while right < max_lr
         && (w - 1 - right) > left
-        && col_median_luma(&smoothed, w, w - 1 - right, y_lo, y_hi, &mut scratch) <= dark_thresh
+        && col_median_luma(&gray_small, w, w - 1 - right, y_lo, y_hi, &mut scratch) <= dark_thresh
     {
         right += 1;
     }
@@ -357,7 +361,7 @@ pub fn detect_dark_margin_bounds(
     cancel.check("dark_margin_detect_tb")?;
     let mut top = 0usize;
     while top < max_tb
-        && row_median_luma(&smoothed, w, top, x_lo, x_hi, &mut scratch) <= dark_thresh
+        && row_median_luma(&gray_small, w, top, x_lo, x_hi, &mut scratch) <= dark_thresh
     {
         top += 1;
     }
@@ -365,7 +369,7 @@ pub fn detect_dark_margin_bounds(
     let mut bottom = 0usize;
     while bottom < max_tb
         && (h - 1 - bottom) > top
-        && row_median_luma(&smoothed, w, h - 1 - bottom, x_lo, x_hi, &mut scratch) <= dark_thresh
+        && row_median_luma(&gray_small, w, h - 1 - bottom, x_lo, x_hi, &mut scratch) <= dark_thresh
     {
         bottom += 1;
     }
@@ -404,6 +408,59 @@ pub fn detect_dark_margin_bounds(
     }
 
     Ok(Some(NormalizedBBox::new(x0, y0, x1, y1)?))
+}
+
+fn count_contrasting_border_edges(img: &[u8], w: usize, h: usize, center_mean: f32) -> usize {
+    let ring = ((w.min(h)) / 24).clamp(2, 10);
+    let x_lo = w / 5;
+    let x_hi = (w * 4 / 5).max(x_lo + 1);
+    let y_lo = h / 5;
+    let y_hi = (h * 4 / 5).max(y_lo + 1);
+    let mut scratch = Vec::with_capacity(w.max(h) * 4);
+
+    let edge_contrast = |samples: &mut Vec<u8>| -> bool {
+        if samples.is_empty() {
+            return false;
+        }
+        samples.sort_unstable();
+        let med = f32::from(samples[samples.len() / 2]);
+        (center_mean - med).abs() >= 38.0
+    };
+
+    let mut count = 0usize;
+    // Top edge
+    scratch.clear();
+    for y in 0..ring {
+        scratch.extend_from_slice(&img[y * w + x_lo..y * w + x_hi]);
+    }
+    if edge_contrast(&mut scratch) {
+        count += 1;
+    }
+    // Bottom edge
+    scratch.clear();
+    for y in (h.saturating_sub(ring))..h {
+        scratch.extend_from_slice(&img[y * w + x_lo..y * w + x_hi]);
+    }
+    if edge_contrast(&mut scratch) {
+        count += 1;
+    }
+    // Left edge
+    scratch.clear();
+    for y in y_lo..y_hi {
+        scratch.extend_from_slice(&img[y * w..y * w + ring.min(w)]);
+    }
+    if edge_contrast(&mut scratch) {
+        count += 1;
+    }
+    // Right edge
+    scratch.clear();
+    for y in y_lo..y_hi {
+        scratch.extend_from_slice(&img[y * w + w.saturating_sub(ring)..(y + 1) * w]);
+    }
+    if edge_contrast(&mut scratch) {
+        count += 1;
+    }
+    count
 }
 
 fn col_median_luma(
