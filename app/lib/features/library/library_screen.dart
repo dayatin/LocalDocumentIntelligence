@@ -10,12 +10,15 @@ import 'package:go_router/go_router.dart';
 import '../../core/config/app_info.dart';
 import '../../core/ffi/docintel_ffi_service.dart';
 import '../../core/layout/breakpoints.dart';
+import '../../core/navigation/app_destinations.dart';
 import '../../core/navigation/app_router.dart';
 import '../../core/platform/file_picker_service.dart';
+import '../../core/settings/app_settings_controller.dart';
 import '../../core/theme/app_tokens.dart';
 import '../../core/widgets/adaptive_drop_zone.dart';
 import '../../core/widgets/zero_egress_quickstart_card.dart';
 import '../batch/batch_restoration_controller.dart';
+import '../models/models_controller.dart';
 import 'library_controller.dart';
 
 class SelectedDocumentsNotifier extends Notifier<List<SelectedDocumentFile>> {
@@ -397,6 +400,164 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
         .exportSelectedDocumentsMarkdown(dstDir);
   }
 
+  Future<void> _handleLibraryImportOcrBundle() async {
+    final ModelsController modelsCtrl =
+        ref.read(modelsControllerProvider.notifier);
+    final SelectedDocumentFile? picked = await modelsCtrl.pickPackageFile();
+    if (picked == null || !mounted) {
+      return;
+    }
+    if (picked.name.toLowerCase().endsWith('.json')) {
+      await modelsCtrl.importOfflineBundleFromManifestPath(picked.path);
+    } else {
+      GoRouter.maybeOf(context)?.go(AppDestination.models.path);
+    }
+  }
+
+  Widget _buildOcrRemediationCard({
+    required BuildContext context,
+    required ColorScheme colors,
+    required TextTheme text,
+    required LibraryState lib,
+    required LibraryController ctrl,
+  }) {
+    final FfiOcrEngineStatus ocr = lib.ocrEngineStatus!;
+    final AppSettingsState settings = ref.watch(appSettingsProvider);
+    final ModelsState modelState = ref.watch(modelsControllerProvider);
+    final ModelsController modelsCtrl =
+        ref.read(modelsControllerProvider.notifier);
+    final bool needsSetup = !ocr.ready;
+    final bool busy = lib.isBusy || modelState.isBusy;
+
+    return Card(
+      key: const Key('library-ocr-remediation-card'),
+      color: needsSetup
+          ? colors.errorContainer.withValues(alpha: 0.45)
+          : colors.secondaryContainer.withValues(alpha: 0.45),
+      child: Padding(
+        padding: const EdgeInsets.all(AppTokens.spaceMd),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Icon(
+                  needsSetup
+                      ? Icons.document_scanner_outlined
+                      : Icons.auto_fix_high_outlined,
+                  color: needsSetup ? colors.error : colors.secondary,
+                ),
+                const SizedBox(width: AppTokens.spaceSm),
+                Expanded(
+                  child: Text(
+                    needsSetup
+                        ? 'Local OCR Engine Needs Setup'
+                        : 'Using Tesseract Fallback (${ocr.supportedLanguages.length} lang(s))',
+                    style: text.titleSmall,
+                  ),
+                ),
+                IconButton(
+                  key: const Key('library-remediate-refresh-button'),
+                  tooltip: 'Refresh OCR Readiness',
+                  onPressed: busy ? null : () => ctrl.refreshOcrStatus(),
+                  icon: const Icon(Icons.refresh, size: 18),
+                ),
+              ],
+            ),
+            const SizedBox(height: AppTokens.spaceXs),
+            Text(
+              ocr.diagnosticMessage ??
+                  'Import a verified offline OCR bundle, download a starter pack, or install Tesseract locally.',
+              style: text.bodySmall,
+            ),
+            const SizedBox(height: AppTokens.spaceXs),
+            SwitchListTile.adaptive(
+              key: const Key('library-remediate-offline-lock-switch'),
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Offline Lock'),
+              subtitle: Text(
+                settings.offlineLockEnabled
+                    ? 'On — only local bundle imports permitted'
+                    : 'Off — signed starter pack downloads permitted',
+                style: text.bodySmall?.copyWith(color: colors.onSurfaceVariant),
+              ),
+              value: settings.offlineLockEnabled,
+              onChanged: busy
+                  ? null
+                  : (bool next) => ref
+                      .read(appSettingsProvider.notifier)
+                      .setOfflineLock(next),
+            ),
+            if (modelState.statusMessage != null) ...<Widget>[
+              Text(
+                modelState.statusMessage!,
+                style: text.bodySmall?.copyWith(color: colors.primary),
+              ),
+              const SizedBox(height: AppTokens.spaceXs),
+            ],
+            if (modelState.errorMessage != null) ...<Widget>[
+              Text(
+                modelState.errorMessage!,
+                style: text.bodySmall?.copyWith(color: colors.error),
+              ),
+              const SizedBox(height: AppTokens.spaceXs),
+            ],
+            Wrap(
+              spacing: AppTokens.spaceSm,
+              runSpacing: AppTokens.spaceXs,
+              children: <Widget>[
+                FilledButton.icon(
+                  key: const Key('library-remediate-import-button'),
+                  onPressed: busy ? null : _handleLibraryImportOcrBundle,
+                  icon: const Icon(Icons.folder_open_outlined, size: 18),
+                  label: const Text('Import OCR Bundle'),
+                ),
+                FilledButton.tonalIcon(
+                  key: const Key('library-remediate-download-button'),
+                  onPressed: busy
+                      ? null
+                      : () => modelsCtrl.downloadRecommendedStarterPack(
+                            offlineLockEnabled: settings.offlineLockEnabled,
+                            unlockOfflineLock: settings.offlineLockEnabled,
+                          ),
+                  icon: Icon(
+                    settings.offlineLockEnabled
+                        ? Icons.lock_open_outlined
+                        : Icons.cloud_download_outlined,
+                    size: 18,
+                  ),
+                  label: Text(
+                    settings.offlineLockEnabled
+                        ? 'Unlock & Download Starter Pack'
+                        : 'Download Starter Pack',
+                  ),
+                ),
+                if (ocr.tesseractAvailable)
+                  OutlinedButton.icon(
+                    key: const Key('library-remediate-use-tesseract-button'),
+                    onPressed:
+                        busy ? null : modelsCtrl.activateTesseractFallback,
+                    icon: const Icon(Icons.terminal_outlined, size: 18),
+                    label: Text(
+                      'Use Tesseract (${ocr.supportedLanguages.isEmpty ? 'default' : ocr.supportedLanguages.join(', ')})',
+                    ),
+                  ),
+                TextButton.icon(
+                  key: const Key('library-remediate-open-models-button'),
+                  onPressed: () =>
+                      GoRouter.maybeOf(context)?.go(AppDestination.models.path),
+                  icon: const Icon(Icons.memory_outlined, size: 18),
+                  label: const Text('Open Models'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> _confirmAndDeleteSelectedDocuments(int count) async {
     final bool? confirmed = await showDialog<bool>(
       context: context,
@@ -612,6 +773,26 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                                 ),
                               ),
                             ),
+                            if (lib.ocrEngineStatus != null)
+                              ActionChip(
+                                key: const Key('library-ocr-backend-chip'),
+                                avatar: Icon(
+                                  lib.ocrEngineStatus!.ready
+                                      ? Icons.check_circle_outline
+                                      : Icons.warning_amber_outlined,
+                                  size: 18,
+                                  color: lib.ocrEngineStatus!.ready
+                                      ? semantic.offlineVerified
+                                      : colors.error,
+                                ),
+                                label: Text(
+                                  lib.ocrEngineStatus!.ready
+                                      ? 'OCR Ready · ${lib.ocrEngineStatus!.activeBackend}'
+                                      : 'OCR Needs Bundle',
+                                ),
+                                onPressed: () => GoRouter.maybeOf(context)
+                                    ?.go(AppDestination.models.path),
+                              ),
                           ],
                         ),
                         const SizedBox(height: AppTokens.spaceSm),
@@ -740,6 +921,19 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                     ),
                   ),
                 ),
+                if (lib.ocrEngineStatus != null &&
+                    (!lib.ocrEngineStatus!.ready ||
+                        lib.ocrEngineStatus!.activeBackend ==
+                            'tesseract_cli_v1')) ...<Widget>[
+                  const SizedBox(height: AppTokens.spaceSm),
+                  _buildOcrRemediationCard(
+                    context: context,
+                    colors: colors,
+                    text: text,
+                    lib: lib,
+                    ctrl: ctrl,
+                  ),
+                ],
                 if (lib.batchOcrQueue.isNotEmpty) ...<Widget>[
                   const SizedBox(height: AppTokens.spaceMd),
                   _buildBatchOcrQueueCard(

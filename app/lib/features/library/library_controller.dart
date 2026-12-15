@@ -402,6 +402,53 @@ class LibraryController extends Notifier<LibraryState> {
     }
   }
 
+  /// Applies an externally refreshed [FfiOcrEngineStatus] (e.g., from [ModelsController]) immediately (`1.1.2`).
+  void applyExternalOcrStatus(FfiOcrEngineStatus status) {
+    if (_disposed) {
+      return;
+    }
+    state = state.copyWith(
+      ocrEngineStatus: status,
+      clearMessages: status.ready && state.errorMessage != null,
+      statusMessage: status.ready
+          ? 'OCR backend ready (${status.activeBackend}).'
+          : state.statusMessage,
+    );
+  }
+
+  /// Re-probes `getOcrEngineStatus` immediately without reloading the whole document table (`1.1.2`).
+  Future<FfiOcrEngineStatus?> refreshOcrStatus({bool quiet = false}) async {
+    try {
+      final String modelsDir = await _ensureModelsDir();
+      if (_disposed) {
+        return null;
+      }
+      final FfiOcrEngineStatus status =
+          await ref.read(docIntelFfiProvider).getOcrEngineStatus(
+                modelsDir: modelsDir,
+              );
+      if (_disposed) {
+        return null;
+      }
+      state = state.copyWith(
+        modelsDirPath: modelsDir,
+        ocrEngineStatus: status,
+        clearMessages: !quiet,
+        statusMessage: !quiet
+            ? (status.ready
+                ? 'OCR backend ready (${status.activeBackend}, ${status.supportedLanguages.length} lang(s)).'
+                : (status.diagnosticMessage ?? 'OCR setup still incomplete.'))
+            : null,
+      );
+      return status;
+    } catch (err) {
+      if (!_disposed && !quiet) {
+        state = state.copyWith(errorMessage: 'OCR readiness check failed: $err');
+      }
+      return null;
+    }
+  }
+
   /// Imports user-picked local files into the content-addressed BlobStore & SQLite/FTS5 index.
   Future<void> importPickedFiles(
     List<SelectedDocumentFile> files, {

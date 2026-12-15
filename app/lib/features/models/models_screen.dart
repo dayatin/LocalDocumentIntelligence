@@ -129,22 +129,44 @@ class _ModelsScreenState extends ConsumerState<ModelsScreen> {
                           ),
                         ],
                       ),
-                      const SizedBox(height: AppTokens.spaceSm),
+                      const SizedBox(height: AppTokens.spaceXs),
                       _HardwareCapabilitySummary(
                         report: modelState.hardwareReport,
                         ocrStatus: modelState.ocrEngineStatus,
                       ),
-                      const SizedBox(height: AppTokens.spaceSm),
-                      Text(
-                        settings.offlineLockEnabled
-                            ? 'Offline Lock is active: optional HTTPS model downloads are disabled. Local file import with Ed25519 + SHA-256 verification is enforced.'
-                            : 'Optional HTTPS downloads are permitted for signed models and language packs only. Document contents are never transmitted.',
-                        key: const Key('models-offline-status'),
-                        style: text.bodyMedium?.copyWith(
-                          color: colors.onSurfaceVariant,
+                      const SizedBox(height: AppTokens.spaceXs),
+                      SwitchListTile.adaptive(
+                        key: const Key('models-inline-offline-lock-switch'),
+                        dense: true,
+                        visualDensity: VisualDensity.compact,
+                        contentPadding: EdgeInsets.zero,
+                        secondary: Icon(
+                          settings.offlineLockEnabled
+                              ? Icons.lock_outline
+                              : Icons.lock_open_outlined,
+                          size: 20,
+                          color: settings.offlineLockEnabled
+                              ? colors.primary
+                              : colors.onSurfaceVariant,
                         ),
+                        title: const Text('Offline Lock (Block Network Fetches)'),
+                        subtitle: Text(
+                          settings.offlineLockEnabled
+                              ? 'Offline Lock is active: local file import with Ed25519 + SHA-256 verification enforced.'
+                              : 'Optional HTTPS downloads are permitted for signed model packs only.',
+                          key: const Key('models-offline-status'),
+                          style: text.bodySmall?.copyWith(
+                            color: colors.onSurfaceVariant,
+                          ),
+                        ),
+                        value: settings.offlineLockEnabled,
+                        onChanged: modelState.isBusy
+                            ? null
+                            : (bool next) => ref
+                                .read(appSettingsProvider.notifier)
+                                .setOfflineLock(next),
                       ),
-                      const SizedBox(height: AppTokens.spaceMd),
+                      const SizedBox(height: AppTokens.spaceXs),
                       Wrap(
                         spacing: AppTokens.spaceSm,
                         runSpacing: AppTokens.spaceSm,
@@ -159,13 +181,33 @@ class _ModelsScreenState extends ConsumerState<ModelsScreen> {
                           ),
                           FilledButton.tonalIcon(
                             key: const Key('models-open-settings-button'),
-                            onPressed: () =>
-                                context.go(AppDestination.settings.path),
+                            onPressed: () => GoRouter.maybeOf(context)
+                                ?.go(AppDestination.settings.path),
                             icon: const Icon(Icons.tune),
                             label: const Text('Manage Offline Lock in Settings'),
                           ),
                         ],
                       ),
+                      if (modelState.ocrEngineStatus != null &&
+                          (!modelState.ocrEngineStatus!.ready ||
+                              modelState.ocrEngineStatus!.activeBackend ==
+                                  'tesseract_cli_v1')) ...<Widget>[
+                        const SizedBox(height: AppTokens.spaceSm),
+                        _OcrRemediationCard(
+                          ocrStatus: modelState.ocrEngineStatus!,
+                          offlineLockEnabled: settings.offlineLockEnabled,
+                          isBusy: modelState.isBusy,
+                          onImportLocalBundle: _handleOfflinePickAndImport,
+                          onUnlockAndDownloadRecommended: () => controller
+                              .downloadRecommendedStarterPack(
+                            offlineLockEnabled: settings.offlineLockEnabled,
+                            unlockOfflineLock: settings.offlineLockEnabled,
+                          ),
+                          onUseDetectedTesseract:
+                              controller.activateTesseractFallback,
+                          onRefreshStatus: controller.refreshOcrStatus,
+                        ),
+                      ],
                       if (modelState.statusMessage != null) ...<Widget>[
                         const SizedBox(height: AppTokens.spaceSm),
                         Text(
@@ -465,6 +507,150 @@ class _ModelsScreenState extends ConsumerState<ModelsScreen> {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _OcrRemediationCard extends StatelessWidget {
+  const _OcrRemediationCard({
+    required this.ocrStatus,
+    required this.offlineLockEnabled,
+    required this.isBusy,
+    required this.onImportLocalBundle,
+    required this.onUnlockAndDownloadRecommended,
+    required this.onUseDetectedTesseract,
+    required this.onRefreshStatus,
+  });
+
+  final FfiOcrEngineStatus ocrStatus;
+  final bool offlineLockEnabled;
+  final bool isBusy;
+  final VoidCallback onImportLocalBundle;
+  final VoidCallback onUnlockAndDownloadRecommended;
+  final VoidCallback onUseDetectedTesseract;
+  final VoidCallback onRefreshStatus;
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    final TextTheme text = Theme.of(context).textTheme;
+    final bool needsSetup = !ocrStatus.ready;
+
+    return Container(
+      key: const Key('models-remediation-card'),
+      width: double.infinity,
+      padding: const EdgeInsets.all(AppTokens.spaceMd),
+      decoration: BoxDecoration(
+        color: needsSetup
+            ? colors.errorContainer.withValues(alpha: 0.35)
+            : colors.secondaryContainer.withValues(alpha: 0.45),
+        borderRadius: BorderRadius.circular(AppTokens.radiusSm),
+        border: Border.all(
+          color: needsSetup ? colors.error : colors.secondary,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Icon(
+                needsSetup
+                    ? Icons.build_circle_outlined
+                    : Icons.auto_fix_high_outlined,
+                color: needsSetup ? colors.error : colors.secondary,
+              ),
+              const SizedBox(width: AppTokens.spaceSm),
+              Expanded(
+                child: Text(
+                  needsSetup
+                      ? 'One-Click OCR Setup Remediation'
+                      : 'Tesseract Fallback Active — Optional PaddleOCR Upgrade',
+                  style: text.titleSmall,
+                ),
+              ),
+              IconButton(
+                key: const Key('models-remediate-refresh-button'),
+                tooltip: 'Refresh OCR Readiness',
+                onPressed: isBusy ? null : onRefreshStatus,
+                icon: const Icon(Icons.refresh, size: 18),
+              ),
+            ],
+          ),
+          const SizedBox(height: AppTokens.spaceXs),
+          Text(
+            ocrStatus.diagnosticMessage ??
+                (needsSetup
+                    ? 'Import a verified local OCR bundle (det + rec ONNX + dict), download a signed starter pack, or install Tesseract locally.'
+                    : 'Local Tesseract is active. You can also import or download a PaddleOCR ONNX bundle for accelerated recognition.'),
+            style: text.bodySmall,
+          ),
+          if (ocrStatus.tesseractAvailable) ...<Widget>[
+            const SizedBox(height: AppTokens.spaceSm),
+            Wrap(
+              spacing: AppTokens.spaceSm,
+              runSpacing: AppTokens.spaceXs,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: <Widget>[
+                Chip(
+                  key: const Key('models-tesseract-detected-chip'),
+                  avatar: Icon(
+                    Icons.terminal_outlined,
+                    size: 16,
+                    color: colors.primary,
+                  ),
+                  label: Text(
+                    'Tesseract Detected (${ocrStatus.supportedLanguages.isEmpty ? 'default' : ocrStatus.supportedLanguages.join(', ')})',
+                  ),
+                  visualDensity: VisualDensity.compact,
+                ),
+                if (ocrStatus.tesseractBinaryPath != null)
+                  Text(
+                    ocrStatus.tesseractBinaryPath!,
+                    style: text.bodySmall?.copyWith(
+                      color: colors.onSurfaceVariant,
+                    ),
+                  ),
+              ],
+            ),
+          ],
+          const SizedBox(height: AppTokens.spaceSm),
+          Wrap(
+            spacing: AppTokens.spaceSm,
+            runSpacing: AppTokens.spaceXs,
+            children: <Widget>[
+              FilledButton.icon(
+                key: const Key('models-remediate-import-button'),
+                onPressed: isBusy ? null : onImportLocalBundle,
+                icon: const Icon(Icons.folder_open_outlined, size: 18),
+                label: const Text('Import Local Bundle'),
+              ),
+              FilledButton.tonalIcon(
+                key: const Key('models-remediate-download-button'),
+                onPressed: isBusy ? null : onUnlockAndDownloadRecommended,
+                icon: Icon(
+                  offlineLockEnabled
+                      ? Icons.lock_open_outlined
+                      : Icons.cloud_download_outlined,
+                  size: 18,
+                ),
+                label: Text(
+                  offlineLockEnabled
+                      ? 'Unlock & Download Starter Pack'
+                      : 'Download Recommended Starter Pack',
+                ),
+              ),
+              if (ocrStatus.tesseractAvailable)
+                OutlinedButton.icon(
+                  key: const Key('models-use-tesseract-button'),
+                  onPressed: isBusy ? null : onUseDetectedTesseract,
+                  icon: const Icon(Icons.check_circle_outline, size: 18),
+                  label: const Text('Use Detected Tesseract'),
+                ),
+            ],
+          ),
+        ],
       ),
     );
   }

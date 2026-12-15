@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/ffi/docintel_ffi_service.dart';
 import '../../core/platform/app_paths.dart';
 import '../../core/platform/file_picker_service.dart';
+import '../../core/settings/app_settings_controller.dart';
 import '../library/library_controller.dart';
 
 /// Immutable UI state for [`ModelsController`] (`REQ-AI-005`, `v2-3.1.1`).
@@ -158,6 +159,11 @@ class ModelsController extends Notifier<ModelsState> {
         curatedPacks: packs,
         isLoading: false,
       );
+      if (ocrStatus != null) {
+        ref
+            .read(libraryControllerProvider.notifier)
+            .applyExternalOcrStatus(ocrStatus);
+      }
     } catch (err) {
       if (!_disposed) {
         state = state.copyWith(
@@ -177,6 +183,124 @@ class ModelsController extends Notifier<ModelsState> {
     }
   }
 
+  /// Re-queries models + OCR backend readiness after any mutation and syncs [LibraryController] (`1.1.2`).
+  Future<(List<FfiInstalledModelRecord>, FfiOcrEngineStatus?)>
+      _refreshCatalogAndStatus(
+    DocIntelFfiService ffi,
+    String modelsDir,
+  ) async {
+    final List<FfiInstalledModelRecord> updated =
+        await ffi.listInstalledModels(modelsDir: modelsDir);
+    FfiOcrEngineStatus? ocrStatus = state.ocrEngineStatus;
+    try {
+      ocrStatus = await ffi.getOcrEngineStatus(modelsDir: modelsDir);
+    } catch (_) {}
+    if (!_disposed && ocrStatus != null) {
+      ref
+          .read(libraryControllerProvider.notifier)
+          .applyExternalOcrStatus(ocrStatus);
+    }
+    return (updated, ocrStatus);
+  }
+
+  /// Instantly re-probes OCR readiness (`getOcrEngineStatus`) across Models and Library (`1.1.2`).
+  Future<FfiOcrEngineStatus?> refreshOcrStatus() async {
+    try {
+      final String modelsDir = await _ensureModelsDir();
+      if (_disposed) {
+        return null;
+      }
+      final FfiOcrEngineStatus status =
+          await ref.read(docIntelFfiProvider).getOcrEngineStatus(
+                modelsDir: modelsDir,
+              );
+      if (_disposed) {
+        return null;
+      }
+      state = state.copyWith(
+        modelsDirPath: modelsDir,
+        ocrEngineStatus: status,
+        statusMessage: status.ready
+            ? 'OCR backend ready (${status.activeBackend}, ${status.supportedLanguages.length} lang(s)).'
+            : (status.diagnosticMessage ?? 'OCR setup still incomplete.'),
+        clearMessages: true,
+      );
+      ref
+          .read(libraryControllerProvider.notifier)
+          .applyExternalOcrStatus(status);
+      return status;
+    } catch (err) {
+      if (!_disposed) {
+        state = state.copyWith(
+          errorMessage: 'OCR readiness check failed: $err',
+        );
+      }
+      return null;
+    }
+  }
+
+  /// Verifies and activates detected local Tesseract CLI fallback immediately (`1.1.2`).
+  Future<void> activateTesseractFallback() async {
+    final FfiOcrEngineStatus? status = await refreshOcrStatus();
+    if (_disposed || status == null) {
+      return;
+    }
+    if (status.tesseractAvailable) {
+      final String langs = status.supportedLanguages.isEmpty
+          ? 'default'
+          : status.supportedLanguages.join(', ');
+      state = state.copyWith(
+        ocrEngineStatus: status,
+        statusMessage:
+            'Local Tesseract CLI active (${status.tesseractBinaryPath ?? 'detected'} · languages: $langs).',
+        clearMessages: true,
+      );
+    } else {
+      state = state.copyWith(
+        errorMessage: status.diagnosticMessage ??
+            'Local Tesseract binary was not detected on this device.',
+      );
+    }
+  }
+
+  /// Downloads the device-recommended curated starter pack with optional inline Offline Lock unlock (`1.1.2`).
+  Future<void> downloadRecommendedStarterPack({
+    required bool offlineLockEnabled,
+    bool unlockOfflineLock = false,
+  }) async {
+    if (state.activeDownloadJobId != null) {
+      return;
+    }
+    bool effectiveLock = offlineLockEnabled;
+    if (effectiveLock && unlockOfflineLock) {
+      await ref.read(appSettingsProvider.notifier).setOfflineLock(false);
+      effectiveLock = false;
+    }
+    if (state.curatedPacks.isEmpty || state.hardwareReport == null) {
+      await refresh(quiet: true);
+    }
+    if (_disposed) {
+      return;
+    }
+    final List<FfiCuratedStarterPack> packs = state.curatedPacks;
+    if (packs.isEmpty) {
+      state = state.copyWith(
+        errorMessage: 'No curated starter packs available in offline catalog.',
+      );
+      return;
+    }
+    final FfiModelPackageTier? recTier = state.hardwareReport?.recommendedModelTier;
+    final FfiCuratedStarterPack chosen = packs.firstWhere(
+      (FfiCuratedStarterPack p) => recTier != null && p.tier == recTier,
+      orElse: () => packs.first,
+    );
+    await downloadVerifiedBundle(
+      manifestUrl: chosen.manifestUrl,
+      offlineLockEnabled: effectiveLock,
+      userOptInConfirmed: true,
+    );
+  }
+
   /// Imports a verified offline bundle (`manifest.json`) from disk with zero network calls.
   Future<void> importOfflineBundleFromManifestPath(String manifestPath) async {
     state = state.copyWith(isBusy: true, clearMessages: true);
@@ -188,11 +312,12 @@ class ModelsController extends Notifier<ModelsState> {
         modelsDir: modelsDir,
         bundleDir: bundleDir,
       );
-      final List<FfiInstalledModelRecord> updated =
-          await ffi.listInstalledModels(modelsDir: modelsDir);
+      final (List<FfiInstalledModelRecord> updated, FfiOcrEngineStatus? ocr) =
+          await _refreshCatalogAndStatus(ffi, modelsDir);
       state = state.copyWith(
         modelsDirPath: modelsDir,
         models: updated,
+        ocrEngineStatus: ocr,
         isBusy: false,
         statusMessage:
             'Imported offline bundle ${rec.packageId} (${rec.version}) cleanly.',
@@ -229,11 +354,12 @@ class ModelsController extends Notifier<ModelsState> {
         onnxPath: onnxPath,
         expectedSha256: expectedSha256,
       );
-      final List<FfiInstalledModelRecord> updated =
-          await ffi.listInstalledModels(modelsDir: modelsDir);
+      final (List<FfiInstalledModelRecord> updated, FfiOcrEngineStatus? ocr) =
+          await _refreshCatalogAndStatus(ffi, modelsDir);
       state = state.copyWith(
         modelsDirPath: modelsDir,
         models: updated,
+        ocrEngineStatus: ocr,
         isBusy: false,
         statusMessage:
             'Imported offline file ${rec.packageId} (${rec.version}).',
@@ -284,11 +410,12 @@ class ModelsController extends Notifier<ModelsState> {
         modelsDir: modelsDir,
         packageId: packageId,
       );
-      final List<FfiInstalledModelRecord> updated =
-          await ffi.listInstalledModels(modelsDir: modelsDir);
+      final (List<FfiInstalledModelRecord> updated, FfiOcrEngineStatus? ocr) =
+          await _refreshCatalogAndStatus(ffi, modelsDir);
       state = state.copyWith(
         modelsDirPath: modelsDir,
         models: updated,
+        ocrEngineStatus: ocr,
         isBusy: false,
         statusMessage: 'Removed model package $packageId.',
       );
@@ -311,11 +438,12 @@ class ModelsController extends Notifier<ModelsState> {
         packageId: packageId,
         targetVersion: targetVersion,
       );
-      final List<FfiInstalledModelRecord> updated =
-          await ffi.listInstalledModels(modelsDir: modelsDir);
+      final (List<FfiInstalledModelRecord> updated, FfiOcrEngineStatus? ocr) =
+          await _refreshCatalogAndStatus(ffi, modelsDir);
       state = state.copyWith(
         modelsDirPath: modelsDir,
         models: updated,
+        ocrEngineStatus: ocr,
         isBusy: false,
         statusMessage:
             'Rolled back ${rolled.packageId} cleanly to ${rolled.version}.',
@@ -416,12 +544,8 @@ class ModelsController extends Notifier<ModelsState> {
         return;
       }
 
-      final List<FfiInstalledModelRecord> updated =
-          await ffi.listInstalledModels(modelsDir: modelsDir);
-      FfiOcrEngineStatus? ocrStatus = state.ocrEngineStatus;
-      try {
-        ocrStatus = await ffi.getOcrEngineStatus(modelsDir: modelsDir);
-      } catch (_) {}
+      final (List<FfiInstalledModelRecord> updated, FfiOcrEngineStatus? ocrStatus) =
+          await _refreshCatalogAndStatus(ffi, modelsDir);
       if (_disposed) {
         return;
       }

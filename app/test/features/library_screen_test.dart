@@ -52,6 +52,7 @@ class _FakeLibraryFfiService extends DocIntelFfiService {
   int simulatedInitialIndexedPages = 2;
   int streamCalls = 0;
   bool ocrEngineReady = true;
+  bool simulatedTesseractAvailable = false;
   bool hangOcrUntilCancel = false;
   String? lastCancelledJobId;
   String? lastSearchableDstPath;
@@ -266,19 +267,59 @@ class _FakeLibraryFfiService extends DocIntelFfiService {
   }
 
   @override
-  Future<FfiOcrEngineStatus> getOcrEngineStatus({
+  Future<List<FfiInstalledModelRecord>> listInstalledModels({
     required String modelsDir,
   }) async =>
-      FfiOcrEngineStatus(
-        ready: ocrEngineReady,
-        ortAvailable: true,
-        tesseractAvailable: false,
-        readyPackIds: ocrEngineReady ? const <String>['ppocr-test'] : const <String>[],
-        supportedLanguages: ocrEngineReady ? const <String>['en'] : const <String>[],
-        activeBackend: ocrEngineReady ? 'paddle_ort_v1' : 'unavailable',
-        diagnosticMessage:
-            ocrEngineReady ? null : 'No verified OCR model bundle installed.',
-      );
+      const <FfiInstalledModelRecord>[];
+
+  @override
+  Future<FfiInstalledModelRecord> importOfflineModelBundle({
+    required String modelsDir,
+    required String bundleDir,
+  }) async {
+    ocrEngineReady = true;
+    return FfiInstalledModelRecord(
+      packageId: 'ppocr-v4-remediated',
+      version: '4.0.0',
+      kind: FfiModelPackageKind.ocrBundle,
+      tier: FfiModelPackageTier.tiny,
+      license: 'Apache-2.0',
+      languages: const <String>['en'],
+      installDir: '$modelsDir/packages/ppocr-v4-remediated',
+      source: FfiModelInstallSource.offlineLocalFile,
+      totalBytes: BigInt.from(2048),
+      verifiedSha256: 'a'.padRight(64, 'b'),
+      signerKeyId: null,
+      signatureVerified: false,
+      installedAtEpochSecs: BigInt.from(1700000000),
+    );
+  }
+
+  @override
+  Future<FfiOcrEngineStatus> getOcrEngineStatus({
+    required String modelsDir,
+  }) async {
+    final bool anyReady = ocrEngineReady || simulatedTesseractAvailable;
+    return FfiOcrEngineStatus(
+      ready: anyReady,
+      ortAvailable: true,
+      tesseractAvailable: simulatedTesseractAvailable,
+      tesseractBinaryPath:
+          simulatedTesseractAvailable ? 'C:/Tesseract-OCR/tesseract.exe' : null,
+      readyPackIds: ocrEngineReady ? const <String>['ppocr-test'] : const <String>[],
+      supportedLanguages: ocrEngineReady
+          ? const <String>['en']
+          : (simulatedTesseractAvailable ? const <String>['en', 'de'] : const <String>[]),
+      activeBackend: ocrEngineReady
+          ? 'paddle_ort_v1'
+          : (simulatedTesseractAvailable ? 'tesseract_cli_v1' : 'unavailable'),
+      diagnosticMessage: ocrEngineReady
+          ? null
+          : (simulatedTesseractAvailable
+              ? 'Using local Tesseract fallback (2 language(s) ready).'
+              : 'No verified OCR model bundle installed.'),
+    );
+  }
 
   @override
   Future<bool> cancelJob(String jobId) async {
@@ -1141,6 +1182,69 @@ void main() {
     tester.view.physicalSize = const Size(390, 844);
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('library-empty-quickstart-card')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'LibraryScreen surfaces OCR remediation card, toggles Offline Lock inline, activates Tesseract, and imports local bundle with instant status refresh (1.1.2)',
+      (WidgetTester tester) async {
+    final Directory tempDir =
+        Directory.systemTemp.createTempSync('docintel_lib_remediate_');
+    addTearDown(() {
+      if (tempDir.existsSync()) {
+        tempDir.deleteSync(recursive: true);
+      }
+    });
+    final String sep = Platform.pathSeparator;
+    final File manifestFile = File('${tempDir.path}${sep}manifest.json')
+      ..writeAsStringSync('{}');
+
+    final _FakeLibraryFfiService fakeFfi = _FakeLibraryFfiService()
+      ..ocrEngineReady = false
+      ..simulatedTesseractAvailable = true;
+
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        key: const ValueKey<String>('library-remediate-112-scope'),
+        overrides: [
+          docIntelFfiProvider.overrideWithValue(fakeFfi),
+          fileSelectorBackendProvider.overrideWithValue(
+            _TestFileSelectorBackend(manifestFile.path, 'manifest.json'),
+          ),
+          libraryWorkspaceDirOverrideProvider.overrideWithValue(tempDir.path),
+          modelsDirOverrideProvider.overrideWithValue('${tempDir.path}${sep}models'),
+        ],
+        child: const MaterialApp(home: Scaffold(body: LibraryScreen())),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 1. Tesseract fallback banner + remediation controls visible cleanly.
+    expect(find.byKey(const Key('library-ocr-backend-chip')), findsOneWidget);
+    expect(find.textContaining('OCR Ready · tesseract_cli_v1'), findsOneWidget);
+    expect(find.byKey(const Key('library-ocr-remediation-card')), findsOneWidget);
+    expect(find.byKey(const Key('library-remediate-offline-lock-switch')), findsOneWidget);
+
+    // 2. Toggle Offline Lock inline cleanly.
+    await tester.tap(find.byKey(const Key('library-remediate-offline-lock-switch')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Off — signed starter pack downloads permitted'), findsOneWidget);
+
+    // 3. One-click Use Detected Tesseract activates fallback cleanly.
+    await tester.tap(find.byKey(const Key('library-remediate-use-tesseract-button')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Local Tesseract CLI active'), findsOneWidget);
+
+    // 4. One-click Import OCR Bundle installs bundle & refreshes Library OCR chip to paddle_ort_v1.
+    await tester.tap(find.byKey(const Key('library-remediate-import-button')));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('OCR Ready · paddle_ort_v1'), findsOneWidget);
+    expect(find.byKey(const Key('library-ocr-remediation-card')), findsNothing);
     expect(tester.takeException(), isNull);
   });
 }

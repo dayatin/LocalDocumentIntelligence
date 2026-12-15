@@ -1111,3 +1111,15 @@
 - `cargo fmt --all -- --check` (`0` diffs), `cargo clippy -p docintel-ocr -p docintel-ai -p docintel-ffi --all-targets -- -D warnings` (`0` warnings), `cargo deny --offline check` (`advisories ok, bans ok, licenses ok, sources ok`).
 - `cargo test -p docintel-ocr -p docintel-ai -p docintel-ffi --locked` → `docintel-ai` `27/27`, `docintel-ffi` `32/32`, `docintel-ocr` `23/23` (`100%` pass).
 - `cargo build -p docintel-ffi --locked` + `flutter test test/core/ffi_bridge_test.dart --timeout 30s` (`23/23` live `docintel_ffi.dll` integration tests passed).
+
+## [Subphase 1.1.2] — One-Click OCR Remediation UX (`ModelsScreen` & `LibraryScreen`) (2026-12-15)
+### Changed
+- **Instant Cross-Tab OCR Status Sync (`app/lib/features/models/models_controller.dart`, `app/lib/features/library/library_controller.dart`):**
+  - Added `_refreshCatalogAndStatus`, `refreshOcrStatus`, `activateTesseractFallback`, and `downloadRecommendedStarterPack` (supporting explicit user-initiated `unlockOfflineLock` + starter pack download) in `ModelsController`, pushing updated `FfiOcrEngineStatus` directly to `LibraryController.applyExternalOcrStatus`.
+  - Added `LibraryController.refreshOcrStatus` to re-probe local OCR backend readiness without blocking document browsing.
+- **One-Click OCR Remediation UX (`app/lib/features/models/models_screen.dart`, `app/lib/features/library/library_screen.dart`):**
+  - Added inline `Offline Lock` switches (`models-inline-offline-lock-switch`, `library-remediate-offline-lock-switch`), `_OcrRemediationCard` / `_buildOcrRemediationCard` surfacing actionable diagnostics, one-click `Import Local Bundle` / `Import OCR Bundle`, `Unlock & Download Starter Pack`, detected local Tesseract chip & `Use Detected Tesseract` activation, instant `Refresh Status`, and a live `library-ocr-backend-chip` shortcut on `LibraryScreen`.
+- **Widget Tests (`app/test/features/models_screen_test.dart`, `app/test/features/library_screen_test.dart`):**
+  - Added end-to-end remediation widget tests covering inline Offline Lock toggle, detected Tesseract activation, local bundle import, starter pack unlock+download, and instant cross-screen OCR readiness updates.
+### Verified
+- `flutter analyze` (`No issues found`), `flutter test --timeout 30s` (`111/111` passed across all core & feature test suites).

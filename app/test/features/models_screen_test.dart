@@ -36,6 +36,7 @@ class _TestFileSelectorBackend implements FileSelectorBackend {
 class _FakeModelsFfiService extends DocIntelFfiService {
   final List<FfiInstalledModelRecord> _installed = <FfiInstalledModelRecord>[];
   bool lastDownloadCalled = false;
+  bool simulatedTesseractAvailable = false;
   FfiModelPackageKind? lastSingleImportKind;
   String? lastCancelledJobId;
   bool holdDownloadForCancel = false;
@@ -77,18 +78,27 @@ class _FakeModelsFfiService extends DocIntelFfiService {
     final List<String> readyIds = _installed
         .map((FfiInstalledModelRecord r) => r.packageId)
         .toList();
+    final bool paddleReady = readyIds.isNotEmpty;
+    final bool anyReady = paddleReady || simulatedTesseractAvailable;
     return FfiOcrEngineStatus(
-      ready: readyIds.isNotEmpty,
+      ready: anyReady,
       ortAvailable: true,
       ortLibraryPath: '/fake/onnxruntime.dll',
-      tesseractAvailable: false,
-      tesseractBinaryPath: null,
+      tesseractAvailable: simulatedTesseractAvailable,
+      tesseractBinaryPath:
+          simulatedTesseractAvailable ? 'C:/Program Files/Tesseract-OCR/tesseract.exe' : null,
       readyPackIds: readyIds,
-      supportedLanguages: readyIds.isNotEmpty ? const <String>['en'] : const <String>[],
-      activeBackend: readyIds.isNotEmpty ? 'paddle_ort_v1' : 'unavailable',
-      diagnosticMessage: readyIds.isEmpty
-          ? 'Install an OCR bundle to enable offline recognition.'
-          : null,
+      supportedLanguages: paddleReady
+          ? const <String>['en']
+          : (simulatedTesseractAvailable ? const <String>['en', 'fr'] : const <String>[]),
+      activeBackend: paddleReady
+          ? 'paddle_ort_v1'
+          : (simulatedTesseractAvailable ? 'tesseract_cli_v1' : 'unavailable'),
+      diagnosticMessage: paddleReady
+          ? null
+          : (simulatedTesseractAvailable
+              ? 'Using local Tesseract fallback (2 language(s) ready).'
+              : 'Install an OCR bundle to enable offline recognition.'),
     );
   }
 
@@ -581,6 +591,62 @@ void main() {
       find.byKey(const Key('models-download-progress-card')),
       findsNothing,
     );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'ModelsScreen one-click OCR remediation handles inline Offline Lock toggle, detected Tesseract activation, starter pack unlock+download, and instant readiness refresh (1.1.2)',
+      (WidgetTester tester) async {
+    final Directory tmpRoot =
+        Directory.systemTemp.createTempSync('docintel_models_remediate_');
+    addTearDown(() {
+      if (tmpRoot.existsSync()) {
+        tmpRoot.deleteSync(recursive: true);
+      }
+    });
+
+    final AppPaths testPaths = _syncTestPaths(tmpRoot);
+    final _FakeModelsFfiService fakeFfi = _FakeModelsFfiService()
+      ..simulatedTesseractAvailable = true;
+
+    await tester.pumpWidget(
+      ProviderScope(
+        key: const ValueKey<String>('models-remediate-112-scope'),
+        overrides: [
+          docIntelFfiProvider.overrideWithValue(fakeFfi),
+          appPathsProvider.overrideWith((Ref ref) async => testPaths),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: const Scaffold(body: ModelsScreen()),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 1. Remediation card renders Tesseract detected chip & inline Offline Lock toggle.
+    expect(find.byKey(const Key('models-remediation-card')), findsOneWidget);
+    expect(find.byKey(const Key('models-tesseract-detected-chip')), findsOneWidget);
+    expect(find.byKey(const Key('models-inline-offline-lock-switch')), findsOneWidget);
+
+    // 2. Activating detected Tesseract refreshes OCR readiness cleanly.
+    final Finder useTessBtn =
+        find.byKey(const Key('models-use-tesseract-button'));
+    await tester.ensureVisible(useTessBtn);
+    await tester.tap(useTessBtn);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Local Tesseract CLI active'), findsOneWidget);
+
+    // 3. One-click Unlock & Download Starter Pack disables Offline Lock, downloads, and upgrades OCR status to paddle_ort_v1.
+    final Finder downloadRecBtn =
+        find.byKey(const Key('models-remediate-download-button'));
+    await tester.ensureVisible(downloadRecBtn);
+    await tester.tap(downloadRecBtn);
+    await tester.pumpAndSettle();
+
+    expect(fakeFfi.lastDownloadCalled, isTrue);
+    expect(find.textContaining('OCR Ready (paddle_ort_v1)'), findsOneWidget);
+    expect(find.byKey(const Key('models-remediation-card')), findsNothing);
     expect(tester.takeException(), isNull);
   });
 }
