@@ -1223,3 +1223,17 @@
 ### Verified
 - `cargo fmt --all -- --check` (`0` diffs), `cargo clippy --workspace --all-targets -- -D warnings` (`0` warnings), `cargo deny --offline check` (`advisories ok, bans ok, licenses ok, sources ok`).
 - `cargo test -p docintel-image -p docintel-core -p docintel-bench --locked`, `cargo run --release -p docintel-bench --example stage2_preprocess_bench`, and `cargo test --workspace --locked` (`253/253` across `30` test runners, `0` failed, `0` ignored).
+
+## [Subphase 3.1.1] — Visual Element Isolation & Full-Page Scan Figure Suppression (2026-12-15)
+### Fixed & Improved
+- **Full-Page Scan `Figure` Suppression (`crates/docintel-reconstruct/src/ir_builder.rs`, `crates/docintel-reconstruct/src/lib.rs`):**
+  - Added `is_full_page_scan_bbox` (`w >= 0.72 && h >= 0.72 && w * h >= 0.62`) and filtered full-page raster scan XObjects inside `build_native_pdf_page` (and `build_hybrid_page`) so raw scanned PDF pages are never emitted as `#1 Figure [0,0,1,1]`.
+- **Chromatic + Ink Diagram Isolation & Background Restoration (`crates/docintel-reconstruct/src/media_tables.rs`):**
+  - Added `strip_full_page_scan_figure_blocks` inside both `preserve_pdf_images_to_blobs` and `detect_and_crop_page_diagrams` before building text/table/formula exclusion masks, skipped full-page scan XObjects and detected components matching `is_full_page_scan_bbox`, added chroma spread (`cmax - cmin >= 28`) detection alongside dark-ink luminance so pastel/color charts isolate reliably, and added `restore_cropped_figure_background` (`correct_uneven_illumination` + `clean_white_tone_config` + chroma/color-tile protection) to normalize cropped scanned diagram backgrounds toward `#FFFFFF`.
+- **FFI Reconstruction & Inspector Alignment (`crates/docintel-ffi/src/{reconstruct_bridge,api}.rs`):**
+  - Wired `preprocess_for_ocr(..., OcrPreprocessConfig::restoration_defaults())` on scanned PDF and single-image inputs in `run_reconstruction_pipeline`, replaced the hardcoded `[0.05, 0.05, 0.95, 0.95]` image `Figure` emission when OCR is absent with post-text `detect_and_crop_page_diagrams` isolation, filtered full-page scan images from `extracted_page_images`, and kept the non-handwritten `Scanned page — OCR pending` fallback strictly for un-OCR'd empty-text scans in `inspect_pdf_page_processing`.
+- **Tests:**
+  - Added `suppresses_full_page_scan_images_as_figure_blocks_in_native_and_hybrid_pages` (`ir_builder.rs`), `preserve_pdf_images_skips_full_page_scan_and_retains_subpage_figure` and `isolates_and_restores_color_diagram_while_stripping_full_page_scan_figure` (`media_tables.rs`), and `reconstruct_and_inspector_suppress_full_page_scans_and_isolate_subpage_diagrams` (`api.rs`).
+### Verified
+- `cargo fmt --all -- --check` (`0` diffs), `cargo clippy --workspace --all-targets -- -D warnings` (`0` warnings), `cargo deny --offline check` (`advisories ok, bans ok, licenses ok, sources ok`), and `audit_drift.py` (`Stub scan hits: 0`).
+- `cargo test -p docintel-reconstruct --locked` (`29/29`), `cargo test -p docintel-reconstruct -p docintel-ffi --locked -- --test-threads=1` (`34/34` `docintel-ffi`, `29/29` `docintel-reconstruct`), and `cargo test --workspace --locked -- --test-threads=1` (`257/257` across `30` test runners, `0` failed, `0` ignored).

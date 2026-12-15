@@ -2908,6 +2908,10 @@ pub fn inspect_pdf_page_processing(
         let image_objs = extract_page_images(&engine, &handle, target_idx, &cancel)?;
         let has_native_text = !text_page.spans.is_empty();
         let has_embedded_images = !image_objs.is_empty();
+        let full_scan_fallback_bbox = image_objs
+            .iter()
+            .find(|img| docintel_core::reconstruct::is_full_page_scan_bbox(&img.bbox))
+            .map(|img| img.bbox);
         let size = handle.page_sizes_pt().get(page_index as usize).copied();
         let w_pt = size.map_or(595.0, |s| s.width_pt);
         let h_pt = size.map_or(842.0, |s| s.height_pt);
@@ -3088,29 +3092,53 @@ pub fn inspect_pdf_page_processing(
             }
         }
 
-        // If scanned/image-only page produced zero IR text blocks, surface pixel-morphology boxes.
+        // If scanned/image-only page produced zero IR blocks (full-page scan wrappers are suppressed
+        // from DocumentIr), preserve the clear OCR-pending notice for un-OCR'd scans or morphology boxes.
         if overlay_blocks.is_empty() {
-            for (idx, ind) in hw_report.indicators.iter().enumerate() {
-                inferred_count += 1;
-                uncertain_count += 1;
-                if ind.handwriting_suspected {
-                    handwriting_count += 1;
-                }
-                let c = ind.confidence.value();
-                conf_sum += c;
+            if !has_native_text && has_embedded_images {
+                let bbox = match full_scan_fallback_bbox {
+                    Some(b) => b,
+                    None => NormalizedBBox::new(0.0, 0.0, 1.0, 1.0)?,
+                };
+                recovered_direct_count = 1;
+                uncertain_count = 1;
+                conf_sum += 0.75;
                 overlay_blocks.push(FfiInspectorOverlayBlock {
-                    reading_order: u32::try_from(idx).unwrap_or(0),
+                    reading_order: 0,
                     kind: FfiInspectorBlockKind::Figure,
-                    provenance: FfiInspectorProvenance::InferredLayout,
-                    confidence: c,
+                    provenance: FfiInspectorProvenance::RecoveredDirect,
+                    confidence: 0.75,
                     uncertain: true,
-                    is_handwritten: ind.handwriting_suspected,
-                    x0: ind.bbox.x0,
-                    y0: ind.bbox.y0,
-                    x1: ind.bbox.x1,
-                    y1: ind.bbox.y1,
-                    text_preview: "Raster/scan region pending OCR".to_string(),
+                    is_handwritten: false,
+                    x0: bbox.x0,
+                    y0: bbox.y0,
+                    x1: bbox.x1,
+                    y1: bbox.y1,
+                    text_preview: "Scanned page — OCR pending (no embedded text layer)".to_string(),
                 });
+            } else {
+                for (idx, ind) in hw_report.indicators.iter().enumerate() {
+                    inferred_count += 1;
+                    uncertain_count += 1;
+                    if ind.handwriting_suspected {
+                        handwriting_count += 1;
+                    }
+                    let c = ind.confidence.value();
+                    conf_sum += c;
+                    overlay_blocks.push(FfiInspectorOverlayBlock {
+                        reading_order: u32::try_from(idx).unwrap_or(0),
+                        kind: FfiInspectorBlockKind::Figure,
+                        provenance: FfiInspectorProvenance::InferredLayout,
+                        confidence: c,
+                        uncertain: true,
+                        is_handwritten: ind.handwriting_suspected,
+                        x0: ind.bbox.x0,
+                        y0: ind.bbox.y0,
+                        x1: ind.bbox.x1,
+                        y1: ind.bbox.y1,
+                        text_preview: "Raster/scan region pending OCR".to_string(),
+                    });
+                }
             }
         }
 
@@ -9573,6 +9601,185 @@ mod tests {
         );
         assert!(md_res.is_ok(), "markdown export failed: {md_res:?}");
         assert!(md_out.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reconstruct_and_inspector_suppress_full_page_scans_and_isolate_subpage_diagrams() {
+        let dir =
+            std::env::temp_dir().join(format!("docintel_ffi_311_isolation_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(std::fs::create_dir_all(&dir).is_ok());
+
+        // 1. Searchable scanned PDF page (full-page image XObject + embedded text): neither
+        //    reconstruct_document_preview nor inspect_pdf_page_processing may emit a full-page Figure!
+        let w = 240u32;
+        let h = 320u32;
+        let mut rgb = vec![235u8; (w * h * 3) as usize];
+        for y in 110..200u32 {
+            for x in 55..185u32 {
+                let off = ((y * w + x) * 3) as usize;
+                rgb[off] = 40;
+                rgb[off + 1] = 110;
+                rgb[off + 2] = 195;
+            }
+        }
+
+        let Ok(word_bbox) = NormalizedBBox::new(0.10, 0.08, 0.55, 0.14) else {
+            return;
+        };
+        let pdf_bytes = docintel_core::pdf::build_searchable_pdf_from_rgb_pages(
+            &[docintel_core::pdf::SearchableRasterPage {
+                rgb_bytes: &rgb,
+                width_px: w,
+                height_px: h,
+                dpi: 150.0,
+                words: &[docintel_core::pdf::InvisibleTextSpan {
+                    text: "GenerativeAI".to_string(),
+                    bbox: word_bbox,
+                }],
+            }],
+            &CancelToken::new(),
+        );
+        assert!(
+            pdf_bytes.is_ok(),
+            "searchable scan PDF failed: {pdf_bytes:?}"
+        );
+        let Ok(bytes) = pdf_bytes else {
+            return;
+        };
+        let pdf_path = dir.join("searchable_scan_with_full_img.pdf");
+        assert!(std::fs::write(&pdf_path, &bytes).is_ok());
+
+        let opts = FfiReconstructOptions {
+            include_provenance_comments: false,
+            embed_figures: true,
+            embed_ofl_fonts: false,
+            draw_table_rules: true,
+            emit_outlines: false,
+            uncertainty_threshold: 0.75,
+            render_dpi: 120,
+        };
+        let exec = crate::reconstruct_bridge::run_reconstruction_pipeline(
+            &pdf_path,
+            None,
+            None,
+            &["en".to_string()],
+            DeviceTier::StandardMobileOrLaptop,
+            &to_run_config(&opts),
+            &CancelToken::new(),
+        );
+        assert!(
+            exec.is_ok(),
+            "reconstruct pipeline failed: {:?}",
+            exec.as_ref().err()
+        );
+        if let Ok(run) = exec {
+            assert_eq!(run.normalized_ir.pages.len(), 1);
+            assert!(
+                !run.markdown_text.contains("[Figure:pdf:0:img_0]"),
+                "full-page scan wrapper leaked into markdown: {}",
+                run.markdown_text
+            );
+            for blk in &run.normalized_ir.pages[0].blocks {
+                if matches!(blk.kind, docintel_types::ir::BlockKind::Figure { .. }) {
+                    assert!(
+                        !docintel_core::reconstruct::is_full_page_scan_bbox(&blk.bbox),
+                        "full-page Figure leaked into reconstruct IR: {blk:?}"
+                    );
+                }
+            }
+        }
+
+        let insp = inspect_pdf_page_processing(
+            pdf_path.to_string_lossy().to_string(),
+            0,
+            FfiDeviceTier::StandardMobileOrLaptop,
+        );
+        assert!(insp.is_ok(), "inspect failed: {insp:?}");
+        if let Ok(report) = insp {
+            assert!(!report.blocks.is_empty());
+            for blk in &report.blocks {
+                if blk.kind == FfiInspectorBlockKind::Figure {
+                    let bw = blk.x1 - blk.x0;
+                    let bh = blk.y1 - blk.y0;
+                    assert!(
+                        !(bw >= 0.72 && bh >= 0.72 && bw * bh >= 0.62),
+                        "inspector leaked full-page #1 Figure on text-bearing scan: {blk:?}"
+                    );
+                }
+            }
+        }
+
+        // 2. Scanned image with shadowed warm paper and isolated colored chart: reconstruct must
+        //    isolate ONLY the chart without emitting [0.05..0.95] full-page Figure!
+        let img_w = 320u32;
+        let img_h = 400u32;
+        let mut scan_rgb = vec![212u8; (img_w * img_h * 3) as usize];
+        for i in (0..scan_rgb.len()).step_by(3) {
+            scan_rgb[i + 1] = 206;
+            scan_rgb[i + 2] = 194;
+        }
+        for y in 120..220u32 {
+            for x in 80..240u32 {
+                let off = ((y * img_w + x) * 3) as usize;
+                scan_rgb[off] = 45;
+                scan_rgb[off + 1] = 135;
+                scan_rgb[off + 2] = 210;
+            }
+        }
+        let img_buf = docintel_core::image::ImageBuffer::new(
+            img_w,
+            img_h,
+            docintel_core::image::PixelFormat::Rgb8,
+            scan_rgb,
+            None,
+        );
+        assert!(img_buf.is_ok());
+        if let Ok(buf) = img_buf {
+            let png = docintel_core::image::encode_image_bytes(
+                &buf,
+                docintel_core::image::ImageFormatKind::Png,
+                95,
+            );
+            assert!(png.is_ok());
+            if let Ok(png_bytes) = png {
+                let img_path = dir.join("scan_with_chart.png");
+                assert!(std::fs::write(&img_path, &png_bytes).is_ok());
+                let img_run = crate::reconstruct_bridge::run_reconstruction_pipeline(
+                    &img_path,
+                    None,
+                    None,
+                    &["en".to_string()],
+                    DeviceTier::StandardMobileOrLaptop,
+                    &to_run_config(&opts),
+                    &CancelToken::new(),
+                );
+                assert!(
+                    img_run.is_ok(),
+                    "image reconstruct failed: {:?}",
+                    img_run.as_ref().err()
+                );
+                if let Ok(run) = img_run {
+                    let figs: Vec<_> = run.normalized_ir.pages[0]
+                        .blocks
+                        .iter()
+                        .filter(|b| matches!(b.kind, docintel_types::ir::BlockKind::Figure { .. }))
+                        .collect();
+                    assert_eq!(
+                        figs.len(),
+                        1,
+                        "expected 1 isolated sub-page chart: {figs:?}"
+                    );
+                    assert!(
+                        !docintel_core::reconstruct::is_full_page_scan_bbox(&figs[0].bbox),
+                        "image reconstruct emitted full-page Figure: {:?}",
+                        figs[0]
+                    );
+                }
+            }
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }

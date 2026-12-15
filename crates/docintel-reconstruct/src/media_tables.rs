@@ -6,8 +6,9 @@
 use std::collections::VecDeque;
 
 use docintel_image::{
-    crop_image_to_bounds, decode_image_from_bytes, encode_image_bytes, ImageBuffer,
-    ImageDecodeOptions, ImageFormatKind, PixelFormat,
+    clean_white_tone_config, correct_uneven_illumination, crop_image_to_bounds,
+    decode_image_from_bytes, detect_color_photo_mask, encode_image_bytes, restore_document_tone,
+    ImageBuffer, ImageDecodeOptions, ImageFormatKind, PixelFormat, ShadowRemovalConfig,
 };
 use docintel_pdf::ExtractedImageObject;
 use docintel_storage::BlobStore;
@@ -18,7 +19,7 @@ use docintel_types::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::ir_builder::validate_document_ir;
+use crate::ir_builder::{is_full_page_scan_bbox, validate_document_ir};
 
 /// Configuration governing embedded figure preservation, scanned diagram cropping, and table layout (`REQ-REC-004`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -182,6 +183,75 @@ pub struct MediaPreservationAudit {
 }
 
 /// Encodes all embedded PDF [`ExtractedImageObject`] items into lossless PNG blobs inside [`BlobStore`],
+fn strip_full_page_scan_figure_blocks(blocks: &mut Vec<BlockIr>) {
+    blocks.retain(|b| {
+        !matches!(b.kind, BlockKind::Figure { .. }) || !is_full_page_scan_bbox(&b.bbox)
+    });
+}
+
+fn restore_cropped_figure_background(
+    cropped: &ImageBuffer,
+    cancel: &CancelToken,
+) -> DocIntelResult<ImageBuffer> {
+    if cropped.width < 8 || cropped.height < 8 {
+        return Ok(cropped.clone());
+    }
+    let paper_luma = estimate_paper_luma(&cropped.to_gray8());
+    if paper_luma >= 244 {
+        return Ok(cropped.clone());
+    }
+
+    let illum = correct_uneven_illumination(cropped, &ShadowRemovalConfig::default(), cancel)?;
+    if cropped.format == PixelFormat::Gray8 {
+        let toned = restore_document_tone(&illum.image, &clean_white_tone_config(), cancel)?;
+        return Ok(toned.image);
+    }
+
+    let color_mask = detect_color_photo_mask(cropped, 16);
+
+    let toned = restore_document_tone(&illum.image, &clean_white_tone_config(), cancel)?;
+    let illum_rgb = illum.image.to_rgb8();
+    let mut out_rgb = toned.image.to_rgb8();
+    let w = toned.image.width as usize;
+    let h = toned.image.height as usize;
+    let ts = color_mask.tile_size.max(1) as usize;
+
+    for y in 0..h {
+        let tr = (y / ts).min(color_mask.rows.saturating_sub(1));
+        for x in 0..w {
+            let tc = (x / ts).min(color_mask.cols.saturating_sub(1));
+            let off = (y * w + x) * 3;
+            let r = illum_rgb[off];
+            let g = illum_rgb[off + 1];
+            let b = illum_rgb[off + 2];
+            let cmax = r.max(g).max(b);
+            let cmin = r.min(g).min(b);
+            let chroma = cmax.saturating_sub(cmin);
+            let is_chromatic = chroma >= 22 && cmin < 225;
+            let in_color_tile = color_mask
+                .is_color_tile
+                .get(tr * color_mask.cols + tc)
+                .copied()
+                .unwrap_or(false)
+                && chroma >= 14
+                && cmin < 215;
+            if is_chromatic || in_color_tile {
+                out_rgb[off] = r;
+                out_rgb[off + 1] = g;
+                out_rgb[off + 2] = b;
+            }
+        }
+    }
+
+    ImageBuffer::new(
+        toned.image.width,
+        toned.image.height,
+        PixelFormat::Rgb8,
+        out_rgb,
+        None,
+    )
+}
+
 /// linking/updating [`BlockKind::Figure`] `blob_ref` handles (`"sha256:<digest>"`) in [`DocumentIr`].
 pub fn preserve_pdf_images_to_blobs(
     doc: &mut DocumentIr,
@@ -198,9 +268,13 @@ pub fn preserve_pdf_images_to_blobs(
         let Some(page) = doc.pages.iter_mut().find(|p| p.index == *page_idx) else {
             continue;
         };
+        strip_full_page_scan_figure_blocks(&mut page.blocks);
 
         for img in imgs {
             cancel.check("preserve_pdf_images_item")?;
+            if is_full_page_scan_bbox(&img.bbox) {
+                continue;
+            }
             limits.validate_image_dimensions(img.width_px, img.height_px)?;
 
             let buf = ImageBuffer::new(
@@ -288,12 +362,16 @@ pub fn detect_and_crop_page_diagrams(
             )
         })?;
 
+    strip_full_page_scan_figure_blocks(&mut page.blocks);
+
     // Build coarse grid (max 240 cols x 320 rows) so connected-component grouping stays fast & uniform.
     let gw = (page_image.width as usize).clamp(16, 240);
     let gh = (page_image.height as usize).clamp(16, 320);
     let gray = page_image.to_gray8();
     let paper_luma = estimate_paper_luma(&gray);
     let ink_thresh = paper_luma.saturating_sub(config.diagram_ink_margin_luma);
+    let ch = page_image.format.channels();
+    let has_color = matches!(page_image.format, PixelFormat::Rgb8 | PixelFormat::Rgba8);
 
     // Collect excluded existing regions (prose, headings, lists, headers/footers, tables, formulas, figures).
     let excluded_boxes: Vec<NormalizedBBox> = page.blocks.iter().map(|b| b.bbox).collect();
@@ -327,7 +405,20 @@ pub fn detect_and_crop_page_diagrams(
                 let row_off = py * img_w;
                 for px in px0..px1 {
                     total_samples += 1;
-                    if gray[row_off + px] < ink_thresh {
+                    let idx = row_off + px;
+                    let is_dark = gray[idx] < ink_thresh;
+                    let is_chromatic = if has_color {
+                        let c = idx * ch;
+                        let r = page_image.data[c];
+                        let g = page_image.data[c + 1];
+                        let b = page_image.data[c + 2];
+                        let cmax = r.max(g).max(b);
+                        let cmin = r.min(g).min(b);
+                        cmax.saturating_sub(cmin) >= 28 && cmax <= 245
+                    } else {
+                        false
+                    };
+                    if is_dark || is_chromatic {
                         dark_hits += 1;
                     }
                 }
@@ -402,16 +493,21 @@ pub fn detect_and_crop_page_diagrams(
     let mut preserved = Vec::new();
     for raw_bbox in merged_boxes.into_iter().take(config.max_figures_per_page) {
         cancel.check("diagram_crop_item")?;
-        if excluded_boxes
-            .iter()
-            .any(|eb| eb.iou(&raw_bbox) >= config.max_figure_text_overlap_iou)
+        if is_full_page_scan_bbox(&raw_bbox)
+            || excluded_boxes
+                .iter()
+                .any(|eb| eb.iou(&raw_bbox) >= config.max_figure_text_overlap_iou)
         {
             continue;
         }
 
         let padded = pad_without_clipping(&raw_bbox, config.crop_padding_frac, &excluded_boxes)?;
+        if is_full_page_scan_bbox(&padded) {
+            continue;
+        }
         let cropped = crop_image_to_bounds(page_image, &padded, cancel)?;
-        let png_bytes = encode_image_bytes(&cropped, ImageFormatKind::Png, 95)?;
+        let restored = restore_cropped_figure_background(&cropped, cancel)?;
+        let png_bytes = encode_image_bytes(&restored, ImageFormatKind::Png, 95)?;
         let stored = blob_store.put_bytes(&png_bytes, limits)?;
         let canonical_ref = format!("sha256:{}", stored.sha256);
 
@@ -920,6 +1016,194 @@ mod tests {
         assert_eq!(decoded.data[last_off], 240);
         assert_eq!(decoded.data[last_off + 1], 180);
         assert_eq!(decoded.data[last_off + 2], 30);
+        Ok(())
+    }
+
+    #[test]
+    fn preserve_pdf_images_skips_full_page_scan_and_retains_subpage_figure() -> DocIntelResult<()> {
+        let dir = TempDir::new().map_err(|_| DocIntelError::IoFailure {
+            code: "TEMP_DIR".to_string(),
+        })?;
+        let store = BlobStore::open(dir.path())?;
+        let limits = ResourceLimits::default();
+        let cancel = CancelToken::new();
+
+        let full_scan = ExtractedImageObject {
+            page_index: PageIndex(0),
+            object_index: 0,
+            width_px: 100,
+            height_px: 140,
+            bbox: NormalizedBBox::new(0.0, 0.0, 1.0, 1.0)?,
+            bounds_pt: PdfRectPt {
+                left: 0.0,
+                bottom: 0.0,
+                right: 595.0,
+                top: 842.0,
+            },
+            pixels_rgba: vec![220u8; 100 * 140 * 4],
+        };
+        let sub_fig = ExtractedImageObject {
+            page_index: PageIndex(0),
+            object_index: 1,
+            width_px: 24,
+            height_px: 16,
+            bbox: NormalizedBBox::new(0.20, 0.25, 0.70, 0.50)?,
+            bounds_pt: PdfRectPt {
+                left: 119.0,
+                bottom: 421.0,
+                right: 416.5,
+                top: 631.5,
+            },
+            pixels_rgba: vec![120u8; 24 * 16 * 4],
+        };
+
+        let mut doc = DocumentIr {
+            schema_version: CURRENT_IR_SCHEMA_VERSION,
+            doc_id: DocumentId("doc-311-skip-fullscan".to_string()),
+            metadata: DocumentMetadata::default(),
+            pages: vec![PageIr {
+                index: PageIndex(0),
+                width_pt: 595.0,
+                height_pt: 842.0,
+                rotation_deg: 0,
+                blocks: vec![BlockIr {
+                    reading_order: 0,
+                    bbox: full_scan.bbox,
+                    confidence: Confidence::new(1.0)?,
+                    provenance: Provenance::RecoveredDirect,
+                    kind: BlockKind::Figure {
+                        blob_ref: "pdf:0:img_0".to_string(),
+                    },
+                }],
+            }],
+        };
+
+        let saved = preserve_pdf_images_to_blobs(
+            &mut doc,
+            &[(PageIndex(0), vec![full_scan, sub_fig])],
+            &store,
+            &limits,
+            &cancel,
+        )?;
+        assert_eq!(saved.len(), 1);
+        assert_eq!(doc.pages[0].blocks.len(), 1);
+        assert!(!is_full_page_scan_bbox(&doc.pages[0].blocks[0].bbox));
+        Ok(())
+    }
+
+    #[test]
+    fn isolates_and_restores_color_diagram_while_stripping_full_page_scan_figure(
+    ) -> DocIntelResult<()> {
+        let dir = TempDir::new().map_err(|_| DocIntelError::IoFailure {
+            code: "TEMP_DIR".to_string(),
+        })?;
+        let store = BlobStore::open(dir.path())?;
+        let limits = ResourceLimits::default();
+        let cancel = CancelToken::new();
+        let config = PreserveMediaConfig::default();
+
+        let w = 400u32;
+        let h = 500u32;
+        let mut rgb = vec![214u8; (w as usize) * (h as usize) * 3];
+        for i in (0..rgb.len()).step_by(3) {
+            rgb[i + 1] = 208;
+            rgb[i + 2] = 196;
+        }
+
+        // Top and bottom text regions matching recognized IR text blocks.
+        draw_rgb_rect(&mut rgb, [w, h], [40, 36, 350, 62], [28, 28, 28]);
+        draw_rgb_rect(&mut rgb, [w, h], [40, 428, 340, 456], [28, 28, 28]);
+
+        // Genuine colorful diagram in the middle corridor (pastel/chromatic + axes).
+        draw_rgb_rect(&mut rgb, [w, h], [96, 172, 200, 290], [60, 130, 215]);
+        draw_rgb_rect(&mut rgb, [w, h], [176, 195, 296, 315], [45, 175, 110]);
+        draw_rgb_rect(&mut rgb, [w, h], [94, 170, 98, 318], [30, 30, 30]);
+
+        let page_buf = ImageBuffer::new(w, h, PixelFormat::Rgb8, rgb, None)?;
+        let top_box = NormalizedBBox::new(0.08, 0.06, 0.90, 0.14)?;
+        let bot_box = NormalizedBBox::new(0.08, 0.84, 0.88, 0.92)?;
+
+        let mut doc = DocumentIr {
+            schema_version: CURRENT_IR_SCHEMA_VERSION,
+            doc_id: DocumentId("doc-311-diagram-restore".to_string()),
+            metadata: DocumentMetadata::default(),
+            pages: vec![PageIr {
+                index: PageIndex(0),
+                width_pt: 595.0,
+                height_pt: 842.0,
+                rotation_deg: 0,
+                blocks: vec![
+                    // Stale full-page Figure that used to mask out the entire page!
+                    BlockIr {
+                        reading_order: 0,
+                        bbox: NormalizedBBox::new(0.0, 0.0, 1.0, 1.0)?,
+                        confidence: Confidence::new(1.0)?,
+                        provenance: Provenance::RecoveredDirect,
+                        kind: BlockKind::Figure {
+                            blob_ref: "pdf:0:img_0".to_string(),
+                        },
+                    },
+                    BlockIr {
+                        reading_order: 1,
+                        bbox: top_box,
+                        confidence: Confidence::new(0.95)?,
+                        provenance: Provenance::RecoveredOcr,
+                        kind: BlockKind::Paragraph {
+                            spans: vec![TextSpan {
+                                text: "Figure 1.2 ML tasks diagram.".to_string(),
+                                bbox: top_box,
+                                confidence: Confidence::new(0.95)?,
+                                provenance: Provenance::RecoveredOcr,
+                                is_handwritten: false,
+                            }],
+                        },
+                    },
+                    BlockIr {
+                        reading_order: 2,
+                        bbox: bot_box,
+                        confidence: Confidence::new(0.95)?,
+                        provenance: Provenance::RecoveredOcr,
+                        kind: BlockKind::Paragraph {
+                            spans: vec![TextSpan {
+                                text: "What is GenAI and why is it gaining popularity?".to_string(),
+                                bbox: bot_box,
+                                confidence: Confidence::new(0.95)?,
+                                provenance: Provenance::RecoveredOcr,
+                                is_handwritten: false,
+                            }],
+                        },
+                    },
+                ],
+            }],
+        };
+
+        let figs = detect_and_crop_page_diagrams(
+            &mut doc,
+            PageIndex(0),
+            &page_buf,
+            &store,
+            &config,
+            &limits,
+            &cancel,
+        )?;
+        assert_eq!(figs.len(), 1);
+        assert!(!is_full_page_scan_bbox(&figs[0].bbox));
+        assert!(figs[0].bbox.y0 >= 0.25 && figs[0].bbox.y1 <= 0.75);
+        assert_eq!(doc.pages[0].blocks.len(), 3); // 2 Paragraphs + 1 isolated Figure
+
+        // Cropped diagram blob must have light paper normalized toward white and preserve colors.
+        let stored_bytes = store.get_bytes(&figs[0].sha256, &limits)?;
+        let decoded = decode_image_from_bytes(
+            &stored_bytes,
+            &ImageDecodeOptions::default(),
+            &limits,
+            &cancel,
+        )?;
+        let paper_luma = estimate_paper_luma(&decoded.to_gray8());
+        assert!(
+            paper_luma >= 248,
+            "expected cropped scan diagram paper restored near #FFFFFF, got {paper_luma}"
+        );
         Ok(())
     }
 

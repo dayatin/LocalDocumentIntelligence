@@ -255,6 +255,15 @@ impl DocumentIrBuilder {
     }
 }
 
+/// Returns `true` when `bbox` covers virtually the whole page (indicating a full-page
+/// raster scan wrapper rather than an isolated embedded figure, chart, or diagram).
+#[must_use]
+pub fn is_full_page_scan_bbox(bbox: &NormalizedBBox) -> bool {
+    let w = bbox.width();
+    let h = bbox.height();
+    w >= 0.72 && h >= 0.72 && (w * h) >= 0.62
+}
+
 fn build_native_pdf_page(
     page_index: PageIndex,
     width_pt: f32,
@@ -266,6 +275,10 @@ fn build_native_pdf_page(
 ) -> DocIntelResult<PageIr> {
     let mut raw_blocks = native_spans_to_blocks(&text.spans)?;
     for img in images {
+        // Never emit a full-page raster scan image wrapper as `#1 Figure [0,0,1,1]`.
+        if is_full_page_scan_bbox(&img.bbox) {
+            continue;
+        }
         let blob_ref = blob_refs
             .get(&img.object_index)
             .cloned()
@@ -763,6 +776,123 @@ mod tests {
     use docintel_ocr::math::{ExtractedFormula, FormulaKind};
     use docintel_ocr::table::{ExtractedTable, ExtractedTableCell};
     use docintel_ocr::{OcrBlock, OcrLine, OcrWord, UncertaintyReport};
+
+    #[test]
+    fn suppresses_full_page_scan_images_as_figure_blocks_in_native_and_hybrid_pages(
+    ) -> DocIntelResult<()> {
+        let cancel = CancelToken::new();
+        let limits = ResourceLimits::default();
+        let mut builder = DocumentIrBuilder::new(
+            DocumentId("scan_no_full_fig".to_string()),
+            DocumentMetadata::default(),
+            IrBuildConfig::default(),
+            limits,
+        )?;
+
+        let full_scan = ExtractedImageObject {
+            page_index: PageIndex(0),
+            object_index: 0,
+            width_px: 1200,
+            height_px: 1600,
+            bbox: NormalizedBBox::new(0.0, 0.0, 1.0, 1.0)?,
+            bounds_pt: docintel_pdf::PdfRectPt {
+                left: 0.0,
+                bottom: 0.0,
+                right: 595.0,
+                top: 842.0,
+            },
+            pixels_rgba: vec![230u8; 64 * 64 * 4],
+        };
+        let embedded_diagram = ExtractedImageObject {
+            page_index: PageIndex(0),
+            object_index: 1,
+            width_px: 400,
+            height_px: 300,
+            bbox: NormalizedBBox::new(0.18, 0.25, 0.82, 0.58)?,
+            bounds_pt: docintel_pdf::PdfRectPt {
+                left: 107.1,
+                bottom: 353.6,
+                right: 487.9,
+                top: 631.5,
+            },
+            pixels_rgba: vec![200u8; 64 * 64 * 4],
+        };
+
+        let body_box = NormalizedBBox::new(0.10, 0.65, 0.90, 0.78)?;
+        let conf = Confidence::new(0.91)?;
+        let ocr = PageOcrResult {
+            page_index: PageIndex(0),
+            engine_id: "paddle_ort_v1".to_string(),
+            languages_applied: vec!["en".to_string()],
+            full_text: "What is GenAI?".to_string(),
+            blocks: vec![OcrBlock {
+                block_id: "b1".to_string(),
+                kind: OcrBlockKind::Text,
+                lines: vec![OcrLine {
+                    text: "What is GenAI?".to_string(),
+                    words: vec![OcrWord {
+                        text: "What".to_string(),
+                        bbox: body_box,
+                        confidence: conf,
+                        uncertain: false,
+                        handwriting_suspected: false,
+                        provenance: Provenance::RecoveredOcr,
+                    }],
+                    bbox: body_box,
+                    confidence: conf,
+                    reading_order: 0,
+                    uncertain: false,
+                }],
+                bbox: body_box,
+                confidence: conf,
+                reading_order: 0,
+                column_index: 0,
+            }],
+            tables: Vec::new(),
+            formulas: Vec::new(),
+            mean_confidence: conf,
+            uncertain_word_count: 0,
+            handwritten_word_count: 0,
+            uncertainty_report: UncertaintyReport::default(),
+            elapsed_ms: 4.0,
+            provenance: Provenance::RecoveredOcr,
+        };
+
+        let mut blob_refs = HashMap::new();
+        blob_refs.insert(0usize, "sha256:fullscan".to_string());
+        blob_refs.insert(1usize, "sha256:diagram1".to_string());
+
+        builder.add_page(PageIrSource::HybridPdfAndOcr {
+            page_index: PageIndex(0),
+            width_pt: 595.0,
+            height_pt: 842.0,
+            rotation_deg: 0,
+            native_text: ExtractedPageText {
+                page_index: PageIndex(0),
+                spans: Vec::new(),
+                total_chars: 0,
+                full_text: String::new(),
+            },
+            images: vec![full_scan, embedded_diagram],
+            figure_blob_refs: blob_refs,
+            ocr,
+        })?;
+
+        let doc = builder.build(&cancel)?;
+        let figures: Vec<&BlockIr> = doc.pages[0]
+            .blocks
+            .iter()
+            .filter(|b| matches!(b.kind, BlockKind::Figure { .. }))
+            .collect();
+        assert_eq!(figures.len(), 1);
+        assert!(matches!(
+            &figures[0].kind,
+            BlockKind::Figure { blob_ref } if blob_ref == "sha256:diagram1"
+        ));
+        assert!(!is_full_page_scan_bbox(&figures[0].bbox));
+        assert_eq!(doc.pages[0].blocks.len(), 2);
+        Ok(())
+    }
 
     #[test]
     fn builds_validates_audits_provenance_and_round_trips_hybrid_pdf_and_ocr_ir(

@@ -7,25 +7,27 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::time::Instant;
 
-use docintel_core::image::{encode_image_bytes, ImageBuffer, ImageFormatKind};
+use docintel_core::image::{
+    preprocess_for_ocr, CoarseOrientation, ImageBuffer, OcrPreprocessConfig,
+};
 use docintel_core::ocr::{OcrEngine, OcrOptions};
 use docintel_core::pdf::{
     extract_page_images, extract_page_text, read_pdf_file_bounded, ExtractedImageObject, PdfEngine,
 };
 use docintel_core::reconstruct::{
-    emit_reconstructed_docx, emit_reconstructed_pdf, estimate_document_typography,
-    export_diff_report_json_pretty, extract_block_plain_text, extract_document_table_sheets,
-    normalize_document_tables, preserve_pdf_images_to_blobs, reconstruct_semantic_text,
-    solve_document_layout, validate_docx_archive, validate_original_vs_reconstructed,
-    DiffValidationConfig, DiffValidationInputs, DocumentIrBuilder, DocxEmitConfig, IrBuildConfig,
-    OflFallbackCatalog, PageIrSource, PageLayoutConfig, PdfEmitConfig, PreserveMediaConfig,
-    ReconstructTextConfig, ReconstructionDiffReport,
+    detect_and_crop_page_diagrams, emit_reconstructed_docx, emit_reconstructed_pdf,
+    estimate_document_typography, export_diff_report_json_pretty, extract_block_plain_text,
+    extract_document_table_sheets, is_full_page_scan_bbox, normalize_document_tables,
+    preserve_pdf_images_to_blobs, reconstruct_semantic_text, solve_document_layout,
+    validate_docx_archive, validate_original_vs_reconstructed, DiffValidationConfig,
+    DiffValidationInputs, DocumentIrBuilder, DocxEmitConfig, IrBuildConfig, OflFallbackCatalog,
+    PageIrSource, PageLayoutConfig, PdfEmitConfig, PreserveMediaConfig, ReconstructTextConfig,
+    ReconstructionDiffReport,
 };
 use docintel_core::storage::{BlobStore, TempWorkspaceManager};
-use docintel_types::ir::{BlockIr, BlockKind, DocumentIr, DocumentMetadata, PageIr};
+use docintel_types::ir::{BlockKind, DocumentIr, DocumentMetadata, PageIr};
 use docintel_types::{
-    CancelToken, Confidence, DeviceTier, DocIntelError, DocIntelResult, DocumentId, NormalizedBBox,
-    PageIndex, Provenance, ResourceLimits,
+    CancelToken, DeviceTier, DocIntelError, DocIntelResult, DocumentId, PageIndex, ResourceLimits,
 };
 
 use crate::api::open_or_reuse_pdf_for_path;
@@ -215,6 +217,7 @@ pub(crate) fn run_reconstruction_pipeline(
     let mut orig_pdf_bytes: Option<Vec<u8>> = None;
     let mut orig_page_images: Vec<(PageIndex, ImageBuffer)> = Vec::new();
     let mut extracted_page_images: Vec<(PageIndex, Vec<ExtractedImageObject>)> = Vec::new();
+    let mut page_diagram_sources: Vec<(PageIndex, ImageBuffer)> = Vec::new();
     let raw_ir: DocumentIr;
 
     if pdf_mode {
@@ -277,8 +280,13 @@ pub(crate) fn run_reconstruction_pipeline(
 
             let text_page = extract_page_text(&engine, &handle, PageIndex(src_pidx), cancel)?;
             let imgs = extract_page_images(&engine, &handle, PageIndex(src_pidx), cancel)?;
-            if !imgs.is_empty() {
-                extracted_page_images.push((page_idx, imgs.clone()));
+            let embedded_imgs: Vec<ExtractedImageObject> = imgs
+                .iter()
+                .filter(|img| !is_full_page_scan_bbox(&img.bbox))
+                .cloned()
+                .collect();
+            if !embedded_imgs.is_empty() {
+                extracted_page_images.push((page_idx, embedded_imgs));
             }
 
             if orig_pdf_bytes.is_none() {
@@ -296,16 +304,23 @@ pub(crate) fn run_reconstruction_pipeline(
 
             let needs_ocr = text_page.spans.is_empty();
             if needs_ocr {
+                let (buf, _, _) = render_pdf_page_for_ocr(
+                    &engine,
+                    &handle,
+                    src_pidx,
+                    u32::from(render_dpi),
+                    &limits,
+                    cancel,
+                )?;
+                let pre = preprocess_for_ocr(
+                    &buf,
+                    &OcrPreprocessConfig::restoration_defaults(),
+                    &limits,
+                    cancel,
+                )?;
+                page_diagram_sources.push((page_idx, pre.image.clone()));
                 if let Some(ref ocr) = ocr_engine {
-                    let (buf, _, _) = render_pdf_page_for_ocr(
-                        &engine,
-                        &handle,
-                        src_pidx,
-                        u32::from(render_dpi),
-                        &limits,
-                        cancel,
-                    )?;
-                    let mut ocr_res = ocr.recognize_page(&buf, &ocr_opts, cancel)?;
+                    let mut ocr_res = ocr.recognize_page(&pre.image, &ocr_opts, cancel)?;
                     ocr_res.page_index = page_idx;
                     builder.add_page(PageIrSource::HybridPdfAndOcr {
                         page_index: page_idx,
@@ -336,9 +351,20 @@ pub(crate) fn run_reconstruction_pipeline(
     } else {
         let (img, w_pt, h_pt) = decode_image_page_for_ocr(src_path, &limits, cancel)?;
         orig_page_images.push((PageIndex(0), img.clone()));
+        let pre = preprocess_for_ocr(
+            &img,
+            &OcrPreprocessConfig::restoration_defaults(),
+            &limits,
+            cancel,
+        )?;
+        page_diagram_sources.push((PageIndex(0), pre.image.clone()));
+        let (out_w_pt, out_h_pt) = match pre.applied_coarse_rotation {
+            CoarseOrientation::Deg90Cw | CoarseOrientation::Deg270Cw => (h_pt, w_pt),
+            CoarseOrientation::Deg0 | CoarseOrientation::Deg180 => (w_pt, h_pt),
+        };
 
         if let Some(ref ocr) = ocr_engine {
-            let mut ocr_res = ocr.recognize_page(&img, &ocr_opts, cancel)?;
+            let mut ocr_res = ocr.recognize_page(&pre.image, &ocr_opts, cancel)?;
             ocr_res.page_index = PageIndex(0);
             let mut builder = DocumentIrBuilder::new(
                 DocumentId(doc_id_str.clone()),
@@ -355,15 +381,13 @@ pub(crate) fn run_reconstruction_pipeline(
             )?;
             builder.add_page(PageIrSource::OcrScan {
                 page_index: PageIndex(0),
-                width_pt: w_pt as f32,
-                height_pt: h_pt as f32,
+                width_pt: out_w_pt as f32,
+                height_pt: out_h_pt as f32,
                 rotation_deg: 0,
                 ocr: ocr_res,
             })?;
             raw_ir = builder.build(cancel)?;
         } else {
-            let png = encode_image_bytes(&img, ImageFormatKind::Png, 95)?;
-            let stored = store.put_bytes(&png, &limits)?;
             raw_ir = DocumentIr {
                 schema_version: docintel_types::ir::CURRENT_IR_SCHEMA_VERSION,
                 doc_id: DocumentId(doc_id_str.clone()),
@@ -374,18 +398,10 @@ pub(crate) fn run_reconstruction_pipeline(
                 },
                 pages: vec![PageIr {
                     index: PageIndex(0),
-                    width_pt: w_pt as f32,
-                    height_pt: h_pt as f32,
+                    width_pt: out_w_pt as f32,
+                    height_pt: out_h_pt as f32,
                     rotation_deg: 0,
-                    blocks: vec![BlockIr {
-                        reading_order: 0,
-                        bbox: NormalizedBBox::new(0.05, 0.05, 0.95, 0.95)?,
-                        confidence: Confidence::new(1.0)?,
-                        provenance: Provenance::RecoveredDirect,
-                        kind: BlockKind::Figure {
-                            blob_ref: format!("sha256:{}", stored.sha256),
-                        },
-                    }],
+                    blocks: Vec::new(),
                 }],
             };
         }
@@ -395,6 +411,7 @@ pub(crate) fn run_reconstruction_pipeline(
         reconstruct_semantic_text(&raw_ir, &ReconstructTextConfig::default(), &limits, cancel)?
             .document;
 
+    let media_cfg = PreserveMediaConfig::default();
     if !extracted_page_images.is_empty() && run_cfg.embed_figures {
         let _ = preserve_pdf_images_to_blobs(
             &mut sem_doc,
@@ -404,7 +421,31 @@ pub(crate) fn run_reconstruction_pipeline(
             cancel,
         )?;
     }
-    let _tables = normalize_document_tables(&mut sem_doc, &PreserveMediaConfig::default(), cancel)?;
+    if !page_diagram_sources.is_empty() && run_cfg.embed_figures {
+        for (diag_pidx, diag_img) in &page_diagram_sources {
+            let has_subpage_figure = sem_doc
+                .pages
+                .iter()
+                .find(|p| p.index == *diag_pidx)
+                .is_some_and(|p| {
+                    p.blocks
+                        .iter()
+                        .any(|b| matches!(b.kind, BlockKind::Figure { .. }))
+                });
+            if !has_subpage_figure {
+                let _ = detect_and_crop_page_diagrams(
+                    &mut sem_doc,
+                    *diag_pidx,
+                    diag_img,
+                    &store,
+                    &media_cfg,
+                    &limits,
+                    cancel,
+                )?;
+            }
+        }
+    }
+    let _tables = normalize_document_tables(&mut sem_doc, &media_cfg, cancel)?;
 
     let catalog = OflFallbackCatalog::with_builtin_ofl_fallbacks()?;
     let typo = estimate_document_typography(&sem_doc, &[], &catalog, cancel)?;

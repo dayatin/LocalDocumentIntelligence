@@ -23,8 +23,9 @@ pub use docx_emitter::{
     write_reconstructed_file_atomic, DocxEmitConfig, DocxValidationReport, EmittedDocxArtifact,
 };
 pub use ir_builder::{
-    deserialize_document_ir, serialize_document_ir_pretty, summarize_document_provenance,
-    validate_document_ir, DocumentIrBuilder, IrBuildConfig, IrProvenanceSummary, PageIrSource,
+    deserialize_document_ir, is_full_page_scan_bbox, serialize_document_ir_pretty,
+    summarize_document_provenance, validate_document_ir, DocumentIrBuilder, IrBuildConfig,
+    IrProvenanceSummary, PageIrSource,
 };
 pub use media_tables::{
     detect_and_crop_page_diagrams, normalize_document_tables, preserve_pdf_images_to_blobs,
