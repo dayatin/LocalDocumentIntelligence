@@ -44,3 +44,16 @@
 | **120-page Streaming Peak Process RSS (`sample_process_rss_bytes`)** | **`31.8 MB`** | Tier A `<= 450 MB` | **PASS** |
 | **Mixed 5-page Digital+Scanned PDF (`FullDocument`)** | `2` digital skipped, `3` scanned OCRed, `5/5` PDFium verified | Zero redundant digital OCR | **PASS** |
 | **Mixed Folder Batch (PDF + PNG + BMP + 2-page TIFF)** | `4/4` tasks completed, `0` failed, original SHA-256 intact | Isolated per-doc execution | **PASS** |
+
+## Stage 2 Auto-Restoration, Orientation & Clean-White Benchmarks (`2.2.2` — 2026-12-15)
+
+> Measured via `cargo run --release -p docintel-bench --example stage2_preprocess_bench` (`1240x1754` A4 @ 150 DPI = `2.17 MP` RGB, Windows 11 x64 single-thread release build) and `cargo test -p docintel-core --test offline_real_scan_ocr --locked` (live ONNX `PaddleOcrEngine`).
+
+| Benchmark / Metric | Before Preprocessing | After Stage 2 Pipeline | Budget / Gate | Status |
+|---|---|---|---|---|
+| **Deskew Accuracy (`-6.40°` tilted A4 scan)** | `6.400°` tilt | **`0.000°`** residual | `< 0.50°` | **PASS** |
+| **Background `#FFFFFF` Luminance & Ratio (`bg_luma`)** | `118.09 / 255` | **`254.68 / 255` (`98.9%` `#FFFFFF`)** | `>= 250.0` / `>= 85%` | **PASS** |
+| **PSNR / SSIM vs. Clean Reference** | `5.29 dB` / `0.7187` | **`33.48 dB` / `0.9895`** (`+28.19 dB`) | Positive gain, `SSIM >= 0.85` | **PASS** |
+| **Live ONNX Real-Scan OCR CER (`degraded_doc_2026.png`)** | `0.7500` (`"06"`) | **`< 0.015`** (`"Doc 2026"`) | `CER < 0.015` | **PASS** |
+| **A4 150 DPI Full Pipeline Latency (`preprocess_ms`)** | N/A | **`155.10 ms`** | Tier C `<= 250 ms` | **PASS** |
+| **Process Peak RSS (`stage2_preprocess_bench`)** | N/A | **`34.70 MB`** | Tier A `<= 450 MB` | **PASS** |

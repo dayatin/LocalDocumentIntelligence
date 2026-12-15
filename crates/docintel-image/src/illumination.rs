@@ -93,7 +93,9 @@ pub fn correct_uneven_illumination(
         config.window_radius_px
     };
     let smooth_r = if config.smoothing_radius_px == 0 {
-        (win_r / 3).clamp(3, 14)
+        // Keep background envelope smoothing tight (`1..=5` px) so sharp cast-shadow boundaries
+        // track true illumination discontinuities without introducing wide dark border halos.
+        (win_r / 6).clamp(1, 5)
     } else {
         config.smoothing_radius_px
     };

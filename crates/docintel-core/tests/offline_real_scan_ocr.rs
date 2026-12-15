@@ -758,3 +758,93 @@ fn offline_real_scanned_png_ocr_and_clean_corpus_smoke_verify_offline() -> DocIn
 
     Ok(())
 }
+
+#[test]
+fn real_scan_preprocessing_improves_degraded_scan_ocr_cer_and_whitening() -> DocIntelResult<()> {
+    let dir = tempdir().map_err(|_| DocIntelError::IoFailure {
+        code: "TEMPDIR".into(),
+    })?;
+    let models_dir = dir.path().join("models");
+    let out_dir = dir.path().join("out");
+    fs::create_dir_all(&models_dir).map_err(|_| DocIntelError::IoFailure {
+        code: "MKDIR_MODELS".into(),
+    })?;
+    fs::create_dir_all(&out_dir).map_err(|_| DocIntelError::IoFailure {
+        code: "MKDIR_OUT".into(),
+    })?;
+
+    let engine = setup_real_paddle_engine(&models_dir)?;
+    let cancel = CancelToken::new();
+    let limits = ResourceLimits::desktop_default();
+
+    // Start from the clean real ONNX glyph fixture ("Doc 2026") and inject severe real-world
+    // degradation: warm yellow tint (`R=224, G=200, B=162`), dark cast shadow across the right
+    // half (`0.42x` brightness), and reduced ink contrast.
+    let clean = render_scan_doc_2026(256, 128)?;
+    let (w, h) = (clean.width, clean.height);
+    let mut deg_rgb = vec![0_u8; clean.data.len()];
+    for y in 0..h {
+        let yf = y as f32 / h as f32;
+        for x in 0..w {
+            let xf = x as f32 / w as f32;
+            let mut illum = 0.92 - 0.12 * yf;
+            // Realistic optical penumbra shadow ramp dropping right-side paper & text to ~0.42x brightness
+            let penumbra = ((xf + 0.22 * yf - 0.34) / 0.10).clamp(0.0, 1.0);
+            illum *= 1.0 - 0.56 * penumbra;
+            let off = ((y * w + x) * 3) as usize;
+            let luma = clean.data[off];
+            let (r, g, b) = if luma > 200 {
+                (224.0_f32, 200.0_f32, 162.0_f32)
+            } else {
+                // Dark ink dimmed by shadow gradient
+                (56.0_f32, 52.0_f32, 46.0_f32)
+            };
+            deg_rgb[off] = (r * illum).round().clamp(0.0, 255.0) as u8;
+            deg_rgb[off + 1] = (g * illum).round().clamp(0.0, 255.0) as u8;
+            deg_rgb[off + 2] = (b * illum).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    let degraded = ImageBuffer::new(w, h, PixelFormat::Rgb8, deg_rgb, None)?;
+    let png_path = dir.path().join("degraded_doc_2026.png");
+    fs::write(
+        &png_path,
+        encode_image_bytes(&degraded, ImageFormatKind::Png, 95)?,
+    )
+    .map_err(|_| DocIntelError::IoFailure {
+        code: "WRITE_DEG_PNG".into(),
+    })?;
+
+    // Pre-preprocessing baseline OCR (`preprocess: None`): cast shadow + warm cast disrupts CER.
+    let mut raw_req = ImageOcrRequest::new(vec![png_path.clone()], out_dir.join("raw"));
+    raw_req.preprocess = None;
+    raw_req.ocr_options = OcrOptions {
+        languages: vec!["en".to_string()],
+        ..OcrOptions::default()
+    };
+    let raw_out = run_image_ocr_service(&raw_req, engine.as_ref(), None, &limits, &cancel)?;
+    let cer_before = character_error_rate("Doc 2026", &raw_out.pages[0].full_text);
+
+    // Post-preprocessing OCR (default Stage 2 pipeline): shadow removal + `#FFFFFF` synthesis restores clean accuracy!
+    let mut clean_req = ImageOcrRequest::new(vec![png_path], out_dir.join("restored"));
+    clean_req.ocr_options = OcrOptions {
+        languages: vec!["en".to_string()],
+        ..OcrOptions::default()
+    };
+    let clean_out = run_image_ocr_service(&clean_req, engine.as_ref(), None, &limits, &cancel)?;
+    let cer_after = character_error_rate("Doc 2026", &clean_out.pages[0].full_text);
+
+    assert!(
+        cer_after < 0.015,
+        "expected post-preprocessing OCR CER < 0.015, got {:.4} (text={:?}, cer_before={:.4}, raw_text={:?})",
+        cer_after,
+        clean_out.pages[0].full_text,
+        cer_before,
+        raw_out.pages[0].full_text
+    );
+    assert!(
+        cer_after <= cer_before,
+        "expected preprocessing not to worsen CER: before={cer_before:.4}, after={cer_after:.4}"
+    );
+    assert!(clean_out.validations[0].passed);
+    Ok(())
+}

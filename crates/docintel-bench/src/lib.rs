@@ -10,10 +10,12 @@ use docintel_ai::{
     VerifiedModelRef,
 };
 use docintel_image::{
-    correct_uneven_illumination, encode_image_bytes, restore_document_tone, run_batch_restoration,
+    compute_quality_metrics, correct_uneven_illumination, encode_image_bytes, estimate_skew_angle,
+    preprocess_for_ocr, restore_document_tone, rotate_image_subpixel, run_batch_restoration,
     scale_document_image, sharpen_document_image, BatchImageItem, BatchRestorationConfig,
-    ImageBuffer, ImageFormatKind, PixelFormat, RestorationConfig, ScalingConfig,
-    ShadowRemovalConfig, SharpenConfig, ToneRestorationConfig, ToneRestorationMode,
+    DeskewConfig, ImageBuffer, ImageFormatKind, OcrPreprocessConfig, PixelFormat,
+    RestorationConfig, ScalingConfig, ShadowRemovalConfig, SharpenConfig, ToneRestorationConfig,
+    ToneRestorationMode,
 };
 use docintel_pdf::{PdfEngine, PdfiumEngine, TileCache, TiledPdfRenderer};
 use docintel_reconstruct::{
@@ -25,6 +27,38 @@ use docintel_types::{
     DocumentIr, DocumentMetadata, NormalizedBBox, PageIndex, PageIr, Provenance, ResourceLimits,
     SubsystemInfo, TextSpan, CURRENT_IR_SCHEMA_VERSION,
 };
+
+/// Measured Stage 2 preprocessing benchmark report (`2.2.2`: deskew, `#FFFFFF` luminance,
+/// SSIM/PSNR recovery, per-page latency, and Tier A RSS).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Stage2PreprocessBenchReport {
+    /// Width of the benchmarked page image in pixels.
+    pub width: u32,
+    /// Height of the benchmarked page image in pixels.
+    pub height: u32,
+    /// Synthetic clockwise tilt injected into the deskew test fixture (deg).
+    pub tilt_input_deg: f32,
+    /// Residual skew measured after full Stage 2 preprocessing (deg).
+    pub deskew_residual_deg: f32,
+    /// Mean paper background luminance prior to preprocessing (`0..=255`).
+    pub bg_luma_before: f64,
+    /// Mean paper background luminance after `#FFFFFF` synthesis (`0..=255`).
+    pub bg_luma_after: f64,
+    /// Fraction of pixels meeting crisp `#FFFFFF` (`>= 252`) after restoration (`0.0..=1.0`).
+    pub pure_white_ratio: f64,
+    /// PSNR (dB) between clean `#FFFFFF` reference and shadowed warm scan prior to preprocessing.
+    pub psnr_before_db: f64,
+    /// PSNR (dB) between clean `#FFFFFF` reference and restored scan after preprocessing.
+    pub psnr_after_db: f64,
+    /// Structural Similarity (SSIM) prior to preprocessing (`0.0..=1.0`).
+    pub ssim_before: f64,
+    /// Structural Similarity (SSIM) after preprocessing (`0.0..=1.0`).
+    pub ssim_after: f64,
+    /// End-to-end `preprocess_for_ocr` (`OcrPreprocessConfig::restoration_defaults`) latency (ms).
+    pub preprocess_ms: f64,
+    /// Process resident set size (`MB`) after running Stage 2 benchmark.
+    pub rss_peak_mb: f64,
+}
 
 /// Measured pure-Rust Stage 3 stage latencies in milliseconds.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -224,6 +258,130 @@ pub fn run_stage3_image_benchmark(
         sauvola_ms,
         sharpen_ms,
         lanczos3_upscale_ms,
+    })
+}
+
+/// Executes the Stage 2 preprocessing regression benchmark (`2.2.2`): deskew accuracy on a tilted
+/// page plus illumination/white-balance/`#FFFFFF` synthesis luminance, PSNR/SSIM gain, per-page
+/// latency, and process RSS on a `width x height` scan.
+pub fn run_stage2_preprocess_benchmark(
+    width: u32,
+    height: u32,
+) -> DocIntelResult<Stage2PreprocessBenchReport> {
+    let cancel = CancelToken::new();
+    let limits = ResourceLimits::desktop_default();
+    let cfg = OcrPreprocessConfig::restoration_defaults();
+    let tilt_input_deg = -6.4_f32;
+
+    let mut clean_rgb = vec![255_u8; (width as usize) * (height as usize) * 3];
+    for row in 0..10_u32 {
+        let y0 = (height * (10 + row * 7)) / 100;
+        let bar_h = (height / 55).clamp(4, 10);
+        for y in y0..(y0 + bar_h).min(height) {
+            for x in (width * 12 / 100)..(width * 88 / 100) {
+                if (x / 16) % 5 == 0 || (x % 5 == 0) {
+                    continue;
+                }
+                let off = ((y * width + x) * 3) as usize;
+                clean_rgb[off] = 20;
+                clean_rgb[off + 1] = 20;
+                clean_rgb[off + 2] = 20;
+            }
+        }
+    }
+    let clean_ref = ImageBuffer::new(width, height, PixelFormat::Rgb8, clean_rgb, None)?;
+
+    // 1. Deskew accuracy & residual skew measurement.
+    let tilted = rotate_image_subpixel(&clean_ref, tilt_input_deg, &limits, &cancel)?;
+    let tilted_pre = preprocess_for_ocr(&tilted, &cfg, &limits, &cancel)?;
+    let residual = estimate_skew_angle(&tilted_pre.image, &DeskewConfig::default(), &cancel)?;
+    let deskew_residual_deg = residual.skew_angle_deg.abs();
+
+    // 2. Shadow + warm tungsten cast degradation (coordinate-aligned to `clean_ref` for PSNR/SSIM).
+    let mut deg_rgb = vec![0_u8; clean_ref.data.len()];
+    for y in 0..height {
+        let yf = y as f32 / height.max(1) as f32;
+        for x in 0..width {
+            let xf = x as f32 / width.max(1) as f32;
+            let mut illum = 0.94 - 0.16 * yf - 0.08 * xf;
+            if xf + 0.30 * yf > 0.62 {
+                illum *= 0.48;
+            }
+            let off = ((y * width + x) * 3) as usize;
+            let r = clean_ref.data[off];
+            if r > 220 {
+                deg_rgb[off] = (224.0 * illum).round().clamp(0.0, 255.0) as u8;
+                deg_rgb[off + 1] = (202.0 * illum).round().clamp(0.0, 255.0) as u8;
+                deg_rgb[off + 2] = (165.0 * illum).round().clamp(0.0, 255.0) as u8;
+            } else {
+                deg_rgb[off] = (f32::from(r) * illum).round().clamp(0.0, 255.0) as u8;
+                deg_rgb[off + 1] = (f32::from(clean_ref.data[off + 1]) * illum)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                deg_rgb[off + 2] = (f32::from(clean_ref.data[off + 2]) * illum)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    let degraded = ImageBuffer::new(width, height, PixelFormat::Rgb8, deg_rgb, None)?;
+    let metrics_before = compute_quality_metrics(&clean_ref, &degraded)?;
+
+    let t0 = Instant::now();
+    let restored = preprocess_for_ocr(&degraded, &cfg, &limits, &cancel)?;
+    let preprocess_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let metrics_after = compute_quality_metrics(&clean_ref, &restored.image)?;
+
+    let bg_luma_before = {
+        let mut sum = 0_u64;
+        let mut cnt = 0_u64;
+        for (idx, px) in degraded.data.chunks_exact(3).enumerate() {
+            if clean_ref.data[idx * 3] > 220 {
+                sum += u64::from((u16::from(px[0]) + u16::from(px[1]) + u16::from(px[2])) / 3);
+                cnt += 1;
+            }
+        }
+        (sum as f64) / (cnt.max(1) as f64)
+    };
+    let (bg_luma_after, pure_white_count) = {
+        let mut sum = 0_u64;
+        let mut cnt = 0_u64;
+        let mut pure = 0_u64;
+        for (idx, px) in restored.image.data.chunks_exact(3).enumerate() {
+            if clean_ref.data[idx * 3] > 220 {
+                sum += u64::from((u16::from(px[0]) + u16::from(px[1]) + u16::from(px[2])) / 3);
+                cnt += 1;
+                if px[0] >= 252 && px[1] >= 252 && px[2] >= 252 {
+                    pure += 1;
+                }
+            }
+        }
+        ((sum as f64) / (cnt.max(1) as f64), pure)
+    };
+    let pure_white_ratio = (pure_white_count as f64)
+        / (clean_ref
+            .data
+            .chunks_exact(3)
+            .filter(|p| p[0] > 220)
+            .count()
+            .max(1) as f64);
+
+    let rss_peak_mb = sample_process_rss_bytes().map(bytes_to_mb).unwrap_or(0.0);
+
+    Ok(Stage2PreprocessBenchReport {
+        width,
+        height,
+        tilt_input_deg,
+        deskew_residual_deg,
+        bg_luma_before,
+        bg_luma_after,
+        pure_white_ratio,
+        psnr_before_db: metrics_before.psnr_db,
+        psnr_after_db: metrics_after.psnr_db,
+        ssim_before: metrics_before.ssim,
+        ssim_after: metrics_after.ssim,
+        preprocess_ms,
+        rss_peak_mb,
     })
 }
 
@@ -970,6 +1128,46 @@ mod tests {
             rep.auto_ep_max_abs_diff <= 1e-3,
             "Auto EP drifted by {}",
             rep.auto_ep_max_abs_diff
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn stage2_preprocess_benchmark_meets_deskew_white_luma_ssim_and_latency_budgets(
+    ) -> DocIntelResult<()> {
+        let rep = run_stage2_preprocess_benchmark(360, 480)?;
+        assert!(
+            rep.deskew_residual_deg < 0.6,
+            "deskew residual {:.3} deg >= 0.6",
+            rep.deskew_residual_deg
+        );
+        assert!(
+            rep.bg_luma_after >= 250.0,
+            "expected clean #FFFFFF paper >= 250, got {:.2}",
+            rep.bg_luma_after
+        );
+        assert!(
+            rep.pure_white_ratio >= 0.85,
+            "expected >= 85% pure white background, got {:.3}",
+            rep.pure_white_ratio
+        );
+        assert!(
+            rep.psnr_after_db > rep.psnr_before_db + 8.0,
+            "expected PSNR gain > 8 dB: before={:.2}, after={:.2}",
+            rep.psnr_before_db,
+            rep.psnr_after_db
+        );
+        assert!(
+            rep.ssim_after > rep.ssim_before + 0.15 && rep.ssim_after >= 0.85,
+            "expected SSIM gain: before={:.4}, after={:.4}",
+            rep.ssim_before,
+            rep.ssim_after
+        );
+        #[cfg(any(target_os = "windows", target_os = "linux", target_os = "android"))]
+        assert!(
+            rep.rss_peak_mb > 0.0 && rep.rss_peak_mb < 450.0,
+            "Stage 2 benchmark RSS {:.2} MB exceeded Tier A cap",
+            rep.rss_peak_mb
         );
         Ok(())
     }

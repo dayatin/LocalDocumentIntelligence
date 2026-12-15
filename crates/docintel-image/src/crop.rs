@@ -331,9 +331,9 @@ pub fn detect_dark_margin_bounds(
         return Ok(None);
     }
 
-    // Dark border/gutter must be genuinely dark charcoal/black border (`<= 95` luma), never
-    // cropping away readable paper falling under a soft cast shadow (~100-150 luma).
-    let dark_thresh = (center_mean - 80.0).clamp(30.0, 95.0) as u8;
+    // Dark border/gutter must be genuinely dark charcoal/black border (`<= 65` luma), never
+    // cropping away readable paper falling under a deep cast shadow (~70-150 luma).
+    let dark_thresh = (center_mean - 95.0).clamp(25.0, 65.0) as u8;
     let y_lo = (h / 10).max(1);
     let y_hi = ((h * 9) / 10).min(h).max(y_lo + 1);
     let x_lo = (w / 10).max(1);
@@ -418,49 +418,57 @@ fn count_contrasting_border_edges(img: &[u8], w: usize, h: usize, center_mean: f
     let y_hi = (h * 4 / 5).max(y_lo + 1);
     let mut scratch = Vec::with_capacity(w.max(h) * 4);
 
-    let edge_contrast = |samples: &mut Vec<u8>| -> bool {
+    let edge_sign = |samples: &mut Vec<u8>| -> i8 {
         if samples.is_empty() {
-            return false;
+            return 0;
         }
         samples.sort_unstable();
         let med = f32::from(samples[samples.len() / 2]);
-        (center_mean - med).abs() >= 38.0
+        let diff = med - center_mean;
+        if diff <= -38.0 {
+            -1
+        } else if diff >= 38.0 {
+            1
+        } else {
+            0
+        }
     };
 
-    let mut count = 0usize;
+    let mut dark_edges = 0usize;
+    let mut light_edges = 0usize;
+    let mut record = |s: i8| {
+        if s < 0 {
+            dark_edges += 1;
+        } else if s > 0 {
+            light_edges += 1;
+        }
+    };
+
     // Top edge
     scratch.clear();
     for y in 0..ring {
         scratch.extend_from_slice(&img[y * w + x_lo..y * w + x_hi]);
     }
-    if edge_contrast(&mut scratch) {
-        count += 1;
-    }
+    record(edge_sign(&mut scratch));
     // Bottom edge
     scratch.clear();
     for y in (h.saturating_sub(ring))..h {
         scratch.extend_from_slice(&img[y * w + x_lo..y * w + x_hi]);
     }
-    if edge_contrast(&mut scratch) {
-        count += 1;
-    }
+    record(edge_sign(&mut scratch));
     // Left edge
     scratch.clear();
     for y in y_lo..y_hi {
         scratch.extend_from_slice(&img[y * w..y * w + ring.min(w)]);
     }
-    if edge_contrast(&mut scratch) {
-        count += 1;
-    }
+    record(edge_sign(&mut scratch));
     // Right edge
     scratch.clear();
     for y in y_lo..y_hi {
         scratch.extend_from_slice(&img[y * w + w.saturating_sub(ring)..(y + 1) * w]);
     }
-    if edge_contrast(&mut scratch) {
-        count += 1;
-    }
-    count
+    record(edge_sign(&mut scratch));
+    dark_edges.max(light_edges)
 }
 
 fn col_median_luma(

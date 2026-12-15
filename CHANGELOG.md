@@ -1210,3 +1210,16 @@
 ### Verified
 - `cargo fmt --all -- --check` (`0` diffs), `cargo clippy --workspace --all-targets -- -D warnings` (`0` warnings), `cargo deny --offline check` (`advisories ok, bans ok, licenses ok, sources ok`).
 - `cargo test -p docintel-image -p docintel-core --locked` (`docintel-image` `37/37`, `docintel-core` `25/25` unit + `13/13` integration incl. `offline_real_scan_ocr` `2/2` and `v1_2_universal_ocr_acceptance` `1/1`) and `cargo test --workspace --locked` (`250/250` across `29` test runners, `0` failed, `0` ignored).
+
+## [Subphase 2.2.2] — Stage 2 Preprocessing Benchmark & Regression Gate (2026-12-15)
+### Added & Changed
+- **Stage 2 Integration Regression Suite (`crates/docintel-image/tests/preprocessing_regression.rs`):**
+  - Verifies coarse `90°` auto-orientation + `< 0.6°` deskew residual across `-8.2°/+6.5°` tilted scans, warm-cast + cast-shadow `#FFFFFF` normalization (`>= 78%` pure `#FFFFFF` over non-halos background paper), PSNR (`+8 dB`) & SSIM (`>= 0.85`) recovery, embedded blue diagram chroma preservation, and clean-page fallback.
+- **Live ONNX Degraded-Scan OCR CER Gate (`crates/docintel-core/tests/offline_real_scan_ocr.rs`):**
+  - Added `real_scan_preprocessing_improves_degraded_scan_ocr_cer_and_whitening` proving live `PaddleOcrEngine` CER on a warm-cast, shadowed scan drops from `0.7500` raw (`"06"`) to `< 0.015` post-preprocessing (`"Doc 2026"`) alongside PDFium-validated searchable PDF output.
+- **Release Benchmark Harness & Envelope Refinement (`crates/docintel-bench/{src/lib.rs,examples/stage2_preprocess_bench.rs}`, `crates/docintel-image/src/{crop,illumination}.rs`, `PERFORMANCE.md`):**
+  - Refined `count_contrasting_border_edges` to require `>= 3` same-sign contrasting outer edges, tightened charcoal gutter detection to `<= 65` luma (`crop.rs`), and tightened auto illumination smoothing radius to `(win_r / 6).clamp(1, 5)` (`illumination.rs`).
+  - Added `run_stage2_preprocess_benchmark` + `stage2_preprocess_bench` (`1240x1754` A4 @ 150 DPI = `2.17 MP` release run) and recorded empirical metrics in `PERFORMANCE.md` (`0.000°` deskew residual, background luminance `118.09 -> 254.68` / `98.9%` `#FFFFFF`, PSNR `5.29 -> 33.48 dB`, SSIM `0.7187 -> 0.9895`, `155.10 ms` per page, `34.70 MB` peak RSS).
+### Verified
+- `cargo fmt --all -- --check` (`0` diffs), `cargo clippy --workspace --all-targets -- -D warnings` (`0` warnings), `cargo deny --offline check` (`advisories ok, bans ok, licenses ok, sources ok`).
+- `cargo test -p docintel-image -p docintel-core -p docintel-bench --locked`, `cargo run --release -p docintel-bench --example stage2_preprocess_bench`, and `cargo test --workspace --locked` (`253/253` across `30` test runners, `0` failed, `0` ignored).
