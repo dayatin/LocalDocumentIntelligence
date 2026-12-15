@@ -4,6 +4,7 @@ import 'package:docintel_app/core/ffi/docintel_ffi_service.dart';
 import 'package:docintel_app/core/ffi/generated/api.dart' as ffi_api;
 import 'package:docintel_app/core/platform/app_paths.dart';
 import 'package:docintel_app/core/platform/file_picker_service.dart';
+import 'package:docintel_app/core/settings/processing_profile_controller.dart';
 import 'package:docintel_app/core/theme/app_theme.dart';
 import 'package:docintel_app/features/batch/batch_ocr_centre_panel.dart';
 import 'package:file_selector/file_selector.dart';
@@ -17,6 +18,7 @@ class _FakeBatchOcrFfi extends DocIntelFfiService {
   int runCalls = 0;
   int retryCalls = 0;
   int removeCalls = 0;
+  ffi_api.FfiProcessingProfile? lastProfile;
 
   @override
   Future<void> ensureInitialized({ExternalLibrary? externalLibrary}) async {}
@@ -124,6 +126,29 @@ class _FakeBatchOcrFfi extends DocIntelFfiService {
       pagesPerSec: 4.5,
       estimatedRemainingSecs: null,
       elapsedMs: 240.0,
+    );
+  }
+
+  @override
+  Future<ffi_api.FfiBatchOcrRunReport> runOcrBatchWithProfile({
+    required String workspaceDir,
+    required String modelsDir,
+    required String batchId,
+    required String outputDir,
+    required ffi_api.FfiProcessingProfile profile,
+  }) {
+    lastProfile = profile;
+    return runOcrBatchQueue(
+      workspaceDir: workspaceDir,
+      modelsDir: modelsDir,
+      batchId: batchId,
+      outputDir: outputDir,
+      languages: profile.languages,
+      additionalExports: profile.companionExportKeys.toList()..sort(),
+      enablePreprocess: profile.hasAnyRestorationEnabled,
+      renderDpi: profile.renderDpi,
+      maxConcurrentJobs:
+          profile.batchConcurrency == 0 ? null : profile.batchConcurrency,
     );
   }
 
@@ -272,6 +297,69 @@ void main() {
       await tester.pumpAndSettle();
       expect(fakeFfi.removeCalls, 1);
       expect(find.text('ledger.pdf'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'BatchOcrCentrePanel applies Fast Scan preset and sends FfiProcessingProfile via runOcrBatchWithProfile (4.1.2)',
+    (WidgetTester tester) async {
+      final Directory tmp =
+          Directory.systemTemp.createTempSync('docintel_batch_profile_ui_');
+      addTearDown(() {
+        if (tmp.existsSync()) {
+          tmp.deleteSync(recursive: true);
+        }
+      });
+
+      final File pdf1 = File('${tmp.path}/fast_ledger.pdf')
+        ..writeAsBytesSync(<int>[0x25, 0x50, 0x44, 0x46]);
+      final _FakeBatchOcrFfi fakeFfi = _FakeBatchOcrFfi();
+      final _FakeBatchFileBackend fakeFiles = _FakeBatchFileBackend(
+        <XFile>[XFile(pdf1.path)],
+        '${tmp.path}/summary.json',
+      );
+
+      await tester.binding.setSurfaceSize(const Size(1280, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            docIntelFfiProvider.overrideWithValue(fakeFfi),
+            appPathResolverProvider.overrideWithValue(
+              AppPathResolver.rootedAt(tmp),
+            ),
+            filePickerServiceProvider.overrideWithValue(
+              FilePickerService(fakeFiles),
+            ),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            home: const Scaffold(
+              body: SingleChildScrollView(child: BatchOcrCentrePanel()),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('profile-chip-$kPresetIdFastScan')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Tiny (Fast) · 150 DPI'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('batch-ocr-add-files')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('batch-ocr-start-all')));
+      await tester.pumpAndSettle();
+
+      expect(fakeFfi.runCalls, 1);
+      expect(fakeFfi.lastProfile, isNotNull);
+      expect(fakeFfi.lastProfile!.id, kPresetIdFastScan);
+      expect(
+        fakeFfi.lastProfile!.accuracyTier,
+        ffi_api.FfiProcessingAccuracyTier.tiny,
+      );
+      expect(fakeFfi.lastProfile!.renderDpi, 150);
     },
   );
 }

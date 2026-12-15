@@ -5,12 +5,15 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/ffi/docintel_ffi_service.dart';
 import '../../core/navigation/app_destinations.dart';
 import '../../core/navigation/app_router.dart';
 import '../../core/platform/file_picker_service.dart';
+import '../../core/settings/processing_profile_controller.dart';
 import '../../core/theme/app_tokens.dart';
 import '../../core/widgets/adaptive_drop_zone.dart';
 import '../batch/batch_ocr_centre_controller.dart';
+import '../settings/processing_profile_panel.dart';
 import 'ocr_convert_controller.dart';
 
 /// Primary `OCR & Convert` workspace (`v1.2-3.1.1`).
@@ -31,36 +34,13 @@ class _OcrConvertScreenState extends ConsumerState<OcrConvertScreen> {
   final TextEditingController _selectedPagesController =
       TextEditingController(text: '1');
 
-  static const List<({String code, String label})> _languages =
-      <({String code, String label})>[
-    (code: 'en', label: 'English'),
-    (code: 'fr', label: 'French'),
-    (code: 'de', label: 'German'),
-    (code: 'es', label: 'Spanish'),
-    (code: 'zh', label: 'Chinese'),
-    (code: 'ja', label: 'Japanese'),
-    (code: 'ko', label: 'Korean'),
-    (code: 'ru', label: 'Russian'),
-    (code: 'ar', label: 'Arabic'),
-    (code: 'hi', label: 'Hindi'),
-  ];
-
-  static const List<({String key, String label})> _exportFormats =
-      <({String key, String label})>[
-    (key: 'txt', label: 'TXT'),
-    (key: 'docx', label: 'DOCX'),
-    (key: 'json', label: 'JSON'),
-    (key: 'csv', label: 'CSV Tables'),
-    (key: 'md', label: 'Markdown'),
-    (key: 'figures', label: 'Extracted Figures'),
-  ];
-
   @override
   void initState() {
     super.initState();
     Future<void>.microtask(() {
       if (mounted) {
         unawaited(ref.read(ocrConvertProvider.notifier).refreshEngineStatus());
+        unawaited(ref.read(processingProfilesProvider.notifier).hydrate());
       }
     });
   }
@@ -81,6 +61,11 @@ class _OcrConvertScreenState extends ConsumerState<OcrConvertScreen> {
   Widget build(BuildContext context) {
     final OcrConvertState state = ref.watch(ocrConvertProvider);
     final OcrConvertController ctrl = ref.read(ocrConvertProvider.notifier);
+    final FfiProcessingProfile activeProfile =
+        ref.watch(processingProfilesProvider).workingProfile;
+    final bool isPreserveOverlay =
+        activeProfile.outputMode == FfiProfileOutputMode.preserveOriginalScan;
+    final Set<String> activeExports = activeProfile.companionExportKeys;
     final ColorScheme scheme = Theme.of(context).colorScheme;
     final DocIntelSemanticColors semantic =
         Theme.of(context).extension<DocIntelSemanticColors>()!;
@@ -259,7 +244,7 @@ class _OcrConvertScreenState extends ConsumerState<OcrConvertScreen> {
                           subtitle: const Text(
                             'Turn off to generate an individual searchable PDF per image.',
                           ),
-                          value: state.combineImagesIntoSinglePdf,
+                          value: activeProfile.combineImagesIntoPdf,
                           onChanged: ctrl.setCombineImagesIntoSinglePdf,
                         ),
                       ],
@@ -360,9 +345,11 @@ class _OcrConvertScreenState extends ConsumerState<OcrConvertScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
                       Text(
-                        '3. Output Formats, Language & Preprocessing',
+                        '3. Processing Profile, Output Formats & Language',
                         style: Theme.of(context).textTheme.titleMedium,
                       ),
+                      const SizedBox(height: AppTokens.spaceSm),
+                      const ProcessingProfileSelectorBar(),
                       const SizedBox(height: AppTokens.spaceSm),
                       Wrap(
                         spacing: AppTokens.spaceXs,
@@ -371,16 +358,16 @@ class _OcrConvertScreenState extends ConsumerState<OcrConvertScreen> {
                           Chip(
                             avatar: const Icon(Icons.picture_as_pdf_outlined, size: 16),
                             label: Text(
-                              state.preserveOriginalScan
+                              isPreserveOverlay
                                   ? 'Original Scan Overlay PDF (Primary)'
                                   : 'Clean Digital PDF (Primary)',
                             ),
                           ),
-                          for (final fmt in _exportFormats)
+                          for (final fmt in kProcessingCompanionOptions)
                             FilterChip(
                               key: Key('ocr-export-${fmt.key}'),
                               label: Text(fmt.label),
-                              selected: state.additionalExports.contains(fmt.key),
+                              selected: activeExports.contains(fmt.key),
                               onSelected: (_) => ctrl.toggleAdditionalExport(fmt.key),
                             ),
                         ],
@@ -395,11 +382,11 @@ class _OcrConvertScreenState extends ConsumerState<OcrConvertScreen> {
                         spacing: AppTokens.spaceXs,
                         runSpacing: AppTokens.spaceXs,
                         children: <Widget>[
-                          for (final lang in _languages)
+                          for (final lang in kProcessingLanguageOptions)
                             FilterChip(
                               key: Key('ocr-lang-${lang.code}'),
                               label: Text(lang.label),
-                              selected: state.selectedLanguages.contains(lang.code),
+                              selected: activeProfile.languages.contains(lang.code),
                               onSelected: (_) => ctrl.toggleLanguage(lang.code),
                             ),
                         ],
@@ -415,7 +402,7 @@ class _OcrConvertScreenState extends ConsumerState<OcrConvertScreen> {
                             children: <Widget>[
                               Switch(
                                 key: const Key('ocr-preprocess-switch'),
-                                value: state.enablePreprocess,
+                                value: activeProfile.hasAnyRestorationEnabled,
                                 onChanged: ctrl.setEnablePreprocess,
                               ),
                               const Text('Photo-Safe Preprocessing'),
@@ -427,7 +414,7 @@ class _OcrConvertScreenState extends ConsumerState<OcrConvertScreen> {
                               children: <Widget>[
                                 Switch(
                                   key: const Key('ocr-force-all-switch'),
-                                  value: state.forceOcrAllPages,
+                                  value: activeProfile.forceOcrAllPages,
                                   onChanged: ctrl.setForceOcrAllPages,
                                 ),
                                 const Text('Force OCR on Digital Pages'),
@@ -438,7 +425,7 @@ class _OcrConvertScreenState extends ConsumerState<OcrConvertScreen> {
                             children: <Widget>[
                               Switch(
                                 key: const Key('ocr-preserve-original-scan-switch'),
-                                value: state.preserveOriginalScan,
+                                value: isPreserveOverlay,
                                 onChanged: ctrl.setPreserveOriginalScan,
                               ),
                               const Text('Preserve Original Scan (3 Tr Overlay)'),
@@ -450,11 +437,17 @@ class _OcrConvertScreenState extends ConsumerState<OcrConvertScreen> {
                               const Text('DPI: '),
                               DropdownButton<int>(
                                 key: const Key('ocr-dpi-dropdown'),
-                                value: state.renderDpi,
+                                value: <int>{100, 150, 200, 300, 400, 600}
+                                        .contains(activeProfile.renderDpi)
+                                    ? activeProfile.renderDpi
+                                    : 200,
                                 items: const <DropdownMenuItem<int>>[
+                                  DropdownMenuItem<int>(value: 100, child: Text('100')),
                                   DropdownMenuItem<int>(value: 150, child: Text('150')),
                                   DropdownMenuItem<int>(value: 200, child: Text('200')),
                                   DropdownMenuItem<int>(value: 300, child: Text('300')),
+                                  DropdownMenuItem<int>(value: 400, child: Text('400')),
+                                  DropdownMenuItem<int>(value: 600, child: Text('600')),
                                 ],
                                 onChanged: (int? v) {
                                   if (v != null) {
@@ -495,7 +488,7 @@ class _OcrConvertScreenState extends ConsumerState<OcrConvertScreen> {
                             label: Text(
                               state.isRunning
                                   ? 'Processing Locally...'
-                                  : (state.preserveOriginalScan
+                                  : (isPreserveOverlay
                                       ? 'Create Searchable Overlay PDF'
                                       : 'Create Clean Digital PDF'),
                             ),

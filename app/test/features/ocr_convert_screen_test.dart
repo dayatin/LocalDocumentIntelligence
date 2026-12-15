@@ -4,6 +4,7 @@ import 'package:docintel_app/core/ffi/docintel_ffi_service.dart';
 import 'package:docintel_app/core/ffi/generated/api.dart' as ffi_api;
 import 'package:docintel_app/core/platform/app_paths.dart';
 import 'package:docintel_app/core/platform/file_picker_service.dart';
+import 'package:docintel_app/core/settings/processing_profile_controller.dart';
 import 'package:docintel_app/core/theme/app_theme.dart';
 import 'package:docintel_app/features/ocr_convert/ocr_convert_controller.dart';
 import 'package:docintel_app/features/ocr_convert/ocr_convert_screen.dart';
@@ -23,6 +24,7 @@ class _FakeOcrConvertFfi extends DocIntelFfiService {
   bool lastCombineIntoSinglePdf = true;
   bool? lastPreserveOriginalScan;
   List<String> lastImageInputs = const <String>[];
+  ffi_api.FfiProcessingProfile? lastProfile;
 
   @override
   Future<void> ensureInitialized({ExternalLibrary? externalLibrary}) async {}
@@ -86,6 +88,36 @@ class _FakeOcrConvertFfi extends DocIntelFfiService {
   }
 
   @override
+  Future<ffi_api.FfiPdfOcrResult> ocrPdfWithProfile({
+    required String workspaceDir,
+    required String modelsDir,
+    required String inputPdfPath,
+    required String outputDir,
+    String? outputStem,
+    String mode = 'full',
+    List<int> selectedPages = const <int>[],
+    required ffi_api.FfiProcessingProfile profile,
+  }) {
+    lastProfile = profile;
+    return ocrPdfToSearchablePdf(
+      workspaceDir: workspaceDir,
+      modelsDir: modelsDir,
+      inputPdfPath: inputPdfPath,
+      outputDir: outputDir,
+      outputStem: outputStem,
+      mode: mode,
+      selectedPages: selectedPages,
+      languages: profile.languages,
+      additionalExports: profile.companionExportKeys.toList()..sort(),
+      enablePreprocess: profile.hasAnyRestorationEnabled,
+      forceOcrAllPages: profile.forceOcrAllPages,
+      preserveOriginalScan:
+          profile.outputMode == ffi_api.FfiProfileOutputMode.preserveOriginalScan,
+      renderDpi: profile.renderDpi,
+    );
+  }
+
+  @override
   Future<ffi_api.FfiImageOcrResult> ocrImagesToSearchablePdf({
     required String workspaceDir,
     required String modelsDir,
@@ -123,6 +155,32 @@ class _FakeOcrConvertFfi extends DocIntelFfiService {
       cacheHits: 0,
       validationPassed: true,
       elapsedMs: 88.0,
+    );
+  }
+
+  @override
+  Future<ffi_api.FfiImageOcrResult> ocrImagesWithProfile({
+    required String workspaceDir,
+    required String modelsDir,
+    required List<String> inputPaths,
+    required String outputDir,
+    String? outputStem,
+    required ffi_api.FfiProcessingProfile profile,
+  }) {
+    lastProfile = profile;
+    return ocrImagesToSearchablePdf(
+      workspaceDir: workspaceDir,
+      modelsDir: modelsDir,
+      inputPaths: inputPaths,
+      outputDir: outputDir,
+      outputStem: outputStem,
+      combineIntoSinglePdf: profile.combineImagesIntoPdf,
+      languages: profile.languages,
+      additionalExports: profile.companionExportKeys.toList()..sort(),
+      enablePreprocess: profile.hasAnyRestorationEnabled,
+      preserveOriginalScan:
+          profile.outputMode == ffi_api.FfiProfileOutputMode.preserveOriginalScan,
+      dpi: profile.renderDpi.toDouble(),
     );
   }
 
@@ -345,6 +403,83 @@ void main() {
       expect(fakeFfi.lastImageInputs, <String>[tiffFile.path, bmpFile.path]);
       expect(find.byKey(const Key('ocr-open-output-pdf-0')), findsOneWidget);
       expect(find.byKey(const Key('ocr-open-output-pdf-1')), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'OcrConvertScreen selects Archival High-Accuracy preset, customizes restoration, and runs ocrPdfWithProfile (4.1.2)',
+    (WidgetTester tester) async {
+      final Directory tmp =
+          Directory.systemTemp.createTempSync('docintel_ocr_profile_ui_');
+      addTearDown(() {
+        if (tmp.existsSync()) {
+          tmp.deleteSync(recursive: true);
+        }
+      });
+
+      final File pdfFile = File('${tmp.path}/contract.pdf')
+        ..writeAsBytesSync(<int>[0x25, 0x50, 0x44, 0x46]);
+      final _FakeOcrConvertFfi fakeFfi = _FakeOcrConvertFfi();
+      final _FakeFileBackend fakeFiles = _FakeFileBackend(
+        <XFile>[XFile(pdfFile.path)],
+      );
+
+      await tester.binding.setSurfaceSize(const Size(1280, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            docIntelFfiProvider.overrideWithValue(fakeFfi),
+            appPathResolverProvider.overrideWithValue(
+              AppPathResolver.rootedAt(tmp),
+            ),
+            filePickerServiceProvider
+                .overrideWithValue(FilePickerService(fakeFiles)),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            home: const Scaffold(body: OcrConvertScreen()),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('ocr-convert-add-files')));
+      await tester.pumpAndSettle();
+
+      final Finder archivalChip = find.byKey(
+        const Key('profile-chip-$kPresetIdArchivalHighAccuracy'),
+      );
+      await tester.ensureVisible(archivalChip);
+      await tester.tap(archivalChip);
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('Accurate · 300 DPI'), findsOneWidget);
+
+      await tester.ensureVisible(find.byKey(const Key('ocr-force-all-switch')));
+      await tester.tap(find.byKey(const Key('ocr-force-all-switch')));
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.byKey(const Key('ocr-convert-run-button')));
+      await tester.tap(find.byKey(const Key('ocr-convert-run-button')));
+      await tester.pump();
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 50)),
+      );
+      await tester.pumpAndSettle();
+
+      expect(fakeFfi.lastProfile, isNotNull);
+      expect(
+        fakeFfi.lastProfile!.accuracyTier,
+        ffi_api.FfiProcessingAccuracyTier.accurate,
+      );
+      expect(fakeFfi.lastProfile!.renderDpi, 300);
+      expect(fakeFfi.lastProfile!.forceOcrAllPages, isTrue);
+      expect(
+        fakeFfi.lastProfile!.companionFormats,
+        contains(ffi_api.FfiProfileCompanionFormat.docx),
+      );
     },
   );
 }

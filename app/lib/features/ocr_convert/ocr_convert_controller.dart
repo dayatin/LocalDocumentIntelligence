@@ -7,6 +7,7 @@ import '../../core/ffi/docintel_ffi_service.dart';
 import '../../core/ffi/generated/api.dart' as ffi_api;
 import '../../core/platform/app_paths.dart';
 import '../../core/platform/file_picker_service.dart';
+import '../../core/settings/processing_profile_controller.dart';
 
 /// Supported primary OCR & Convert operation modes (`v1.2-3.1.1`).
 enum OcrConvertMode {
@@ -248,36 +249,83 @@ class OcrConvertController extends Notifier<OcrConvertState> {
 
   void setCombineImagesIntoSinglePdf(bool combine) {
     state = state.copyWith(combineImagesIntoSinglePdf: combine);
+    ref.read(processingProfilesProvider.notifier).updateWorkingProfile(
+          (FfiProcessingProfile p) => p.copyWith(combineImagesIntoPdf: combine),
+        );
   }
 
   void setEnablePreprocess(bool enabled) {
     state = state.copyWith(enablePreprocess: enabled);
+    ref.read(processingProfilesProvider.notifier).updateWorkingProfile(
+          (FfiProcessingProfile p) => p.copyWith(
+            autoOrient90180: enabled,
+            deskew: enabled,
+            autoCropPage: enabled,
+            removeDarkMargins: enabled,
+            rectifyPerspective: enabled,
+            removeShadows: enabled,
+            whitenBackground: enabled,
+          ),
+        );
   }
 
   void setForceOcrAllPages(bool force) {
     state = state.copyWith(forceOcrAllPages: force);
+    ref.read(processingProfilesProvider.notifier).updateWorkingProfile(
+          (FfiProcessingProfile p) => p.copyWith(forceOcrAllPages: force),
+        );
   }
 
   void setPreserveOriginalScan(bool preserve) {
     state = state.copyWith(preserveOriginalScan: preserve);
+    ref.read(processingProfilesProvider.notifier).updateWorkingProfile(
+          (FfiProcessingProfile p) => p.copyWith(
+            outputMode: preserve
+                ? FfiProfileOutputMode.preserveOriginalScan
+                : FfiProfileOutputMode.cleanDigitalReconstructed,
+          ),
+        );
   }
 
   void setRenderDpi(int dpi) {
-    state = state.copyWith(renderDpi: dpi.clamp(72, 600));
+    final int clamped = dpi.clamp(72, 600);
+    state = state.copyWith(renderDpi: clamped);
+    ref.read(processingProfilesProvider.notifier).updateWorkingProfile(
+          (FfiProcessingProfile p) => p.copyWith(renderDpi: clamped),
+        );
   }
 
   void toggleAdditionalExport(String formatKey) {
-    final Set<String> next = Set<String>.from(state.additionalExports);
+    final FfiProfileCompanionFormat? fmt = companionFormatFromKey(formatKey);
+    final FfiProcessingProfile currentProfile =
+        ref.read(processingProfilesProvider).workingProfile;
+    final Set<String> next = Set<String>.from(currentProfile.companionExportKeys);
     if (next.contains(formatKey)) {
       next.remove(formatKey);
     } else {
       next.add(formatKey);
     }
     state = state.copyWith(additionalExports: next);
+    if (fmt != null) {
+      ref.read(processingProfilesProvider.notifier).updateWorkingProfile(
+        (FfiProcessingProfile p) {
+          final List<FfiProfileCompanionFormat> updated =
+              List<FfiProfileCompanionFormat>.from(p.companionFormats);
+          if (updated.contains(fmt)) {
+            updated.remove(fmt);
+          } else {
+            updated.add(fmt);
+          }
+          return p.copyWith(companionFormats: updated);
+        },
+      );
+    }
   }
 
   void toggleLanguage(String langCode) {
-    final List<String> next = List<String>.from(state.selectedLanguages);
+    final FfiProcessingProfile currentProfile =
+        ref.read(processingProfilesProvider).workingProfile;
+    final List<String> next = List<String>.from(currentProfile.languages);
     if (next.contains(langCode)) {
       if (next.length > 1) {
         next.remove(langCode);
@@ -286,6 +334,9 @@ class OcrConvertController extends Notifier<OcrConvertState> {
       next.add(langCode);
     }
     state = state.copyWith(selectedLanguages: next);
+    ref.read(processingProfilesProvider.notifier).updateWorkingProfile(
+          (FfiProcessingProfile p) => p.copyWith(languages: next),
+        );
   }
 
   /// Adds local file paths (from file picker or desktop drag-and-drop) and auto-adjusts mode.
@@ -423,7 +474,10 @@ class OcrConvertController extends Notifier<OcrConvertState> {
       final String outDir =
           state.outputDirPath.isNotEmpty ? state.outputDirPath : dirs.defaultOutDir;
       final DocIntelFfiService ffi = ref.read(docIntelFfiProvider);
-      final List<String> exports = state.additionalExports.toList()..sort();
+      final FfiProcessingProfile activeProfile =
+          ref.read(processingProfilesProvider).workingProfile;
+      final bool isPreserveOverlay =
+          activeProfile.outputMode == FfiProfileOutputMode.preserveOriginalScan;
 
       if (state.mode.isPdfMode) {
         final String? pdfPath = state.inputPaths
@@ -455,19 +509,14 @@ class OcrConvertController extends Notifier<OcrConvertState> {
           }
         }
 
-        final ffi_api.FfiPdfOcrResult res = await ffi.ocrPdfToSearchablePdf(
+        final ffi_api.FfiPdfOcrResult res = await ffi.ocrPdfWithProfile(
           workspaceDir: dirs.workspaceDir,
           modelsDir: dirs.modelsDir,
           inputPdfPath: pdfPath,
           outputDir: outDir,
           mode: modeTag,
           selectedPages: selectedPages,
-          languages: state.selectedLanguages,
-          additionalExports: exports,
-          enablePreprocess: state.enablePreprocess,
-          forceOcrAllPages: state.forceOcrAllPages,
-          preserveOriginalScan: state.preserveOriginalScan,
-          renderDpi: state.renderDpi,
+          profile: activeProfile,
         );
 
         final List<String> companions = <String>[
@@ -490,8 +539,8 @@ class OcrConvertController extends Notifier<OcrConvertState> {
           validationPassed: res.validationPassed,
           elapsedMs: res.elapsedMs,
           statusMessage:
-              'Generated ${state.preserveOriginalScan ? 'searchable overlay PDF (original scan)' : 'clean digital PDF'} '
-              '(${res.outputPageCount} page(s), '
+              'Generated ${isPreserveOverlay ? 'searchable overlay PDF (original scan)' : 'clean digital PDF'} '
+              'with "${activeProfile.name}" (${res.outputPageCount} page(s), '
               '${res.digitalPagesSkipped} digital preserved, ${res.scannedPagesOcred} OCRed).',
         );
       } else {
@@ -509,18 +558,17 @@ class OcrConvertController extends Notifier<OcrConvertState> {
         final List<String> imageInputs = state.mode == OcrConvertMode.ocrSingleImage
             ? <String>[onlyImages.first]
             : onlyImages;
-        final ffi_api.FfiImageOcrResult res = await ffi.ocrImagesToSearchablePdf(
+        final FfiProcessingProfile effectiveImageProfile = activeProfile.copyWith(
+          combineImagesIntoPdf: state.mode == OcrConvertMode.ocrSingleImage
+              ? true
+              : activeProfile.combineImagesIntoPdf,
+        );
+        final ffi_api.FfiImageOcrResult res = await ffi.ocrImagesWithProfile(
           workspaceDir: dirs.workspaceDir,
           modelsDir: dirs.modelsDir,
           inputPaths: imageInputs,
           outputDir: outDir,
-          combineIntoSinglePdf: state.mode == OcrConvertMode.ocrSingleImage ||
-              state.combineImagesIntoSinglePdf,
-          languages: state.selectedLanguages,
-          additionalExports: exports,
-          enablePreprocess: state.enablePreprocess,
-          preserveOriginalScan: state.preserveOriginalScan,
-          dpi: state.renderDpi.toDouble(),
+          profile: effectiveImageProfile,
         );
 
         final List<String> companions = <String>[
@@ -545,8 +593,8 @@ class OcrConvertController extends Notifier<OcrConvertState> {
           elapsedMs: res.elapsedMs,
           statusMessage:
               'Created ${res.searchablePdfPaths.length} '
-              '${state.preserveOriginalScan ? 'searchable overlay PDF(s) (original scan)' : 'clean digital PDF(s)'} '
-              'from ${res.totalPagesProcessed} image page(s).',
+              '${isPreserveOverlay ? 'searchable overlay PDF(s) (original scan)' : 'clean digital PDF(s)'} '
+              'with "${activeProfile.name}" from ${res.totalPagesProcessed} image page(s).',
         );
       }
     } catch (err) {

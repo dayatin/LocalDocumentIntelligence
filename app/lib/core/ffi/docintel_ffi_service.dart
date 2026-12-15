@@ -96,6 +96,14 @@ export 'generated/api.dart'
         FfiPdfRedactionResult,
         FfiPdfSplitChunk,
         FfiPdfSplitResult,
+        FfiProcessingAccuracyTier,
+        FfiProcessingPresetKind,
+        FfiProcessingProfile,
+        FfiProcessingProfilesSnapshot,
+        FfiProfileCompanionFormat,
+        FfiProfileCompressionKind,
+        FfiProfileEpPreference,
+        FfiProfileOutputMode,
         FfiReconstructExportResult,
         FfiReconstructFormat,
         FfiReconstructHighlightSpan,
@@ -1364,6 +1372,114 @@ class DocIntelFfiService {
     return ffi_api.pauseOrCancelOcrBatch(
       batchId: batchId,
       pauseOnly: pauseOnly,
+    );
+  }
+
+  /// Seeds canonical presets if needed and loads all SQLite processing profiles (`4.1.2`).
+  Future<ffi_api.FfiProcessingProfilesSnapshot> getProcessingProfiles({
+    required String workspaceDir,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.getProcessingProfiles(workspaceDir: workspaceDir);
+  }
+
+  /// Saves a processing profile into SQLite and optionally activates it (`4.1.2`).
+  Future<ffi_api.FfiProcessingProfilesSnapshot> saveProcessingProfile({
+    required String workspaceDir,
+    required ffi_api.FfiProcessingProfile profile,
+    bool setActive = true,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.saveProcessingProfile(
+      workspaceDir: workspaceDir,
+      profile: profile,
+      setActive: setActive,
+    );
+  }
+
+  /// Switches the active persisted processing profile in SQLite (`4.1.2`).
+  Future<ffi_api.FfiProcessingProfilesSnapshot> setActiveProcessingProfile({
+    required String workspaceDir,
+    required String profileId,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.setActiveProcessingProfile(
+      workspaceDir: workspaceDir,
+      profileId: profileId,
+    );
+  }
+
+  /// Deletes a custom user processing profile from SQLite (`4.1.2`).
+  Future<ffi_api.FfiProcessingProfilesSnapshot> deleteProcessingProfile({
+    required String workspaceDir,
+    required String profileId,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.deleteProcessingProfile(
+      workspaceDir: workspaceDir,
+      profileId: profileId,
+    );
+  }
+
+  /// Runs image / multi-page TIFF OCR configured by a unified [FfiProcessingProfile] (`4.1.2`).
+  Future<ffi_api.FfiImageOcrResult> ocrImagesWithProfile({
+    required String workspaceDir,
+    required String modelsDir,
+    required List<String> inputPaths,
+    required String outputDir,
+    String? outputStem,
+    required ffi_api.FfiProcessingProfile profile,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.ocrImagesWithProfile(
+      workspaceDir: workspaceDir,
+      modelsDir: modelsDir,
+      inputPaths: inputPaths,
+      outputDir: outputDir,
+      outputStem: outputStem,
+      profile: profile,
+    );
+  }
+
+  /// Runs streaming PDF OCR configured by a unified [FfiProcessingProfile] (`4.1.2`).
+  Future<ffi_api.FfiPdfOcrResult> ocrPdfWithProfile({
+    required String workspaceDir,
+    required String modelsDir,
+    required String inputPdfPath,
+    required String outputDir,
+    String? outputStem,
+    String mode = 'full',
+    List<int> selectedPages = const <int>[],
+    required ffi_api.FfiProcessingProfile profile,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.ocrPdfWithProfile(
+      workspaceDir: workspaceDir,
+      modelsDir: modelsDir,
+      inputPdfPath: inputPdfPath,
+      outputDir: outputDir,
+      outputStem: outputStem,
+      mode: mode,
+      selectedPages: Uint32List.fromList(selectedPages),
+      profile: profile,
+    );
+  }
+
+  /// Executes persistent batch OCR configured by a unified [FfiProcessingProfile] (`4.1.2`).
+  Future<ffi_api.FfiBatchOcrRunReport> runOcrBatchWithProfile({
+    required String workspaceDir,
+    required String modelsDir,
+    required String batchId,
+    required String outputDir,
+    required ffi_api.FfiProcessingProfile profile,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.runOcrBatchWithProfile(
+      workspaceDir: workspaceDir,
+      modelsDir: modelsDir,
+      batchId: batchId,
+      outputDir: outputDir,
+      profile: profile,
     );
   }
 }

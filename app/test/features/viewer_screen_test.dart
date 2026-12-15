@@ -2511,4 +2511,49 @@ void main() {
       isNotNull,
     );
   });
+
+  testWidgets(
+      'DocumentViewerScreen compact inspector preset dropdown updates active ProcessingProfile cleanly without overflow (4.1.2)',
+      (WidgetTester tester) async {
+    final _TestPdfViewerBackend backend = _TestPdfViewerBackend();
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        key: const ValueKey<String>('viewer-profile-preset-test'),
+        overrides: [
+          pdfViewerBackendProvider.overrideWithValue(backend),
+          rgbaImageDecoderProvider.overrideWithValue(_testSyncImageDecoder),
+        ],
+        child: const MaterialApp(
+          home: Scaffold(
+            body: DocumentViewerScreen(
+              filePath: 'C:/docs/profile_viewer.pdf',
+              displayName: 'profile_viewer.pdf',
+              docId: 'doc-prof-1',
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('viewer-toggle-inspector-button')));
+    await tester.pumpAndSettle();
+
+    final Finder compactDropdown =
+        find.byKey(const Key('processing-profile-compact-dropdown'));
+    await tester.ensureVisible(compactDropdown);
+    expect(compactDropdown, findsOneWidget);
+
+    await tester.tap(compactDropdown);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Archival High-Accuracy').last);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Archival High-Accuracy'), findsWidgets);
+    expect(tester.takeException(), isNull);
+  });
 }

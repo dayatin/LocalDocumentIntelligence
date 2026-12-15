@@ -11,6 +11,7 @@ import '../../core/ffi/docintel_ffi_service.dart';
 import '../../core/layout/breakpoints.dart';
 import '../../core/platform/file_picker_service.dart';
 import '../../core/settings/app_settings_controller.dart';
+import '../../core/settings/processing_profile_controller.dart';
 import '../../core/theme/app_tokens.dart';
 import '../../core/widgets/ocr_uncertainty_indicator.dart';
 import '../../core/widgets/synchronized_comparison_view.dart';
@@ -18,6 +19,7 @@ import '../batch/batch_restoration_controller.dart';
 import '../library/library_controller.dart';
 import '../ocr_convert/ocr_convert_controller.dart'
     show parseOneBasedPageSelection;
+import '../settings/processing_profile_panel.dart';
 import 'document_viewer_controller.dart';
 
 /// Adaptive interactive PDF viewer screen with progressive tile rendering, zoom/pan,
@@ -74,6 +76,7 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
             docId: widget.docId,
             workspaceDirPath: widget.workspaceDirPath,
           );
+      unawaited(ref.read(processingProfilesProvider.notifier).hydrate());
     });
   }
 
@@ -251,13 +254,14 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
     if (!mounted) {
       return;
     }
-    final AppSettingsState appSettings = ref.read(appSettingsProvider);
+    final FfiProcessingProfile profile =
+        ref.read(processingProfilesProvider).workingProfile;
     final FfiOcrPageResult? res = await ref
         .read(documentViewerProvider.notifier)
         .runOcrCurrentPage(
           modelsDir: modelsDir,
-          languages: appSettings.defaultOcrLanguages,
-          dpi: appSettings.defaultOcrDpi,
+          languages: profile.languages,
+          dpi: profile.renderDpi,
         );
     if (!mounted) {
       return;
@@ -274,13 +278,14 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
     if (!mounted) {
       return;
     }
-    final AppSettingsState appSettings = ref.read(appSettingsProvider);
+    final FfiProcessingProfile profile =
+        ref.read(processingProfilesProvider).workingProfile;
     final FfiOcrDocumentSummary? summary = await ref
         .read(documentViewerProvider.notifier)
         .runOcrFullDocument(
           modelsDir: modelsDir,
-          languages: appSettings.defaultOcrLanguages,
-          dpi: appSettings.defaultOcrDpi,
+          languages: profile.languages,
+          dpi: profile.renderDpi,
         );
     if (!mounted) {
       return;
@@ -293,18 +298,22 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
   Future<void> _promptAndExportSearchablePdf(
     DocumentViewerState viewState, {
     List<int>? pageIndices,
-    bool preserveOriginalScan = false,
+    bool? preserveOriginalScan,
   }) async {
     if (viewState.filePath == null ||
         (!viewState.isImageDocument && viewState.document == null)) {
       return;
     }
+    final FfiProcessingProfile activeProfile =
+        ref.read(processingProfilesProvider).workingProfile;
+    final bool effectivePreserveScan = preserveOriginalScan ??
+        (activeProfile.outputMode == FfiProfileOutputMode.preserveOriginalScan);
     final String rawBase = viewState.displayName.replaceAll(
       RegExp(r'\.(pdf|png|jpe?g|tiff?|bmp|webp)$', caseSensitive: false),
       '',
     );
     final String stem = rawBase.trim().isEmpty ? 'document' : rawBase.trim();
-    final String variantSuffix = preserveOriginalScan
+    final String variantSuffix = effectivePreserveScan
         ? 'searchable.pdf'
         : 'clean_digital.pdf';
     final String suffix = (pageIndices != null && pageIndices.isNotEmpty)
@@ -323,16 +332,16 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
     if (!mounted) {
       return;
     }
-    final AppSettingsState appSettings = ref.read(appSettingsProvider);
     final FfiSearchablePdfExportResult? res = await ref
         .read(documentViewerProvider.notifier)
         .exportAsSearchablePdf(
           dstPath: dstPath.trim(),
           modelsDir: modelsDir,
-          languages: appSettings.defaultOcrLanguages,
-          dpi: appSettings.defaultOcrDpi,
+          languages: activeProfile.languages,
+          dpi: activeProfile.renderDpi,
           pageIndices: pageIndices,
-          preserveOriginalScan: preserveOriginalScan,
+          preserveOriginalScan: effectivePreserveScan,
+          profile: activeProfile,
         );
     if (!mounted || res == null) {
       return;
@@ -340,7 +349,7 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          preserveOriginalScan
+          effectivePreserveScan
               ? 'Exported Searchable Overlay PDF (${res.ocrPagesApplied}/${res.pageCount} OCR pages)'
               : 'Exported Clean Digital PDF (${res.ocrPagesApplied}/${res.pageCount} OCR pages)',
         ),
@@ -503,7 +512,13 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
     if (!mounted) {
       return;
     }
-    await controller.runReconstructionPreview(modelsDir: modelsDir);
+    final FfiProcessingProfile profile =
+        ref.read(processingProfilesProvider).workingProfile;
+    await controller.runReconstructionPreview(
+      modelsDir: modelsDir,
+      languages: profile.languages,
+      profile: profile,
+    );
   }
 
   Future<void> _refreshReconstructionPreview() async {
@@ -512,9 +527,15 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
     if (!mounted) {
       return;
     }
+    final FfiProcessingProfile profile =
+        ref.read(processingProfilesProvider).workingProfile;
     await ref
         .read(documentViewerProvider.notifier)
-        .runReconstructionPreview(modelsDir: modelsDir);
+        .runReconstructionPreview(
+          modelsDir: modelsDir,
+          languages: profile.languages,
+          profile: profile,
+        );
   }
 
   Future<void> _promptAndExportReconstructed(
@@ -555,12 +576,16 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
     if (!mounted) {
       return;
     }
+    final FfiProcessingProfile profile =
+        ref.read(processingProfilesProvider).workingProfile;
     final FfiReconstructExportResult? res = await ref
         .read(documentViewerProvider.notifier)
         .exportReconstructedArtifact(
           dstPath: dstPath.trim(),
           format: format,
           modelsDir: modelsDir,
+          languages: profile.languages,
+          profile: profile,
         );
     if (!mounted || res == null) {
       return;
@@ -3680,6 +3705,8 @@ class _ProcessingInspectorPanel extends StatelessWidget {
                       ),
                   ],
                 ),
+                const SizedBox(height: AppTokens.spaceXs),
+                const ProcessingProfileSelectorBar(compact: true),
                 if (viewState.isRunningOcr) ...<Widget>[
                   const SizedBox(height: AppTokens.spaceXs),
                   Container(

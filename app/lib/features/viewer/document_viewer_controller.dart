@@ -6,6 +6,7 @@ import 'dart:ui' as ui;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/ffi/docintel_ffi_service.dart';
+import '../../core/settings/processing_profile_controller.dart';
 import 'rgba_image_decoder.dart';
 
 /// Decoded RGBA tile texture positioned within the active PDF page grid.
@@ -181,6 +182,58 @@ abstract class PdfViewerBackend {
   }) {
     throw UnimplementedError();
   }
+
+  /// Runs image OCR using unified [FfiProcessingProfile] (`4.1.2`).
+  Future<FfiImageOcrResult> ocrImagesWithProfile({
+    required String workspaceDir,
+    required String modelsDir,
+    required List<String> inputPaths,
+    required String outputDir,
+    String? outputStem,
+    required FfiProcessingProfile profile,
+  }) =>
+      ocrImagesToSearchablePdf(
+        workspaceDir: workspaceDir,
+        modelsDir: modelsDir,
+        inputPaths: inputPaths,
+        outputDir: outputDir,
+        outputStem: outputStem,
+        combineIntoSinglePdf: profile.combineImagesIntoPdf,
+        languages: profile.languages,
+        additionalExports: profile.companionExportKeys.toList()..sort(),
+        enablePreprocess: profile.hasAnyRestorationEnabled,
+        dpi: profile.renderDpi.toDouble(),
+        preserveOriginalScan:
+            profile.outputMode == FfiProfileOutputMode.preserveOriginalScan,
+      );
+
+  /// Runs PDF OCR using unified [FfiProcessingProfile] (`4.1.2`).
+  Future<FfiPdfOcrResult> ocrPdfWithProfile({
+    required String workspaceDir,
+    required String modelsDir,
+    required String inputPdfPath,
+    required String outputDir,
+    String? outputStem,
+    String mode = 'full',
+    List<int> selectedPages = const <int>[],
+    required FfiProcessingProfile profile,
+  }) =>
+      ocrPdfToSearchablePdf(
+        workspaceDir: workspaceDir,
+        modelsDir: modelsDir,
+        inputPdfPath: inputPdfPath,
+        outputDir: outputDir,
+        outputStem: outputStem,
+        mode: mode,
+        selectedPages: selectedPages,
+        languages: profile.languages,
+        additionalExports: profile.companionExportKeys.toList()..sort(),
+        enablePreprocess: profile.hasAnyRestorationEnabled,
+        forceOcrAllPages: profile.forceOcrAllPages,
+        renderDpi: profile.renderDpi,
+        preserveOriginalScan:
+            profile.outputMode == FfiProfileOutputMode.preserveOriginalScan,
+      );
 
   Future<FfiReconstructionReport> reconstructDocumentPreview({
     required String srcPath,
@@ -583,6 +636,46 @@ class FfiPdfViewerBackend implements PdfViewerBackend {
         forceOcrAllPages: forceOcrAllPages,
         renderDpi: renderDpi,
         preserveOriginalScan: preserveOriginalScan,
+      );
+
+  @override
+  Future<FfiImageOcrResult> ocrImagesWithProfile({
+    required String workspaceDir,
+    required String modelsDir,
+    required List<String> inputPaths,
+    required String outputDir,
+    String? outputStem,
+    required FfiProcessingProfile profile,
+  }) =>
+      _ffi.ocrImagesWithProfile(
+        workspaceDir: workspaceDir,
+        modelsDir: modelsDir,
+        inputPaths: inputPaths,
+        outputDir: outputDir,
+        outputStem: outputStem,
+        profile: profile,
+      );
+
+  @override
+  Future<FfiPdfOcrResult> ocrPdfWithProfile({
+    required String workspaceDir,
+    required String modelsDir,
+    required String inputPdfPath,
+    required String outputDir,
+    String? outputStem,
+    String mode = 'full',
+    List<int> selectedPages = const <int>[],
+    required FfiProcessingProfile profile,
+  }) =>
+      _ffi.ocrPdfWithProfile(
+        workspaceDir: workspaceDir,
+        modelsDir: modelsDir,
+        inputPdfPath: inputPdfPath,
+        outputDir: outputDir,
+        outputStem: outputStem,
+        mode: mode,
+        selectedPages: selectedPages,
+        profile: profile,
       );
 
   @override
@@ -1966,10 +2059,19 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
         renderDpi: 96,
       );
 
+  /// Applies preset defaults from [FfiProcessingProfile] onto Viewer reconstruction state (`4.1.2`).
+  void applyProcessingProfile(FfiProcessingProfile profile) {
+    state = state.copyWith(
+      reconstructIncludeComments: profile.includeProvenanceComments,
+      reconstructEmbedOflFonts: profile.embedOflFonts,
+    );
+  }
+
   /// Runs offline semantic reconstruction + visual/text/provenance diff preview (`v2-4.1.1`).
   Future<FfiReconstructionReport?> runReconstructionPreview({
     String? modelsDir,
     List<String> languages = const <String>['en'],
+    FfiProcessingProfile? profile,
   }) async {
     final String? path = state.filePath;
     if (path == null || state.isImageDocument || state.document == null) {
@@ -1977,7 +2079,22 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
     }
     final int epoch = _renderEpoch;
     _lastReconstructModelsDir = modelsDir;
-    _lastReconstructLanguages = List<String>.from(languages);
+    final List<String> effectiveLanguages =
+        profile != null && profile.languages.isNotEmpty
+            ? List<String>.from(profile.languages)
+            : List<String>.from(languages);
+    _lastReconstructLanguages = effectiveLanguages;
+    final FfiReconstructOptions effectiveOptions = profile == null
+        ? _activeReconstructOptions
+        : FfiReconstructOptions(
+            includeProvenanceComments: state.reconstructIncludeComments,
+            embedFigures: profile.isolateFigures,
+            embedOflFonts: state.reconstructEmbedOflFonts,
+            drawTableRules: profile.drawTableRules,
+            emitOutlines: profile.emitOutlines,
+            uncertaintyThreshold: profile.uncertaintyThreshold,
+            renderDpi: 96,
+          );
     _cleanupTempReconstructedPdf();
     state = state.copyWith(
       isReconstructing: true,
@@ -1989,8 +2106,8 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
           await _backend.reconstructDocumentPreview(
         srcPath: path,
         modelsDir: modelsDir,
-        languages: languages,
-        options: _activeReconstructOptions,
+        languages: effectiveLanguages,
+        options: effectiveOptions,
       );
       if (epoch != _renderEpoch) {
         return null;
@@ -2024,6 +2141,7 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
     required FfiReconstructFormat format,
     String? modelsDir,
     List<String> languages = const <String>['en'],
+    FfiProcessingProfile? profile,
   }) async {
     final String? path = state.filePath;
     if (path == null || state.isImageDocument || state.document == null) {
@@ -2031,7 +2149,22 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
     }
     final int epoch = _renderEpoch;
     _lastReconstructModelsDir = modelsDir;
-    _lastReconstructLanguages = List<String>.from(languages);
+    final List<String> effectiveLanguages =
+        profile != null && profile.languages.isNotEmpty
+            ? List<String>.from(profile.languages)
+            : List<String>.from(languages);
+    _lastReconstructLanguages = effectiveLanguages;
+    final FfiReconstructOptions effectiveOptions = profile == null
+        ? _activeReconstructOptions
+        : FfiReconstructOptions(
+            includeProvenanceComments: state.reconstructIncludeComments,
+            embedFigures: profile.isolateFigures,
+            embedOflFonts: state.reconstructEmbedOflFonts,
+            drawTableRules: profile.drawTableRules,
+            emitOutlines: profile.emitOutlines,
+            uncertaintyThreshold: profile.uncertaintyThreshold,
+            renderDpi: 96,
+          );
     state = state.copyWith(
       isReconstructing: true,
       clearError: true,
@@ -2044,8 +2177,8 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
         dstPath: dstPath,
         format: format,
         modelsDir: modelsDir,
-        languages: languages,
-        options: _activeReconstructOptions,
+        languages: effectiveLanguages,
+        options: effectiveOptions,
       );
       if (epoch != _renderEpoch) {
         return null;
@@ -2355,7 +2488,7 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
   }
 
   /// Exports the currently open PDF (full or [pageIndices] subset) or single image with aligned
-  /// hidden `3 Tr` OCR text layers atomically (`v1.2-3.3.1`).
+  /// hidden `3 Tr` OCR text layers atomically (`v1.2-3.3.1`, `4.1.2`).
   Future<FfiSearchablePdfExportResult?> exportAsSearchablePdf({
     required String dstPath,
     required String modelsDir,
@@ -2363,6 +2496,7 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
     int dpi = 150,
     List<int>? pageIndices,
     bool preserveOriginalScan = false,
+    FfiProcessingProfile? profile,
   }) async {
     final String? path = state.filePath;
     if (path == null || (!state.isImageDocument && state.document == null)) {
@@ -2397,21 +2531,41 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
       final String stem = fileName
           .replaceAll(RegExp(r'\.pdf$', caseSensitive: false), '')
           .trim();
+      final FfiProcessingProfile? effectiveProfile = profile?.copyWith(
+        outputMode: preserveOriginalScan
+            ? FfiProfileOutputMode.preserveOriginalScan
+            : FfiProfileOutputMode.cleanDigitalReconstructed,
+      );
 
       if (state.isImageDocument) {
-        final res = await _backend.ocrImagesToSearchablePdf(
-          workspaceDir: state.workspaceDirPath ?? '',
-          modelsDir: modelsDir,
-          inputPaths: <String>[path],
-          outputDir: outDir,
-          outputStem: stem.isEmpty
-              ? (preserveOriginalScan ? 'image_searchable' : 'image_digital')
-              : stem,
-          combineIntoSinglePdf: true,
-          languages: languages,
-          dpi: dpi.toDouble(),
-          preserveOriginalScan: preserveOriginalScan,
-        );
+        final res = effectiveProfile != null
+            ? await _backend.ocrImagesWithProfile(
+                workspaceDir: state.workspaceDirPath ?? '',
+                modelsDir: modelsDir,
+                inputPaths: <String>[path],
+                outputDir: outDir,
+                outputStem: stem.isEmpty
+                    ? (preserveOriginalScan
+                        ? 'image_searchable'
+                        : 'image_digital')
+                    : stem,
+                profile: effectiveProfile,
+              )
+            : await _backend.ocrImagesToSearchablePdf(
+                workspaceDir: state.workspaceDirPath ?? '',
+                modelsDir: modelsDir,
+                inputPaths: <String>[path],
+                outputDir: outDir,
+                outputStem: stem.isEmpty
+                    ? (preserveOriginalScan
+                        ? 'image_searchable'
+                        : 'image_digital')
+                    : stem,
+                combineIntoSinglePdf: true,
+                languages: languages,
+                dpi: dpi.toDouble(),
+                preserveOriginalScan: preserveOriginalScan,
+              );
         String outPath = res.searchablePdfPaths.isNotEmpty
             ? res.searchablePdfPaths.first
             : dstPath;
@@ -2440,20 +2594,37 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
       }
 
       if (pageIndices != null && pageIndices.isNotEmpty) {
-        final res = await _backend.ocrPdfToSearchablePdf(
-          workspaceDir: state.workspaceDirPath ?? '',
-          modelsDir: modelsDir,
-          inputPdfPath: path,
-          outputDir: outDir,
-          outputStem: stem.isEmpty
-              ? (preserveOriginalScan ? 'selected_searchable' : 'selected_digital')
-              : stem,
-          mode: pageIndices.length == 1 ? 'single' : 'selected',
-          selectedPages: pageIndices,
-          languages: languages,
-          renderDpi: dpi,
-          preserveOriginalScan: preserveOriginalScan,
-        );
+        final res = effectiveProfile != null
+            ? await _backend.ocrPdfWithProfile(
+                workspaceDir: state.workspaceDirPath ?? '',
+                modelsDir: modelsDir,
+                inputPdfPath: path,
+                outputDir: outDir,
+                outputStem: stem.isEmpty
+                    ? (preserveOriginalScan
+                        ? 'selected_searchable'
+                        : 'selected_digital')
+                    : stem,
+                mode: pageIndices.length == 1 ? 'single' : 'selected',
+                selectedPages: pageIndices,
+                profile: effectiveProfile,
+              )
+            : await _backend.ocrPdfToSearchablePdf(
+                workspaceDir: state.workspaceDirPath ?? '',
+                modelsDir: modelsDir,
+                inputPdfPath: path,
+                outputDir: outDir,
+                outputStem: stem.isEmpty
+                    ? (preserveOriginalScan
+                        ? 'selected_searchable'
+                        : 'selected_digital')
+                    : stem,
+                mode: pageIndices.length == 1 ? 'single' : 'selected',
+                selectedPages: pageIndices,
+                languages: languages,
+                renderDpi: dpi,
+                preserveOriginalScan: preserveOriginalScan,
+              );
         String outPath = res.searchablePdfPath;
         if (outPath != dstPath &&
             outPath.toLowerCase() != path.toLowerCase() &&
@@ -2483,8 +2654,8 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
         srcPath: path,
         dstPath: dstPath,
         modelsDir: modelsDir,
-        languages: languages,
-        dpi: dpi,
+        languages: effectiveProfile?.languages ?? languages,
+        dpi: effectiveProfile?.renderDpi ?? dpi,
         pageIndices: pageIndices,
         preserveOriginalScan: preserveOriginalScan,
       );

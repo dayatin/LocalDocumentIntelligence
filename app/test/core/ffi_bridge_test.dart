@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:docintel_app/core/ffi/docintel_ffi_service.dart';
+import 'package:docintel_app/core/settings/processing_profile_controller.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -1798,6 +1799,111 @@ void main() {
           c.provider == report.bestEp && c.selected && c.parityPassed),
       isTrue,
     );
+  });
+
+  test(
+      'Live FFI getProcessingProfiles seeds built-in presets, persists custom profiles, switches active ID, and drives ocrPdfWithProfile (4.1.2)',
+      () async {
+    final Directory tmp =
+        Directory.systemTemp.createTempSync('docintel_ffi_profiles_412_');
+    addTearDown(() {
+      if (tmp.existsSync()) {
+        tmp.deleteSync(recursive: true);
+      }
+    });
+    final String sep = Platform.pathSeparator;
+    final String wsDir = '${tmp.path}${sep}ws';
+    final String modelsDir = '${tmp.path}${sep}models';
+    final String outDir = '${tmp.path}${sep}out';
+    final String bundleSrc = '${tmp.path}${sep}bundle_src';
+    Directory(wsDir).createSync(recursive: true);
+    Directory(modelsDir).createSync(recursive: true);
+    Directory(outDir).createSync(recursive: true);
+    Directory(bundleSrc).createSync(recursive: true);
+
+    final ProviderContainer container = ProviderContainer();
+    addTearDown(container.dispose);
+    final DocIntelFfiService service = container.read(docIntelFfiProvider);
+    await service.ensureInitialized();
+
+    final Uint8List detBytes = _buildDartTestDetOnnx();
+    final Uint8List recBytes = _buildDartTestRecOnnx();
+    final Uint8List dictBytes = Uint8List.fromList('O\nK\n'.codeUnits);
+    File('$bundleSrc${sep}det.onnx').writeAsBytesSync(detBytes, flush: true);
+    File('$bundleSrc${sep}rec.onnx').writeAsBytesSync(recBytes, flush: true);
+    File('$bundleSrc${sep}dict.txt').writeAsBytesSync(dictBytes, flush: true);
+    final String manifestJson =
+        '{"schema_version":1,"package_id":"ppocr-dart-prof-en","version":"4.0.0",'
+        '"kind":"ocr_bundle","tier":"tiny","license":"Apache-2.0","languages":["en"],'
+        '"files":['
+        '{"relative_path":"det.onnx","sha256":"${_sha256Hex(detBytes)}","size_bytes":${detBytes.length}},'
+        '{"relative_path":"rec.onnx","sha256":"${_sha256Hex(recBytes)}","size_bytes":${recBytes.length}},'
+        '{"relative_path":"dict.txt","sha256":"${_sha256Hex(dictBytes)}","size_bytes":${dictBytes.length}}'
+        ']}';
+    File('$bundleSrc${sep}manifest.json')
+        .writeAsStringSync(manifestJson, flush: true);
+    await service.importOfflineModelBundle(
+      modelsDir: modelsDir,
+      bundleDir: bundleSrc,
+    );
+
+    final File srcPdf = File('${tmp.path}${sep}profile_src.pdf')
+      ..writeAsBytesSync(_buildDartScannedOnePagePdf());
+
+    final FfiProcessingProfilesSnapshot seeded =
+        await service.getProcessingProfiles(workspaceDir: wsDir);
+    expect(seeded.profiles.length, greaterThanOrEqualTo(3));
+    expect(seeded.activeProfileId, kPresetIdCleanDigitalBook);
+
+    final FfiProcessingProfile custom = seeded.profiles
+        .firstWhere((FfiProcessingProfile p) => p.id == kPresetIdArchivalHighAccuracy)
+        .copyWith(
+          id: 'custom_dart_invoice',
+          name: 'Custom Dart Invoice',
+          preset: FfiProcessingPresetKind.custom,
+          isBuiltin: false,
+          renderDpi: 300,
+          batchConcurrency: 3,
+        );
+    final FfiProcessingProfilesSnapshot saved =
+        await service.saveProcessingProfile(
+      workspaceDir: wsDir,
+      profile: custom,
+      setActive: true,
+    );
+    expect(saved.activeProfileId, 'custom_dart_invoice');
+    expect(saved.profiles.any((FfiProcessingProfile p) => p.name == 'Custom Dart Invoice'), isTrue);
+
+    final ProviderContainer coldRestartContainer = ProviderContainer();
+    addTearDown(coldRestartContainer.dispose);
+    final DocIntelFfiService restartedService =
+        coldRestartContainer.read(docIntelFfiProvider);
+    await restartedService.ensureInitialized();
+    final FfiProcessingProfilesSnapshot reloaded =
+        await restartedService.getProcessingProfiles(workspaceDir: wsDir);
+    expect(reloaded.activeProfileId, 'custom_dart_invoice');
+
+    final FfiPdfOcrResult pdfRes = await restartedService.ocrPdfWithProfile(
+      workspaceDir: wsDir,
+      modelsDir: modelsDir,
+      inputPdfPath: srcPdf.path,
+      outputDir: outDir,
+      mode: 'full',
+      profile: custom,
+    );
+    expect(File(pdfRes.searchablePdfPath).existsSync(), isTrue);
+    expect(pdfRes.outputPageCount, 1);
+
+    final FfiProcessingProfilesSnapshot deleted =
+        await restartedService.deleteProcessingProfile(
+      workspaceDir: wsDir,
+      profileId: 'custom_dart_invoice',
+    );
+    expect(
+      deleted.profiles.any((FfiProcessingProfile p) => p.id == 'custom_dart_invoice'),
+      isFalse,
+    );
+    expect(deleted.activeProfileId, kPresetIdCleanDigitalBook);
   });
 }
 

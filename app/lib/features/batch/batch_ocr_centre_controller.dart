@@ -8,6 +8,7 @@ import '../../core/ffi/docintel_ffi_service.dart';
 import '../../core/ffi/generated/api.dart' as ffi_api;
 import '../../core/platform/app_paths.dart';
 import '../../core/platform/file_picker_service.dart';
+import '../../core/settings/processing_profile_controller.dart';
 
 /// Active tab inside [BatchScreen] (`v1.2-3.2.1`).
 enum BatchWorkspaceTab {
@@ -154,6 +155,17 @@ class BatchOcrCentreController extends Notifier<BatchOcrCentreState> {
 
   void setEnablePreprocess(bool value) {
     state = state.copyWith(enablePreprocess: value);
+    ref.read(processingProfilesProvider.notifier).updateWorkingProfile(
+          (FfiProcessingProfile p) => p.copyWith(
+            autoOrient90180: value,
+            deskew: value,
+            autoCropPage: value,
+            removeDarkMargins: value,
+            rectifyPerspective: value,
+            removeShadows: value,
+            whitenBackground: value,
+          ),
+        );
   }
 
   void toggleAdditionalExport(String key) {
@@ -164,6 +176,21 @@ class BatchOcrCentreController extends Notifier<BatchOcrCentreState> {
       next.add(key);
     }
     state = state.copyWith(additionalExports: next);
+    final FfiProfileCompanionFormat? fmt = companionFormatFromKey(key);
+    if (fmt != null) {
+      ref.read(processingProfilesProvider.notifier).updateWorkingProfile(
+        (FfiProcessingProfile p) {
+          final List<FfiProfileCompanionFormat> nextFmts =
+              List<FfiProfileCompanionFormat>.from(p.companionFormats);
+          if (nextFmts.contains(fmt)) {
+            nextFmts.remove(fmt);
+          } else {
+            nextFmts.add(fmt);
+          }
+          return p.copyWith(companionFormats: nextFmts);
+        },
+      );
+    }
   }
 
   Future<void> enqueuePaths(List<String> paths, {bool recursive = true}) async {
@@ -231,17 +258,16 @@ class BatchOcrCentreController extends Notifier<BatchOcrCentreState> {
       final dirs = await _resolveDirs();
       final String outDir =
           state.outputDirPath.isNotEmpty ? state.outputDirPath : dirs.defaultOutDir;
+      final FfiProcessingProfile profile =
+          ref.read(processingProfilesProvider).workingProfile;
       final ffi_api.FfiBatchOcrRunReport report = await ref
           .read(docIntelFfiProvider)
-          .runOcrBatchQueue(
+          .runOcrBatchWithProfile(
             workspaceDir: dirs.workspaceDir,
             modelsDir: dirs.modelsDir,
             batchId: state.batchId,
             outputDir: outDir,
-            languages: state.languages,
-            additionalExports: state.additionalExports.toList()..sort(),
-            enablePreprocess: state.enablePreprocess,
-            renderDpi: state.renderDpi,
+            profile: profile,
           );
       final List<ffi_api.FfiBatchOcrTask> latest = await ref
           .read(docIntelFfiProvider)

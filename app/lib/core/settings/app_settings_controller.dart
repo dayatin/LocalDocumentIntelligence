@@ -26,6 +26,20 @@ abstract class AppSettingsStore {
     String? preferredEp,
   }) async =>
       null;
+  Future<FfiProcessingProfilesSnapshot?> loadProcessingProfiles() async => null;
+  Future<FfiProcessingProfilesSnapshot?> saveProcessingProfile(
+    FfiProcessingProfile profile, {
+    bool setActive = true,
+  }) async =>
+      null;
+  Future<FfiProcessingProfilesSnapshot?> setActiveProcessingProfile(
+    String profileId,
+  ) async =>
+      null;
+  Future<FfiProcessingProfilesSnapshot?> deleteProcessingProfile(
+    String profileId,
+  ) async =>
+      null;
 }
 
 /// Production SQLite-backed store delegating to `docintel-ffi` -> `docintel-storage`.
@@ -108,6 +122,49 @@ class FfiAppSettingsStore implements AppSettingsStore {
     return _ref
         .read(docIntelFfiProvider)
         .runEpMicroBenchmark(preferredEp: preferredEp);
+  }
+
+  @override
+  Future<FfiProcessingProfilesSnapshot?> loadProcessingProfiles() async {
+    final String wsDir = await _resolveWorkspaceDir();
+    return _ref
+        .read(docIntelFfiProvider)
+        .getProcessingProfiles(workspaceDir: wsDir);
+  }
+
+  @override
+  Future<FfiProcessingProfilesSnapshot?> saveProcessingProfile(
+    FfiProcessingProfile profile, {
+    bool setActive = true,
+  }) async {
+    final String wsDir = await _resolveWorkspaceDir();
+    return _ref.read(docIntelFfiProvider).saveProcessingProfile(
+          workspaceDir: wsDir,
+          profile: profile,
+          setActive: setActive,
+        );
+  }
+
+  @override
+  Future<FfiProcessingProfilesSnapshot?> setActiveProcessingProfile(
+    String profileId,
+  ) async {
+    final String wsDir = await _resolveWorkspaceDir();
+    return _ref.read(docIntelFfiProvider).setActiveProcessingProfile(
+          workspaceDir: wsDir,
+          profileId: profileId,
+        );
+  }
+
+  @override
+  Future<FfiProcessingProfilesSnapshot?> deleteProcessingProfile(
+    String profileId,
+  ) async {
+    final String wsDir = await _resolveWorkspaceDir();
+    return _ref.read(docIntelFfiProvider).deleteProcessingProfile(
+          workspaceDir: wsDir,
+          profileId: profileId,
+        );
   }
 }
 

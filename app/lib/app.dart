@@ -9,6 +9,7 @@ import 'core/ffi/docintel_ffi_service.dart';
 import 'core/navigation/app_router.dart';
 import 'core/platform/file_open_service.dart';
 import 'core/settings/app_settings_controller.dart';
+import 'core/settings/processing_profile_controller.dart';
 import 'core/theme/app_theme.dart';
 import 'core/theme/theme_controller.dart';
 import 'features/library/library_controller.dart';
@@ -33,6 +34,7 @@ class _DocIntelAppState extends ConsumerState<DocIntelApp> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         unawaited(ref.read(appSettingsProvider.notifier).hydrate());
+        unawaited(ref.read(processingProfilesProvider.notifier).hydrate());
         unawaited(_initializeDeepLinkOpen());
       }
     });

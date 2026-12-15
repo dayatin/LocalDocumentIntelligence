@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -5,8 +7,10 @@ import '../../core/ffi/docintel_ffi_service.dart';
 import '../../core/layout/breakpoints.dart';
 import '../../core/navigation/adaptive_scaffold.dart';
 import '../../core/settings/app_settings_controller.dart';
+import '../../core/settings/processing_profile_controller.dart';
 import '../../core/theme/app_tokens.dart';
 import '../../core/theme/theme_controller.dart';
+import 'processing_profile_panel.dart';
 
 /// Application settings screen with Appearance, Offline Lock, EP/OCR/Export defaults,
 /// live SQLite/blob/TileCache telemetry, and verifiable zero-egress privacy status.
@@ -24,6 +28,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         ref.read(appSettingsProvider.notifier).refreshStorageStats();
+        unawaited(ref.read(processingProfilesProvider.notifier).hydrate());
       }
     });
   }
@@ -284,9 +289,19 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                                   settings.preferredEp)
                             OutlinedButton.icon(
                               key: const Key('settings-apply-best-ep-button'),
-                              onPressed: () => ctrl.setPreferredEp(
-                                settings.epBenchmarkReport!.recommendedEpPref,
-                              ),
+                              onPressed: () {
+                                final String bestPref =
+                                    settings.epBenchmarkReport!.recommendedEpPref;
+                                ctrl.setPreferredEp(bestPref);
+                                ref
+                                    .read(processingProfilesProvider.notifier)
+                                    .updateWorkingProfile(
+                                      (FfiProcessingProfile p) => p.copyWith(
+                                        epPreference:
+                                            epPreferenceFromSlug(bestPref),
+                                      ),
+                                    );
+                              },
                               icon: const Icon(
                                 Icons.auto_fix_high_outlined,
                                 size: 16,
@@ -377,6 +392,34 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                             ),
                         ],
                       ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: AppTokens.spaceMd),
+              Card(
+                key: const Key('settings-processing-profiles-card'),
+                child: Padding(
+                  padding: const EdgeInsets.all(AppTokens.spaceLg),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Semantics(
+                        header: true,
+                        child: Text(
+                          'Processing Profiles & Pipeline Presets',
+                          style: text.titleMedium,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'Configure accuracy tier, photo-safe image restoration, layout/table/figure rules, output synthesis mode, compression, EP, and concurrency across SQLite presets.',
+                        style: text.bodySmall?.copyWith(
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                      const SizedBox(height: AppTokens.spaceMd),
+                      const ProcessingProfileEditorPanel(),
                     ],
                   ),
                 ),

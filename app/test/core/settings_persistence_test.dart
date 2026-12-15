@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:docintel_app/app.dart';
 import 'package:docintel_app/core/ffi/docintel_ffi_service.dart';
 import 'package:docintel_app/core/settings/app_settings_controller.dart';
+import 'package:docintel_app/core/settings/processing_profile_controller.dart';
 import 'package:docintel_app/core/theme/app_theme.dart';
 import 'package:docintel_app/core/theme/app_tokens.dart';
 import 'package:docintel_app/features/library/library_controller.dart';
@@ -43,6 +44,56 @@ class _InMemoryDurableStore extends AppSettingsStore {
   int clearCacheCalls = 0;
   int epBenchCalls = 0;
   bool returnNullEpBench = false;
+  final List<FfiProcessingProfile> _profiles = buildCanonicalProcessingPresets();
+  String _activeProfileId = kPresetIdCleanDigitalBook;
+
+  @override
+  Future<FfiProcessingProfilesSnapshot?> loadProcessingProfiles() async =>
+      FfiProcessingProfilesSnapshot(
+        profiles: List<FfiProcessingProfile>.from(_profiles),
+        activeProfileId: _activeProfileId,
+      );
+
+  @override
+  Future<FfiProcessingProfilesSnapshot?> saveProcessingProfile(
+    FfiProcessingProfile profile, {
+    bool setActive = true,
+  }) async {
+    final int idx =
+        _profiles.indexWhere((FfiProcessingProfile p) => p.id == profile.id);
+    if (idx >= 0) {
+      _profiles[idx] = profile;
+    } else {
+      _profiles.add(profile);
+    }
+    if (setActive) {
+      _activeProfileId = profile.id;
+    }
+    return loadProcessingProfiles();
+  }
+
+  @override
+  Future<FfiProcessingProfilesSnapshot?> setActiveProcessingProfile(
+    String profileId,
+  ) async {
+    if (_profiles.any((FfiProcessingProfile p) => p.id == profileId)) {
+      _activeProfileId = profileId;
+    }
+    return loadProcessingProfiles();
+  }
+
+  @override
+  Future<FfiProcessingProfilesSnapshot?> deleteProcessingProfile(
+    String profileId,
+  ) async {
+    _profiles.removeWhere(
+      (FfiProcessingProfile p) => p.id == profileId && !p.isBuiltin,
+    );
+    if (_activeProfileId == profileId) {
+      _activeProfileId = kPresetIdCleanDigitalBook;
+    }
+    return loadProcessingProfiles();
+  }
 
   @override
   Future<FfiAppSettings> load() async => _persisted;
@@ -585,6 +636,105 @@ void main() {
       tester.widget<SwitchListTile>(sepiaSwitch).value,
       isTrue,
     );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'SettingsScreen switches built-in presets, edits full ProcessingProfile controls, and persists Custom preset across restart (4.1.2)',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final _InMemoryDurableStore durableStore = _InMemoryDurableStore();
+
+    await tester.pumpWidget(
+      ProviderScope(
+        key: const ValueKey<String>('profiles-settings-boot-1'),
+        overrides: [
+          appSettingsStoreProvider.overrideWithValue(durableStore),
+          docIntelFfiProvider.overrideWithValue(_OfflineSafeMockFfi()),
+          libraryWorkspaceDirOverrideProvider.overrideWithValue('C:/tmp/ws'),
+          modelsDirOverrideProvider.overrideWithValue('C:/tmp/models'),
+        ],
+        child: const DocIntelApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Settings'));
+    await tester.pumpAndSettle();
+
+    final Finder profilesCard =
+        find.byKey(const Key('settings-processing-profiles-card'));
+    await tester.ensureVisible(profilesCard);
+    expect(profilesCard, findsOneWidget);
+
+    // Switch to Archival High-Accuracy built-in preset.
+    final Finder archivalChip =
+        find.byKey(const Key('profile-chip-$kPresetIdArchivalHighAccuracy'));
+    await tester.ensureVisible(archivalChip);
+    await tester.tap(archivalChip);
+    await tester.pumpAndSettle();
+    expect(durableStore._activeProfileId, kPresetIdArchivalHighAccuracy);
+
+    // Toggle adaptive B&W threshold & JPEG compression -> marks working profile as Custom.
+    final Finder thresholdChip =
+        find.byKey(const Key('profile-restore-adaptive-threshold'));
+    await tester.ensureVisible(thresholdChip);
+    await tester.tap(thresholdChip);
+    await tester.pumpAndSettle();
+
+    final Finder saveCustomBtn =
+        find.byKey(const Key('profile-editor-save-custom'));
+    await tester.ensureVisible(saveCustomBtn);
+    await tester.tap(saveCustomBtn);
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.byKey(const Key('profile-custom-name-input')),
+      'Custom Legal B&W',
+    );
+    await tester.tap(find.byKey(const Key('profile-custom-save-confirm')));
+    await tester.pumpAndSettle();
+
+    expect(
+      durableStore._profiles
+          .any((FfiProcessingProfile p) => p.name == 'Custom Legal B&W'),
+      isTrue,
+    );
+    final String savedCustomId = durableStore._activeProfileId;
+
+    // Cold restart hydrates the persisted custom SQLite profile automatically.
+    await tester.pumpWidget(
+      ProviderScope(
+        key: const ValueKey<String>('profiles-settings-boot-2'),
+        overrides: [
+          appSettingsStoreProvider.overrideWithValue(durableStore),
+          docIntelFfiProvider.overrideWithValue(_OfflineSafeMockFfi()),
+          libraryWorkspaceDirOverrideProvider.overrideWithValue('C:/tmp/ws'),
+          modelsDirOverrideProvider.overrideWithValue('C:/tmp/models'),
+        ],
+        child: const DocIntelApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Settings'));
+    await tester.pumpAndSettle();
+
+    final Finder persistedCustomChip =
+        find.byKey(Key('profile-chip-$savedCustomId'));
+    await tester.ensureVisible(persistedCustomChip);
+    expect(tester.widget<ChoiceChip>(persistedCustomChip).selected, isTrue);
+
+    // Delete custom profile reverts cleanly to Clean Digital Book.
+    final Finder deleteBtn =
+        find.byKey(const Key('profile-delete-custom-button'));
+    await tester.ensureVisible(deleteBtn);
+    await tester.tap(deleteBtn);
+    await tester.pumpAndSettle();
+    expect(find.byKey(Key('profile-chip-$savedCustomId')), findsNothing);
     expect(tester.takeException(), isNull);
   });
 }

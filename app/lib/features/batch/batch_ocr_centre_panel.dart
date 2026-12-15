@@ -5,8 +5,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/ffi/generated/api.dart' as ffi_api;
 import '../../core/platform/file_picker_service.dart';
+import '../../core/settings/processing_profile_controller.dart';
 import '../../core/theme/app_tokens.dart';
 import '../../core/widgets/adaptive_drop_zone.dart';
+import '../settings/processing_profile_panel.dart';
 import 'batch_ocr_centre_controller.dart';
 
 /// Dedicated Batch Processing Centre UI backed by persistent SQLite `batch_ocr_tasks` (`v1.2-3.2.1`).
@@ -25,6 +27,7 @@ class _BatchOcrCentrePanelState extends ConsumerState<BatchOcrCentrePanel> {
     Future<void>.microtask(() {
       if (mounted) {
         unawaited(ref.read(batchOcrCentreProvider.notifier).refreshTasks());
+        unawaited(ref.read(processingProfilesProvider.notifier).hydrate());
       }
     });
   }
@@ -173,6 +176,8 @@ class _BatchOcrCentrePanelState extends ConsumerState<BatchOcrCentrePanel> {
                       ),
                   ],
                 ),
+                const SizedBox(height: AppTokens.spaceSm),
+                const ProcessingProfileSelectorBar(),
               ],
             ),
           ),
