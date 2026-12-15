@@ -11,8 +11,9 @@ pub mod temp;
 
 pub use blob_store::{sha256_file, sha256_hex, BlobRef, BlobStore};
 pub use db::{
-    encode_tags_json, normalize_tags, parse_tags_json, sanitize_fts5_query, DocumentRecord,
-    FtsSearchHit, JobRecord, LocalDatabase, ModelRecord, OcrPageCacheEntry, PageRecord,
+    encode_tags_json, normalize_tags, parse_tags_json, sanitize_fts5_query, BatchOcrTaskRecord,
+    DocumentRecord, FtsSearchHit, JobRecord, LocalDatabase, ModelRecord, OcrPageCacheEntry,
+    PageRecord,
 };
 pub use encryption::{
     seal_bytes, unseal_bytes, DatabaseCipherKey, InMemoryKeyStore, SealedDatabaseSession,

@@ -86,6 +86,41 @@ pub struct OcrPageCacheEntry {
     pub last_accessed_at: i64,
 }
 
+/// Persisted mixed-batch OCR task row (`batch_ocr_tasks` table, `v1.2-2.3.1`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct BatchOcrTaskRecord {
+    /// Unique task identifier.
+    pub task_id: String,
+    /// Owning batch queue identifier.
+    pub batch_id: String,
+    /// Local input file path (PDF, single image, or multi-page TIFF).
+    pub input_path: String,
+    /// Detected input kind (`"pdf"`, `"image"`, `"multipage_tiff"`).
+    pub input_kind: String,
+    /// Total pages/frames detected in the input.
+    pub page_count: u32,
+    /// Human-readable processing mode label (`"full_pdf"`, `"single_image"`, `"multipage_tiff"`).
+    pub mode_label: String,
+    /// Lifecycle status (`"queued"`, `"running"`, `"paused"`, `"completed"`, `"failed"`, `"cancelled"`).
+    pub status: String,
+    /// Completed pages count.
+    pub completed_pages: u32,
+    /// Failed pages count.
+    pub failed_pages: u32,
+    /// Generated searchable PDF output path (when completed).
+    pub output_pdf_path: Option<String>,
+    /// JSON array of companion export paths (`.txt`, `.docx`, `.json`, `.csv`, `.md`, figures).
+    pub companion_outputs_json: String,
+    /// Last error detail if `status == "failed"`.
+    pub error_message: Option<String>,
+    /// Rolling throughput in pages/second.
+    pub pages_per_sec: f64,
+    /// Unix epoch seconds created.
+    pub created_at: i64,
+    /// Unix epoch seconds last updated.
+    pub updated_at: i64,
+}
+
 /// Persisted background processing job row (`jobs` table).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobRecord {
@@ -878,6 +913,160 @@ impl LocalDatabase {
         Ok(deleted)
     }
 
+    /// Inserts or updates a persistent [`BatchOcrTaskRecord`] (`batch_ocr_tasks` table).
+    pub fn upsert_batch_ocr_task(&self, task: &BatchOcrTaskRecord) -> DocIntelResult<()> {
+        if task.task_id.trim().is_empty() || task.batch_id.trim().is_empty() {
+            return Err(DocIntelError::invalid_input(
+                "INVALID_BATCH_TASK_ID",
+                "batch task_id and batch_id must not be empty",
+            ));
+        }
+        self.conn
+            .execute(
+                "INSERT INTO batch_ocr_tasks (
+                    task_id, batch_id, input_path, input_kind, page_count, mode_label, status,
+                    completed_pages, failed_pages, output_pdf_path, companion_outputs_json,
+                    error_message, pages_per_sec, created_at, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                 ON CONFLICT(task_id) DO UPDATE SET
+                    status = excluded.status,
+                    completed_pages = excluded.completed_pages,
+                    failed_pages = excluded.failed_pages,
+                    output_pdf_path = excluded.output_pdf_path,
+                    companion_outputs_json = excluded.companion_outputs_json,
+                    error_message = excluded.error_message,
+                    pages_per_sec = excluded.pages_per_sec,
+                    updated_at = excluded.updated_at",
+                params![
+                    task.task_id,
+                    task.batch_id,
+                    task.input_path,
+                    task.input_kind,
+                    task.page_count,
+                    task.mode_label,
+                    task.status,
+                    task.completed_pages,
+                    task.failed_pages,
+                    task.output_pdf_path,
+                    task.companion_outputs_json,
+                    task.error_message,
+                    task.pages_per_sec,
+                    task.created_at,
+                    task.updated_at,
+                ],
+            )
+            .map_err(|err| map_sqlite_err("BATCH_TASK_UPSERT", err))?;
+        Ok(())
+    }
+
+    /// Lists persistent [`BatchOcrTaskRecord`]s, optionally filtered by `batch_id`, in creation order.
+    pub fn list_batch_ocr_tasks(
+        &self,
+        batch_id: Option<&str>,
+    ) -> DocIntelResult<Vec<BatchOcrTaskRecord>> {
+        let map_row = |row: &rusqlite::Row<'_>| -> rusqlite::Result<BatchOcrTaskRecord> {
+            Ok(BatchOcrTaskRecord {
+                task_id: row.get(0)?,
+                batch_id: row.get(1)?,
+                input_path: row.get(2)?,
+                input_kind: row.get(3)?,
+                page_count: row.get(4)?,
+                mode_label: row.get(5)?,
+                status: row.get(6)?,
+                completed_pages: row.get(7)?,
+                failed_pages: row.get(8)?,
+                output_pdf_path: row.get(9)?,
+                companion_outputs_json: row.get(10)?,
+                error_message: row.get(11)?,
+                pages_per_sec: row.get(12)?,
+                created_at: row.get(13)?,
+                updated_at: row.get(14)?,
+            })
+        };
+        let mut out = Vec::new();
+        if let Some(bid) = batch_id {
+            let mut stmt = self
+                .conn
+                .prepare(
+                    "SELECT task_id, batch_id, input_path, input_kind, page_count, mode_label,
+                            status, completed_pages, failed_pages, output_pdf_path,
+                            companion_outputs_json, error_message, pages_per_sec, created_at, updated_at
+                     FROM batch_ocr_tasks
+                     WHERE batch_id = ?1
+                     ORDER BY created_at ASC, rowid ASC",
+                )
+                .map_err(|err| map_sqlite_err("BATCH_TASK_LIST_PREP", err))?;
+            let rows = stmt
+                .query_map(params![bid], map_row)
+                .map_err(|err| map_sqlite_err("BATCH_TASK_LIST", err))?;
+            for r in rows {
+                out.push(r.map_err(|err| map_sqlite_err("BATCH_TASK_ROW", err))?);
+            }
+        } else {
+            let mut stmt = self
+                .conn
+                .prepare(
+                    "SELECT task_id, batch_id, input_path, input_kind, page_count, mode_label,
+                            status, completed_pages, failed_pages, output_pdf_path,
+                            companion_outputs_json, error_message, pages_per_sec, created_at, updated_at
+                     FROM batch_ocr_tasks
+                     ORDER BY created_at ASC, rowid ASC",
+                )
+                .map_err(|err| map_sqlite_err("BATCH_TASK_LIST_ALL_PREP", err))?;
+            let rows = stmt
+                .query_map([], map_row)
+                .map_err(|err| map_sqlite_err("BATCH_TASK_LIST_ALL", err))?;
+            for r in rows {
+                out.push(r.map_err(|err| map_sqlite_err("BATCH_TASK_ROW", err))?);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Removes a single task from `batch_ocr_tasks`. Returns `true` if a row was deleted.
+    pub fn delete_batch_ocr_task(&self, task_id: &str) -> DocIntelResult<bool> {
+        let n = self
+            .conn
+            .execute(
+                "DELETE FROM batch_ocr_tasks WHERE task_id = ?1",
+                params![task_id],
+            )
+            .map_err(|err| map_sqlite_err("BATCH_TASK_DELETE", err))?;
+        Ok(n > 0)
+    }
+
+    /// Resets all `failed` (and optionally `cancelled`/`paused`) tasks in `batch_id` back to `queued`.
+    pub fn reset_failed_batch_ocr_tasks(
+        &self,
+        batch_id: &str,
+        now_ts: i64,
+    ) -> DocIntelResult<usize> {
+        let n = self
+            .conn
+            .execute(
+                "UPDATE batch_ocr_tasks
+                 SET status = 'queued', failed_pages = 0, error_message = NULL, updated_at = ?2
+                 WHERE batch_id = ?1 AND status IN ('failed', 'cancelled', 'paused')",
+                params![batch_id, now_ts],
+            )
+            .map_err(|err| map_sqlite_err("BATCH_TASK_RETRY", err))?;
+        Ok(n)
+    }
+
+    /// Crash-recovery hook: transitions any stale `running` tasks left from an abrupt shutdown back to `queued`.
+    pub fn recover_interrupted_batch_ocr_tasks(&self, now_ts: i64) -> DocIntelResult<usize> {
+        let n = self
+            .conn
+            .execute(
+                "UPDATE batch_ocr_tasks
+                 SET status = 'queued', updated_at = ?1
+                 WHERE status = 'running'",
+                params![now_ts],
+            )
+            .map_err(|err| map_sqlite_err("BATCH_TASK_RECOVER", err))?;
+        Ok(n)
+    }
+
     /// Exposes underlying connection for crate-internal extensions (e.g., SQLCipher rekey).
     #[allow(dead_code)]
     pub(crate) fn connection(&self) -> &Connection {
@@ -1021,7 +1210,7 @@ mod tests {
             let db = LocalDatabase::open(&db_path);
             assert!(db.is_ok());
             if let Ok(conn) = db {
-                assert_eq!(conn.schema_version(), Ok(2));
+                assert_eq!(conn.schema_version(), Ok(3));
                 assert!(conn
                     .set_setting("offline_lock", "true", 1_700_000_000)
                     .is_ok());
@@ -1032,7 +1221,7 @@ mod tests {
         let reopened = LocalDatabase::open(&db_path);
         assert!(reopened.is_ok());
         if let Ok(conn) = reopened {
-            assert_eq!(conn.schema_version(), Ok(2));
+            assert_eq!(conn.schema_version(), Ok(3));
             assert_eq!(
                 conn.get_setting("offline_lock"),
                 Ok(Some("true".to_string()))
@@ -1218,7 +1407,7 @@ mod tests {
         let Ok(db) = db else {
             return;
         };
-        assert_eq!(db.schema_version(), Ok(2));
+        assert_eq!(db.schema_version(), Ok(3));
 
         let entry_a = OcrPageCacheEntry {
             content_sha256: "a".repeat(64),

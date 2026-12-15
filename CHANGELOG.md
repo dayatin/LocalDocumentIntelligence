@@ -1008,3 +1008,20 @@
 - `cargo test --workspace --locked`: `227/227` passed (`0` failed, `0` ignored) across `27` test runners (including `26/26` `docintel-core` tests).
 - `python scripts/generate_sbom.py --out-dir dist/sbom --check-policy --check-notices`: `0` violations across `384` components; `THIRD_PARTY_NOTICES.md` synced.
 - `python scripts/verify_platform_matrix.py` (`5/5`), `python scripts/verify_requirements_traceability.py` (`87/87`), and tracked `.md` link audit (`0` broken links).
+
+## [Subphase v1.2-2.3.1] — 2026-12-15
+
+### Added
+- **SQLite Persistent Batch Queue (`crates/docintel-storage/src/{migrations,db,lib}.rs`):** Added schema migration v3 (`batch_ocr_tasks` table + `(batch_id, status)` index) and `BatchOcrTaskRecord` with `upsert_batch_ocr_task`, `list_batch_ocr_tasks`, `delete_batch_ocr_task`, `reset_failed_batch_ocr_tasks`, and `recover_interrupted_batch_ocr_tasks`.
+- **Mixed-Batch OCR Orchestrator (`crates/docintel-core/src/batch_ocr.rs`, `lib.rs`):** Added `discover_supported_ocr_inputs` (files & recursive folders across PDF/PNG/JPG/TIFF/BMP/WebP with page/frame detection), `enqueue_batch_ocr_inputs`, `BatchOcrConfig` (`effective_workers` bounded by `DeviceTier`), `BatchOcrRunReport` (speed & reliable ETA), and `run_persistent_ocr_batch` with strict per-document error isolation, cooperative pause/cancel, retry-failed, and automatic crash recovery.
+- **FFI & FRB v2 Dart Bindings (`crates/docintel-ffi/src/api.rs`, `crates/docintel-ffi/src/frb_generated.rs`, `app/lib/core/ffi/generated/*`):** Exposed `discover_ocr_batch_inputs`, `ocr_images_to_searchable_pdf`, `ocr_pdf_to_searchable_pdf`, `enqueue_ocr_batch_tasks`, `list_ocr_batch_tasks`, `run_ocr_batch_queue`, `retry_failed_ocr_batch_tasks`, `remove_ocr_batch_task`, and `pause_or_cancel_ocr_batch`; regenerated FRB v2 bindings and rebuilt `docintel_ffi.dll`.
+
+### Verification
+- `cargo fmt --all -- --check`: passed (`0` diffs).
+- `cargo clippy --workspace --all-targets -- -D warnings`: passed (`0` warnings).
+- `cargo deny --offline check --hide-inclusion-graph`: `advisories ok, bans ok, licenses ok, sources ok`.
+- `cargo test --workspace --locked`: `228/228` passed (`0` failed, `0` ignored) across `27` test runners.
+- `flutter analyze`: `No issues found!`.
+- `flutter test --timeout 30s`: `104/104` passed (`All tests passed!`).
+- `python scripts/generate_sbom.py --out-dir dist/sbom --check-policy --check-notices`: `0` violations across `384` components; `THIRD_PARTY_NOTICES.md` synced.
+- `python scripts/verify_platform_matrix.py` (`5/5`), `python scripts/verify_requirements_traceability.py` (`87/87`), and tracked `.md` link audit (`0` broken links).

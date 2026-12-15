@@ -2,6 +2,7 @@
 //!
 //! Zero network dependencies permitted.
 
+pub mod batch_ocr;
 pub mod image_ocr;
 pub mod intelligence_pipeline;
 pub mod logging;
@@ -11,6 +12,10 @@ pub mod pdf_ocr;
 pub mod power;
 pub mod scheduler;
 
+pub use batch_ocr::{
+    discover_supported_ocr_inputs, enqueue_batch_ocr_inputs, run_persistent_ocr_batch,
+    BatchOcrConfig, BatchOcrRunReport, DiscoveredInputKind, DiscoveredOcrInput,
+};
 pub use docintel_ai as ai;
 pub use docintel_image as image;
 pub use docintel_ocr as ocr;

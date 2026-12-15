@@ -8,9 +8,9 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'api.freezed.dart';
 
-// These functions are ignored because they are not marked as `pub`: `apply_restoration_tuning`, `boxes_overlap`, `build_search_snippet`, `build_tuned_restoration_config`, `canonicalize_best_effort`, `clone_pdf_session`, `dir_bytes_and_files`, `emit_event`, `finalize_comparison_and_persist`, `fnv1a_hash`, `format_diff_reason_label`, `format_provenance_label`, `invalidate_cached_pdf_path`, `is_paused`, `new`, `normalize_accent_palette`, `normalize_export_format`, `normalize_preferred_ep`, `normalize_theme_mode`, `now_epoch_secs_i64`, `ocr_block_kind_label`, `open_library_stores`, `open_or_reuse_pdf_for_path`, `page_ocr_to_ffi`, `parse_execution_provider_pref`, `probed_host_device_tier`, `register`, `resolve_workspace_ep_pref`, `run_streaming_batch_core`, `run_streaming_model_download_core`, `run_streaming_ocr_core`, `set_paused`, `to_ffi_library_doc`, `to_ffi_reconstruct_report`, `to_run_config`, `verify_offline_subsystems`, `wait_while_paused`, `wake`, `with_pdf_runtime`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `JobPauseSignal`, `JobRegistrationGuard`, `PdfSessionEntry`, `PdfSessionRuntime`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`
+// These functions are ignored because they are not marked as `pub`: `apply_restoration_tuning`, `boxes_overlap`, `build_search_snippet`, `build_tuned_restoration_config`, `canonicalize_best_effort`, `clone_pdf_session`, `dir_bytes_and_files`, `emit_event`, `finalize_comparison_and_persist`, `fnv1a_hash`, `format_diff_reason_label`, `format_provenance_label`, `invalidate_cached_pdf_path`, `is_paused`, `map_batch_task_to_ffi`, `new`, `normalize_accent_palette`, `normalize_export_format`, `normalize_preferred_ep`, `normalize_theme_mode`, `now_epoch_secs_i64`, `ocr_block_kind_label`, `open_library_stores`, `open_or_reuse_pdf_for_path`, `page_ocr_to_ffi`, `parse_execution_provider_pref`, `parse_ocr_export_formats`, `probed_host_device_tier`, `register`, `resolve_workspace_ep_pref`, `run_streaming_batch_core`, `run_streaming_model_download_core`, `run_streaming_ocr_core`, `set_paused`, `to_ffi_library_doc`, `to_ffi_reconstruct_report`, `to_run_config`, `verify_offline_subsystems`, `wait_while_paused`, `wake`, `with_pdf_runtime`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `ActiveBatchControl`, `JobPauseSignal`, `JobRegistrationGuard`, `PdfSessionEntry`, `PdfSessionRuntime`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`
 
 /// Returns workspace runtime topology confirming offline isolation outside `docintel-models`.
 Future<List<FfiSubsystemInfo>> getRuntimeTopology() =>
@@ -847,6 +847,144 @@ Future<FfiRenderedPdfBitmap> renderDocumentCoverThumbnail({
   tier: tier,
 );
 
+/// Discovers supported local PDFs, images (`PNG`, `JPG`, `BMP`, `WebP`), and multi-page `TIFF`s
+/// across files and folders without performing any network calls (`v1.2-2.3.1`).
+Future<List<FfiDiscoveredOcrInput>> discoverOcrBatchInputs({
+  required List<String> paths,
+  required bool recursive,
+}) => RustLib.instance.api.crateApiDiscoverOcrBatchInputs(
+  paths: paths,
+  recursive: recursive,
+);
+
+/// Runs local OCR on one or more image files (including multi-page TIFFs), generating combined or
+/// individual searchable PDFs plus optional TXT/DOCX/JSON/CSV/Markdown/figure exports (`v1.2-2.3.1`).
+Future<FfiImageOcrResult> ocrImagesToSearchablePdf({
+  required String workspaceDir,
+  required String modelsDir,
+  required List<String> inputPaths,
+  required String outputDir,
+  String? outputStem,
+  required bool combineIntoSinglePdf,
+  required List<String> languages,
+  required List<String> additionalExports,
+  required bool enablePreprocess,
+  required double dpi,
+}) => RustLib.instance.api.crateApiOcrImagesToSearchablePdf(
+  workspaceDir: workspaceDir,
+  modelsDir: modelsDir,
+  inputPaths: inputPaths,
+  outputDir: outputDir,
+  outputStem: outputStem,
+  combineIntoSinglePdf: combineIntoSinglePdf,
+  languages: languages,
+  additionalExports: additionalExports,
+  enablePreprocess: enablePreprocess,
+  dpi: dpi,
+);
+
+/// Runs streaming local PDF OCR (`"full"`, `"single"`, or `"selected"` mode) and generates a new
+/// searchable PDF plus optional TXT/DOCX/JSON/CSV/Markdown exports (`v1.2-2.3.1`).
+Future<FfiPdfOcrResult> ocrPdfToSearchablePdf({
+  required String workspaceDir,
+  required String modelsDir,
+  required String inputPdfPath,
+  required String outputDir,
+  String? outputStem,
+  required String mode,
+  required List<int> selectedPages,
+  required List<String> languages,
+  required List<String> additionalExports,
+  required bool enablePreprocess,
+  required bool forceOcrAllPages,
+  required int renderDpi,
+}) => RustLib.instance.api.crateApiOcrPdfToSearchablePdf(
+  workspaceDir: workspaceDir,
+  modelsDir: modelsDir,
+  inputPdfPath: inputPdfPath,
+  outputDir: outputDir,
+  outputStem: outputStem,
+  mode: mode,
+  selectedPages: selectedPages,
+  languages: languages,
+  additionalExports: additionalExports,
+  enablePreprocess: enablePreprocess,
+  forceOcrAllPages: forceOcrAllPages,
+  renderDpi: renderDpi,
+);
+
+/// Enqueues files and/or folders into the persistent SQLite `batch_ocr_tasks` queue (`v1.2-2.3.1`).
+Future<List<FfiBatchOcrTask>> enqueueOcrBatchTasks({
+  required String workspaceDir,
+  required String batchId,
+  required List<String> paths,
+  required bool recursive,
+}) => RustLib.instance.api.crateApiEnqueueOcrBatchTasks(
+  workspaceDir: workspaceDir,
+  batchId: batchId,
+  paths: paths,
+  recursive: recursive,
+);
+
+/// Lists persistent batch OCR tasks (optionally filtered by `batch_id`) from SQLite (`v1.2-2.3.1`).
+Future<List<FfiBatchOcrTask>> listOcrBatchTasks({
+  required String workspaceDir,
+  String? batchId,
+}) => RustLib.instance.api.crateApiListOcrBatchTasks(
+  workspaceDir: workspaceDir,
+  batchId: batchId,
+);
+
+/// Executes queued/recovered tasks in `batch_id` with per-document error isolation (`v1.2-2.3.1`).
+Future<FfiBatchOcrRunReport> runOcrBatchQueue({
+  required String workspaceDir,
+  required String modelsDir,
+  required String batchId,
+  required String outputDir,
+  required List<String> languages,
+  required List<String> additionalExports,
+  required bool enablePreprocess,
+  required int renderDpi,
+  int? maxConcurrentJobs,
+}) => RustLib.instance.api.crateApiRunOcrBatchQueue(
+  workspaceDir: workspaceDir,
+  modelsDir: modelsDir,
+  batchId: batchId,
+  outputDir: outputDir,
+  languages: languages,
+  additionalExports: additionalExports,
+  enablePreprocess: enablePreprocess,
+  renderDpi: renderDpi,
+  maxConcurrentJobs: maxConcurrentJobs,
+);
+
+/// Resets failed, paused, or cancelled tasks in `batch_id` back to `queued` for retry (`v1.2-2.3.1`).
+Future<int> retryFailedOcrBatchTasks({
+  required String workspaceDir,
+  required String batchId,
+}) => RustLib.instance.api.crateApiRetryFailedOcrBatchTasks(
+  workspaceDir: workspaceDir,
+  batchId: batchId,
+);
+
+/// Removes a single task from the persistent SQLite batch queue (`v1.2-2.3.1`).
+Future<bool> removeOcrBatchTask({
+  required String workspaceDir,
+  required String taskId,
+}) => RustLib.instance.api.crateApiRemoveOcrBatchTask(
+  workspaceDir: workspaceDir,
+  taskId: taskId,
+);
+
+/// Cooperatively pauses (`pause_only = true`) or cancels (`pause_only = false`) an active batch.
+Future<bool> pauseOrCancelOcrBatch({
+  required String batchId,
+  required bool pauseOnly,
+}) => RustLib.instance.api.crateApiPauseOrCancelOcrBatch(
+  batchId: batchId,
+  pauseOnly: pauseOnly,
+);
+
 /// Persistent local application preferences stored in SQLite (`REQ-UX-008`, `REQ-SEC-003`).
 class FfiAppSettings {
   /// When true, all optional model/language-pack HTTPS downloads are blocked (`REQ-SEC-003`).
@@ -997,6 +1135,87 @@ class FfiBatchImageSpec {
           outputPath == other.outputPath;
 }
 
+/// Summary report returned by [`run_ocr_batch_queue`].
+class FfiBatchOcrRunReport {
+  /// Batch queue identifier.
+  final String batchId;
+
+  /// Effective worker concurrency cap applied.
+  final int effectiveWorkers;
+
+  /// Total tasks in this batch.
+  final int totalTasks;
+
+  /// Completed tasks count.
+  final int completedTasks;
+
+  /// Failed tasks count (isolated per document).
+  final int failedTasks;
+
+  /// Paused tasks count.
+  final int pausedTasks;
+
+  /// Cancelled tasks count.
+  final int cancelledTasks;
+
+  /// Total pages processed across completed tasks.
+  final int totalPagesCompleted;
+
+  /// Rolling throughput in pages/second.
+  final double pagesPerSec;
+
+  /// Estimated remaining seconds (`None` when done or unavailable).
+  final double? estimatedRemainingSecs;
+
+  /// Elapsed wall time in milliseconds.
+  final double elapsedMs;
+
+  const FfiBatchOcrRunReport({
+    required this.batchId,
+    required this.effectiveWorkers,
+    required this.totalTasks,
+    required this.completedTasks,
+    required this.failedTasks,
+    required this.pausedTasks,
+    required this.cancelledTasks,
+    required this.totalPagesCompleted,
+    required this.pagesPerSec,
+    this.estimatedRemainingSecs,
+    required this.elapsedMs,
+  });
+
+  @override
+  int get hashCode =>
+      batchId.hashCode ^
+      effectiveWorkers.hashCode ^
+      totalTasks.hashCode ^
+      completedTasks.hashCode ^
+      failedTasks.hashCode ^
+      pausedTasks.hashCode ^
+      cancelledTasks.hashCode ^
+      totalPagesCompleted.hashCode ^
+      pagesPerSec.hashCode ^
+      estimatedRemainingSecs.hashCode ^
+      elapsedMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiBatchOcrRunReport &&
+          runtimeType == other.runtimeType &&
+          batchId == other.batchId &&
+          effectiveWorkers == other.effectiveWorkers &&
+          totalTasks == other.totalTasks &&
+          completedTasks == other.completedTasks &&
+          failedTasks == other.failedTasks &&
+          pausedTasks == other.pausedTasks &&
+          cancelledTasks == other.cancelledTasks &&
+          totalPagesCompleted == other.totalPagesCompleted &&
+          pagesPerSec == other.pagesPerSec &&
+          estimatedRemainingSecs == other.estimatedRemainingSecs &&
+          elapsedMs == other.elapsedMs;
+}
+
 @freezed
 sealed class FfiBatchOcrStreamEvent with _$FfiBatchOcrStreamEvent {
   const FfiBatchOcrStreamEvent._();
@@ -1117,6 +1336,99 @@ class FfiBatchOcrSummary {
           cancelled == other.cancelled &&
           indexedPageCount == other.indexedPageCount &&
           totalElapsedMs == other.totalElapsedMs;
+}
+
+/// Persistent batch OCR task row surfaced to Flutter Batch Processing Centre (`v1.2-2.3.1`).
+class FfiBatchOcrTask {
+  /// Unique task identifier.
+  final String taskId;
+
+  /// Batch queue identifier.
+  final String batchId;
+
+  /// Local source file path.
+  final String inputPath;
+
+  /// Detected kind (`"pdf"`, `"image"`, `"multipage_tiff"`).
+  final String inputKind;
+
+  /// Total pages/frames.
+  final int pageCount;
+
+  /// Mode label (`"full_pdf"`, `"single_image"`, `"multipage_tiff"`).
+  final String modeLabel;
+
+  /// Status (`"queued"`, `"running"`, `"paused"`, `"completed"`, `"failed"`, `"cancelled"`).
+  final String status;
+
+  /// Completed pages count.
+  final int completedPages;
+
+  /// Failed pages count.
+  final int failedPages;
+
+  /// Generated searchable PDF output path (if completed).
+  final String? outputPdfPath;
+
+  /// Companion export paths.
+  final List<String> companionOutputs;
+
+  /// Error message if failed.
+  final String? errorMessage;
+
+  /// Rolling speed in pages/second.
+  final double pagesPerSec;
+
+  const FfiBatchOcrTask({
+    required this.taskId,
+    required this.batchId,
+    required this.inputPath,
+    required this.inputKind,
+    required this.pageCount,
+    required this.modeLabel,
+    required this.status,
+    required this.completedPages,
+    required this.failedPages,
+    this.outputPdfPath,
+    required this.companionOutputs,
+    this.errorMessage,
+    required this.pagesPerSec,
+  });
+
+  @override
+  int get hashCode =>
+      taskId.hashCode ^
+      batchId.hashCode ^
+      inputPath.hashCode ^
+      inputKind.hashCode ^
+      pageCount.hashCode ^
+      modeLabel.hashCode ^
+      status.hashCode ^
+      completedPages.hashCode ^
+      failedPages.hashCode ^
+      outputPdfPath.hashCode ^
+      companionOutputs.hashCode ^
+      errorMessage.hashCode ^
+      pagesPerSec.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiBatchOcrTask &&
+          runtimeType == other.runtimeType &&
+          taskId == other.taskId &&
+          batchId == other.batchId &&
+          inputPath == other.inputPath &&
+          inputKind == other.inputKind &&
+          pageCount == other.pageCount &&
+          modeLabel == other.modeLabel &&
+          status == other.status &&
+          completedPages == other.completedPages &&
+          failedPages == other.failedPages &&
+          outputPdfPath == other.outputPdfPath &&
+          companionOutputs == other.companionOutputs &&
+          errorMessage == other.errorMessage &&
+          pagesPerSec == other.pagesPerSec;
 }
 
 /// Summary of a completed or cancelled streaming batch restoration run.
@@ -1459,6 +1771,45 @@ enum FfiDeviceTier {
 
   /// Tier C: High-spec desktop (<= 3.0 GB RSS).
   highSpecDesktop,
+}
+
+/// Discovered local PDF, image, or multi-page TIFF metadata returned by [`discover_ocr_batch_inputs`].
+class FfiDiscoveredOcrInput {
+  /// Local file path.
+  final String path;
+
+  /// Detected kind (`"pdf"`, `"image"`, `"multipage_tiff"`).
+  final String kind;
+
+  /// Page or TIFF frame count.
+  final int pageCount;
+
+  /// File size in bytes.
+  final BigInt fileSizeBytes;
+
+  const FfiDiscoveredOcrInput({
+    required this.path,
+    required this.kind,
+    required this.pageCount,
+    required this.fileSizeBytes,
+  });
+
+  @override
+  int get hashCode =>
+      path.hashCode ^
+      kind.hashCode ^
+      pageCount.hashCode ^
+      fileSizeBytes.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiDiscoveredOcrInput &&
+          runtimeType == other.runtimeType &&
+          path == other.path &&
+          kind == other.kind &&
+          pageCount == other.pageCount &&
+          fileSizeBytes == other.fileSizeBytes;
 }
 
 /// FFI-safe per-page match returned by [`search_pdf_document_text`] (`v2-5.1.1`).
@@ -1976,6 +2327,93 @@ class FfiImageComparisonResult {
           timings == other.timings &&
           savedOutputPath == other.savedOutputPath &&
           savedOutputBytes == other.savedOutputBytes;
+}
+
+/// Result returned by [`ocr_images_to_searchable_pdf`].
+class FfiImageOcrResult {
+  /// Generated searchable PDF path(s).
+  final List<String> searchablePdfPaths;
+
+  /// Optional plain-text export path.
+  final String? txtPath;
+
+  /// Optional DOCX export path.
+  final String? docxPath;
+
+  /// Optional structured JSON export path.
+  final String? jsonPath;
+
+  /// Optional CSV table export paths.
+  final List<String> csvPaths;
+
+  /// Optional Markdown export path.
+  final String? markdownPath;
+
+  /// Optional extracted figure PNG paths.
+  final List<String> extractedFigurePaths;
+
+  /// Combined recognized text across all processed pages.
+  final String combinedText;
+
+  /// Total pages/frames processed.
+  final int totalPagesProcessed;
+
+  /// Pages served directly from SQLite `SHA-256` OCR cache.
+  final int cacheHits;
+
+  /// True when `OutputValidator` verified all generated PDFs.
+  final bool validationPassed;
+
+  /// Wall-clock duration in milliseconds.
+  final double elapsedMs;
+
+  const FfiImageOcrResult({
+    required this.searchablePdfPaths,
+    this.txtPath,
+    this.docxPath,
+    this.jsonPath,
+    required this.csvPaths,
+    this.markdownPath,
+    required this.extractedFigurePaths,
+    required this.combinedText,
+    required this.totalPagesProcessed,
+    required this.cacheHits,
+    required this.validationPassed,
+    required this.elapsedMs,
+  });
+
+  @override
+  int get hashCode =>
+      searchablePdfPaths.hashCode ^
+      txtPath.hashCode ^
+      docxPath.hashCode ^
+      jsonPath.hashCode ^
+      csvPaths.hashCode ^
+      markdownPath.hashCode ^
+      extractedFigurePaths.hashCode ^
+      combinedText.hashCode ^
+      totalPagesProcessed.hashCode ^
+      cacheHits.hashCode ^
+      validationPassed.hashCode ^
+      elapsedMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiImageOcrResult &&
+          runtimeType == other.runtimeType &&
+          searchablePdfPaths == other.searchablePdfPaths &&
+          txtPath == other.txtPath &&
+          docxPath == other.docxPath &&
+          jsonPath == other.jsonPath &&
+          csvPaths == other.csvPaths &&
+          markdownPath == other.markdownPath &&
+          extractedFigurePaths == other.extractedFigurePaths &&
+          combinedText == other.combinedText &&
+          totalPagesProcessed == other.totalPagesProcessed &&
+          cacheHits == other.cacheHits &&
+          validationPassed == other.validationPassed &&
+          elapsedMs == other.elapsedMs;
 }
 
 /// Semantic kind surfaced in Processing Inspector overlays (`REQ-UX-004`).
@@ -3881,6 +4319,105 @@ class FfiPdfMetadataPatch {
           creationDate == other.creationDate &&
           modificationDate == other.modificationDate &&
           stripXmpMetadata == other.stripXmpMetadata;
+}
+
+/// Result returned by [`ocr_pdf_to_searchable_pdf`].
+class FfiPdfOcrResult {
+  /// Newly generated searchable PDF path (original PDF is never overwritten).
+  final String searchablePdfPath;
+
+  /// Optional plain-text export path.
+  final String? txtPath;
+
+  /// Optional DOCX export path.
+  final String? docxPath;
+
+  /// Optional structured JSON export path.
+  final String? jsonPath;
+
+  /// Optional CSV table export paths.
+  final List<String> csvPaths;
+
+  /// Optional Markdown export path.
+  final String? markdownPath;
+
+  /// Combined recognized/extracted text across all output pages.
+  final String combinedText;
+
+  /// Total pages in the source PDF.
+  final int totalSourcePages;
+
+  /// Total pages in the generated output PDF.
+  final int outputPageCount;
+
+  /// Digital pages preserved without redundant OCR.
+  final int digitalPagesSkipped;
+
+  /// Scanned pages where OCR was applied.
+  final int scannedPagesOcred;
+
+  /// Scanned pages served from SQLite `SHA-256` OCR cache.
+  final int cacheHits;
+
+  /// True when `OutputValidator` verified the generated PDF & original immutability.
+  final bool validationPassed;
+
+  /// Wall-clock duration in milliseconds.
+  final double elapsedMs;
+
+  const FfiPdfOcrResult({
+    required this.searchablePdfPath,
+    this.txtPath,
+    this.docxPath,
+    this.jsonPath,
+    required this.csvPaths,
+    this.markdownPath,
+    required this.combinedText,
+    required this.totalSourcePages,
+    required this.outputPageCount,
+    required this.digitalPagesSkipped,
+    required this.scannedPagesOcred,
+    required this.cacheHits,
+    required this.validationPassed,
+    required this.elapsedMs,
+  });
+
+  @override
+  int get hashCode =>
+      searchablePdfPath.hashCode ^
+      txtPath.hashCode ^
+      docxPath.hashCode ^
+      jsonPath.hashCode ^
+      csvPaths.hashCode ^
+      markdownPath.hashCode ^
+      combinedText.hashCode ^
+      totalSourcePages.hashCode ^
+      outputPageCount.hashCode ^
+      digitalPagesSkipped.hashCode ^
+      scannedPagesOcred.hashCode ^
+      cacheHits.hashCode ^
+      validationPassed.hashCode ^
+      elapsedMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiPdfOcrResult &&
+          runtimeType == other.runtimeType &&
+          searchablePdfPath == other.searchablePdfPath &&
+          txtPath == other.txtPath &&
+          docxPath == other.docxPath &&
+          jsonPath == other.jsonPath &&
+          csvPaths == other.csvPaths &&
+          markdownPath == other.markdownPath &&
+          combinedText == other.combinedText &&
+          totalSourcePages == other.totalSourcePages &&
+          outputPageCount == other.outputPageCount &&
+          digitalPagesSkipped == other.digitalPagesSkipped &&
+          scannedPagesOcred == other.scannedPagesOcred &&
+          cacheHits == other.cacheHits &&
+          validationPassed == other.validationPassed &&
+          elapsedMs == other.elapsedMs;
 }
 
 /// FFI-safe PDF page dimensions in PDF points (`1/72` inch).

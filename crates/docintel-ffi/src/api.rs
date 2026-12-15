@@ -6671,6 +6671,571 @@ pub fn render_document_cover_thumbnail(
     })
 }
 
+/// Discovered local PDF, image, or multi-page TIFF metadata returned by [`discover_ocr_batch_inputs`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FfiDiscoveredOcrInput {
+    /// Local file path.
+    pub path: String,
+    /// Detected kind (`"pdf"`, `"image"`, `"multipage_tiff"`).
+    pub kind: String,
+    /// Page or TIFF frame count.
+    pub page_count: u32,
+    /// File size in bytes.
+    pub file_size_bytes: u64,
+}
+
+/// Result returned by [`ocr_images_to_searchable_pdf`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct FfiImageOcrResult {
+    /// Generated searchable PDF path(s).
+    pub searchable_pdf_paths: Vec<String>,
+    /// Optional plain-text export path.
+    pub txt_path: Option<String>,
+    /// Optional DOCX export path.
+    pub docx_path: Option<String>,
+    /// Optional structured JSON export path.
+    pub json_path: Option<String>,
+    /// Optional CSV table export paths.
+    pub csv_paths: Vec<String>,
+    /// Optional Markdown export path.
+    pub markdown_path: Option<String>,
+    /// Optional extracted figure PNG paths.
+    pub extracted_figure_paths: Vec<String>,
+    /// Combined recognized text across all processed pages.
+    pub combined_text: String,
+    /// Total pages/frames processed.
+    pub total_pages_processed: u32,
+    /// Pages served directly from SQLite `SHA-256` OCR cache.
+    pub cache_hits: u32,
+    /// True when `OutputValidator` verified all generated PDFs.
+    pub validation_passed: bool,
+    /// Wall-clock duration in milliseconds.
+    pub elapsed_ms: f64,
+}
+
+/// Result returned by [`ocr_pdf_to_searchable_pdf`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct FfiPdfOcrResult {
+    /// Newly generated searchable PDF path (original PDF is never overwritten).
+    pub searchable_pdf_path: String,
+    /// Optional plain-text export path.
+    pub txt_path: Option<String>,
+    /// Optional DOCX export path.
+    pub docx_path: Option<String>,
+    /// Optional structured JSON export path.
+    pub json_path: Option<String>,
+    /// Optional CSV table export paths.
+    pub csv_paths: Vec<String>,
+    /// Optional Markdown export path.
+    pub markdown_path: Option<String>,
+    /// Combined recognized/extracted text across all output pages.
+    pub combined_text: String,
+    /// Total pages in the source PDF.
+    pub total_source_pages: u32,
+    /// Total pages in the generated output PDF.
+    pub output_page_count: u32,
+    /// Digital pages preserved without redundant OCR.
+    pub digital_pages_skipped: u32,
+    /// Scanned pages where OCR was applied.
+    pub scanned_pages_ocred: u32,
+    /// Scanned pages served from SQLite `SHA-256` OCR cache.
+    pub cache_hits: u32,
+    /// True when `OutputValidator` verified the generated PDF & original immutability.
+    pub validation_passed: bool,
+    /// Wall-clock duration in milliseconds.
+    pub elapsed_ms: f64,
+}
+
+/// Persistent batch OCR task row surfaced to Flutter Batch Processing Centre (`v1.2-2.3.1`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FfiBatchOcrTask {
+    /// Unique task identifier.
+    pub task_id: String,
+    /// Batch queue identifier.
+    pub batch_id: String,
+    /// Local source file path.
+    pub input_path: String,
+    /// Detected kind (`"pdf"`, `"image"`, `"multipage_tiff"`).
+    pub input_kind: String,
+    /// Total pages/frames.
+    pub page_count: u32,
+    /// Mode label (`"full_pdf"`, `"single_image"`, `"multipage_tiff"`).
+    pub mode_label: String,
+    /// Status (`"queued"`, `"running"`, `"paused"`, `"completed"`, `"failed"`, `"cancelled"`).
+    pub status: String,
+    /// Completed pages count.
+    pub completed_pages: u32,
+    /// Failed pages count.
+    pub failed_pages: u32,
+    /// Generated searchable PDF output path (if completed).
+    pub output_pdf_path: Option<String>,
+    /// Companion export paths.
+    pub companion_outputs: Vec<String>,
+    /// Error message if failed.
+    pub error_message: Option<String>,
+    /// Rolling speed in pages/second.
+    pub pages_per_sec: f64,
+}
+
+/// Summary report returned by [`run_ocr_batch_queue`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct FfiBatchOcrRunReport {
+    /// Batch queue identifier.
+    pub batch_id: String,
+    /// Effective worker concurrency cap applied.
+    pub effective_workers: u32,
+    /// Total tasks in this batch.
+    pub total_tasks: u32,
+    /// Completed tasks count.
+    pub completed_tasks: u32,
+    /// Failed tasks count (isolated per document).
+    pub failed_tasks: u32,
+    /// Paused tasks count.
+    pub paused_tasks: u32,
+    /// Cancelled tasks count.
+    pub cancelled_tasks: u32,
+    /// Total pages processed across completed tasks.
+    pub total_pages_completed: u32,
+    /// Rolling throughput in pages/second.
+    pub pages_per_sec: f64,
+    /// Estimated remaining seconds (`None` when done or unavailable).
+    pub estimated_remaining_secs: Option<f64>,
+    /// Elapsed wall time in milliseconds.
+    pub elapsed_ms: f64,
+}
+
+struct ActiveBatchControl {
+    cancel: CancelToken,
+    pause: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+static ACTIVE_BATCH_CONTROLS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, ActiveBatchControl>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+fn open_workspace_db(workspace_dir: &str) -> docintel_types::DocIntelResult<LocalDatabase> {
+    let dir = PathBuf::from(workspace_dir.trim());
+    if workspace_dir.trim().is_empty() {
+        return Err(DocIntelError::invalid_input(
+            "EMPTY_WORKSPACE_DIR",
+            "workspace_dir must not be empty",
+        ));
+    }
+    std::fs::create_dir_all(&dir).map_err(|err| DocIntelError::IoFailure {
+        code: format!("WORKSPACE_DIR_CREATE_{:?}", err.kind()),
+    })?;
+    LocalDatabase::open(&dir.join("library.db"))
+}
+
+fn unix_timestamp_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_secs()).unwrap_or(0))
+        .unwrap_or(0)
+}
+
+fn parse_ocr_export_formats(tags: &[String]) -> Vec<docintel_core::OcrExportFormat> {
+    let mut out = Vec::new();
+    for raw in tags {
+        let fmt = match raw.trim().to_ascii_lowercase().as_str() {
+            "txt" | "text" => Some(docintel_core::OcrExportFormat::Txt),
+            "docx" | "word" => Some(docintel_core::OcrExportFormat::Docx),
+            "json" => Some(docintel_core::OcrExportFormat::Json),
+            "csv" => Some(docintel_core::OcrExportFormat::Csv),
+            "md" | "markdown" => Some(docintel_core::OcrExportFormat::Markdown),
+            "figures" | "images" | "extracted_figures" => {
+                Some(docintel_core::OcrExportFormat::ExtractedFigures)
+            }
+            _ => None,
+        };
+        if let Some(f) = fmt {
+            if !out.contains(&f) {
+                out.push(f);
+            }
+        }
+    }
+    out
+}
+
+fn map_batch_task_to_ffi(t: docintel_core::storage::BatchOcrTaskRecord) -> FfiBatchOcrTask {
+    let companion_outputs: Vec<String> = parse_tags_json(&t.companion_outputs_json);
+    FfiBatchOcrTask {
+        task_id: t.task_id,
+        batch_id: t.batch_id,
+        input_path: t.input_path,
+        input_kind: t.input_kind,
+        page_count: t.page_count,
+        mode_label: t.mode_label,
+        status: t.status,
+        completed_pages: t.completed_pages,
+        failed_pages: t.failed_pages,
+        output_pdf_path: t.output_pdf_path,
+        companion_outputs,
+        error_message: t.error_message,
+        pages_per_sec: t.pages_per_sec,
+    }
+}
+
+/// Discovers supported local PDFs, images (`PNG`, `JPG`, `BMP`, `WebP`), and multi-page `TIFF`s
+/// across files and folders without performing any network calls (`v1.2-2.3.1`).
+pub fn discover_ocr_batch_inputs(
+    paths: Vec<String>,
+    recursive: bool,
+) -> Result<Vec<FfiDiscoveredOcrInput>, String> {
+    ffi_boundary("ocr", || {
+        let limits = ResourceLimits::for_tier(probed_host_device_tier());
+        let pbufs: Vec<PathBuf> = paths
+            .into_iter()
+            .map(|p| PathBuf::from(p.trim()))
+            .filter(|p| !p.as_os_str().is_empty())
+            .collect();
+        let items = docintel_core::discover_supported_ocr_inputs(&pbufs, recursive, &limits)?;
+        Ok(items
+            .into_iter()
+            .map(|item| FfiDiscoveredOcrInput {
+                path: item.path.to_string_lossy().to_string(),
+                kind: item.kind.as_str().to_string(),
+                page_count: item.page_count,
+                file_size_bytes: item.file_size_bytes,
+            })
+            .collect())
+    })
+}
+
+/// Runs local OCR on one or more image files (including multi-page TIFFs), generating combined or
+/// individual searchable PDFs plus optional TXT/DOCX/JSON/CSV/Markdown/figure exports (`v1.2-2.3.1`).
+#[allow(clippy::too_many_arguments)]
+pub fn ocr_images_to_searchable_pdf(
+    workspace_dir: String,
+    models_dir: String,
+    input_paths: Vec<String>,
+    output_dir: String,
+    output_stem: Option<String>,
+    combine_into_single_pdf: bool,
+    languages: Vec<String>,
+    additional_exports: Vec<String>,
+    enable_preprocess: bool,
+    dpi: f32,
+) -> Result<FfiImageOcrResult, String> {
+    ffi_boundary("ocr", || {
+        let tier = probed_host_device_tier();
+        let limits = ResourceLimits::for_tier(tier);
+        let cancel = CancelToken::new();
+        let langs = ocr_bridge::normalize_ocr_languages(&languages);
+        let engine = ocr_bridge::get_or_build_local_ocr_engine_with_ep(
+            &models_dir,
+            &langs,
+            tier,
+            docintel_core::ai::ExecutionProviderPref::Auto,
+        )?;
+        let db = if workspace_dir.trim().is_empty() {
+            None
+        } else {
+            open_workspace_db(&workspace_dir).ok()
+        };
+
+        let mut req = docintel_core::ImageOcrRequest::new(
+            input_paths.into_iter().map(PathBuf::from).collect(),
+            PathBuf::from(output_dir.trim()),
+        );
+        req.output_stem = output_stem.filter(|s| !s.trim().is_empty());
+        req.output_mode = if combine_into_single_pdf {
+            docintel_core::ImageOutputMode::CombinedPdf
+        } else {
+            docintel_core::ImageOutputMode::IndividualPdfs
+        };
+        req.dpi = dpi.clamp(72.0, 600.0);
+        req.ocr_options.languages = langs;
+        req.preprocess = enable_preprocess.then(docintel_core::image::OcrPreprocessConfig::default);
+        req.additional_exports = parse_ocr_export_formats(&additional_exports);
+
+        let art = docintel_core::run_image_ocr_service(
+            &req,
+            engine.as_ref(),
+            db.as_ref(),
+            &limits,
+            &cancel,
+        )?;
+        let combined_text = art
+            .pages
+            .iter()
+            .map(|p| p.full_text.trim())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let validation_passed = art.validations.iter().all(|v| v.passed);
+
+        Ok(FfiImageOcrResult {
+            searchable_pdf_paths: art
+                .searchable_pdf_paths
+                .into_iter()
+                .map(|p| p.to_string_lossy().to_string())
+                .collect(),
+            txt_path: art.txt_path.map(|p| p.to_string_lossy().to_string()),
+            docx_path: art.docx_path.map(|p| p.to_string_lossy().to_string()),
+            json_path: art.json_path.map(|p| p.to_string_lossy().to_string()),
+            csv_paths: art
+                .csv_paths
+                .into_iter()
+                .map(|p| p.to_string_lossy().to_string())
+                .collect(),
+            markdown_path: art.markdown_path.map(|p| p.to_string_lossy().to_string()),
+            extracted_figure_paths: art
+                .extracted_figure_paths
+                .into_iter()
+                .map(|p| p.to_string_lossy().to_string())
+                .collect(),
+            combined_text,
+            total_pages_processed: art.total_pages_processed,
+            cache_hits: art.cache_hits,
+            validation_passed,
+            elapsed_ms: art.elapsed_ms,
+        })
+    })
+}
+
+/// Runs streaming local PDF OCR (`"full"`, `"single"`, or `"selected"` mode) and generates a new
+/// searchable PDF plus optional TXT/DOCX/JSON/CSV/Markdown exports (`v1.2-2.3.1`).
+#[allow(clippy::too_many_arguments)]
+pub fn ocr_pdf_to_searchable_pdf(
+    workspace_dir: String,
+    models_dir: String,
+    input_pdf_path: String,
+    output_dir: String,
+    output_stem: Option<String>,
+    mode: String,
+    selected_pages: Vec<u32>,
+    languages: Vec<String>,
+    additional_exports: Vec<String>,
+    enable_preprocess: bool,
+    force_ocr_all_pages: bool,
+    render_dpi: u16,
+) -> Result<FfiPdfOcrResult, String> {
+    ffi_boundary("ocr", || {
+        let tier = probed_host_device_tier();
+        let limits = ResourceLimits::for_tier(tier);
+        let cancel = CancelToken::new();
+        let langs = ocr_bridge::normalize_ocr_languages(&languages);
+        let engine = ocr_bridge::get_or_build_local_ocr_engine_with_ep(
+            &models_dir,
+            &langs,
+            tier,
+            docintel_core::ai::ExecutionProviderPref::Auto,
+        )?;
+        let db = if workspace_dir.trim().is_empty() {
+            None
+        } else {
+            open_workspace_db(&workspace_dir).ok()
+        };
+
+        let mut req = docintel_core::PdfOcrRequest::new(
+            PathBuf::from(input_pdf_path.trim()),
+            PathBuf::from(output_dir.trim()),
+        );
+        req.output_stem = output_stem.filter(|s| !s.trim().is_empty());
+        req.mode = match mode.trim().to_ascii_lowercase().as_str() {
+            "single" | "single_page" => {
+                let first = selected_pages.first().copied().ok_or_else(|| {
+                    DocIntelError::invalid_input(
+                        "MISSING_SINGLE_PAGE",
+                        "single mode requires at least one page index in selected_pages",
+                    )
+                })?;
+                docintel_core::PdfOcrMode::SinglePage(PageIndex(first))
+            }
+            "selected" | "selected_pages" => docintel_core::PdfOcrMode::SelectedPages(
+                selected_pages.into_iter().map(PageIndex).collect(),
+            ),
+            _ => docintel_core::PdfOcrMode::FullDocument,
+        };
+        req.render_dpi = render_dpi.clamp(72, 600);
+        req.force_ocr_all_pages = force_ocr_all_pages;
+        req.ocr_options.languages = langs;
+        req.preprocess = enable_preprocess.then(docintel_core::image::OcrPreprocessConfig::default);
+        req.additional_exports = parse_ocr_export_formats(&additional_exports);
+
+        let art = docintel_core::run_pdf_ocr_service(
+            &req,
+            engine.as_ref(),
+            db.as_ref(),
+            &limits,
+            &cancel,
+            |_| {},
+        )?;
+        let combined_text = art
+            .pages
+            .iter()
+            .map(|p| p.full_text.trim())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+
+        Ok(FfiPdfOcrResult {
+            searchable_pdf_path: art.searchable_pdf_path.to_string_lossy().to_string(),
+            txt_path: art.txt_path.map(|p| p.to_string_lossy().to_string()),
+            docx_path: art.docx_path.map(|p| p.to_string_lossy().to_string()),
+            json_path: art.json_path.map(|p| p.to_string_lossy().to_string()),
+            csv_paths: art
+                .csv_paths
+                .into_iter()
+                .map(|p| p.to_string_lossy().to_string())
+                .collect(),
+            markdown_path: art.markdown_path.map(|p| p.to_string_lossy().to_string()),
+            combined_text,
+            total_source_pages: art.total_source_pages,
+            output_page_count: art.output_page_count,
+            digital_pages_skipped: art.digital_pages_skipped,
+            scanned_pages_ocred: art.scanned_pages_ocred,
+            cache_hits: art.cache_hits,
+            validation_passed: art.validation.as_ref().is_none_or(|v| v.passed),
+            elapsed_ms: art.elapsed_ms,
+        })
+    })
+}
+
+/// Enqueues files and/or folders into the persistent SQLite `batch_ocr_tasks` queue (`v1.2-2.3.1`).
+pub fn enqueue_ocr_batch_tasks(
+    workspace_dir: String,
+    batch_id: String,
+    paths: Vec<String>,
+    recursive: bool,
+) -> Result<Vec<FfiBatchOcrTask>, String> {
+    ffi_boundary("ocr", || {
+        let limits = ResourceLimits::for_tier(probed_host_device_tier());
+        let db = open_workspace_db(&workspace_dir)?;
+        let pbufs: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+        let rows =
+            docintel_core::enqueue_batch_ocr_inputs(&db, &batch_id, &pbufs, recursive, &limits)?;
+        Ok(rows.into_iter().map(map_batch_task_to_ffi).collect())
+    })
+}
+
+/// Lists persistent batch OCR tasks (optionally filtered by `batch_id`) from SQLite (`v1.2-2.3.1`).
+pub fn list_ocr_batch_tasks(
+    workspace_dir: String,
+    batch_id: Option<String>,
+) -> Result<Vec<FfiBatchOcrTask>, String> {
+    ffi_boundary("ocr", || {
+        let db = open_workspace_db(&workspace_dir)?;
+        let rows = db.list_batch_ocr_tasks(batch_id.as_deref())?;
+        Ok(rows.into_iter().map(map_batch_task_to_ffi).collect())
+    })
+}
+
+/// Executes queued/recovered tasks in `batch_id` with per-document error isolation (`v1.2-2.3.1`).
+#[allow(clippy::too_many_arguments)]
+pub fn run_ocr_batch_queue(
+    workspace_dir: String,
+    models_dir: String,
+    batch_id: String,
+    output_dir: String,
+    languages: Vec<String>,
+    additional_exports: Vec<String>,
+    enable_preprocess: bool,
+    render_dpi: u16,
+    max_concurrent_jobs: Option<u32>,
+) -> Result<FfiBatchOcrRunReport, String> {
+    ffi_boundary("ocr", || {
+        let tier = probed_host_device_tier();
+        let limits = ResourceLimits::for_tier(tier);
+        let db = open_workspace_db(&workspace_dir)?;
+        let langs = ocr_bridge::normalize_ocr_languages(&languages);
+        let engine = ocr_bridge::get_or_build_local_ocr_engine_with_ep(
+            &models_dir,
+            &langs,
+            tier,
+            docintel_core::ai::ExecutionProviderPref::Auto,
+        )?;
+
+        let cancel = CancelToken::new();
+        let pause = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        if let Ok(mut guard) = ACTIVE_BATCH_CONTROLS.lock() {
+            guard.insert(
+                batch_id.clone(),
+                ActiveBatchControl {
+                    cancel: cancel.clone(),
+                    pause: std::sync::Arc::clone(&pause),
+                },
+            );
+        }
+
+        let mut cfg = docintel_core::BatchOcrConfig::new(PathBuf::from(output_dir.trim()));
+        cfg.ocr_options.languages = langs;
+        cfg.render_dpi = render_dpi.clamp(72, 600);
+        cfg.preprocess = enable_preprocess.then(docintel_core::image::OcrPreprocessConfig::default);
+        cfg.additional_exports = parse_ocr_export_formats(&additional_exports);
+        cfg.max_concurrent_jobs = max_concurrent_jobs.map(|v| v as usize);
+
+        let res = docintel_core::run_persistent_ocr_batch(
+            &db,
+            &batch_id,
+            &cfg,
+            engine.as_ref(),
+            tier,
+            &limits,
+            &cancel,
+            pause.as_ref(),
+            |_| {},
+        );
+
+        if let Ok(mut guard) = ACTIVE_BATCH_CONTROLS.lock() {
+            guard.remove(&batch_id);
+        }
+
+        let rep = res?;
+        Ok(FfiBatchOcrRunReport {
+            batch_id: rep.batch_id,
+            effective_workers: u32::try_from(rep.effective_workers).unwrap_or(1),
+            total_tasks: rep.total_tasks,
+            completed_tasks: rep.completed_tasks,
+            failed_tasks: rep.failed_tasks,
+            paused_tasks: rep.paused_tasks,
+            cancelled_tasks: rep.cancelled_tasks,
+            total_pages_completed: rep.total_pages_completed,
+            pages_per_sec: rep.pages_per_sec,
+            estimated_remaining_secs: rep.estimated_remaining_secs,
+            elapsed_ms: rep.elapsed_ms,
+        })
+    })
+}
+
+/// Resets failed, paused, or cancelled tasks in `batch_id` back to `queued` for retry (`v1.2-2.3.1`).
+pub fn retry_failed_ocr_batch_tasks(
+    workspace_dir: String,
+    batch_id: String,
+) -> Result<u32, String> {
+    ffi_boundary("ocr", || {
+        let db = open_workspace_db(&workspace_dir)?;
+        let n = db.reset_failed_batch_ocr_tasks(&batch_id, unix_timestamp_secs())?;
+        Ok(u32::try_from(n).unwrap_or(u32::MAX))
+    })
+}
+
+/// Removes a single task from the persistent SQLite batch queue (`v1.2-2.3.1`).
+pub fn remove_ocr_batch_task(workspace_dir: String, task_id: String) -> Result<bool, String> {
+    ffi_boundary("ocr", || {
+        let db = open_workspace_db(&workspace_dir)?;
+        db.delete_batch_ocr_task(&task_id)
+    })
+}
+
+/// Cooperatively pauses (`pause_only = true`) or cancels (`pause_only = false`) an active batch.
+pub fn pause_or_cancel_ocr_batch(batch_id: String, pause_only: bool) -> Result<bool, String> {
+    ffi_boundary("ocr", || {
+        if let Ok(guard) = ACTIVE_BATCH_CONTROLS.lock() {
+            if let Some(ctrl) = guard.get(&batch_id) {
+                if pause_only {
+                    ctrl.pause.store(true, std::sync::atomic::Ordering::Release);
+                } else {
+                    ctrl.cancel.cancel();
+                }
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

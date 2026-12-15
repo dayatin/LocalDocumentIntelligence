@@ -66,7 +66,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.12.0';
 
   @override
-  int get rustContentHash => -1819093900;
+  int get rustContentHash => -1021533267;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -133,6 +133,11 @@ abstract class RustLibApi extends BaseApi {
     required FfiDeviceTier tier,
   });
 
+  Future<List<FfiDiscoveredOcrInput>> crateApiDiscoverOcrBatchInputs({
+    required List<String> paths,
+    required bool recursive,
+  });
+
   Future<FfiInstalledModelRecord> crateApiDownloadVerifiedModelBundle({
     required String modelsDir,
     required String manifestUrl,
@@ -141,6 +146,13 @@ abstract class RustLibApi extends BaseApi {
   });
 
   Future<FfiBufferEcho> crateApiEchoZeroCopyBuffer({required List<int> bytes});
+
+  Future<List<FfiBatchOcrTask>> crateApiEnqueueOcrBatchTasks({
+    required String workspaceDir,
+    required String batchId,
+    required List<String> paths,
+    required bool recursive,
+  });
 
   Future<List<FfiExportedFile>> crateApiExportPdfDocument({
     required String srcPath,
@@ -271,6 +283,11 @@ abstract class RustLibApi extends BaseApi {
     required String packageId,
   });
 
+  Future<List<FfiBatchOcrTask>> crateApiListOcrBatchTasks({
+    required String workspaceDir,
+    String? batchId,
+  });
+
   Future<List<FfiPdfAnnotation>> crateApiListPdfAnnotations({
     required String path,
     int? pageIndex,
@@ -281,6 +298,19 @@ abstract class RustLibApi extends BaseApi {
     required List<String> srcPaths,
     required String dstPath,
     required FfiDeviceTier tier,
+  });
+
+  Future<FfiImageOcrResult> crateApiOcrImagesToSearchablePdf({
+    required String workspaceDir,
+    required String modelsDir,
+    required List<String> inputPaths,
+    required String outputDir,
+    String? outputStem,
+    required bool combineIntoSinglePdf,
+    required List<String> languages,
+    required List<String> additionalExports,
+    required bool enablePreprocess,
+    required double dpi,
   });
 
   Future<FfiOcrPageResult> crateApiOcrPdfPage({
@@ -294,12 +324,32 @@ abstract class RustLibApi extends BaseApi {
     required FfiDeviceTier tier,
   });
 
+  Future<FfiPdfOcrResult> crateApiOcrPdfToSearchablePdf({
+    required String workspaceDir,
+    required String modelsDir,
+    required String inputPdfPath,
+    required String outputDir,
+    String? outputStem,
+    required String mode,
+    required List<int> selectedPages,
+    required List<String> languages,
+    required List<String> additionalExports,
+    required bool enablePreprocess,
+    required bool forceOcrAllPages,
+    required int renderDpi,
+  });
+
   Future<FfiOpenedPdfDocument> crateApiOpenPdfDocument({
     required String path,
     required FfiDeviceTier tier,
   });
 
   Future<bool> crateApiPauseJob({required String jobId});
+
+  Future<bool> crateApiPauseOrCancelOcrBatch({
+    required String batchId,
+    required bool pauseOnly,
+  });
 
   Future<FfiHardwareCapabilityReport> crateApiProbeHardwareCapabilities();
 
@@ -322,6 +372,11 @@ abstract class RustLibApi extends BaseApi {
   Future<void> crateApiRemoveInstalledModel({
     required String modelsDir,
     required String packageId,
+  });
+
+  Future<bool> crateApiRemoveOcrBatchTask({
+    required String workspaceDir,
+    required String taskId,
   });
 
   Future<FfiRenderedPdfBitmap> crateApiRenderDocumentCoverThumbnail({
@@ -377,6 +432,11 @@ abstract class RustLibApi extends BaseApi {
 
   Future<bool> crateApiResumeJob({required String jobId});
 
+  Future<int> crateApiRetryFailedOcrBatchTasks({
+    required String workspaceDir,
+    required String batchId,
+  });
+
   Future<FfiInstalledModelRecord> crateApiRollbackModelPackage({
     required String modelsDir,
     required String packageId,
@@ -406,6 +466,18 @@ abstract class RustLibApi extends BaseApi {
     required List<FfiBatchImageSpec> items,
     required FfiRestorationConfig config,
     required FfiDeviceTier tier,
+  });
+
+  Future<FfiBatchOcrRunReport> crateApiRunOcrBatchQueue({
+    required String workspaceDir,
+    required String modelsDir,
+    required String batchId,
+    required String outputDir,
+    required List<String> languages,
+    required List<String> additionalExports,
+    required bool enablePreprocess,
+    required int renderDpi,
+    int? maxConcurrentJobs,
   });
 
   Future<FfiAppSettings> crateApiSaveAppSettings({
@@ -901,6 +973,41 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
+  Future<List<FfiDiscoveredOcrInput>> crateApiDiscoverOcrBatchInputs({
+    required List<String> paths,
+    required bool recursive,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_list_String(paths, serializer);
+          sse_encode_bool(recursive, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 11,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_ffi_discovered_ocr_input,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiDiscoverOcrBatchInputsConstMeta,
+        argValues: [paths, recursive],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiDiscoverOcrBatchInputsConstMeta =>
+      const TaskConstMeta(
+        debugName: "discover_ocr_batch_inputs",
+        argNames: ["paths", "recursive"],
+      );
+
+  @override
   Future<FfiInstalledModelRecord> crateApiDownloadVerifiedModelBundle({
     required String modelsDir,
     required String manifestUrl,
@@ -918,7 +1025,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 11,
+            funcId: 12,
             port: port_,
           );
         },
@@ -959,7 +1066,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 12,
+            funcId: 13,
             port: port_,
           );
         },
@@ -978,6 +1085,45 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     debugName: "echo_zero_copy_buffer",
     argNames: ["bytes"],
   );
+
+  @override
+  Future<List<FfiBatchOcrTask>> crateApiEnqueueOcrBatchTasks({
+    required String workspaceDir,
+    required String batchId,
+    required List<String> paths,
+    required bool recursive,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(workspaceDir, serializer);
+          sse_encode_String(batchId, serializer);
+          sse_encode_list_String(paths, serializer);
+          sse_encode_bool(recursive, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 14,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_ffi_batch_ocr_task,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiEnqueueOcrBatchTasksConstMeta,
+        argValues: [workspaceDir, batchId, paths, recursive],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiEnqueueOcrBatchTasksConstMeta =>
+      const TaskConstMeta(
+        debugName: "enqueue_ocr_batch_tasks",
+        argNames: ["workspaceDir", "batchId", "paths", "recursive"],
+      );
 
   @override
   Future<List<FfiExportedFile>> crateApiExportPdfDocument({
@@ -999,7 +1145,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 13,
+            funcId: 15,
             port: port_,
           );
         },
@@ -1045,7 +1191,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 14,
+            funcId: 16,
             port: port_,
           );
         },
@@ -1112,7 +1258,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 15,
+            funcId: 17,
             port: port_,
           );
         },
@@ -1176,7 +1322,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 16,
+            funcId: 18,
             port: port_,
           );
         },
@@ -1233,7 +1379,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 17,
+            funcId: 19,
             port: port_,
           );
         },
@@ -1262,7 +1408,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 18,
+            funcId: 20,
             port: port_,
           );
         },
@@ -1292,7 +1438,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 19,
+            funcId: 21,
             port: port_,
           );
         },
@@ -1324,7 +1470,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 20,
+            funcId: 22,
             port: port_,
           );
         },
@@ -1359,7 +1505,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 21,
+            funcId: 23,
             port: port_,
           );
         },
@@ -1392,7 +1538,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 22,
+            funcId: 24,
             port: port_,
           );
         },
@@ -1421,7 +1567,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 23,
+            funcId: 25,
             port: port_,
           );
         },
@@ -1448,7 +1594,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 24,
+            funcId: 26,
             port: port_,
           );
         },
@@ -1475,7 +1621,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 25,
+            funcId: 27,
             port: port_,
           );
         },
@@ -1507,7 +1653,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 26,
+            funcId: 28,
             port: port_,
           );
         },
@@ -1540,7 +1686,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 27,
+            funcId: 29,
             port: port_,
           );
         },
@@ -1579,7 +1725,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 28,
+            funcId: 30,
             port: port_,
           );
         },
@@ -1614,7 +1760,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 29,
+            funcId: 31,
             port: port_,
           );
         },
@@ -1661,7 +1807,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 30,
+            funcId: 32,
             port: port_,
           );
         },
@@ -1709,7 +1855,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 31,
+            funcId: 33,
             port: port_,
           );
         },
@@ -1743,7 +1889,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 32,
+            funcId: 34,
             port: port_,
           );
         },
@@ -1780,7 +1926,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 33,
+            funcId: 35,
             port: port_,
           );
         },
@@ -1810,7 +1956,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 34,
+            funcId: 36,
             port: port_,
           );
         },
@@ -1843,7 +1989,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 35,
+            funcId: 37,
             port: port_,
           );
         },
@@ -1878,7 +2024,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 36,
+            funcId: 38,
             port: port_,
           );
         },
@@ -1899,6 +2045,40 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
+  Future<List<FfiBatchOcrTask>> crateApiListOcrBatchTasks({
+    required String workspaceDir,
+    String? batchId,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(workspaceDir, serializer);
+          sse_encode_opt_String(batchId, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 39,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_ffi_batch_ocr_task,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiListOcrBatchTasksConstMeta,
+        argValues: [workspaceDir, batchId],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiListOcrBatchTasksConstMeta => const TaskConstMeta(
+    debugName: "list_ocr_batch_tasks",
+    argNames: ["workspaceDir", "batchId"],
+  );
+
+  @override
   Future<List<FfiPdfAnnotation>> crateApiListPdfAnnotations({
     required String path,
     int? pageIndex,
@@ -1914,7 +2094,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 37,
+            funcId: 40,
             port: port_,
           );
         },
@@ -1950,7 +2130,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 38,
+            funcId: 41,
             port: port_,
           );
         },
@@ -1969,6 +2149,79 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(
         debugName: "merge_pdf_documents_ffi",
         argNames: ["srcPaths", "dstPath", "tier"],
+      );
+
+  @override
+  Future<FfiImageOcrResult> crateApiOcrImagesToSearchablePdf({
+    required String workspaceDir,
+    required String modelsDir,
+    required List<String> inputPaths,
+    required String outputDir,
+    String? outputStem,
+    required bool combineIntoSinglePdf,
+    required List<String> languages,
+    required List<String> additionalExports,
+    required bool enablePreprocess,
+    required double dpi,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(workspaceDir, serializer);
+          sse_encode_String(modelsDir, serializer);
+          sse_encode_list_String(inputPaths, serializer);
+          sse_encode_String(outputDir, serializer);
+          sse_encode_opt_String(outputStem, serializer);
+          sse_encode_bool(combineIntoSinglePdf, serializer);
+          sse_encode_list_String(languages, serializer);
+          sse_encode_list_String(additionalExports, serializer);
+          sse_encode_bool(enablePreprocess, serializer);
+          sse_encode_f_32(dpi, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 42,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_ffi_image_ocr_result,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiOcrImagesToSearchablePdfConstMeta,
+        argValues: [
+          workspaceDir,
+          modelsDir,
+          inputPaths,
+          outputDir,
+          outputStem,
+          combineIntoSinglePdf,
+          languages,
+          additionalExports,
+          enablePreprocess,
+          dpi,
+        ],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiOcrImagesToSearchablePdfConstMeta =>
+      const TaskConstMeta(
+        debugName: "ocr_images_to_searchable_pdf",
+        argNames: [
+          "workspaceDir",
+          "modelsDir",
+          "inputPaths",
+          "outputDir",
+          "outputStem",
+          "combineIntoSinglePdf",
+          "languages",
+          "additionalExports",
+          "enablePreprocess",
+          "dpi",
+        ],
       );
 
   @override
@@ -1997,7 +2250,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 39,
+            funcId: 43,
             port: port_,
           );
         },
@@ -2036,6 +2289,87 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
+  Future<FfiPdfOcrResult> crateApiOcrPdfToSearchablePdf({
+    required String workspaceDir,
+    required String modelsDir,
+    required String inputPdfPath,
+    required String outputDir,
+    String? outputStem,
+    required String mode,
+    required List<int> selectedPages,
+    required List<String> languages,
+    required List<String> additionalExports,
+    required bool enablePreprocess,
+    required bool forceOcrAllPages,
+    required int renderDpi,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(workspaceDir, serializer);
+          sse_encode_String(modelsDir, serializer);
+          sse_encode_String(inputPdfPath, serializer);
+          sse_encode_String(outputDir, serializer);
+          sse_encode_opt_String(outputStem, serializer);
+          sse_encode_String(mode, serializer);
+          sse_encode_list_prim_u_32_loose(selectedPages, serializer);
+          sse_encode_list_String(languages, serializer);
+          sse_encode_list_String(additionalExports, serializer);
+          sse_encode_bool(enablePreprocess, serializer);
+          sse_encode_bool(forceOcrAllPages, serializer);
+          sse_encode_u_16(renderDpi, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 44,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_ffi_pdf_ocr_result,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiOcrPdfToSearchablePdfConstMeta,
+        argValues: [
+          workspaceDir,
+          modelsDir,
+          inputPdfPath,
+          outputDir,
+          outputStem,
+          mode,
+          selectedPages,
+          languages,
+          additionalExports,
+          enablePreprocess,
+          forceOcrAllPages,
+          renderDpi,
+        ],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiOcrPdfToSearchablePdfConstMeta =>
+      const TaskConstMeta(
+        debugName: "ocr_pdf_to_searchable_pdf",
+        argNames: [
+          "workspaceDir",
+          "modelsDir",
+          "inputPdfPath",
+          "outputDir",
+          "outputStem",
+          "mode",
+          "selectedPages",
+          "languages",
+          "additionalExports",
+          "enablePreprocess",
+          "forceOcrAllPages",
+          "renderDpi",
+        ],
+      );
+
+  @override
   Future<FfiOpenedPdfDocument> crateApiOpenPdfDocument({
     required String path,
     required FfiDeviceTier tier,
@@ -2049,7 +2383,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 40,
+            funcId: 45,
             port: port_,
           );
         },
@@ -2079,7 +2413,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 41,
+            funcId: 46,
             port: port_,
           );
         },
@@ -2098,6 +2432,41 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "pause_job", argNames: ["jobId"]);
 
   @override
+  Future<bool> crateApiPauseOrCancelOcrBatch({
+    required String batchId,
+    required bool pauseOnly,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(batchId, serializer);
+          sse_encode_bool(pauseOnly, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 47,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiPauseOrCancelOcrBatchConstMeta,
+        argValues: [batchId, pauseOnly],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiPauseOrCancelOcrBatchConstMeta =>
+      const TaskConstMeta(
+        debugName: "pause_or_cancel_ocr_batch",
+        argNames: ["batchId", "pauseOnly"],
+      );
+
+  @override
   Future<FfiHardwareCapabilityReport> crateApiProbeHardwareCapabilities() {
     return handler.executeNormal(
       NormalTask(
@@ -2106,7 +2475,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 42,
+            funcId: 48,
             port: port_,
           );
         },
@@ -2149,7 +2518,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 43,
+            funcId: 49,
             port: port_,
           );
         },
@@ -2195,7 +2564,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 44,
+            funcId: 50,
             port: port_,
           );
         },
@@ -2230,7 +2599,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 45,
+            funcId: 51,
             port: port_,
           );
         },
@@ -2252,6 +2621,40 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<bool> crateApiRemoveOcrBatchTask({
+    required String workspaceDir,
+    required String taskId,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(workspaceDir, serializer);
+          sse_encode_String(taskId, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 52,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiRemoveOcrBatchTaskConstMeta,
+        argValues: [workspaceDir, taskId],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiRemoveOcrBatchTaskConstMeta => const TaskConstMeta(
+    debugName: "remove_ocr_batch_task",
+    argNames: ["workspaceDir", "taskId"],
+  );
+
+  @override
   Future<FfiRenderedPdfBitmap> crateApiRenderDocumentCoverThumbnail({
     required String srcPath,
     required int maxEdgePx,
@@ -2267,7 +2670,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 46,
+            funcId: 53,
             port: port_,
           );
         },
@@ -2308,7 +2711,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 47,
+            funcId: 54,
             port: port_,
           );
         },
@@ -2355,7 +2758,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 48,
+            funcId: 55,
             port: port_,
           );
         },
@@ -2412,7 +2815,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 49,
+            funcId: 56,
             port: port_,
           );
         },
@@ -2452,7 +2855,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 50,
+            funcId: 57,
             port: port_,
           );
         },
@@ -2499,7 +2902,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 51,
+            funcId: 58,
             port: port_,
           );
         },
@@ -2548,7 +2951,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 52,
+            funcId: 59,
             port: port_,
           );
         },
@@ -2567,6 +2970,41 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "resume_job", argNames: ["jobId"]);
 
   @override
+  Future<int> crateApiRetryFailedOcrBatchTasks({
+    required String workspaceDir,
+    required String batchId,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(workspaceDir, serializer);
+          sse_encode_String(batchId, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 60,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_u_32,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiRetryFailedOcrBatchTasksConstMeta,
+        argValues: [workspaceDir, batchId],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiRetryFailedOcrBatchTasksConstMeta =>
+      const TaskConstMeta(
+        debugName: "retry_failed_ocr_batch_tasks",
+        argNames: ["workspaceDir", "batchId"],
+      );
+
+  @override
   Future<FfiInstalledModelRecord> crateApiRollbackModelPackage({
     required String modelsDir,
     required String packageId,
@@ -2582,7 +3020,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 53,
+            funcId: 61,
             port: port_,
           );
         },
@@ -2623,7 +3061,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 54,
+            funcId: 62,
             port: port_,
           );
         },
@@ -2662,7 +3100,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             pdeCallFfi(
               generalizedFrbRustBinding,
               serializer,
-              funcId: 55,
+              funcId: 63,
               port: port_,
             );
           },
@@ -2697,7 +3135,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 56,
+            funcId: 64,
             port: port_,
           );
         },
@@ -2736,7 +3174,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 57,
+            funcId: 65,
             port: port_,
           );
         },
@@ -2758,6 +3196,74 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<FfiBatchOcrRunReport> crateApiRunOcrBatchQueue({
+    required String workspaceDir,
+    required String modelsDir,
+    required String batchId,
+    required String outputDir,
+    required List<String> languages,
+    required List<String> additionalExports,
+    required bool enablePreprocess,
+    required int renderDpi,
+    int? maxConcurrentJobs,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(workspaceDir, serializer);
+          sse_encode_String(modelsDir, serializer);
+          sse_encode_String(batchId, serializer);
+          sse_encode_String(outputDir, serializer);
+          sse_encode_list_String(languages, serializer);
+          sse_encode_list_String(additionalExports, serializer);
+          sse_encode_bool(enablePreprocess, serializer);
+          sse_encode_u_16(renderDpi, serializer);
+          sse_encode_opt_box_autoadd_u_32(maxConcurrentJobs, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 66,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_ffi_batch_ocr_run_report,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiRunOcrBatchQueueConstMeta,
+        argValues: [
+          workspaceDir,
+          modelsDir,
+          batchId,
+          outputDir,
+          languages,
+          additionalExports,
+          enablePreprocess,
+          renderDpi,
+          maxConcurrentJobs,
+        ],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiRunOcrBatchQueueConstMeta => const TaskConstMeta(
+    debugName: "run_ocr_batch_queue",
+    argNames: [
+      "workspaceDir",
+      "modelsDir",
+      "batchId",
+      "outputDir",
+      "languages",
+      "additionalExports",
+      "enablePreprocess",
+      "renderDpi",
+      "maxConcurrentJobs",
+    ],
+  );
+
+  @override
   Future<FfiAppSettings> crateApiSaveAppSettings({
     required String workspaceDir,
     required FfiAppSettings settings,
@@ -2771,7 +3277,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 58,
+            funcId: 67,
             port: port_,
           );
         },
@@ -2805,7 +3311,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 59,
+            funcId: 68,
             port: port_,
           );
         },
@@ -2844,7 +3350,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 60,
+            funcId: 69,
             port: port_,
           );
         },
@@ -2886,7 +3392,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 61,
+            funcId: 70,
             port: port_,
           );
         },
@@ -2934,7 +3440,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 62,
+            funcId: 71,
             port: port_,
           );
         },
@@ -2987,7 +3493,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             pdeCallFfi(
               generalizedFrbRustBinding,
               serializer,
-              funcId: 63,
+              funcId: 72,
               port: port_,
             );
           },
@@ -3056,7 +3562,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             pdeCallFfi(
               generalizedFrbRustBinding,
               serializer,
-              funcId: 64,
+              funcId: 73,
               port: port_,
             );
           },
@@ -3114,7 +3620,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             pdeCallFfi(
               generalizedFrbRustBinding,
               serializer,
-              funcId: 65,
+              funcId: 74,
               port: port_,
             );
           },
@@ -3163,7 +3669,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             pdeCallFfi(
               generalizedFrbRustBinding,
               serializer,
-              funcId: 66,
+              funcId: 75,
               port: port_,
             );
           },
@@ -3215,7 +3721,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             pdeCallFfi(
               generalizedFrbRustBinding,
               serializer,
-              funcId: 67,
+              funcId: 76,
               port: port_,
             );
           },
@@ -3274,7 +3780,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 68,
+            funcId: 77,
             port: port_,
           );
         },
@@ -3310,7 +3816,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 69,
+            funcId: 78,
             port: port_,
           );
         },
@@ -3349,7 +3855,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 70,
+            funcId: 79,
             port: port_,
           );
         },
@@ -3385,7 +3891,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 71,
+            funcId: 80,
             port: port_,
           );
         },
@@ -3416,7 +3922,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 72,
+            funcId: 81,
             port: port_,
           );
         },
@@ -3451,7 +3957,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 73,
+            funcId: 82,
             port: port_,
           );
         },
@@ -3731,6 +4237,27 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  FfiBatchOcrRunReport dco_decode_ffi_batch_ocr_run_report(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 11)
+      throw Exception('unexpected arr length: expect 11 but see ${arr.length}');
+    return FfiBatchOcrRunReport(
+      batchId: dco_decode_String(arr[0]),
+      effectiveWorkers: dco_decode_u_32(arr[1]),
+      totalTasks: dco_decode_u_32(arr[2]),
+      completedTasks: dco_decode_u_32(arr[3]),
+      failedTasks: dco_decode_u_32(arr[4]),
+      pausedTasks: dco_decode_u_32(arr[5]),
+      cancelledTasks: dco_decode_u_32(arr[6]),
+      totalPagesCompleted: dco_decode_u_32(arr[7]),
+      pagesPerSec: dco_decode_f_64(arr[8]),
+      estimatedRemainingSecs: dco_decode_opt_box_autoadd_f_64(arr[9]),
+      elapsedMs: dco_decode_f_64(arr[10]),
+    );
+  }
+
+  @protected
   FfiBatchOcrStreamEvent dco_decode_ffi_batch_ocr_stream_event(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     switch (raw[0]) {
@@ -3778,6 +4305,29 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       cancelled: dco_decode_bool(arr[5]),
       indexedPageCount: dco_decode_u_32(arr[6]),
       totalElapsedMs: dco_decode_f_64(arr[7]),
+    );
+  }
+
+  @protected
+  FfiBatchOcrTask dco_decode_ffi_batch_ocr_task(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 13)
+      throw Exception('unexpected arr length: expect 13 but see ${arr.length}');
+    return FfiBatchOcrTask(
+      taskId: dco_decode_String(arr[0]),
+      batchId: dco_decode_String(arr[1]),
+      inputPath: dco_decode_String(arr[2]),
+      inputKind: dco_decode_String(arr[3]),
+      pageCount: dco_decode_u_32(arr[4]),
+      modeLabel: dco_decode_String(arr[5]),
+      status: dco_decode_String(arr[6]),
+      completedPages: dco_decode_u_32(arr[7]),
+      failedPages: dco_decode_u_32(arr[8]),
+      outputPdfPath: dco_decode_opt_String(arr[9]),
+      companionOutputs: dco_decode_list_String(arr[10]),
+      errorMessage: dco_decode_opt_String(arr[11]),
+      pagesPerSec: dco_decode_f_64(arr[12]),
     );
   }
 
@@ -3910,6 +4460,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   FfiDeviceTier dco_decode_ffi_device_tier(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return FfiDeviceTier.values[raw as int];
+  }
+
+  @protected
+  FfiDiscoveredOcrInput dco_decode_ffi_discovered_ocr_input(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    return FfiDiscoveredOcrInput(
+      path: dco_decode_String(arr[0]),
+      kind: dco_decode_String(arr[1]),
+      pageCount: dco_decode_u_32(arr[2]),
+      fileSizeBytes: dco_decode_u_64(arr[3]),
+    );
   }
 
   @protected
@@ -4050,6 +4614,28 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       timings: dco_decode_ffi_stage_timings_report(arr[5]),
       savedOutputPath: dco_decode_opt_String(arr[6]),
       savedOutputBytes: dco_decode_u_64(arr[7]),
+    );
+  }
+
+  @protected
+  FfiImageOcrResult dco_decode_ffi_image_ocr_result(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 12)
+      throw Exception('unexpected arr length: expect 12 but see ${arr.length}');
+    return FfiImageOcrResult(
+      searchablePdfPaths: dco_decode_list_String(arr[0]),
+      txtPath: dco_decode_opt_String(arr[1]),
+      docxPath: dco_decode_opt_String(arr[2]),
+      jsonPath: dco_decode_opt_String(arr[3]),
+      csvPaths: dco_decode_list_String(arr[4]),
+      markdownPath: dco_decode_opt_String(arr[5]),
+      extractedFigurePaths: dco_decode_list_String(arr[6]),
+      combinedText: dco_decode_String(arr[7]),
+      totalPagesProcessed: dco_decode_u_32(arr[8]),
+      cacheHits: dco_decode_u_32(arr[9]),
+      validationPassed: dco_decode_bool(arr[10]),
+      elapsedMs: dco_decode_f_64(arr[11]),
     );
   }
 
@@ -4685,6 +5271,30 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  FfiPdfOcrResult dco_decode_ffi_pdf_ocr_result(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 14)
+      throw Exception('unexpected arr length: expect 14 but see ${arr.length}');
+    return FfiPdfOcrResult(
+      searchablePdfPath: dco_decode_String(arr[0]),
+      txtPath: dco_decode_opt_String(arr[1]),
+      docxPath: dco_decode_opt_String(arr[2]),
+      jsonPath: dco_decode_opt_String(arr[3]),
+      csvPaths: dco_decode_list_String(arr[4]),
+      markdownPath: dco_decode_opt_String(arr[5]),
+      combinedText: dco_decode_String(arr[6]),
+      totalSourcePages: dco_decode_u_32(arr[7]),
+      outputPageCount: dco_decode_u_32(arr[8]),
+      digitalPagesSkipped: dco_decode_u_32(arr[9]),
+      scannedPagesOcred: dco_decode_u_32(arr[10]),
+      cacheHits: dco_decode_u_32(arr[11]),
+      validationPassed: dco_decode_bool(arr[12]),
+      elapsedMs: dco_decode_f_64(arr[13]),
+    );
+  }
+
+  @protected
   FfiPdfPageSizePt dco_decode_ffi_pdf_page_size_pt(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
@@ -5198,6 +5808,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<FfiBatchOcrTask> dco_decode_list_ffi_batch_ocr_task(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_ffi_batch_ocr_task).toList();
+  }
+
+  @protected
   List<FfiCategoryScore> dco_decode_list_ffi_category_score(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_ffi_category_score).toList();
@@ -5210,6 +5826,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>)
         .map(dco_decode_ffi_curated_starter_pack)
+        .toList();
+  }
+
+  @protected
+  List<FfiDiscoveredOcrInput> dco_decode_list_ffi_discovered_ocr_input(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>)
+        .map(dco_decode_ffi_discovered_ocr_input)
         .toList();
   }
 
@@ -5835,6 +6461,39 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  FfiBatchOcrRunReport sse_decode_ffi_batch_ocr_run_report(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_batchId = sse_decode_String(deserializer);
+    var var_effectiveWorkers = sse_decode_u_32(deserializer);
+    var var_totalTasks = sse_decode_u_32(deserializer);
+    var var_completedTasks = sse_decode_u_32(deserializer);
+    var var_failedTasks = sse_decode_u_32(deserializer);
+    var var_pausedTasks = sse_decode_u_32(deserializer);
+    var var_cancelledTasks = sse_decode_u_32(deserializer);
+    var var_totalPagesCompleted = sse_decode_u_32(deserializer);
+    var var_pagesPerSec = sse_decode_f_64(deserializer);
+    var var_estimatedRemainingSecs = sse_decode_opt_box_autoadd_f_64(
+      deserializer,
+    );
+    var var_elapsedMs = sse_decode_f_64(deserializer);
+    return FfiBatchOcrRunReport(
+      batchId: var_batchId,
+      effectiveWorkers: var_effectiveWorkers,
+      totalTasks: var_totalTasks,
+      completedTasks: var_completedTasks,
+      failedTasks: var_failedTasks,
+      pausedTasks: var_pausedTasks,
+      cancelledTasks: var_cancelledTasks,
+      totalPagesCompleted: var_totalPagesCompleted,
+      pagesPerSec: var_pagesPerSec,
+      estimatedRemainingSecs: var_estimatedRemainingSecs,
+      elapsedMs: var_elapsedMs,
+    );
+  }
+
+  @protected
   FfiBatchOcrStreamEvent sse_decode_ffi_batch_ocr_stream_event(
     SseDeserializer deserializer,
   ) {
@@ -5908,6 +6567,39 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       cancelled: var_cancelled,
       indexedPageCount: var_indexedPageCount,
       totalElapsedMs: var_totalElapsedMs,
+    );
+  }
+
+  @protected
+  FfiBatchOcrTask sse_decode_ffi_batch_ocr_task(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_taskId = sse_decode_String(deserializer);
+    var var_batchId = sse_decode_String(deserializer);
+    var var_inputPath = sse_decode_String(deserializer);
+    var var_inputKind = sse_decode_String(deserializer);
+    var var_pageCount = sse_decode_u_32(deserializer);
+    var var_modeLabel = sse_decode_String(deserializer);
+    var var_status = sse_decode_String(deserializer);
+    var var_completedPages = sse_decode_u_32(deserializer);
+    var var_failedPages = sse_decode_u_32(deserializer);
+    var var_outputPdfPath = sse_decode_opt_String(deserializer);
+    var var_companionOutputs = sse_decode_list_String(deserializer);
+    var var_errorMessage = sse_decode_opt_String(deserializer);
+    var var_pagesPerSec = sse_decode_f_64(deserializer);
+    return FfiBatchOcrTask(
+      taskId: var_taskId,
+      batchId: var_batchId,
+      inputPath: var_inputPath,
+      inputKind: var_inputKind,
+      pageCount: var_pageCount,
+      modeLabel: var_modeLabel,
+      status: var_status,
+      completedPages: var_completedPages,
+      failedPages: var_failedPages,
+      outputPdfPath: var_outputPdfPath,
+      companionOutputs: var_companionOutputs,
+      errorMessage: var_errorMessage,
+      pagesPerSec: var_pagesPerSec,
     );
   }
 
@@ -6081,6 +6773,23 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var inner = sse_decode_i_32(deserializer);
     return FfiDeviceTier.values[inner];
+  }
+
+  @protected
+  FfiDiscoveredOcrInput sse_decode_ffi_discovered_ocr_input(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_path = sse_decode_String(deserializer);
+    var var_kind = sse_decode_String(deserializer);
+    var var_pageCount = sse_decode_u_32(deserializer);
+    var var_fileSizeBytes = sse_decode_u_64(deserializer);
+    return FfiDiscoveredOcrInput(
+      path: var_path,
+      kind: var_kind,
+      pageCount: var_pageCount,
+      fileSizeBytes: var_fileSizeBytes,
+    );
   }
 
   @protected
@@ -6281,6 +6990,39 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       timings: var_timings,
       savedOutputPath: var_savedOutputPath,
       savedOutputBytes: var_savedOutputBytes,
+    );
+  }
+
+  @protected
+  FfiImageOcrResult sse_decode_ffi_image_ocr_result(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_searchablePdfPaths = sse_decode_list_String(deserializer);
+    var var_txtPath = sse_decode_opt_String(deserializer);
+    var var_docxPath = sse_decode_opt_String(deserializer);
+    var var_jsonPath = sse_decode_opt_String(deserializer);
+    var var_csvPaths = sse_decode_list_String(deserializer);
+    var var_markdownPath = sse_decode_opt_String(deserializer);
+    var var_extractedFigurePaths = sse_decode_list_String(deserializer);
+    var var_combinedText = sse_decode_String(deserializer);
+    var var_totalPagesProcessed = sse_decode_u_32(deserializer);
+    var var_cacheHits = sse_decode_u_32(deserializer);
+    var var_validationPassed = sse_decode_bool(deserializer);
+    var var_elapsedMs = sse_decode_f_64(deserializer);
+    return FfiImageOcrResult(
+      searchablePdfPaths: var_searchablePdfPaths,
+      txtPath: var_txtPath,
+      docxPath: var_docxPath,
+      jsonPath: var_jsonPath,
+      csvPaths: var_csvPaths,
+      markdownPath: var_markdownPath,
+      extractedFigurePaths: var_extractedFigurePaths,
+      combinedText: var_combinedText,
+      totalPagesProcessed: var_totalPagesProcessed,
+      cacheHits: var_cacheHits,
+      validationPassed: var_validationPassed,
+      elapsedMs: var_elapsedMs,
     );
   }
 
@@ -7139,6 +7881,41 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  FfiPdfOcrResult sse_decode_ffi_pdf_ocr_result(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_searchablePdfPath = sse_decode_String(deserializer);
+    var var_txtPath = sse_decode_opt_String(deserializer);
+    var var_docxPath = sse_decode_opt_String(deserializer);
+    var var_jsonPath = sse_decode_opt_String(deserializer);
+    var var_csvPaths = sse_decode_list_String(deserializer);
+    var var_markdownPath = sse_decode_opt_String(deserializer);
+    var var_combinedText = sse_decode_String(deserializer);
+    var var_totalSourcePages = sse_decode_u_32(deserializer);
+    var var_outputPageCount = sse_decode_u_32(deserializer);
+    var var_digitalPagesSkipped = sse_decode_u_32(deserializer);
+    var var_scannedPagesOcred = sse_decode_u_32(deserializer);
+    var var_cacheHits = sse_decode_u_32(deserializer);
+    var var_validationPassed = sse_decode_bool(deserializer);
+    var var_elapsedMs = sse_decode_f_64(deserializer);
+    return FfiPdfOcrResult(
+      searchablePdfPath: var_searchablePdfPath,
+      txtPath: var_txtPath,
+      docxPath: var_docxPath,
+      jsonPath: var_jsonPath,
+      csvPaths: var_csvPaths,
+      markdownPath: var_markdownPath,
+      combinedText: var_combinedText,
+      totalSourcePages: var_totalSourcePages,
+      outputPageCount: var_outputPageCount,
+      digitalPagesSkipped: var_digitalPagesSkipped,
+      scannedPagesOcred: var_scannedPagesOcred,
+      cacheHits: var_cacheHits,
+      validationPassed: var_validationPassed,
+      elapsedMs: var_elapsedMs,
+    );
+  }
+
+  @protected
   FfiPdfPageSizePt sse_decode_ffi_pdf_page_size_pt(
     SseDeserializer deserializer,
   ) {
@@ -7820,6 +8597,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<FfiBatchOcrTask> sse_decode_list_ffi_batch_ocr_task(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <FfiBatchOcrTask>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_ffi_batch_ocr_task(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
   List<FfiCategoryScore> sse_decode_list_ffi_category_score(
     SseDeserializer deserializer,
   ) {
@@ -7843,6 +8634,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var ans_ = <FfiCuratedStarterPack>[];
     for (var idx_ = 0; idx_ < len_; ++idx_) {
       ans_.add(sse_decode_ffi_curated_starter_pack(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<FfiDiscoveredOcrInput> sse_decode_list_ffi_discovered_ocr_input(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <FfiDiscoveredOcrInput>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_ffi_discovered_ocr_input(deserializer));
     }
     return ans_;
   }
@@ -8720,6 +9525,25 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_ffi_batch_ocr_run_report(
+    FfiBatchOcrRunReport self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.batchId, serializer);
+    sse_encode_u_32(self.effectiveWorkers, serializer);
+    sse_encode_u_32(self.totalTasks, serializer);
+    sse_encode_u_32(self.completedTasks, serializer);
+    sse_encode_u_32(self.failedTasks, serializer);
+    sse_encode_u_32(self.pausedTasks, serializer);
+    sse_encode_u_32(self.cancelledTasks, serializer);
+    sse_encode_u_32(self.totalPagesCompleted, serializer);
+    sse_encode_f_64(self.pagesPerSec, serializer);
+    sse_encode_opt_box_autoadd_f_64(self.estimatedRemainingSecs, serializer);
+    sse_encode_f_64(self.elapsedMs, serializer);
+  }
+
+  @protected
   void sse_encode_ffi_batch_ocr_stream_event(
     FfiBatchOcrStreamEvent self,
     SseSerializer serializer,
@@ -8780,6 +9604,27 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self.cancelled, serializer);
     sse_encode_u_32(self.indexedPageCount, serializer);
     sse_encode_f_64(self.totalElapsedMs, serializer);
+  }
+
+  @protected
+  void sse_encode_ffi_batch_ocr_task(
+    FfiBatchOcrTask self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.taskId, serializer);
+    sse_encode_String(self.batchId, serializer);
+    sse_encode_String(self.inputPath, serializer);
+    sse_encode_String(self.inputKind, serializer);
+    sse_encode_u_32(self.pageCount, serializer);
+    sse_encode_String(self.modeLabel, serializer);
+    sse_encode_String(self.status, serializer);
+    sse_encode_u_32(self.completedPages, serializer);
+    sse_encode_u_32(self.failedPages, serializer);
+    sse_encode_opt_String(self.outputPdfPath, serializer);
+    sse_encode_list_String(self.companionOutputs, serializer);
+    sse_encode_opt_String(self.errorMessage, serializer);
+    sse_encode_f_64(self.pagesPerSec, serializer);
   }
 
   @protected
@@ -8919,6 +9764,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_ffi_discovered_ocr_input(
+    FfiDiscoveredOcrInput self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.path, serializer);
+    sse_encode_String(self.kind, serializer);
+    sse_encode_u_32(self.pageCount, serializer);
+    sse_encode_u_64(self.fileSizeBytes, serializer);
+  }
+
+  @protected
   void sse_encode_ffi_document_search_hit(
     FfiDocumentSearchHit self,
     SseSerializer serializer,
@@ -9041,6 +9898,26 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_ffi_stage_timings_report(self.timings, serializer);
     sse_encode_opt_String(self.savedOutputPath, serializer);
     sse_encode_u_64(self.savedOutputBytes, serializer);
+  }
+
+  @protected
+  void sse_encode_ffi_image_ocr_result(
+    FfiImageOcrResult self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_list_String(self.searchablePdfPaths, serializer);
+    sse_encode_opt_String(self.txtPath, serializer);
+    sse_encode_opt_String(self.docxPath, serializer);
+    sse_encode_opt_String(self.jsonPath, serializer);
+    sse_encode_list_String(self.csvPaths, serializer);
+    sse_encode_opt_String(self.markdownPath, serializer);
+    sse_encode_list_String(self.extractedFigurePaths, serializer);
+    sse_encode_String(self.combinedText, serializer);
+    sse_encode_u_32(self.totalPagesProcessed, serializer);
+    sse_encode_u_32(self.cacheHits, serializer);
+    sse_encode_bool(self.validationPassed, serializer);
+    sse_encode_f_64(self.elapsedMs, serializer);
   }
 
   @protected
@@ -9669,6 +10546,28 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_ffi_pdf_ocr_result(
+    FfiPdfOcrResult self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.searchablePdfPath, serializer);
+    sse_encode_opt_String(self.txtPath, serializer);
+    sse_encode_opt_String(self.docxPath, serializer);
+    sse_encode_opt_String(self.jsonPath, serializer);
+    sse_encode_list_String(self.csvPaths, serializer);
+    sse_encode_opt_String(self.markdownPath, serializer);
+    sse_encode_String(self.combinedText, serializer);
+    sse_encode_u_32(self.totalSourcePages, serializer);
+    sse_encode_u_32(self.outputPageCount, serializer);
+    sse_encode_u_32(self.digitalPagesSkipped, serializer);
+    sse_encode_u_32(self.scannedPagesOcred, serializer);
+    sse_encode_u_32(self.cacheHits, serializer);
+    sse_encode_bool(self.validationPassed, serializer);
+    sse_encode_f_64(self.elapsedMs, serializer);
+  }
+
+  @protected
   void sse_encode_ffi_pdf_page_size_pt(
     FfiPdfPageSizePt self,
     SseSerializer serializer,
@@ -10143,6 +11042,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_list_ffi_batch_ocr_task(
+    List<FfiBatchOcrTask> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_ffi_batch_ocr_task(item, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_list_ffi_category_score(
     List<FfiCategoryScore> self,
     SseSerializer serializer,
@@ -10163,6 +11074,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_i_32(self.length, serializer);
     for (final item in self) {
       sse_encode_ffi_curated_starter_pack(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_ffi_discovered_ocr_input(
+    List<FfiDiscoveredOcrInput> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_ffi_discovered_ocr_input(item, serializer);
     }
   }
 

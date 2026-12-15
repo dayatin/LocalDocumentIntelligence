@@ -90,6 +90,29 @@ CREATE INDEX IF NOT EXISTS idx_ocr_page_cache_last_accessed
     ON ocr_page_cache(last_accessed_at);
 "#;
 
+const MIGRATION_003_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS batch_ocr_tasks (
+    task_id TEXT PRIMARY KEY NOT NULL,
+    batch_id TEXT NOT NULL,
+    input_path TEXT NOT NULL,
+    input_kind TEXT NOT NULL,
+    page_count INTEGER NOT NULL CHECK (page_count >= 0),
+    mode_label TEXT NOT NULL,
+    status TEXT NOT NULL,
+    completed_pages INTEGER NOT NULL DEFAULT 0 CHECK (completed_pages >= 0),
+    failed_pages INTEGER NOT NULL DEFAULT 0 CHECK (failed_pages >= 0),
+    output_pdf_path TEXT,
+    companion_outputs_json TEXT NOT NULL DEFAULT '[]',
+    error_message TEXT,
+    pages_per_sec REAL NOT NULL DEFAULT 0.0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_batch_ocr_tasks_batch_status
+    ON batch_ocr_tasks(batch_id, status);
+"#;
+
 struct Migration {
     version: u32,
     name: &'static str,
@@ -106,6 +129,11 @@ const MIGRATIONS: &[Migration] = &[
         version: 2,
         name: "ocr_page_cache",
         sql: MIGRATION_002_SQL,
+    },
+    Migration {
+        version: 3,
+        name: "batch_ocr_tasks",
+        sql: MIGRATION_003_SQL,
     },
 ];
 
