@@ -9,6 +9,7 @@ import '../../core/navigation/app_destinations.dart';
 import '../../core/platform/file_picker_service.dart';
 import '../../core/theme/app_tokens.dart';
 import '../../core/widgets/adaptive_drop_zone.dart';
+import '../batch/batch_ocr_centre_controller.dart';
 import 'ocr_convert_controller.dart';
 
 /// Primary `OCR & Convert` workspace (`v1.2-3.1.1`).
@@ -201,7 +202,12 @@ class _OcrConvertScreenState extends ConsumerState<OcrConvertScreen> {
                             key: const Key('ocr-mode-batch-shortcut'),
                             avatar: const Icon(Icons.layers_outlined, size: 18),
                             label: const Text('Batch OCR'),
-                            onPressed: () => context.go(AppDestination.batch.path),
+                            onPressed: () {
+                              ref
+                                  .read(batchWorkspaceTabProvider.notifier)
+                                  .select(BatchWorkspaceTab.ocrBatchCentre);
+                              context.go(AppDestination.batch.path);
+                            },
                           ),
                         ],
                       ),
@@ -484,6 +490,9 @@ class _OcrConvertScreenState extends ConsumerState<OcrConvertScreen> {
                                     final int count =
                                         await ctrl.sendInputsToBatchQueue();
                                     if (count > 0 && context.mounted) {
+                                      ref
+                                          .read(batchWorkspaceTabProvider.notifier)
+                                          .select(BatchWorkspaceTab.ocrBatchCentre);
                                       context.go(AppDestination.batch.path);
                                     }
                                   },

@@ -7,6 +7,8 @@ import '../../core/platform/file_picker_service.dart';
 import '../../core/theme/app_tokens.dart';
 import '../../core/widgets/adaptive_drop_zone.dart';
 import '../../core/widgets/synchronized_comparison_view.dart';
+import 'batch_ocr_centre_controller.dart';
+import 'batch_ocr_centre_panel.dart';
 import 'batch_restoration_controller.dart';
 
 /// Offline streaming batch image restoration & before/after quality inspector (`REQ-IMG-008`, `REQ-UX-003`).
@@ -57,6 +59,7 @@ class BatchScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final WindowSizeClass sizeClass = AdaptiveLayout.of(context);
+    final BatchWorkspaceTab activeTab = ref.watch(batchWorkspaceTabProvider);
     final BatchRestorationState state = ref.watch(batchRestorationProvider);
     final BatchRestorationController ctrl =
         ref.read(batchRestorationProvider.notifier);
@@ -69,40 +72,71 @@ class BatchScreen extends ConsumerWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
-              _HeaderAndControlsCard(
-                state: state,
-                controller: ctrl,
-                onSavePreview: () => _promptSavePreview(context, ref, state),
-                onExportPdf: () => _promptExportPdf(context, ref, state),
-              ),
-              const SizedBox(height: AppTokens.spaceMd),
-              if (state.statusMessage != null) ...<Widget>[
-                _StatusBanner(message: state.statusMessage!),
-                const SizedBox(height: AppTokens.spaceMd),
-              ],
-              if (state.errorMessage != null) ...<Widget>[
-                _ErrorBanner(message: state.errorMessage!),
-                const SizedBox(height: AppTokens.spaceMd),
-              ],
-              if (sizeClass == WindowSizeClass.expanded)
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Expanded(
-                      flex: 5,
-                      child: _QueueAndSummaryCard(state: state, controller: ctrl),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: SegmentedButton<BatchWorkspaceTab>(
+                  key: const Key('batch-workspace-tab-selector'),
+                  segments: const <ButtonSegment<BatchWorkspaceTab>>[
+                    ButtonSegment<BatchWorkspaceTab>(
+                      value: BatchWorkspaceTab.imageRestoration,
+                      icon: Icon(Icons.auto_fix_high_outlined),
+                      label: Text('Image Restoration'),
                     ),
-                    const SizedBox(width: AppTokens.spaceMd),
-                    Expanded(
-                      flex: 7,
-                      child: _ComparisonInspectorCard(state: state, controller: ctrl),
+                    ButtonSegment<BatchWorkspaceTab>(
+                      value: BatchWorkspaceTab.ocrBatchCentre,
+                      icon: Icon(Icons.document_scanner_outlined),
+                      label: Text('OCR Batch Centre'),
                     ),
                   ],
-                )
+                  selected: <BatchWorkspaceTab>{activeTab},
+                  onSelectionChanged: (Set<BatchWorkspaceTab> next) {
+                    if (next.isNotEmpty) {
+                      ref
+                          .read(batchWorkspaceTabProvider.notifier)
+                          .select(next.first);
+                    }
+                  },
+                ),
+              ),
+              const SizedBox(height: AppTokens.spaceMd),
+              if (activeTab == BatchWorkspaceTab.ocrBatchCentre)
+                const BatchOcrCentrePanel()
               else ...<Widget>[
-                _QueueAndSummaryCard(state: state, controller: ctrl),
+                _HeaderAndControlsCard(
+                  state: state,
+                  controller: ctrl,
+                  onSavePreview: () => _promptSavePreview(context, ref, state),
+                  onExportPdf: () => _promptExportPdf(context, ref, state),
+                ),
                 const SizedBox(height: AppTokens.spaceMd),
-                _ComparisonInspectorCard(state: state, controller: ctrl),
+                if (state.statusMessage != null) ...<Widget>[
+                  _StatusBanner(message: state.statusMessage!),
+                  const SizedBox(height: AppTokens.spaceMd),
+                ],
+                if (state.errorMessage != null) ...<Widget>[
+                  _ErrorBanner(message: state.errorMessage!),
+                  const SizedBox(height: AppTokens.spaceMd),
+                ],
+                if (sizeClass == WindowSizeClass.expanded)
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Expanded(
+                        flex: 5,
+                        child: _QueueAndSummaryCard(state: state, controller: ctrl),
+                      ),
+                      const SizedBox(width: AppTokens.spaceMd),
+                      Expanded(
+                        flex: 7,
+                        child: _ComparisonInspectorCard(state: state, controller: ctrl),
+                      ),
+                    ],
+                  )
+                else ...<Widget>[
+                  _QueueAndSummaryCard(state: state, controller: ctrl),
+                  const SizedBox(height: AppTokens.spaceMd),
+                  _ComparisonInspectorCard(state: state, controller: ctrl),
+                ],
               ],
             ],
           ),

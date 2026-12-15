@@ -1038,3 +1038,14 @@
 - `flutter test --timeout 30s`: `106/106` passed (`All tests passed!`).
 - `cargo test -p docintel-core --test offline_network_isolation --locked`: `2/2` passed.
 - `python scripts/verify_platform_matrix.py` (`5/5`), `python scripts/verify_requirements_traceability.py` (`87/87`), and tracked `.md` link audit (`0` broken links).
+
+## [Subphase v1.2-3.2.1] — 2026-12-15
+
+### Added
+- **Dedicated Batch Processing Centre (`app/lib/features/batch/{batch_ocr_centre_controller,batch_ocr_centre_panel,batch_screen}.dart`, `app/lib/features/ocr_convert/ocr_convert_screen.dart`, `app/test/features/batch_ocr_centre_test.dart`):** Built `BatchOcrCentreController` & `BatchOcrCentrePanel` backed by persistent SQLite `batch_ocr_tasks` FFI and integrated into `BatchScreen` via `SegmentedButton<BatchWorkspaceTab>` alongside Image Restoration. Displays filename, file type, page/image count, mode, progress bar, speed (`p/s`), OK/failed pages, ETA, output path, error detail, and full controls (Add Files, Add Folder, Drag-and-Drop, Start All, Pause, Resume, Cancel, Retry Failed, Remove, Open Output Folder, Export Results JSON summary).
+
+### Verification
+- `flutter analyze`: `No issues found!`.
+- `flutter test --timeout 30s`: `107/107` passed (`All tests passed!`).
+- `cargo test -p docintel-core --test offline_network_isolation --locked`: `2/2` passed.
+- `python scripts/verify_platform_matrix.py` (`5/5`), `python scripts/verify_requirements_traceability.py` (`87/87`), and tracked `.md` link audit (`0` broken links).

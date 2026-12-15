@@ -1,0 +1,277 @@
+import 'dart:io';
+
+import 'package:docintel_app/core/ffi/docintel_ffi_service.dart';
+import 'package:docintel_app/core/ffi/generated/api.dart' as ffi_api;
+import 'package:docintel_app/core/platform/app_paths.dart';
+import 'package:docintel_app/core/platform/file_picker_service.dart';
+import 'package:docintel_app/core/theme/app_theme.dart';
+import 'package:docintel_app/features/batch/batch_ocr_centre_panel.dart';
+import 'package:file_selector/file_selector.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+class _FakeBatchOcrFfi extends DocIntelFfiService {
+  final List<ffi_api.FfiBatchOcrTask> store = <ffi_api.FfiBatchOcrTask>[];
+  int runCalls = 0;
+  int retryCalls = 0;
+  int removeCalls = 0;
+
+  @override
+  Future<void> ensureInitialized({ExternalLibrary? externalLibrary}) async {}
+
+  @override
+  Future<List<ffi_api.FfiBatchOcrTask>> listOcrBatchTasks({
+    required String workspaceDir,
+    String? batchId,
+  }) async =>
+      List<ffi_api.FfiBatchOcrTask>.from(store);
+
+  @override
+  Future<List<ffi_api.FfiBatchOcrTask>> enqueueOcrBatchTasks({
+    required String workspaceDir,
+    required String batchId,
+    required List<String> paths,
+    bool recursive = true,
+  }) async {
+    final List<ffi_api.FfiBatchOcrTask> created = <ffi_api.FfiBatchOcrTask>[];
+    for (int i = 0; i < paths.length; i++) {
+      final ffi_api.FfiBatchOcrTask task = ffi_api.FfiBatchOcrTask(
+        taskId: 'task_${store.length + 1}',
+        batchId: batchId,
+        inputPath: paths[i],
+        inputKind: paths[i].endsWith('.pdf') ? 'pdf' : 'image',
+        pageCount: 3,
+        modeLabel: paths[i].endsWith('.pdf') ? 'full_pdf' : 'single_image',
+        status: 'queued',
+        completedPages: 0,
+        failedPages: 0,
+        outputPdfPath: null,
+        companionOutputs: const <String>[],
+        errorMessage: null,
+        pagesPerSec: 0.0,
+      );
+      store.add(task);
+      created.add(task);
+    }
+    return created;
+  }
+
+  @override
+  Future<ffi_api.FfiBatchOcrRunReport> runOcrBatchQueue({
+    required String workspaceDir,
+    required String modelsDir,
+    required String batchId,
+    required String outputDir,
+    List<String> languages = const <String>['en'],
+    List<String> additionalExports = const <String>[],
+    bool enablePreprocess = true,
+    int renderDpi = 200,
+    int? maxConcurrentJobs,
+  }) async {
+    runCalls++;
+    for (int i = 0; i < store.length; i++) {
+      final ffi_api.FfiBatchOcrTask t = store[i];
+      if (t.status != 'queued') {
+        continue;
+      }
+      if (t.inputPath.contains('corrupt') && runCalls == 1) {
+        store[i] = ffi_api.FfiBatchOcrTask(
+          taskId: t.taskId,
+          batchId: t.batchId,
+          inputPath: t.inputPath,
+          inputKind: t.inputKind,
+          pageCount: t.pageCount,
+          modeLabel: t.modeLabel,
+          status: 'failed',
+          completedPages: 0,
+          failedPages: t.pageCount,
+          outputPdfPath: null,
+          companionOutputs: const <String>[],
+          errorMessage: 'Corrupt PDF header',
+          pagesPerSec: 0.0,
+        );
+      } else {
+        store[i] = ffi_api.FfiBatchOcrTask(
+          taskId: t.taskId,
+          batchId: t.batchId,
+          inputPath: t.inputPath,
+          inputKind: t.inputKind,
+          pageCount: t.pageCount,
+          modeLabel: t.modeLabel,
+          status: 'completed',
+          completedPages: t.pageCount,
+          failedPages: 0,
+          outputPdfPath: '$outputDir/${t.taskId}_searchable.pdf',
+          companionOutputs: const <String>[],
+          errorMessage: null,
+          pagesPerSec: 4.5,
+        );
+      }
+    }
+    final int completed = store.where((t) => t.status == 'completed').length;
+    final int failed = store.where((t) => t.status == 'failed').length;
+    return ffi_api.FfiBatchOcrRunReport(
+      batchId: batchId,
+      effectiveWorkers: 2,
+      totalTasks: store.length,
+      completedTasks: completed,
+      failedTasks: failed,
+      pausedTasks: 0,
+      cancelledTasks: 0,
+      totalPagesCompleted: completed * 3,
+      pagesPerSec: 4.5,
+      estimatedRemainingSecs: null,
+      elapsedMs: 240.0,
+    );
+  }
+
+  @override
+  Future<int> retryFailedOcrBatchTasks({
+    required String workspaceDir,
+    required String batchId,
+  }) async {
+    retryCalls++;
+    int count = 0;
+    for (int i = 0; i < store.length; i++) {
+      if (store[i].status == 'failed') {
+        final ffi_api.FfiBatchOcrTask t = store[i];
+        store[i] = ffi_api.FfiBatchOcrTask(
+          taskId: t.taskId,
+          batchId: t.batchId,
+          inputPath: t.inputPath,
+          inputKind: t.inputKind,
+          pageCount: t.pageCount,
+          modeLabel: t.modeLabel,
+          status: 'queued',
+          completedPages: 0,
+          failedPages: 0,
+          outputPdfPath: null,
+          companionOutputs: const <String>[],
+          errorMessage: null,
+          pagesPerSec: 0.0,
+        );
+        count++;
+      }
+    }
+    return count;
+  }
+
+  @override
+  Future<bool> removeOcrBatchTask({
+    required String workspaceDir,
+    required String taskId,
+  }) async {
+    removeCalls++;
+    store.removeWhere((t) => t.taskId == taskId);
+    return true;
+  }
+}
+
+class _FakeBatchFileBackend implements FileSelectorBackend {
+  _FakeBatchFileBackend(this.files, this.savePath);
+  final List<XFile> files;
+  final String savePath;
+
+  @override
+  Future<List<XFile>> openFiles({
+    required List<XTypeGroup> acceptedTypeGroups,
+  }) async =>
+      files;
+
+  @override
+  Future<FileSaveLocation?> getSaveLocation({
+    required List<XTypeGroup> acceptedTypeGroups,
+    required String suggestedName,
+  }) async =>
+      FileSaveLocation(savePath);
+}
+
+void main() {
+  testWidgets(
+    'BatchOcrCentrePanel enqueues files, isolates failure, retries failed, removes task, and exports summary (v1.2-3.2.1)',
+    (WidgetTester tester) async {
+      final Directory tmp =
+          Directory.systemTemp.createTempSync('docintel_batch_centre_');
+      addTearDown(() {
+        try {
+          if (tmp.existsSync()) {
+            tmp.deleteSync(recursive: true);
+          }
+        } catch (_) {}
+      });
+
+      final File okPdf = File('${tmp.path}/ledger.pdf')
+        ..writeAsBytesSync(<int>[0x25, 0x50, 0x44, 0x46]);
+      final File badPdf = File('${tmp.path}/corrupt_scan.pdf')
+        ..writeAsBytesSync(<int>[0x25, 0x50, 0x44, 0x46]);
+      final String summaryOut = '${tmp.path}/summary.json';
+
+      final _FakeBatchOcrFfi fakeFfi = _FakeBatchOcrFfi();
+      final _FakeBatchFileBackend fakeFiles = _FakeBatchFileBackend(
+        <XFile>[XFile(okPdf.path), XFile(badPdf.path)],
+        summaryOut,
+      );
+
+      await tester.binding.setSurfaceSize(const Size(1280, 960));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            docIntelFfiProvider.overrideWithValue(fakeFfi),
+            appPathResolverProvider.overrideWithValue(
+              AppPathResolver.rootedAt(tmp),
+            ),
+            filePickerServiceProvider.overrideWithValue(
+              FilePickerService(fakeFiles),
+            ),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            home: const Scaffold(
+              body: SingleChildScrollView(child: BatchOcrCentrePanel()),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Add files & start batch -> 1 completed, 1 failed (isolated).
+      await tester.tap(find.byKey(const Key('batch-ocr-add-files')));
+      await tester.pumpAndSettle();
+      expect(find.text('ledger.pdf'), findsOneWidget);
+      expect(find.text('corrupt_scan.pdf'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('batch-ocr-start-all')));
+      await tester.pumpAndSettle();
+      expect(fakeFfi.runCalls, 1);
+      expect(find.text('Completed: 1'), findsOneWidget);
+      expect(find.text('Failed: 1'), findsOneWidget);
+      expect(find.textContaining('Corrupt PDF header'), findsOneWidget);
+
+      // Retry failed -> now 2 completed, 0 failed.
+      await tester.tap(find.byKey(const Key('batch-ocr-retry-failed')));
+      await tester.pumpAndSettle();
+      expect(fakeFfi.retryCalls, 1);
+      expect(fakeFfi.runCalls, 2);
+      expect(find.text('Completed: 2'), findsOneWidget);
+      expect(find.text('Failed: 0'), findsOneWidget);
+
+      // Export summary JSON & remove a task.
+      await tester.tap(find.byKey(const Key('batch-ocr-export-results')));
+      await tester.pump();
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 50)),
+      );
+      await tester.pumpAndSettle();
+      expect(File(summaryOut).existsSync(), isTrue);
+
+      await tester.tap(find.byKey(const Key('batch-ocr-remove-task_1')));
+      await tester.pumpAndSettle();
+      expect(fakeFfi.removeCalls, 1);
+      expect(find.text('ledger.pdf'), findsNothing);
+    },
+  );
+}
