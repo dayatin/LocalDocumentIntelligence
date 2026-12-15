@@ -403,7 +403,7 @@ def check_policy(components: list[ComponentRecord], pre_violations: list[str]) -
 
 def load_workspace_version() -> str:
     cargo_toml = tomllib.loads((REPO_ROOT / "Cargo.toml").read_text(encoding="utf-8"))
-    return str(cargo_toml.get("workspace", {}).get("package", {}).get("version", "1.3.0"))
+    return str(cargo_toml.get("workspace", {}).get("package", {}).get("version", "1.3.1"))
 
 
 def lock_fingerprint() -> str:

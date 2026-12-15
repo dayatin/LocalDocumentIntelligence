@@ -160,7 +160,7 @@ def main() -> int:
     check("android-x64" in build_wf and "-t arm64-v8a -t x86_64" in build_wf, "build-android missing dual arm64-v8a+x86_64 build")
     check(".xcarchive.tar.gz" in build_wf, "build-ios missing tarball archive for release upload")
     check("settings-ep-nnapi" not in settings_dart, "SettingsScreen must not expose deprecated NNAPI (ADR-006)")
-    check("1.3.0" in sbom_md and "384" in sbom_md, "SBOM.md inventory stale vs 1.3.0")
+    check("1.3.1" in sbom_md and "384" in sbom_md, "SBOM.md inventory stale vs 1.3.1")
     check("--build-name=" in build_wf and "--build-number=" in build_wf, "build-platforms.yml missing --build-name/--build-number propagation")
     check("onnxruntime_providers_shared.dll" in build_wf and "libonnxruntime_providers_shared.so" in build_wf, "CI missing ORT sidecar presence assertions")
     check(
@@ -171,10 +171,10 @@ def main() -> int:
         and "MimeType=application/pdf;image/png;image/jpeg;image/tiff;image/webp;" in build_wf,
         "build-platforms.yml missing Windows Inno .iss or Linux .desktop file associations",
     )
-    check("version = \"1.3.0\"" in cargo_toml, "Cargo.toml workspace version != 1.3.0")
-    check("version: 1.3.0+4" in pubspec, "app/pubspec.yaml version != 1.3.0+4")
-    check("version = '1.3.0'" in app_info, "app/lib/core/config/app_info.dart version != 1.3.0")
-    check("default: '1.3.0'" in build_wf and "default: '1.3.0'" in rel_wf, "Workflows default version_label != 1.3.0")
+    check("version = \"1.3.1\"" in cargo_toml, "Cargo.toml workspace version != 1.3.1")
+    check("version: 1.3.1+5" in pubspec, "app/pubspec.yaml version != 1.3.1+5")
+    check("version = '1.3.1'" in app_info, "app/lib/core/config/app_info.dart version != 1.3.1")
+    check("default: '1.3.1'" in build_wf and "default: '1.3.1'" in rel_wf, "Workflows default version_label != 1.3.1")
     check("ADR-011" in decisions, "DECISIONS.md missing ADR-011 sandbox/network alignment")
 
     if errors:
