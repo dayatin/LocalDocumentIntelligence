@@ -70,3 +70,14 @@
 | **Adaptive EP Routing & Thermal/RSS Clamping (`stage4_efficiency_bench`)** | Fixed thread hint | Nominal: **`Auto (2 threads)`**, Throttled: **`CpuOnly (Tiny, 1 thread, 50 ms cooldown)`** | No thread oversubscription | **PASS** |
 | **ORT Level3 + Pruning (`stage8_ep_bench`)** | `2.015 ms` (Level0) | **`0.625 ms` Level3 (`3.22x`)**, Auto `0.848 ms` (`max_abs_diff = 2.33e-9`), RSS `28.48 MB` | Parity & pruning `94.5%` | **PASS** |
 | **351-Page PDF Import & Inspect (`v2_large_pdf_bench`)** | `26.35 ms` / `1.29 ms` | **`22.49 ms`** extract / **`1.04 ms`** inspect / `53.96 ms` 20p render, RSS `12.87 MB` | `open_calls=1, pool_hits=41` | **PASS** |
+
+## Stage 4 351-Page Scanned Book E2E Acceptance (`4.2.2` — 2026-12-15)
+
+> Measured via `cargo test -p docintel-core --test stage4_351p_book_acceptance --locked -- --nocapture` and `python .agents/skills/qa-perf-verifier/scripts/run_qa_perf_gate.py --suite full`.
+
+| Acceptance Gate | Observed Result | Threshold / Target | Status |
+|---|---|---|---|
+| **351-Page `576x792pt` Scanned Book Clean-Digital E2E (`stage4_351_page...`)** | **`351/351` pages**, `>= 300` SQLite cache hits, `351` FTS5 rows, valid `.docx`/`.txt`/`.md`/`.json`, RSS `< 450 MB` | Full 351p streaming `< 450 MB` RSS | **PASS** |
+| **Clean `#FFFFFF` Visual Audit (Pages `0`, `175`, `350`)** | **`out_luma >= 245.0`**, **`out_white >= 0.85`**, `+15.0` gain vs raw warm paper (`orig_white < 0.5`) | `#FFFFFF` digital synthesis parity | **PASS** |
+| **Live ONNX Book Scan + Diagram Isolation (`stage4_live_onnx...`)** | **`CER < 0.015`** on `"206"`, isolated flowchart crop, **`0` full-page `#1 Figure` leaks**, clean PDF `luma >= 235` / `white >= 0.78` | Accurate OCR + isolated figures | **PASS** |
+| **Combined `4.2.2` Test Suite Runtime** | **`2/2` passed in `22.77s`** (debug test binary), full QA gate (`offline` + `deny` + `fmt` + `clippy` + `273/273` Rust + `analyze` + `117/117` Flutter) in **`1m56s`** | Full clean zero-warning sign-off | **PASS** |
