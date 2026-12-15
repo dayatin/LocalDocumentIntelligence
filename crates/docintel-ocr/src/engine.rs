@@ -7,13 +7,20 @@ use std::time::Instant;
 use docintel_ai::{
     ExecutionProviderPref, InferenceRuntime, SessionDescriptor, SessionId, TensorMap, TensorValue,
 };
-use docintel_image::{scale_document_image, ImageBuffer, Point2f, ScalingConfig};
+use docintel_image::{
+    rotate_image_coarse, scale_document_image, CoarseOrientation, ImageBuffer, Point2f,
+    ScalingConfig,
+};
 use docintel_types::{
-    CancelToken, Confidence, DocIntelError, DocIntelResult, NormalizedBBox, PageIndex, Provenance,
-    ResourceLimits,
+    CancelToken, Confidence, DeviceTier, DocIntelError, DocIntelResult, NormalizedBBox, PageIndex,
+    Provenance, ResourceLimits,
 };
 
-use crate::ctc::{decode_ctc_batch, prepare_rec_batch_tensor, CtcConfig};
+use crate::ctc::{
+    classify_crop_orientations_180, decode_ctc_batch, extract_rec_crops,
+    group_indices_into_width_buckets, pack_rec_crops_into_tensor, prepare_cls_batch_tensor,
+    prepare_rec_batch_tensor, CtcConfig,
+};
 use crate::dbnet::{extract_dbnet_regions, DbNetConfig, DetectedTextRegion};
 use crate::handwriting::{
     assess_page_handwriting_and_uncertainty, HandwritingConfig, UncertaintyReason,
@@ -214,6 +221,7 @@ pub struct PaddleOcrEngine {
     link: Arc<PaddleOrtRuntimeLink>,
     det_input_name: String,
     rec_input_name: String,
+    cls_input_name: String,
     limits: ResourceLimits,
     dbnet: DbNetConfig,
     ctc: CtcConfig,
@@ -265,6 +273,7 @@ impl PaddleOcrEngine {
             link,
             det_input_name: det_name,
             rec_input_name: rec_name,
+            cls_input_name: "x".to_string(),
             limits,
             dbnet,
             ctc,
@@ -274,6 +283,22 @@ impl PaddleOcrEngine {
             handwriting: HandwritingConfig::default(),
             math_input_name: "x".to_string(),
         })
+    }
+
+    /// Overrides the ONNX input tensor name for the optional `cls_session` angle classifier (`"x"` default).
+    pub fn with_cls_input_name(
+        mut self,
+        cls_input_name: impl Into<String>,
+    ) -> DocIntelResult<Self> {
+        let name = cls_input_name.into();
+        if name.trim().is_empty() {
+            return Err(DocIntelError::invalid_input(
+                "EMPTY_TENSOR_NAME",
+                "classifier ONNX input tensor name must not be empty",
+            ));
+        }
+        self.cls_input_name = name;
+        Ok(self)
     }
 
     /// Overrides the default [`HandwritingConfig`] used for handwriting stroke analysis & abstention.
@@ -392,35 +417,92 @@ impl OcrEngine for PaddleOcrEngine {
 
         if !regions.is_empty() {
             cancel.check("ocr_before_rec")?;
-            let (rec_batch_tensor, valid_widths, batch_width_px) =
-                prepare_rec_batch_tensor(img, &regions, &self.ctc, &self.limits, cancel)?;
-            let mut rec_inputs = TensorMap::new();
-            rec_inputs.insert(self.rec_input_name.clone(), rec_batch_tensor);
+            let (mut scaled_crops, valid_widths) =
+                extract_rec_crops(img, &regions, &self.ctc, &self.limits, cancel)?;
 
-            let rec_outputs = self.link.run_recognizer(rec_inputs, cancel)?;
-            let line_boxes: Vec<NormalizedBBox> = regions.iter().map(|r| r.bbox).collect();
-            let rec_logits =
-                rec_outputs
-                    .values()
-                    .next()
-                    .ok_or_else(|| DocIntelError::EngineFailure {
-                        subsystem: "ocr".to_string(),
-                        code: "MISSING_REC_OUTPUT".to_string(),
-                        detail: "recognizer session produced no output tensor".to_string(),
-                    })?;
+            // Optional 180-degree angle classification (`cls_session`) before recognition (`v1.2-1.3.1`).
+            if self.link.cls_session_id().is_some() {
+                cancel.check("ocr_before_cls")?;
+                let cls_chunk = self.ctc.max_rec_batch_size.max(1);
+                let cls_threshold = self.ctc.cls_threshold();
+                for start_idx in (0..scaled_crops.len()).step_by(cls_chunk) {
+                    let end_idx = (start_idx + cls_chunk).min(scaled_crops.len());
+                    let crop_refs: Vec<&ImageBuffer> =
+                        scaled_crops[start_idx..end_idx].iter().collect();
+                    let cls_tensor =
+                        prepare_cls_batch_tensor(&crop_refs, 48, 192, &self.limits, cancel)?;
+                    let mut cls_inputs = TensorMap::new();
+                    cls_inputs.insert(self.cls_input_name.clone(), cls_tensor);
+                    if let Some(cls_outputs) = self.link.run_classifier(cls_inputs, cancel)? {
+                        if let Some(cls_logits) = cls_outputs.values().next() {
+                            let flips = classify_crop_orientations_180(
+                                cls_logits,
+                                crop_refs.len(),
+                                cls_threshold,
+                            )?;
+                            for (offset, should_flip) in flips.into_iter().enumerate() {
+                                if should_flip {
+                                    let idx = start_idx + offset;
+                                    scaled_crops[idx] = rotate_image_coarse(
+                                        &scaled_crops[idx],
+                                        CoarseOrientation::Deg180,
+                                    )?;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
-            let decoded_lines = decode_ctc_batch(
-                rec_logits,
-                &self.link.bundle.charset,
-                &valid_widths,
-                batch_width_px,
-                &line_boxes,
-                opts,
-                &self.ctc,
-            )?;
+            // Width-bucketed mini-batch recognition (`v1.2-1.3.1`) minimizing zero-padding overhead.
+            let buckets =
+                group_indices_into_width_buckets(&valid_widths, self.ctc.max_rec_batch_size);
+            let mut decoded_by_idx: Vec<Option<crate::ctc::CtcDecodedLine>> =
+                vec![None; regions.len()];
 
-            ocr_lines.reserve(decoded_lines.len());
-            for (idx, decoded) in decoded_lines.into_iter().enumerate() {
+            for bucket in buckets {
+                cancel.check("ocr_rec_bucket")?;
+                let bucket_crops: Vec<&ImageBuffer> =
+                    bucket.iter().map(|&idx| &scaled_crops[idx]).collect();
+                let bucket_widths: Vec<u32> = bucket.iter().map(|&idx| valid_widths[idx]).collect();
+                let bucket_boxes: Vec<NormalizedBBox> =
+                    bucket.iter().map(|&idx| regions[idx].bbox).collect();
+
+                let (rec_batch_tensor, batch_width_px) =
+                    pack_rec_crops_into_tensor(&bucket_crops, &bucket_widths, &self.ctc)?;
+                let mut rec_inputs = TensorMap::new();
+                rec_inputs.insert(self.rec_input_name.clone(), rec_batch_tensor);
+
+                let rec_outputs = self.link.run_recognizer(rec_inputs, cancel)?;
+                let rec_logits =
+                    rec_outputs
+                        .values()
+                        .next()
+                        .ok_or_else(|| DocIntelError::EngineFailure {
+                            subsystem: "ocr".to_string(),
+                            code: "MISSING_REC_OUTPUT".to_string(),
+                            detail: "recognizer session produced no output tensor".to_string(),
+                        })?;
+
+                let bucket_decoded = decode_ctc_batch(
+                    rec_logits,
+                    &self.link.bundle.charset,
+                    &bucket_widths,
+                    batch_width_px,
+                    &bucket_boxes,
+                    opts,
+                    &self.ctc,
+                )?;
+                for (orig_idx, line) in bucket.into_iter().zip(bucket_decoded) {
+                    decoded_by_idx[orig_idx] = Some(line);
+                }
+            }
+
+            ocr_lines.reserve(regions.len());
+            for (idx, maybe_decoded) in decoded_by_idx.into_iter().enumerate() {
+                let Some(decoded) = maybe_decoded else {
+                    continue;
+                };
                 let mut normalized_text = if decoded.text.is_empty() {
                     String::new()
                 } else {
@@ -759,6 +841,205 @@ pub fn image_to_imagenet_nchw(img: &ImageBuffer) -> DocIntelResult<TensorValue> 
     }
 
     TensorValue::from_f32(&[1, 3, h, w], nchw)
+}
+
+/// Canonical cache key for reusing live [`OcrEngine`] instances across pages and jobs (`v1.2-1.3.1`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct OcrEngineCacheKey {
+    /// Canonicalized local models directory path.
+    pub models_dir: String,
+    /// Normalized sorted language tags (e.g., `["en"]`, `["en", "fr"]`).
+    pub languages: Vec<String>,
+    /// Requested ONNX execution provider preference.
+    pub ep_pref: ExecutionProviderPref,
+    /// Active device hardware tier.
+    pub device_tier: DeviceTier,
+}
+
+impl OcrEngineCacheKey {
+    /// Constructs a canonical cache key with trimmed, deduplicated, sorted language tags.
+    pub fn new(
+        models_dir: impl Into<String>,
+        languages: &[String],
+        ep_pref: ExecutionProviderPref,
+        device_tier: DeviceTier,
+    ) -> Self {
+        let mut langs: Vec<String> = languages
+            .iter()
+            .map(|l| l.trim().to_ascii_lowercase())
+            .filter(|l| !l.is_empty())
+            .collect();
+        if langs.is_empty() {
+            langs.push("en".to_string());
+        }
+        langs.sort();
+        langs.dedup();
+        Self {
+            models_dir: models_dir.into().trim().to_string(),
+            languages: langs,
+            ep_pref,
+            device_tier,
+        }
+    }
+}
+
+/// Telemetry snapshot for [`OcrEngineCache`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct OcrEngineCacheStats {
+    /// Current number of cached live OCR engines.
+    pub entries: usize,
+    /// Total cache hits served without reloading ONNX sessions.
+    pub hits: u64,
+    /// Total cache misses requiring fresh engine initialization.
+    pub misses: u64,
+    /// Total entries evicted when capacity was exceeded.
+    pub evictions: u64,
+}
+
+struct CachedEngineEntry {
+    engine: Arc<dyn OcrEngine>,
+    last_used_seq: u64,
+}
+
+struct OcrEngineCacheState {
+    entries: HashMap<OcrEngineCacheKey, CachedEngineEntry>,
+    seq: u64,
+    hits: u64,
+    misses: u64,
+    evictions: u64,
+}
+
+/// Thread-safe, bounded LRU cache of live [`OcrEngine`] instances (`v1.2-1.3.1`).
+///
+/// Prevents reloading ONNX detector/recognizer/classifier sessions on every page or batch job.
+pub struct OcrEngineCache {
+    max_entries: usize,
+    state: Mutex<OcrEngineCacheState>,
+}
+
+impl OcrEngineCache {
+    /// Creates an [`OcrEngineCache`] retaining up to `max_entries` live engines (minimum `1`).
+    pub fn new(max_entries: usize) -> Self {
+        Self {
+            max_entries: max_entries.max(1),
+            state: Mutex::new(OcrEngineCacheState {
+                entries: HashMap::new(),
+                seq: 0,
+                hits: 0,
+                misses: 0,
+                evictions: 0,
+            }),
+        }
+    }
+
+    /// Returns a cached engine for `key` or initializes one via `builder` and caches it.
+    pub fn get_or_try_insert<F>(
+        &self,
+        key: OcrEngineCacheKey,
+        builder: F,
+    ) -> DocIntelResult<Arc<dyn OcrEngine>>
+    where
+        F: FnOnce() -> DocIntelResult<Arc<dyn OcrEngine>>,
+    {
+        {
+            let mut guard = self
+                .state
+                .lock()
+                .map_err(|_| DocIntelError::EngineFailure {
+                    subsystem: "ocr".to_string(),
+                    code: "OCR_CACHE_LOCK_POISONED".to_string(),
+                    detail: "OCR engine cache lock poisoned".to_string(),
+                })?;
+            if let Some(entry) = guard.entries.get_mut(&key) {
+                let engine = Arc::clone(&entry.engine);
+                guard.seq = guard.seq.saturating_add(1);
+                let next_seq = guard.seq;
+                if let Some(e) = guard.entries.get_mut(&key) {
+                    e.last_used_seq = next_seq;
+                }
+                guard.hits = guard.hits.saturating_add(1);
+                return Ok(engine);
+            }
+        }
+
+        // Build outside the mutex so slow ONNX session initialization does not block other hits.
+        let built = builder()?;
+
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| DocIntelError::EngineFailure {
+                subsystem: "ocr".to_string(),
+                code: "OCR_CACHE_LOCK_POISONED".to_string(),
+                detail: "OCR engine cache lock poisoned".to_string(),
+            })?;
+        if let Some(existing) = guard.entries.get_mut(&key) {
+            let engine = Arc::clone(&existing.engine);
+            guard.seq = guard.seq.saturating_add(1);
+            let next_seq = guard.seq;
+            if let Some(e) = guard.entries.get_mut(&key) {
+                e.last_used_seq = next_seq;
+            }
+            guard.hits = guard.hits.saturating_add(1);
+            return Ok(engine);
+        }
+
+        guard.misses = guard.misses.saturating_add(1);
+        while guard.entries.len() >= self.max_entries {
+            let lru_key = guard
+                .entries
+                .iter()
+                .min_by_key(|(_, v)| v.last_used_seq)
+                .map(|(k, _)| k.clone());
+            if let Some(evict) = lru_key {
+                guard.entries.remove(&evict);
+                guard.evictions = guard.evictions.saturating_add(1);
+            } else {
+                break;
+            }
+        }
+        guard.seq = guard.seq.saturating_add(1);
+        let next_seq = guard.seq;
+        guard.entries.insert(
+            key,
+            CachedEngineEntry {
+                engine: Arc::clone(&built),
+                last_used_seq: next_seq,
+            },
+        );
+        Ok(built)
+    }
+
+    /// Invalidates all cached engines associated with `models_dir` (e.g., after installing/removing a model).
+    pub fn invalidate_models_dir(&self, models_dir: &str) -> usize {
+        let target = models_dir.trim();
+        let Ok(mut guard) = self.state.lock() else {
+            return 0;
+        };
+        let before = guard.entries.len();
+        guard.entries.retain(|k, _| k.models_dir != target);
+        before.saturating_sub(guard.entries.len())
+    }
+
+    /// Clears all cached engines and releases their ONNX sessions.
+    pub fn clear(&self) {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.entries.clear();
+        }
+    }
+
+    /// Returns current cache occupancy and hit/miss statistics.
+    pub fn stats(&self) -> OcrEngineCacheStats {
+        let Ok(guard) = self.state.lock() else {
+            return OcrEngineCacheStats::default();
+        };
+        OcrEngineCacheStats {
+            entries: guard.entries.len(),
+            hits: guard.hits,
+            misses: guard.misses,
+            evictions: guard.evictions,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2383,5 +2664,146 @@ mod tests {
             Some(docintel_ai::ModelTierPref::Tiny)
         );
         Ok(())
+    }
+
+    #[test]
+    fn width_bucketing_cls_180_flip_and_ocr_engine_cache_work_end_to_end() -> DocIntelResult<()> {
+        // 1. Width-bucketed mini-batching minimizes padding across short & wide text lines.
+        let widths = vec![480, 64, 512, 72, 80, 496];
+        let buckets = group_indices_into_width_buckets(&widths, 3);
+        assert_eq!(buckets.len(), 2);
+        // Short bucket (indices 1,3,4 -> 64,72,80) and wide bucket (indices 0,5,2 -> 480,496,512).
+        assert_eq!(buckets[0], vec![1, 3, 4]);
+        assert_eq!(buckets[1], vec![0, 5, 2]);
+
+        // 2. Angle classifier decodes both probabilities and raw logits into 180-degree flips.
+        let probs = TensorValue::from_f32(&[3, 2], vec![0.97, 0.03, 0.04, 0.96, 0.25, 0.75])?;
+        assert_eq!(
+            classify_crop_orientations_180(&probs, 3, 0.90)?,
+            vec![false, true, false]
+        );
+        let raw_logits = TensorValue::from_f32(&[2, 2], vec![-3.0, 3.0, 4.0, -2.0])?;
+        assert_eq!(
+            classify_crop_orientations_180(&raw_logits, 2, 0.90)?,
+            vec![true, false]
+        );
+
+        // 3. OcrEngineCache reuses cached engines, evicts LRU beyond capacity, and invalidates by dir.
+        struct DummyCacheEngine(&'static str);
+        impl OcrEngine for DummyCacheEngine {
+            fn engine_id(&self) -> &'static str {
+                self.0
+            }
+            fn recognize_page(
+                &self,
+                _img: &ImageBuffer,
+                _opts: &OcrOptions,
+                _cancel: &CancelToken,
+            ) -> DocIntelResult<PageOcrResult> {
+                Err(DocIntelError::invalid_input("NOOP", "not called"))
+            }
+        }
+
+        let cache = OcrEngineCache::new(2);
+        let mut builds = 0usize;
+        let k1 = OcrEngineCacheKey::new(
+            "/models/a",
+            &["en".to_string(), "fr".to_string()],
+            ExecutionProviderPref::Auto,
+            DeviceTier::HighSpecDesktop,
+        );
+        let k1_dup = OcrEngineCacheKey::new(
+            "/models/a",
+            &["FR".to_string(), "en".to_string()],
+            ExecutionProviderPref::Auto,
+            DeviceTier::HighSpecDesktop,
+        );
+        let k2 = OcrEngineCacheKey::new(
+            "/models/a",
+            &["ja".to_string()],
+            ExecutionProviderPref::Auto,
+            DeviceTier::HighSpecDesktop,
+        );
+        let k3 = OcrEngineCacheKey::new(
+            "/models/b",
+            &["ar".to_string()],
+            ExecutionProviderPref::CpuOnly,
+            DeviceTier::LowResourceMobile,
+        );
+
+        let e1 = cache.get_or_try_insert(k1.clone(), || {
+            builds += 1;
+            Ok(Arc::new(DummyCacheEngine("e1")) as Arc<dyn OcrEngine>)
+        })?;
+        let e1_hit = cache.get_or_try_insert(k1_dup, || {
+            builds += 1;
+            Ok(Arc::new(DummyCacheEngine("should_not_build")) as Arc<dyn OcrEngine>)
+        })?;
+        assert_eq!(e1.engine_id(), "e1");
+        assert_eq!(e1_hit.engine_id(), "e1");
+        assert_eq!(builds, 1);
+
+        let _ = cache.get_or_try_insert(k2, || {
+            builds += 1;
+            Ok(Arc::new(DummyCacheEngine("e2")) as Arc<dyn OcrEngine>)
+        })?;
+        // Touch k1 again so k2 is least-recently-used before inserting k3.
+        let _ = cache.get_or_try_insert(k1, || {
+            builds += 1;
+            Ok(Arc::new(DummyCacheEngine("should_not_build")) as Arc<dyn OcrEngine>)
+        })?;
+        let _ = cache.get_or_try_insert(k3, || {
+            builds += 1;
+            Ok(Arc::new(DummyCacheEngine("e3")) as Arc<dyn OcrEngine>)
+        })?;
+
+        let stats = cache.stats();
+        assert_eq!(stats.entries, 2);
+        assert_eq!(stats.hits, 2);
+        assert_eq!(stats.misses, 3);
+        assert_eq!(stats.evictions, 1);
+        assert_eq!(cache.invalidate_models_dir("/models/a"), 1);
+        assert_eq!(cache.stats().entries, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn expanded_language_catalog_and_script_distribution_cover_greek_hebrew_and_thai() {
+        let packs = crate::languages::builtin_language_packs();
+        assert!(packs.len() >= 28);
+        assert_eq!(
+            crate::languages::lookup_language_descriptor("he")
+                .map(|d| (d.is_rtl, d.tesseract_code)),
+            Some((true, "heb"))
+        );
+        assert_eq!(
+            crate::languages::lookup_language_descriptor("el").map(|d| d.script),
+            Some(crate::languages::OcrScriptFamily::Greek)
+        );
+        let dist = crate::languages::detect_script_distribution("Hello Ελληνικά שלום ไทย");
+        assert!(
+            dist.get(&crate::languages::OcrScriptFamily::Latin)
+                .copied()
+                .unwrap_or(0)
+                >= 5
+        );
+        assert!(
+            dist.get(&crate::languages::OcrScriptFamily::Greek)
+                .copied()
+                .unwrap_or(0)
+                >= 6
+        );
+        assert!(
+            dist.get(&crate::languages::OcrScriptFamily::Hebrew)
+                .copied()
+                .unwrap_or(0)
+                >= 4
+        );
+        assert!(
+            dist.get(&crate::languages::OcrScriptFamily::Thai)
+                .copied()
+                .unwrap_or(0)
+                >= 3
+        );
     }
 }

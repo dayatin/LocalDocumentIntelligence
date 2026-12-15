@@ -965,3 +965,19 @@
 - `cargo test --workspace --locked`: `220/220` passed (`0` failed, `0` ignored) across `27` test runners (including `30/30` `docintel-image` unit tests).
 - `python scripts/generate_sbom.py --out-dir dist/sbom --check-policy --check-notices`: `0` violations across `384` components; `THIRD_PARTY_NOTICES.md` synced.
 - `python scripts/verify_platform_matrix.py` (`5/5`), `python scripts/verify_requirements_traceability.py` (`87/87`), and tracked `.md` link audit (`0` broken links).
+
+## [Subphase v1.2-1.3.1] — 2026-12-15
+
+### Added
+- **Angle Classifier (`cls_session`) & Width-Bucketed Recognition Batching (`crates/docintel-ocr/src/{ctc,engine,lib}.rs`):** Added `prepare_cls_batch_tensor`, `classify_crop_orientations_180`, `extract_rec_crops`, `group_indices_into_width_buckets`, `pack_rec_crops_into_tensor`, `CtcConfig::max_rec_batch_size` (default `8`), and `CtcConfig::cls_threshold_bps` (default `9000` = `0.90`). `PaddleOcrEngine::recognize_page` now classifies and rotates `180°`-inverted crops when `cls_session` is loaded and executes recognition in width-sorted mini-batches to eliminate wasted zero-padding.
+- **Process-Wide `OcrEngineCache` (`crates/docintel-ocr/src/engine.rs`, `crates/docintel-ffi/src/ocr_bridge.rs`):** Added thread-safe bounded LRU `OcrEngineCache` (`OcrEngineCacheKey`, `OcrEngineCacheStats`, `invalidate_models_dir`) and wired `OCR_ENGINE_CACHE` + auto-discovered `cls_input_name` into `get_or_build_local_ocr_engine_with_ep` / `build_local_ocr_engine_with_ep` so ONNX sessions are loaded once and reused across pages and jobs.
+- **SQLite SHA-256 OCR Page Cache (`crates/docintel-storage/src/{migrations,db,lib}.rs`):** Added schema migration v2 (`ocr_page_cache`) with `OcrPageCacheEntry`, `get_ocr_page_cache`, `put_ocr_page_cache`, `prune_ocr_page_cache`, and `clear_ocr_page_cache`.
+- **Expanded Offline Language Catalog & Script Distribution (`crates/docintel-ocr/src/languages.rs`):** Expanded `BUILTIN_LANGUAGE_PACKS` from `14` to `29` languages, added `OcrScriptFamily::{Greek, Hebrew, Thai}` (with `Hebrew` RTL), and added `detect_script_distribution`.
+
+### Verification
+- `cargo fmt --all -- --check`: passed (`0` diffs).
+- `cargo clippy --workspace --all-targets -- -D warnings`: passed (`0` warnings).
+- `cargo deny --offline check --hide-inclusion-graph`: `advisories ok, bans ok, licenses ok, sources ok`.
+- `cargo test --workspace --locked`: `223/223` passed (`0` failed, `0` ignored) across `27` test runners.
+- `python scripts/generate_sbom.py --out-dir dist/sbom --check-policy --check-notices`: `0` violations across `384` components; `THIRD_PARTY_NOTICES.md` matches lockfiles.
+- `python scripts/verify_platform_matrix.py` (`5/5`), `python scripts/verify_requirements_traceability.py` (`87/87`), and tracked `.md` link audit (`0` broken links).

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{DocIntelError, DocIntelResult};
 
 /// Hardware capability tier probed at runtime (`0.2.4`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DeviceTier {
     /// Tier A: Entry mobile devices (3–4 GB RAM, <= 450 MB RSS budget, 1 worker).
     LowResourceMobile,

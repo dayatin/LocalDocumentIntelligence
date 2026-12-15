@@ -15,11 +15,15 @@ pub mod table;
 pub mod tesseract;
 pub mod types;
 
-pub use ctc::{decode_ctc_batch, prepare_rec_batch_tensor, CtcConfig, CtcDecodedLine};
+pub use ctc::{
+    classify_crop_orientations_180, decode_ctc_batch, extract_rec_crops,
+    group_indices_into_width_buckets, pack_rec_crops_into_tensor, prepare_cls_batch_tensor,
+    prepare_rec_batch_tensor, CtcConfig, CtcDecodedLine,
+};
 pub use dbnet::{extract_dbnet_regions, DbNetConfig, DetectedTextRegion};
 pub use engine::{
-    align_det_dimensions, image_to_imagenet_nchw, MultiScriptOcrRouter, OcrEngine, PaddleOcrEngine,
-    PaddleOrtRuntimeLink,
+    align_det_dimensions, image_to_imagenet_nchw, MultiScriptOcrRouter, OcrEngine, OcrEngineCache,
+    OcrEngineCacheKey, OcrEngineCacheStats, PaddleOcrEngine, PaddleOrtRuntimeLink,
 };
 pub use export::{
     export_ocr_to_json_pretty, export_ocr_to_markdown, write_ocr_export_atomic, OcrDocumentExport,
@@ -32,10 +36,10 @@ pub use handwriting::{
 };
 pub use languages::{
     builtin_language_packs, character_error_rate, detect_dominant_script,
-    evaluate_multilingual_accuracy, lookup_language_descriptor, normalize_ocr_unicode,
-    primary_script_for_languages, reorder_visual_rtl_line_to_logical, resolve_tesseract_lang_arg,
-    word_error_rate, LanguagePackDescriptor, MultilingualAccuracyReport, MultilingualEvalSample,
-    OcrScriptFamily,
+    detect_script_distribution, evaluate_multilingual_accuracy, lookup_language_descriptor,
+    normalize_ocr_unicode, primary_script_for_languages, reorder_visual_rtl_line_to_logical,
+    resolve_tesseract_lang_arg, word_error_rate, LanguagePackDescriptor,
+    MultilingualAccuracyReport, MultilingualEvalSample, OcrScriptFamily,
 };
 pub use layout::{analyze_page_layout, LayoutAnalysisResult, LayoutConfig};
 pub use math::{

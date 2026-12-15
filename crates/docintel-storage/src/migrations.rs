@@ -74,17 +74,40 @@ CREATE INDEX IF NOT EXISTS idx_pages_doc_id ON pages(doc_id);
 CREATE INDEX IF NOT EXISTS idx_job_checkpoints_job_id ON job_checkpoints(job_id);
 "#;
 
+const MIGRATION_002_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS ocr_page_cache (
+    content_sha256 TEXT NOT NULL,
+    engine_version TEXT NOT NULL,
+    language_key TEXT NOT NULL,
+    ocr_json TEXT NOT NULL,
+    mean_confidence REAL NOT NULL CHECK (mean_confidence >= 0.0 AND mean_confidence <= 1.0),
+    created_at INTEGER NOT NULL,
+    last_accessed_at INTEGER NOT NULL,
+    PRIMARY KEY (content_sha256, engine_version, language_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_ocr_page_cache_last_accessed
+    ON ocr_page_cache(last_accessed_at);
+"#;
+
 struct Migration {
     version: u32,
     name: &'static str,
     sql: &'static str,
 }
 
-const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    name: "initial_schema_and_fts5",
-    sql: MIGRATION_001_SQL,
-}];
+const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "initial_schema_and_fts5",
+        sql: MIGRATION_001_SQL,
+    },
+    Migration {
+        version: 2,
+        name: "ocr_page_cache",
+        sql: MIGRATION_002_SQL,
+    },
+];
 
 /// Configures SQLite durability/safety PRAGMAs and applies pending schema migrations.
 pub fn configure_and_migrate(conn: &mut Connection) -> DocIntelResult<()> {

@@ -20,6 +20,12 @@ pub enum OcrScriptFamily {
     Devanagari,
     /// Korean Hangul script (`ko`).
     Hangul,
+    /// Greek alphabet (`el`).
+    Greek,
+    /// Hebrew right-to-left alphabet (`he`, `iw`).
+    Hebrew,
+    /// Thai script (`th`).
+    Thai,
     /// Mixed or universal multilingual pack fallback.
     Multilingual,
 }
@@ -27,7 +33,7 @@ pub enum OcrScriptFamily {
 impl OcrScriptFamily {
     /// Returns `true` when lines in this script flow right-to-left logically.
     pub const fn is_rtl(self) -> bool {
-        matches!(self, Self::Arabic)
+        matches!(self, Self::Arabic | Self::Hebrew)
     }
 
     /// Canonical ONNX recognizer pack family identifier for this script.
@@ -39,6 +45,9 @@ impl OcrScriptFamily {
             Self::Arabic => "ppocr-v4-arabic",
             Self::Devanagari => "ppocr-v4-devanagari",
             Self::Hangul => "ppocr-v4-korean",
+            Self::Greek => "ppocr-v4-el",
+            Self::Hebrew => "ppocr-v4-multi",
+            Self::Thai => "ppocr-v4-multi",
             Self::Multilingual => "ppocr-v4-multi",
         }
     }
@@ -174,6 +183,126 @@ const BUILTIN_LANGUAGE_PACKS: &[LanguagePackDescriptor] = &[
         onnx_pack_id: "ppocr-v4-devanagari",
         tesseract_code: "mar",
     },
+    LanguagePackDescriptor {
+        iso_code: "ne",
+        display_name: "Nepali",
+        script: OcrScriptFamily::Devanagari,
+        is_rtl: false,
+        onnx_pack_id: "ppocr-v4-devanagari",
+        tesseract_code: "nep",
+    },
+    LanguagePackDescriptor {
+        iso_code: "it",
+        display_name: "Italian",
+        script: OcrScriptFamily::Latin,
+        is_rtl: false,
+        onnx_pack_id: "ppocr-v4-latin",
+        tesseract_code: "ita",
+    },
+    LanguagePackDescriptor {
+        iso_code: "pt",
+        display_name: "Portuguese",
+        script: OcrScriptFamily::Latin,
+        is_rtl: false,
+        onnx_pack_id: "ppocr-v4-latin",
+        tesseract_code: "por",
+    },
+    LanguagePackDescriptor {
+        iso_code: "nl",
+        display_name: "Dutch",
+        script: OcrScriptFamily::Latin,
+        is_rtl: false,
+        onnx_pack_id: "ppocr-v4-latin",
+        tesseract_code: "nld",
+    },
+    LanguagePackDescriptor {
+        iso_code: "pl",
+        display_name: "Polish",
+        script: OcrScriptFamily::Latin,
+        is_rtl: false,
+        onnx_pack_id: "ppocr-v4-latin",
+        tesseract_code: "pol",
+    },
+    LanguagePackDescriptor {
+        iso_code: "tr",
+        display_name: "Turkish",
+        script: OcrScriptFamily::Latin,
+        is_rtl: false,
+        onnx_pack_id: "ppocr-v4-latin",
+        tesseract_code: "tur",
+    },
+    LanguagePackDescriptor {
+        iso_code: "vi",
+        display_name: "Vietnamese",
+        script: OcrScriptFamily::Latin,
+        is_rtl: false,
+        onnx_pack_id: "ppocr-v4-latin",
+        tesseract_code: "vie",
+    },
+    LanguagePackDescriptor {
+        iso_code: "id",
+        display_name: "Indonesian",
+        script: OcrScriptFamily::Latin,
+        is_rtl: false,
+        onnx_pack_id: "ppocr-v4-latin",
+        tesseract_code: "ind",
+    },
+    LanguagePackDescriptor {
+        iso_code: "sv",
+        display_name: "Swedish",
+        script: OcrScriptFamily::Latin,
+        is_rtl: false,
+        onnx_pack_id: "ppocr-v4-latin",
+        tesseract_code: "swe",
+    },
+    LanguagePackDescriptor {
+        iso_code: "cs",
+        display_name: "Czech",
+        script: OcrScriptFamily::Latin,
+        is_rtl: false,
+        onnx_pack_id: "ppocr-v4-latin",
+        tesseract_code: "ces",
+    },
+    LanguagePackDescriptor {
+        iso_code: "bg",
+        display_name: "Bulgarian",
+        script: OcrScriptFamily::Cyrillic,
+        is_rtl: false,
+        onnx_pack_id: "ppocr-v4-cyrillic",
+        tesseract_code: "bul",
+    },
+    LanguagePackDescriptor {
+        iso_code: "sr",
+        display_name: "Serbian",
+        script: OcrScriptFamily::Cyrillic,
+        is_rtl: false,
+        onnx_pack_id: "ppocr-v4-cyrillic",
+        tesseract_code: "srp",
+    },
+    LanguagePackDescriptor {
+        iso_code: "el",
+        display_name: "Greek",
+        script: OcrScriptFamily::Greek,
+        is_rtl: false,
+        onnx_pack_id: "ppocr-v4-el",
+        tesseract_code: "ell",
+    },
+    LanguagePackDescriptor {
+        iso_code: "he",
+        display_name: "Hebrew",
+        script: OcrScriptFamily::Hebrew,
+        is_rtl: true,
+        onnx_pack_id: "ppocr-v4-multi",
+        tesseract_code: "heb",
+    },
+    LanguagePackDescriptor {
+        iso_code: "th",
+        display_name: "Thai",
+        script: OcrScriptFamily::Thai,
+        is_rtl: false,
+        onnx_pack_id: "ppocr-v4-multi",
+        tesseract_code: "tha",
+    },
 ];
 
 /// Returns all built-in offline language pack descriptors across Latin and non-Latin scripts.
@@ -238,50 +367,50 @@ pub fn primary_script_for_languages(languages: &[String]) -> OcrScriptFamily {
     }
 }
 
-/// Classifies the dominant script observed across Unicode codepoints in recognized text.
-pub fn detect_dominant_script(text: &str) -> OcrScriptFamily {
-    let mut latin = 0usize;
-    let mut cjk = 0usize;
-    let mut cyrillic = 0usize;
-    let mut arabic = 0usize;
-    let mut devanagari = 0usize;
-    let mut hangul = 0usize;
-
+/// Returns per-script character counts observed across Unicode codepoints in `text` (`v1.2-1.3.1`).
+pub fn detect_script_distribution(text: &str) -> BTreeMap<OcrScriptFamily, usize> {
+    let mut counts: BTreeMap<OcrScriptFamily, usize> = BTreeMap::new();
     for ch in text.chars() {
         let cp = ch as u32;
-        if (0x0600..=0x06FF).contains(&cp)
+        let family = if (0x0600..=0x06FF).contains(&cp)
             || (0x0750..=0x077F).contains(&cp)
             || (0x08A0..=0x08FF).contains(&cp)
         {
-            arabic += 1;
+            Some(OcrScriptFamily::Arabic)
+        } else if (0x0590..=0x05FF).contains(&cp) {
+            Some(OcrScriptFamily::Hebrew)
+        } else if (0x0370..=0x03FF).contains(&cp) || (0x1F00..=0x1FFF).contains(&cp) {
+            Some(OcrScriptFamily::Greek)
+        } else if (0x0E00..=0x0E7F).contains(&cp) {
+            Some(OcrScriptFamily::Thai)
         } else if (0x0400..=0x04FF).contains(&cp) || (0x0500..=0x052F).contains(&cp) {
-            cyrillic += 1;
+            Some(OcrScriptFamily::Cyrillic)
         } else if (0x0900..=0x097F).contains(&cp) {
-            devanagari += 1;
+            Some(OcrScriptFamily::Devanagari)
         } else if (0x4E00..=0x9FFF).contains(&cp)
             || (0x3400..=0x4DBF).contains(&cp)
             || (0x3040..=0x30FF).contains(&cp)
         {
-            cjk += 1;
+            Some(OcrScriptFamily::Cjk)
         } else if (0xAC00..=0xD7AF).contains(&cp) || (0x1100..=0x11FF).contains(&cp) {
-            hangul += 1;
+            Some(OcrScriptFamily::Hangul)
         } else if ch.is_alphabetic() {
-            latin += 1;
+            Some(OcrScriptFamily::Latin)
+        } else {
+            None
+        };
+        if let Some(script) = family {
+            *counts.entry(script).or_insert(0) += 1;
         }
     }
+    counts
+}
 
-    let buckets = [
-        (OcrScriptFamily::Arabic, arabic),
-        (OcrScriptFamily::Cyrillic, cyrillic),
-        (OcrScriptFamily::Devanagari, devanagari),
-        (OcrScriptFamily::Cjk, cjk),
-        (OcrScriptFamily::Hangul, hangul),
-        (OcrScriptFamily::Latin, latin),
-    ];
-    buckets
+/// Classifies the dominant script observed across Unicode codepoints in recognized text.
+pub fn detect_dominant_script(text: &str) -> OcrScriptFamily {
+    detect_script_distribution(text)
         .into_iter()
         .max_by_key(|&(_, count)| count)
-        .filter(|&(_, count)| count > 0)
         .map(|(script, _)| script)
         .unwrap_or(OcrScriptFamily::Latin)
 }

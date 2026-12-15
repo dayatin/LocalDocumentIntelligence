@@ -27,6 +27,11 @@ pub struct CtcConfig {
     pub append_space_token: bool,
     /// Minimum consecutive CTC blank timesteps triggering a spatial word boundary split (`default 2`).
     pub min_blank_gap_for_split: usize,
+    /// Maximum crops per width-bucketed recognition / classifier mini-batch (`default 8`).
+    pub max_rec_batch_size: usize,
+    /// Minimum probability in basis points (`0..=10_000`, default `9_000` = `0.90`) for the
+    /// optional `cls_session` to rotate a text crop by `180°`.
+    pub cls_threshold_bps: u16,
 }
 
 impl Default for CtcConfig {
@@ -37,6 +42,8 @@ impl Default for CtcConfig {
             width_align_multiple: 8,
             append_space_token: true,
             min_blank_gap_for_split: 2,
+            max_rec_batch_size: 8,
+            cls_threshold_bps: 9_000,
         }
     }
 }
@@ -62,7 +69,24 @@ impl CtcConfig {
                 "width_align_multiple must be within 1..=64",
             ));
         }
+        if self.max_rec_batch_size == 0 || self.max_rec_batch_size > 64 {
+            return Err(DocIntelError::invalid_input(
+                "INVALID_REC_BATCH_SIZE",
+                "max_rec_batch_size must be within 1..=64",
+            ));
+        }
+        if self.cls_threshold_bps == 0 || self.cls_threshold_bps > 10_000 {
+            return Err(DocIntelError::invalid_input(
+                "INVALID_CLS_THRESHOLD",
+                "cls_threshold_bps must be within 1..=10000",
+            ));
+        }
         Ok(())
+    }
+
+    /// Returns the `cls_session` 180-degree flip confidence threshold in `[0.0, 1.0]`.
+    pub fn cls_threshold(&self) -> f32 {
+        f32::from(self.cls_threshold_bps) / 10_000.0
     }
 }
 
@@ -79,16 +103,16 @@ pub struct CtcDecodedLine {
     pub uncertain: bool,
 }
 
-/// Crops `regions` cleanly from `img` (perspective-rectifying tilted quads when `|angle| > 2.5°`),
-/// scales preserving aspect ratio to `config.rec_image_height`, normalizes pixels to `[-1.0, 1.0]`,
-/// and returns a packed `[B, 3, H, W_max]` NCHW `f32` tensor alongside exact valid widths.
-pub fn prepare_rec_batch_tensor(
+/// Extracts and aspect-scales detected text-line crops to `config.rec_image_height`.
+///
+/// Returns `(scaled_crops, valid_widths)` aligned with `regions`.
+pub fn extract_rec_crops(
     img: &ImageBuffer,
     regions: &[DetectedTextRegion],
     config: &CtcConfig,
     limits: &ResourceLimits,
     cancel: &CancelToken,
-) -> DocIntelResult<(TensorValue, Vec<u32>, u32)> {
+) -> DocIntelResult<(Vec<ImageBuffer>, Vec<u32>)> {
     cancel.check("rec_prep_start")?;
     config.validate()?;
     if regions.is_empty() {
@@ -102,7 +126,6 @@ pub fn prepare_rec_batch_tensor(
     let align = config.width_align_multiple;
     let mut scaled_crops: Vec<ImageBuffer> = Vec::with_capacity(regions.len());
     let mut valid_widths: Vec<u32> = Vec::with_capacity(regions.len());
-    let mut max_w = align;
 
     for (idx, region) in regions.iter().enumerate() {
         if idx % 16 == 0 {
@@ -125,10 +148,6 @@ pub fn prepare_rec_batch_tensor(
             .ceil()
             .max(f64::from(align)) as u32;
         let clamped_w = aspect_w.min(config.rec_max_width);
-        let aligned_w = clamped_w
-            .div_ceil(align)
-            .saturating_mul(align)
-            .min(config.rec_max_width.max(align));
 
         let resized = scale_document_image(
             &crop,
@@ -139,23 +158,66 @@ pub fn prepare_rec_batch_tensor(
         .image;
 
         valid_widths.push(clamped_w);
-        max_w = max_w.max(aligned_w);
         scaled_crops.push(resized);
     }
 
-    let batch_size = scaled_crops.len();
+    Ok((scaled_crops, valid_widths))
+}
+
+/// Groups crop indices into width-sorted mini-batches of at most `max_batch_size` items (`v1.2-1.3.1`).
+///
+/// Sorting by width before chunking minimizes wasted right-edge zero-padding across mixed
+/// short/long text lines on dense pages.
+pub fn group_indices_into_width_buckets(
+    valid_widths: &[u32],
+    max_batch_size: usize,
+) -> Vec<Vec<usize>> {
+    if valid_widths.is_empty() {
+        return Vec::new();
+    }
+    let chunk = max_batch_size.max(1);
+    let mut order: Vec<usize> = (0..valid_widths.len()).collect();
+    order.sort_by_key(|&idx| (valid_widths[idx], idx));
+    order.chunks(chunk).map(|c| c.to_vec()).collect()
+}
+
+/// Packs pre-scaled crops into a padded `[B, 3, H, W_bucket]` `f32` tensor normalized to `[-1.0, 1.0]`.
+pub fn pack_rec_crops_into_tensor(
+    crops: &[&ImageBuffer],
+    valid_widths: &[u32],
+    config: &CtcConfig,
+) -> DocIntelResult<(TensorValue, u32)> {
+    config.validate()?;
+    if crops.is_empty() || crops.len() != valid_widths.len() {
+        return Err(DocIntelError::invalid_input(
+            "EMPTY_REC_REGIONS",
+            "non-empty matching crops and valid_widths are required to pack recognizer tensor",
+        ));
+    }
+    let target_h = config.rec_image_height;
+    let align = config.width_align_multiple;
+    let mut max_w = align;
+    for &w in valid_widths {
+        let aligned = w
+            .div_ceil(align)
+            .saturating_mul(align)
+            .min(config.rec_max_width.max(align));
+        max_w = max_w.max(aligned);
+    }
+
+    let batch_size = crops.len();
     let plane_elems = (target_h as usize) * (max_w as usize);
     let sample_elems = 3 * plane_elems;
     let mut tensor_data = vec![0.0f32; batch_size * sample_elems];
 
-    for (b_idx, crop) in scaled_crops.iter().enumerate() {
+    for (b_idx, crop) in crops.iter().enumerate() {
         let rgb = crop.to_rgb8();
-        let cw = crop.width as usize;
-        let ch = crop.height as usize;
+        let cw = (crop.width as usize).min(max_w as usize);
+        let ch = (crop.height as usize).min(target_h as usize);
         let base = b_idx * sample_elems;
 
         for y in 0..ch {
-            let src_row = y * cw * 3;
+            let src_row = y * (crop.width as usize) * 3;
             let dst_row = y * (max_w as usize);
             for x in 0..cw {
                 let px = &rgb[src_row + x * 3..][..3];
@@ -172,6 +234,146 @@ pub fn prepare_rec_batch_tensor(
         &[batch_size, 3, target_h as usize, max_w as usize],
         tensor_data,
     )?;
+    Ok((tensor, max_w))
+}
+
+/// Packs text-line crops into PaddleOCR angle-classifier `[B, 3, cls_h, cls_w]` tensor
+/// (`48x192` standard PP-OCR cls input), normalized to `[-1.0, 1.0]` with right-edge zero padding.
+pub fn prepare_cls_batch_tensor(
+    crops: &[&ImageBuffer],
+    cls_h: u32,
+    cls_w: u32,
+    limits: &ResourceLimits,
+    cancel: &CancelToken,
+) -> DocIntelResult<TensorValue> {
+    cancel.check("cls_prep_start")?;
+    if crops.is_empty() || cls_h < 8 || cls_w < 16 {
+        return Err(DocIntelError::invalid_input(
+            "INVALID_CLS_BATCH",
+            "cls batch requires at least one crop and dimensions >= 8x16",
+        ));
+    }
+    let batch_size = crops.len();
+    let plane_elems = (cls_h as usize) * (cls_w as usize);
+    let sample_elems = 3 * plane_elems;
+    let mut tensor_data = vec![0.0f32; batch_size * sample_elems];
+
+    for (b_idx, crop) in crops.iter().enumerate() {
+        if b_idx % 8 == 0 {
+            cancel.check("cls_prep_crop")?;
+        }
+        let cw = crop.width.max(1);
+        let ch = crop.height.max(1);
+        let scaled_w = ((f64::from(cw) * f64::from(cls_h)) / f64::from(ch))
+            .ceil()
+            .clamp(1.0, f64::from(cls_w)) as u32;
+        let resized = if crop.width == scaled_w && crop.height == cls_h {
+            (*crop).clone()
+        } else {
+            scale_document_image(
+                crop,
+                &ScalingConfig::lanczos3(scaled_w, cls_h),
+                limits,
+                cancel,
+            )?
+            .image
+        };
+        let rgb = resized.to_rgb8();
+        let rw = (resized.width as usize).min(cls_w as usize);
+        let rh = (resized.height as usize).min(cls_h as usize);
+        let base = b_idx * sample_elems;
+        for y in 0..rh {
+            let src_row = y * (resized.width as usize) * 3;
+            let dst_row = y * (cls_w as usize);
+            for x in 0..rw {
+                let px = &rgb[src_row + x * 3..][..3];
+                tensor_data[base + dst_row + x] = (f32::from(px[0]) / 255.0 - 0.5) / 0.5;
+                tensor_data[base + plane_elems + dst_row + x] =
+                    (f32::from(px[1]) / 255.0 - 0.5) / 0.5;
+                tensor_data[base + 2 * plane_elems + dst_row + x] =
+                    (f32::from(px[2]) / 255.0 - 0.5) / 0.5;
+            }
+        }
+    }
+
+    TensorValue::from_f32(
+        &[batch_size, 3, cls_h as usize, cls_w as usize],
+        tensor_data,
+    )
+}
+
+/// Decodes PaddleOCR angle-classifier `[B, 2]` outputs into per-crop `rotate_180` decisions.
+///
+/// Supports both pre-softmax probabilities (`[p0, p180]`) and raw logits. A crop is marked for
+/// `180°` rotation when class `1` (`180°`) exceeds class `0` (`0°`) and `prob_180 >= threshold`.
+pub fn classify_crop_orientations_180(
+    logits: &TensorValue,
+    expected_batch: usize,
+    threshold: f32,
+) -> DocIntelResult<Vec<bool>> {
+    let Some(arr) = logits.as_f32() else {
+        return Err(DocIntelError::invalid_input(
+            "INVALID_CLS_TENSOR",
+            "classifier output tensor must be float32",
+        ));
+    };
+    let shape = arr.shape();
+    let flat = arr.as_slice().ok_or_else(|| {
+        DocIntelError::invalid_input("NON_CONTIGUOUS_CLS", "classifier logits must be contiguous")
+    })?;
+    let (batch_n, classes) = match shape {
+        [b, c] => (*b, *c),
+        [c] => (1, *c),
+        _ => {
+            return Err(DocIntelError::invalid_input(
+                "UNSUPPORTED_CLS_SHAPE",
+                format!("unsupported classifier output shape {shape:?}"),
+            ));
+        }
+    };
+    if batch_n != expected_batch || classes < 2 {
+        return Err(DocIntelError::invalid_input(
+            "CLS_BATCH_MISMATCH",
+            format!(
+                "classifier output shape {shape:?} does not match expected batch {expected_batch} with >=2 classes"
+            ),
+        ));
+    }
+
+    let mut flips = Vec::with_capacity(batch_n);
+    for b in 0..batch_n {
+        let row = &flat[b * classes..(b + 1) * classes];
+        let v0 = row[0];
+        let v1 = row[1];
+        let already_probs = (0.0..=1.001).contains(&v0)
+            && (0.0..=1.001).contains(&v1)
+            && ((v0 + v1) - 1.0).abs() <= 0.05;
+        let prob_180 = if already_probs {
+            v1.clamp(0.0, 1.0)
+        } else {
+            let max_v = v0.max(v1);
+            let e0 = (v0 - max_v).exp();
+            let e1 = (v1 - max_v).exp();
+            e1 / (e0 + e1).max(1e-12)
+        };
+        flips.push(prob_180 >= threshold && v1 > v0);
+    }
+    Ok(flips)
+}
+
+/// Crops `regions` cleanly from `img` (perspective-rectifying tilted quads when `|angle| > 2.5°`),
+/// scales preserving aspect ratio to `config.rec_image_height`, normalizes pixels to `[-1.0, 1.0]`,
+/// and returns a packed `[B, 3, H, W_max]` NCHW `f32` tensor alongside exact valid widths.
+pub fn prepare_rec_batch_tensor(
+    img: &ImageBuffer,
+    regions: &[DetectedTextRegion],
+    config: &CtcConfig,
+    limits: &ResourceLimits,
+    cancel: &CancelToken,
+) -> DocIntelResult<(TensorValue, Vec<u32>, u32)> {
+    let (scaled_crops, valid_widths) = extract_rec_crops(img, regions, config, limits, cancel)?;
+    let refs: Vec<&ImageBuffer> = scaled_crops.iter().collect();
+    let (tensor, max_w) = pack_rec_crops_into_tensor(&refs, &valid_widths, config)?;
     Ok((tensor, valid_widths, max_w))
 }
 

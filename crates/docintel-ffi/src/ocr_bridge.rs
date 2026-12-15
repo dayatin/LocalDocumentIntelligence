@@ -17,8 +17,8 @@ use docintel_core::ai::{
 };
 use docintel_core::image::{decode_image_from_file, ImageBuffer, ImageDecodeOptions, PixelFormat};
 use docintel_core::ocr::{
-    LocalOcrModelRegistry, OcrEngine, OcrModelArtifact, OcrModelManifest, OcrModelRole,
-    PaddleOcrEngine, PaddleOrtRuntimeLink, TesseractOcrEngine,
+    LocalOcrModelRegistry, OcrEngine, OcrEngineCache, OcrEngineCacheKey, OcrModelArtifact,
+    OcrModelManifest, OcrModelRole, PaddleOcrEngine, PaddleOrtRuntimeLink, TesseractOcrEngine,
 };
 use docintel_core::pdf::{PdfEngine, PdfHandle, PdfiumEngine, RenderRequest};
 use docintel_models::{
@@ -30,7 +30,37 @@ use docintel_types::{
 
 static ORT_RUNTIME_CACHE: LazyLock<Mutex<Option<Arc<dyn InferenceRuntime>>>> =
     LazyLock::new(|| Mutex::new(None));
+static OCR_ENGINE_CACHE: LazyLock<OcrEngineCache> = LazyLock::new(|| OcrEngineCache::new(4));
 static ATOMIC_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Thin adapter allowing callers expecting `Box<dyn OcrEngine>` to share a cached `Arc<dyn OcrEngine>`.
+struct SharedOcrEngine(Arc<dyn OcrEngine>);
+
+impl OcrEngine for SharedOcrEngine {
+    fn engine_id(&self) -> &'static str {
+        self.0.engine_id()
+    }
+
+    fn recognize_page(
+        &self,
+        img: &ImageBuffer,
+        opts: &docintel_core::ocr::OcrOptions,
+        cancel: &CancelToken,
+    ) -> DocIntelResult<docintel_core::ocr::PageOcrResult> {
+        self.0.recognize_page(img, opts, cancel)
+    }
+}
+
+/// Invalidates cached OCR engines (optionally scoped to a specific `models_dir`).
+#[allow(dead_code)]
+pub(crate) fn invalidate_cached_ocr_engines(models_dir: Option<&str>) {
+    match models_dir {
+        Some(dir) => {
+            let _ = OCR_ENGINE_CACHE.invalidate_models_dir(dir);
+        }
+        None => OCR_ENGINE_CACHE.clear(),
+    }
+}
 
 /// Resolved OCR bridge state built offline from `models_dir`.
 pub(crate) struct BridgedOcrCatalog {
@@ -531,66 +561,94 @@ fn select_pack_id_for_languages(
     None
 }
 
-/// Instantiates a live offline `OcrEngine` with an explicit ONNX execution-provider preference.
+/// Resolves (or reuses from the process-wide [`OcrEngineCache`]) a live offline `OcrEngine`
+/// with an explicit ONNX execution-provider preference (`v1.2-1.3.1`).
+pub(crate) fn get_or_build_local_ocr_engine_with_ep(
+    models_dir: &str,
+    languages: &[String],
+    device_tier: DeviceTier,
+    ep_pref: ExecutionProviderPref,
+) -> DocIntelResult<Arc<dyn OcrEngine>> {
+    let langs = normalize_ocr_languages(languages);
+    let cache_key = OcrEngineCacheKey::new(models_dir, &langs, ep_pref, device_tier);
+    OCR_ENGINE_CACHE.get_or_try_insert(cache_key, || {
+        let limits = ResourceLimits::for_tier(device_tier);
+        let bridged = bridge_models_catalog_to_ocr_registry(models_dir)?;
+
+        if !bridged.ready_pack_ids.is_empty() {
+            let preferred_tier = device_tier_to_model_pref(device_tier);
+            if let Some(pack_id) = select_pack_id_for_languages(&bridged, &langs, preferred_tier) {
+                match get_or_init_ort_runtime() {
+                    Ok(runtime) => {
+                        let link = Arc::new(PaddleOrtRuntimeLink::from_registry(
+                            runtime,
+                            &bridged.registry,
+                            &pack_id,
+                            &langs,
+                            ep_pref,
+                        )?);
+                        let det_input_name = link
+                            .describe_session(link.det_session_id())?
+                            .inputs
+                            .first()
+                            .map(|t| t.name.clone())
+                            .unwrap_or_else(|| "x".to_string());
+                        let rec_input_name = link
+                            .describe_session(link.rec_session_id())?
+                            .inputs
+                            .first()
+                            .map(|t| t.name.clone())
+                            .unwrap_or_else(|| "x".to_string());
+                        let mut engine = PaddleOcrEngine::new(
+                            Arc::clone(&link),
+                            det_input_name,
+                            rec_input_name,
+                            limits,
+                        )?;
+                        if let Some(cls_id) = link.cls_session_id() {
+                            if let Ok(desc) = link.describe_session(cls_id) {
+                                if let Some(first_input) = desc.inputs.first() {
+                                    engine =
+                                        engine.with_cls_input_name(first_input.name.clone())?;
+                                }
+                            }
+                        }
+                        return Ok(Arc::new(engine) as Arc<dyn OcrEngine>);
+                    }
+                    Err(ort_err) => {
+                        if let Ok(tess) = TesseractOcrEngine::discover(None, limits) {
+                            return Ok(Arc::new(tess) as Arc<dyn OcrEngine>);
+                        }
+                        return Err(ort_err);
+                    }
+                }
+            }
+        }
+
+        if let Ok(tess) = TesseractOcrEngine::discover(None, limits) {
+            return Ok(Arc::new(tess) as Arc<dyn OcrEngine>);
+        }
+
+        Err(DocIntelError::ModelUnavailable {
+            model_id: format!(
+                "ocr:{}:no verified PaddleOCR bundle installed in '{}' and Tesseract CLI not found",
+                langs.join("+"),
+                models_dir.trim()
+            ),
+        })
+    })
+}
+
+/// Instantiates (or reuses from [`OcrEngineCache`]) a live offline `OcrEngine` with an explicit ONNX EP preference.
 pub(crate) fn build_local_ocr_engine_with_ep(
     models_dir: &str,
     languages: &[String],
     device_tier: DeviceTier,
     ep_pref: ExecutionProviderPref,
 ) -> DocIntelResult<Box<dyn OcrEngine>> {
-    let langs = normalize_ocr_languages(languages);
-    let limits = ResourceLimits::for_tier(device_tier);
-    let bridged = bridge_models_catalog_to_ocr_registry(models_dir)?;
-
-    if !bridged.ready_pack_ids.is_empty() {
-        let preferred_tier = device_tier_to_model_pref(device_tier);
-        if let Some(pack_id) = select_pack_id_for_languages(&bridged, &langs, preferred_tier) {
-            match get_or_init_ort_runtime() {
-                Ok(runtime) => {
-                    let link = Arc::new(PaddleOrtRuntimeLink::from_registry(
-                        runtime,
-                        &bridged.registry,
-                        &pack_id,
-                        &langs,
-                        ep_pref,
-                    )?);
-                    let det_input_name = link
-                        .describe_session(link.det_session_id())?
-                        .inputs
-                        .first()
-                        .map(|t| t.name.clone())
-                        .unwrap_or_else(|| "x".to_string());
-                    let rec_input_name = link
-                        .describe_session(link.rec_session_id())?
-                        .inputs
-                        .first()
-                        .map(|t| t.name.clone())
-                        .unwrap_or_else(|| "x".to_string());
-                    let engine =
-                        PaddleOcrEngine::new(link, det_input_name, rec_input_name, limits)?;
-                    return Ok(Box::new(engine));
-                }
-                Err(ort_err) => {
-                    if let Ok(tess) = TesseractOcrEngine::discover(None, limits) {
-                        return Ok(Box::new(tess));
-                    }
-                    return Err(ort_err);
-                }
-            }
-        }
-    }
-
-    if let Ok(tess) = TesseractOcrEngine::discover(None, limits) {
-        return Ok(Box::new(tess));
-    }
-
-    Err(DocIntelError::ModelUnavailable {
-        model_id: format!(
-            "ocr:{}:no verified PaddleOCR bundle installed in '{}' and Tesseract CLI not found",
-            langs.join("+"),
-            models_dir.trim()
-        ),
-    })
+    let shared =
+        get_or_build_local_ocr_engine_with_ep(models_dir, languages, device_tier, ep_pref)?;
+    Ok(Box::new(SharedOcrEngine(shared)))
 }
 
 /// Instantiates a live offline `OcrEngine` using automatic ONNX execution-provider selection.

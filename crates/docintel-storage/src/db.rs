@@ -64,6 +64,28 @@ pub struct FtsSearchHit {
     pub bm25_score: f64,
 }
 
+/// Persisted OCR page cache row (`ocr_page_cache` table, `v1.2-1.3.1`).
+///
+/// Keyed by `(content_sha256, engine_version, language_key)` so identical scanned page bitmaps
+/// are never re-OCRed unnecessarily across repeated runs or batch retries.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OcrPageCacheEntry {
+    /// Hex SHA-256 of the normalized page/image content bytes.
+    pub content_sha256: String,
+    /// OCR engine identifier + pack version (e.g., `"paddle_ort_v1:ppocr-v4-en"`).
+    pub engine_version: String,
+    /// Canonical sorted language key (e.g., `"en"` or `"en+fr"`).
+    pub language_key: String,
+    /// Serialized [`docintel_ocr::PageOcrResult`] JSON payload.
+    pub ocr_json: String,
+    /// Mean OCR confidence (`0.0..=1.0`).
+    pub mean_confidence: f64,
+    /// Unix epoch seconds when cached.
+    pub created_at: i64,
+    /// Unix epoch seconds when last hit (used for bounded LRU eviction).
+    pub last_accessed_at: i64,
+}
+
 /// Persisted background processing job row (`jobs` table).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobRecord {
@@ -751,6 +773,111 @@ impl LocalDatabase {
             .map_err(|err| map_sqlite_err("MODEL_GET", err))
     }
 
+    /// Looks up a cached OCR page result by `(content_sha256, engine_version, language_key)`.
+    ///
+    /// Updates `last_accessed_at` to `now_ts` on hit so LRU pruning keeps active entries warm.
+    pub fn get_ocr_page_cache(
+        &self,
+        content_sha256: &str,
+        engine_version: &str,
+        language_key: &str,
+        now_ts: i64,
+    ) -> DocIntelResult<Option<OcrPageCacheEntry>> {
+        let hit = self
+            .conn
+            .query_row(
+                "SELECT content_sha256, engine_version, language_key, ocr_json, mean_confidence, created_at, last_accessed_at
+                 FROM ocr_page_cache
+                 WHERE content_sha256 = ?1 AND engine_version = ?2 AND language_key = ?3",
+                params![content_sha256, engine_version, language_key],
+                |row| {
+                    Ok(OcrPageCacheEntry {
+                        content_sha256: row.get(0)?,
+                        engine_version: row.get(1)?,
+                        language_key: row.get(2)?,
+                        ocr_json: row.get(3)?,
+                        mean_confidence: row.get(4)?,
+                        created_at: row.get(5)?,
+                        last_accessed_at: row.get(6)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|err| map_sqlite_err("OCR_CACHE_GET", err))?;
+
+        if let Some(mut entry) = hit {
+            let _ = self.conn.execute(
+                "UPDATE ocr_page_cache SET last_accessed_at = ?4
+                 WHERE content_sha256 = ?1 AND engine_version = ?2 AND language_key = ?3",
+                params![content_sha256, engine_version, language_key, now_ts],
+            );
+            entry.last_accessed_at = now_ts;
+            return Ok(Some(entry));
+        }
+        Ok(None)
+    }
+
+    /// Inserts or replaces an [`OcrPageCacheEntry`] keyed by `(content_sha256, engine_version, language_key)`.
+    pub fn put_ocr_page_cache(&self, entry: &OcrPageCacheEntry) -> DocIntelResult<()> {
+        if entry.content_sha256.trim().is_empty()
+            || entry.engine_version.trim().is_empty()
+            || entry.language_key.trim().is_empty()
+        {
+            return Err(DocIntelError::invalid_input(
+                "INVALID_OCR_CACHE_KEY",
+                "OCR cache key fields must not be empty",
+            ));
+        }
+        self.conn
+            .execute(
+                "INSERT INTO ocr_page_cache
+                    (content_sha256, engine_version, language_key, ocr_json, mean_confidence, created_at, last_accessed_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(content_sha256, engine_version, language_key) DO UPDATE SET
+                    ocr_json = excluded.ocr_json,
+                    mean_confidence = excluded.mean_confidence,
+                    last_accessed_at = excluded.last_accessed_at",
+                params![
+                    entry.content_sha256,
+                    entry.engine_version,
+                    entry.language_key,
+                    entry.ocr_json,
+                    entry.mean_confidence.clamp(0.0, 1.0),
+                    entry.created_at,
+                    entry.last_accessed_at,
+                ],
+            )
+            .map_err(|err| map_sqlite_err("OCR_CACHE_PUT", err))?;
+        Ok(())
+    }
+
+    /// Evicts the least-recently-accessed `ocr_page_cache` rows when total count exceeds `max_entries`.
+    pub fn prune_ocr_page_cache(&self, max_entries: usize) -> DocIntelResult<usize> {
+        let keep = i64::try_from(max_entries).unwrap_or(i64::MAX);
+        let deleted = self
+            .conn
+            .execute(
+                "DELETE FROM ocr_page_cache
+                 WHERE rowid NOT IN (
+                     SELECT rowid FROM ocr_page_cache
+                     ORDER BY last_accessed_at DESC, rowid DESC
+                     LIMIT ?1
+                 )",
+                params![keep],
+            )
+            .map_err(|err| map_sqlite_err("OCR_CACHE_PRUNE", err))?;
+        Ok(deleted)
+    }
+
+    /// Clears all entries from `ocr_page_cache` and returns the number of deleted rows.
+    pub fn clear_ocr_page_cache(&self) -> DocIntelResult<usize> {
+        let deleted = self
+            .conn
+            .execute("DELETE FROM ocr_page_cache", [])
+            .map_err(|err| map_sqlite_err("OCR_CACHE_CLEAR", err))?;
+        Ok(deleted)
+    }
+
     /// Exposes underlying connection for crate-internal extensions (e.g., SQLCipher rekey).
     #[allow(dead_code)]
     pub(crate) fn connection(&self) -> &Connection {
@@ -894,7 +1021,7 @@ mod tests {
             let db = LocalDatabase::open(&db_path);
             assert!(db.is_ok());
             if let Ok(conn) = db {
-                assert_eq!(conn.schema_version(), Ok(1));
+                assert_eq!(conn.schema_version(), Ok(2));
                 assert!(conn
                     .set_setting("offline_lock", "true", 1_700_000_000)
                     .is_ok());
@@ -905,7 +1032,7 @@ mod tests {
         let reopened = LocalDatabase::open(&db_path);
         assert!(reopened.is_ok());
         if let Ok(conn) = reopened {
-            assert_eq!(conn.schema_version(), Ok(1));
+            assert_eq!(conn.schema_version(), Ok(2));
             assert_eq!(
                 conn.get_setting("offline_lock"),
                 Ok(Some("true".to_string()))
@@ -1082,5 +1209,76 @@ mod tests {
         assert_eq!(db.delete_document(&doc_1.id), Ok(true));
         assert_eq!(db.count_indexed_pages(), Ok(0));
         assert_eq!(db.count_documents_referencing_blob(&doc_1.blob_path), Ok(0));
+    }
+
+    #[test]
+    fn ocr_page_cache_supports_sha256_lookup_isolation_and_lru_pruning() {
+        let db = LocalDatabase::open_in_memory();
+        assert!(db.is_ok());
+        let Ok(db) = db else {
+            return;
+        };
+        assert_eq!(db.schema_version(), Ok(2));
+
+        let entry_a = OcrPageCacheEntry {
+            content_sha256: "a".repeat(64),
+            engine_version: "paddle_ort_v1:ppocr-v4-en".to_string(),
+            language_key: "en".to_string(),
+            ocr_json: r#"{"full_text":"Invoice 001"}"#.to_string(),
+            mean_confidence: 0.96,
+            created_at: 100,
+            last_accessed_at: 100,
+        };
+        let entry_b = OcrPageCacheEntry {
+            content_sha256: "b".repeat(64),
+            engine_version: "paddle_ort_v1:ppocr-v4-en".to_string(),
+            language_key: "en".to_string(),
+            ocr_json: r#"{"full_text":"Invoice 002"}"#.to_string(),
+            mean_confidence: 0.91,
+            created_at: 200,
+            last_accessed_at: 200,
+        };
+        let entry_c = OcrPageCacheEntry {
+            content_sha256: "c".repeat(64),
+            engine_version: "paddle_ort_v1:ppocr-v4-en".to_string(),
+            language_key: "en+fr".to_string(),
+            ocr_json: r#"{"full_text":"Facture 003"}"#.to_string(),
+            mean_confidence: 0.94,
+            created_at: 300,
+            last_accessed_at: 300,
+        };
+
+        assert!(db.put_ocr_page_cache(&entry_a).is_ok());
+        assert!(db.put_ocr_page_cache(&entry_b).is_ok());
+        assert!(db.put_ocr_page_cache(&entry_c).is_ok());
+
+        // Cache miss on different language key for same SHA-256
+        assert_eq!(
+            db.get_ocr_page_cache(&entry_a.content_sha256, &entry_a.engine_version, "fr", 400),
+            Ok(None)
+        );
+
+        // Hit on entry_a bumps its last_accessed_at to 400 so entry_b becomes LRU
+        let hit_a = db.get_ocr_page_cache(
+            &entry_a.content_sha256,
+            &entry_a.engine_version,
+            &entry_a.language_key,
+            400,
+        );
+        assert!(
+            matches!(hit_a, Ok(Some(ref e)) if e.ocr_json.contains("Invoice 001") && e.last_accessed_at == 400)
+        );
+
+        // Prune to 2 entries -> entry_b (ts=200) evicted, entry_a (ts=400) & entry_c (ts=300) kept
+        assert_eq!(db.prune_ocr_page_cache(2), Ok(1));
+        assert_eq!(
+            db.get_ocr_page_cache(&entry_b.content_sha256, &entry_b.engine_version, "en", 500),
+            Ok(None)
+        );
+        assert!(matches!(
+            db.get_ocr_page_cache(&entry_a.content_sha256, &entry_a.engine_version, "en", 500),
+            Ok(Some(_))
+        ));
+        assert_eq!(db.clear_ocr_page_cache(), Ok(2));
     }
 }
