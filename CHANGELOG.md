@@ -936,3 +936,17 @@
   - `docs/audit/v1.2-universal-ocr-gap-analysis.md`: Published line-cited root-cause gap analysis covering reusable production assets, 4 critical `searchable.rs` defects, ONNX session reload/cls/batching/cache gaps, BMP/multi-page TIFF/orientation gaps, batch persistence/isolation gaps, and Flutter UI/navigation/models-dir bugs.
   - `ROADMAP.md`, `PROJECT_STATUS.md`, `TODO.md`, `CHANGELOG.md`: Added `11` independently verifiable `v1.2` subphases (`v1.2-0.1.1`..`v1.2-4.1.1`, tickets `[V1.2-1]`..`[V1.2-11]`) with complexity ratings, time/token budgets, and semantic acceptance criteria.
 - **Verification:** `python scripts/verify_platform_matrix.py` (`5/5`), `python scripts/verify_requirements_traceability.py` (`87/87` `APPROVED`), and tracked Markdown relative link audit (`0` broken links).
+
+
+## [Subphase v1.2-1.1.1] - Hardened Searchable PDF Generator (`docintel-pdf`: Fonts, >254 Unicode, `/Rotate`, Streaming Compression) (`VERIFIED` — Completes Phase `v1.2-1.1`)
+- **Subphase `v1.2-0.1.1` Status Updated:** Marked `APPROVED` (commit `f52a7ec`) upon explicit user `proceed` approval.
+- **Objective:** Eliminate all 4 critical defects in `crates/docintel-pdf/src/searchable.rs` identified in `docs/audit/v1.2-universal-ocr-gap-analysis.md` and introduce streaming compressed raster PDF assembly.
+- **Changes:**
+  - `crates/docintel-pdf/Cargo.toml`, `Cargo.lock`, `THIRD_PARTY_NOTICES.md`: Wired already-locked workspace `flate2` into `docintel-pdf` (zero new crates) and synchronized notices.
+  - `crates/docintel-pdf/src/{searchable,lib}.rs`:
+    - Replaced `/F1`/`/F3` with collision-free `/DocIntelOcrF1` & `/DocIntelOcrU0..N` while cloning inherited `/Resources`.
+    - Replaced 254-glyph cap with multi-plane `UnicodeType3Atlas` + full WinAnsi `0x80..=0x9F` punctuation mapping.
+    - Added `/Parent`-walked `/CropBox`/`/MediaBox`/`/Rotate` (`0°`/`90°`/`180°`/`270°`) `PageGeometry::text_matrix`.
+    - Added streaming `SearchablePdfWriter` (`RasterImageCompression::Flate` & `Jpeg`, compressed content streams, `finish_to_file_atomic`) so only 1 uncompressed page frame is ever held in RAM.
+    - Added 4 PDFium round-trip tests verifying `/F1`/`/F3` immunity, 320 unique CJK chars + WinAnsi `0x80..=0x9F`, `/Rotate 0/90/180/270` + inherited Letter `/MediaBox`, and `Flate`/`Jpeg` >= 5x compression.
+- **Verification:** `cargo fmt --all -- --check` ok, `cargo clippy --workspace --all-targets -- -D warnings` (`0`), `cargo deny --offline check --hide-inclusion-graph` ok, `cargo test --workspace --locked` (`217/217` across `27` runners), `generate_sbom.py --check-policy --check-notices` (`384` components, `0` violations), `verify_platform_matrix.py` (`5/5`), `verify_requirements_traceability.py` (`87/87` `APPROVED`), and `0` broken tracked `.md` links.

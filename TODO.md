@@ -191,3 +191,8 @@
 - [ ] `[V1.2-9]` Build dedicated Batch Processing Centre UI (`app/lib/features/ocr/`) keeping Scan Restoration Studio intact, with live speed/ETA/page telemetry and all queue lifecycle & export controls (`v1.2-3.2.1`).
 - [ ] `[V1.2-10]` Enhance `DocumentViewerScreen` with OCR Selected Pages, Searchable PDF for images/non-Library PDFs/selected pages, View/Copy/Export Extracted Text, per-run language/DPI/preprocess options, and original-vs-OCR comparison (`v1.2-3.3.1`).
 - [ ] `[V1.2-11]` Execute all 15 offline E2E acceptance tests, corpus CER/WER, large-PDF CPU/EP benchmarks, independent review, and `v1.2.0` manifest/SBOM alignment & sign-off (`v1.2-4.1.1`).
+
+
+## 2026-12-15 — Subphase `v1.2-1.1.1`
+
+- [x] `[V1.2-2]` Resolved in Subphase `v1.2-1.1.1` (completing Phase `v1.2-1.1`): hardened `crates/docintel-pdf/src/searchable.rs` with collision-free `/DocIntelOcrF1` & `/DocIntelOcrU*` font resources (cloning inherited `/Resources`), multi-plane `UnicodeType3Atlas` (>254 unique Unicode glyphs/page + WinAnsi `0x80..=0x9F`), `/Parent`-walked `/CropBox`/`/MediaBox`/`/Rotate` (`0°`/`90°`/`180°`/`270°`) text matrices, and streaming compressed `SearchablePdfWriter` (`FlateDecode` / `DCTDecode` JPEG); verified `217/217` Rust workspace tests (`27` runners, incl. `32/32` `docintel-pdf` PDFium round-trip tests), `cargo fmt`/`clippy -- -D warnings`/`deny --offline` ok, `generate_sbom.py --check-policy --check-notices` (`384` components, `0` violations), `5/5` matrix, `87/87` traceability, and `0` broken tracked `.md` links.

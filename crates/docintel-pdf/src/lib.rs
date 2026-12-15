@@ -52,7 +52,7 @@ pub use redaction::{
 };
 pub use searchable::{
     build_searchable_pdf_from_rgb_pages, overlay_invisible_text_layer_on_pdf, InvisibleTextSpan,
-    SearchablePageTextLayer, SearchableRasterPage,
+    RasterImageCompression, SearchablePageTextLayer, SearchablePdfWriter, SearchableRasterPage,
 };
 pub use tile_cache::{TileCache, TileCacheStats, TileKey};
 pub use tiled_renderer::{

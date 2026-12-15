@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 docintel-types.workspace = true
+flate2.workspace = true
 image.workspace = true
 lopdf.workspace = true
 pdf-writer.workspace = true

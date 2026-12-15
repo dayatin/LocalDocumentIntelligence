@@ -691,6 +691,7 @@ name = "docintel-pdf"
 version = "1.1.0"
 dependencies = [
  "docintel-types",
+ "flate2",
  "image",
  "lopdf",
  "pdf-writer",
