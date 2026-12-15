@@ -182,10 +182,22 @@ fn measure_max_object_nesting_depth(doc: &Document, max_allowed: u32) -> DocInte
                             }
                         }
                         Object::Dictionary(dict) => {
-                            for (_, value) in dict.iter() {
+                            let is_outline_item = dict.has(b"Title")
+                                && (dict.has(b"Parent") || dict.has(b"Dest") || dict.has(b"A"));
+                            for (key, value) in dict.iter() {
+                                let is_outline_sibling = is_outline_item
+                                    && matches!(
+                                        key.as_slice(),
+                                        b"Next" | b"Prev" | b"Parent" | b"Last"
+                                    );
+                                let next_depth = if is_outline_sibling {
+                                    abs_depth
+                                } else {
+                                    abs_depth.saturating_add(1)
+                                };
                                 work.push(WorkItem::Visit {
                                     obj: value,
-                                    abs_depth: abs_depth.saturating_add(1),
+                                    abs_depth: next_depth,
                                 });
                             }
                         }
@@ -276,5 +288,65 @@ mod tests {
             validate_pdf_bytes(&nested_bomb, &limits),
             Err(DocIntelError::ResourceLimitExceeded { limit_name, .. }) if limit_name == "max_pdf_object_nesting_depth"
         ));
+
+        // Valid multi-page PDF with 200 `/Outlines` siblings linked via `/Next`/`/Prev`
+        // must pass `validate_pdf_bytes` cleanly without exceeding `max_pdf_object_nesting_depth`.
+        let many_outlines = build_multipage_pdf_with_flat_outlines(200);
+        assert_eq!(validate_pdf_bytes(&many_outlines, &limits), Ok(200));
+    }
+
+    fn build_multipage_pdf_with_flat_outlines(page_count: usize) -> Vec<u8> {
+        use pdf_writer::{Finish, Pdf, Rect, Ref, TextStr};
+
+        let mut pdf = Pdf::new();
+        let catalog_id = Ref::new(1);
+        let page_tree_id = Ref::new(2);
+        let outlines_id = Ref::new(3);
+        let mut next_id = 4i32;
+
+        let mut page_ids = Vec::with_capacity(page_count);
+        for _ in 0..page_count {
+            let pid = Ref::new(next_id);
+            next_id += 1;
+            let mut page = pdf.page(pid);
+            page.media_box(Rect::new(0.0, 0.0, 595.0, 842.0));
+            page.parent(page_tree_id);
+            page.finish();
+            page_ids.push(pid);
+        }
+
+        let item_ids: Vec<Ref> = (0..page_count)
+            .map(|_| {
+                let r = Ref::new(next_id);
+                next_id += 1;
+                r
+            })
+            .collect();
+
+        pdf.catalog(catalog_id)
+            .pages(page_tree_id)
+            .outlines(outlines_id);
+        pdf.pages(page_tree_id)
+            .kids(page_ids.iter().copied())
+            .count(i32::try_from(page_count).unwrap_or(0));
+        pdf.outline(outlines_id)
+            .first(item_ids[0])
+            .last(item_ids[item_ids.len() - 1])
+            .count(i32::try_from(page_count).unwrap_or(0));
+
+        for i in 0..page_count {
+            let mut item = pdf.outline_item(item_ids[i]);
+            item.title(TextStr(&format!("Section {}", i + 1)));
+            item.parent(outlines_id);
+            if i > 0 {
+                item.prev(item_ids[i - 1]);
+            }
+            if i + 1 < page_count {
+                item.next(item_ids[i + 1]);
+            }
+            item.dest().page(page_ids[i]).xyz(0.0, 842.0, None);
+        }
+
+        pdf.finish()
     }
 }

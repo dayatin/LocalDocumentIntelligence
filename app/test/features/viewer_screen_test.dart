@@ -1667,6 +1667,39 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(backend.ocrPageCallCount, 1);
+    expect(
+      find.byKey(const Key('viewer-clean-digital-page-image')),
+      findsOneWidget,
+    );
+    expect(find.byKey(const Key('viewer-clean-digital-banner')), findsOneWidget);
+    expect(
+      find.byKey(const Key('inspector-clean-digital-ready-banner')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const Key('inspector-scanned-pending-ocr-banner')),
+      findsNothing,
+    );
+
+    // Switching back to Original Scan hides clean digital image, then Clean Digital restores it.
+    await tester.tap(find.byKey(const Key('viewer-canvas-mode-original')));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const Key('viewer-clean-digital-page-image')),
+      findsNothing,
+    );
+    // Scroll back up to cleanChip with centered alignment before tapping.
+    await tester.ensureVisible(
+      find.byKey(const Key('inspector-clean-digital-ready-banner')),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('viewer-canvas-mode-clean')));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const Key('viewer-clean-digital-page-image')),
+      findsOneWidget,
+    );
+
     expect(find.byKey(const Key('inspector-ocr-result-card')), findsOneWidget);
     expect(
       find.textContaining('Recovered Invoice Total USD 420.00'),

@@ -841,6 +841,9 @@ class DocumentViewerState {
     this.hoveredDiffOrder,
     this.showSplitDiffCanvas = false,
     this.splitDiffAfterImage,
+    this.showCleanDigitalView = false,
+    this.cleanDigitalPageImage,
+    this.cleanDigitalPageIndex,
     this.localAiReport,
     this.localAiStatusMessage,
     this.localAiTranslateSource,
@@ -905,6 +908,14 @@ class DocumentViewerState {
   final int? hoveredDiffOrder;
   final bool showSplitDiffCanvas;
   final ui.Image? splitDiffAfterImage;
+  final bool showCleanDigitalView;
+  final ui.Image? cleanDigitalPageImage;
+  final int? cleanDigitalPageIndex;
+
+  bool get hasActiveCleanDigitalPage =>
+      showCleanDigitalView &&
+      cleanDigitalPageImage != null &&
+      cleanDigitalPageIndex == currentPageIndex;
   final FfiLocalAiReport? localAiReport;
   final String? localAiStatusMessage;
   final String? localAiTranslateSource;
@@ -1021,6 +1032,10 @@ class DocumentViewerState {
     bool? showSplitDiffCanvas,
     ui.Image? splitDiffAfterImage,
     bool clearSplitDiffAfterImage = false,
+    bool? showCleanDigitalView,
+    ui.Image? cleanDigitalPageImage,
+    int? cleanDigitalPageIndex,
+    bool clearCleanDigitalPage = false,
     FfiLocalAiReport? localAiReport,
     bool clearLocalAiReport = false,
     String? localAiStatusMessage,
@@ -1111,6 +1126,13 @@ class DocumentViewerState {
       splitDiffAfterImage: clearSplitDiffAfterImage
           ? null
           : (splitDiffAfterImage ?? this.splitDiffAfterImage),
+      showCleanDigitalView: showCleanDigitalView ?? this.showCleanDigitalView,
+      cleanDigitalPageImage: clearCleanDigitalPage
+          ? null
+          : (cleanDigitalPageImage ?? this.cleanDigitalPageImage),
+      cleanDigitalPageIndex: clearCleanDigitalPage
+          ? null
+          : (cleanDigitalPageIndex ?? this.cleanDigitalPageIndex),
       localAiReport:
           clearLocalAiReport ? null : (localAiReport ?? this.localAiReport),
       localAiStatusMessage: clearLocalAiStatusMessage
@@ -1407,6 +1429,8 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
           clearHighlightedDiff: true,
           clearLocalAiReport: true,
           clearLocalAiStatusMessage: true,
+          showCleanDigitalView: false,
+          clearCleanDigitalPage: true,
           clearError: true,
         );
       } catch (err) {
@@ -1486,9 +1510,12 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
       return;
     }
     final int epoch = ++_renderEpoch;
+    _releaseImage(state.cleanDigitalPageImage);
     state = state.copyWith(
       currentPageIndex: pageIndex,
       isRenderingPage: true,
+      showCleanDigitalView: false,
+      clearCleanDigitalPage: true,
       clearError: true,
       clearInspection: true,
       clearHighlightedBlock: true,
@@ -2049,6 +2076,145 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
     _releaseImage(prev);
   }
 
+  /// Switches between the clean #FFFFFF reconstructed digital page view and original scan.
+  Future<void> toggleCleanDigitalView({
+    bool? enabled,
+    String? modelsDir,
+    List<String> languages = const <String>['en'],
+  }) async {
+    final bool next = enabled ?? !state.showCleanDigitalView;
+    if (!next) {
+      state = state.copyWith(showCleanDigitalView: false);
+      return;
+    }
+    if (state.cleanDigitalPageImage != null &&
+        state.cleanDigitalPageIndex == state.currentPageIndex) {
+      state = state.copyWith(
+        showCleanDigitalView: true,
+        showSplitDiffCanvas: false,
+      );
+      return;
+    }
+    final String? effectiveModelsDir =
+        (modelsDir != null && modelsDir.trim().isNotEmpty)
+            ? modelsDir
+            : _lastReconstructModelsDir;
+    await _refreshCleanDigitalPageImage(
+      epoch: _renderEpoch,
+      pageIndex: state.currentPageIndex,
+      modelsDir: effectiveModelsDir,
+      languages: languages,
+      activateView: true,
+    );
+  }
+
+  Future<void> _refreshCleanDigitalPageImage({
+    required int epoch,
+    required int pageIndex,
+    String? modelsDir,
+    List<String> languages = const <String>['en'],
+    bool activateView = true,
+  }) async {
+    final String? srcPath = state.filePath;
+    if (srcPath == null || epoch != _renderEpoch) {
+      return;
+    }
+    state = state.copyWith(isRenderingPage: true);
+    Directory? tempDir;
+    String? tempDocId;
+    ui.Image? cleanBitmap;
+    try {
+      tempDir =
+          Directory.systemTemp.createTempSync('docintel_clean_digital_page_');
+      final String tempPdfPath = '${tempDir.path}/clean_page_$pageIndex.pdf';
+      final FfiReconstructOptions opts = FfiReconstructOptions(
+        includeProvenanceComments: state.reconstructIncludeComments,
+        embedFigures: true,
+        embedOflFonts: state.reconstructEmbedOflFonts,
+        drawTableRules: true,
+        emitOutlines: false,
+        uncertaintyThreshold: 0.72,
+        renderDpi: 150,
+      );
+      await _backend.exportReconstructedDocument(
+        srcPath: srcPath,
+        dstPath: tempPdfPath,
+        format: FfiReconstructFormat.reconstructedPdf,
+        modelsDir: modelsDir,
+        pageIndices: state.isImageDocument ? null : <int>[pageIndex],
+        languages: languages.isNotEmpty ? languages : const <String>['en'],
+        options: opts,
+      );
+      if (epoch != _renderEpoch) {
+        return;
+      }
+      final FfiPdfPageSizePt sizePt = state.currentPageSizePt;
+      final double aspect =
+          sizePt.heightPt > 0 ? sizePt.widthPt / sizePt.heightPt : 595.0 / 842.0;
+      const int targetW = 1240;
+      final int targetH = (targetW / aspect).round().clamp(320, 2200);
+      final FfiOpenedPdfDocument opened = await _backend.openDocument(tempPdfPath);
+      tempDocId = opened.docId;
+      if (epoch != _renderEpoch) {
+        return;
+      }
+      final FfiRenderedPdfBitmap bmp = await _backend.renderPreview(
+        docId: opened.docId,
+        pageIndex: 0,
+        dpi: 150,
+        maxWidthPx: targetW,
+        maxHeightPx: targetH,
+      );
+      if (bmp.width > 0 && bmp.height > 0 && epoch == _renderEpoch) {
+        cleanBitmap = _trackImage(
+          await _decodeImage(bmp.rgbaBytes, bmp.width, bmp.height),
+        );
+      }
+    } catch (_) {
+      // Keep original view cleanly if single-page clean reconstruction fails.
+    } finally {
+      if (tempDocId != null) {
+        try {
+          await _backend.closeDocument(tempDocId);
+        } catch (_) {}
+      }
+      if (tempDir != null) {
+        try {
+          if (tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        } catch (_) {}
+      }
+    }
+
+    if (epoch != _renderEpoch) {
+      _releaseImage(cleanBitmap);
+      return;
+    }
+
+    if (cleanBitmap == null) {
+      state = state.copyWith(isRenderingPage: false);
+      return;
+    }
+
+    final ui.Image? prevClean = state.cleanDigitalPageImage;
+    final String? baseStatus = state.ocrStatusMessage;
+    final String nextStatus = baseStatus != null &&
+            baseStatus.isNotEmpty &&
+            !baseStatus.contains('Clean #FFFFFF view ready')
+        ? '$baseStatus Clean #FFFFFF view ready.'
+        : (baseStatus ?? 'Clean #FFFFFF digital page ready.');
+    state = state.copyWith(
+      isRenderingPage: false,
+      cleanDigitalPageImage: cleanBitmap,
+      cleanDigitalPageIndex: pageIndex,
+      showCleanDigitalView: activateView ? true : state.showCleanDigitalView,
+      showSplitDiffCanvas: activateView ? false : state.showSplitDiffCanvas,
+      ocrStatusMessage: nextStatus,
+    );
+    _releaseImage(prevClean);
+  }
+
   FfiReconstructOptions get _activeReconstructOptions => FfiReconstructOptions(
         includeProvenanceComments: state.reconstructIncludeComments,
         embedFigures: true,
@@ -2326,6 +2492,11 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
         return null;
       }
       final int chars = res.fullText.trim().length;
+      final int completedEpoch = _renderEpoch;
+      final int completedPage = state.currentPageIndex;
+      if (modelsDir.trim().isNotEmpty) {
+        _lastReconstructModelsDir = modelsDir;
+      }
       state = state.copyWith(
         isRunningOcr: false,
         lastOcrPageResult: res,
@@ -2333,6 +2504,15 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
             ? 'OCR recovered $chars char(s) (${res.engineId})${res.indexedInFts ? ' · indexed in FTS5' : ''}.'
             : 'OCR completed with 0 text blocks (${res.engineId}).',
       );
+      if (chars > 0) {
+        await _refreshCleanDigitalPageImage(
+          epoch: completedEpoch,
+          pageIndex: completedPage,
+          modelsDir: modelsDir,
+          languages: _lastReconstructLanguages,
+          activateView: true,
+        );
+      }
       return res;
     } catch (err) {
       if (state.filePath == path) {

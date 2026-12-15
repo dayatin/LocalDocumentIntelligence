@@ -1633,53 +1633,156 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                                     onClose: () => controller
                                         .toggleSplitDiffCanvas(enabled: false),
                                   )
-                                : _PageViewportCanvas(
-                                    viewState: viewState,
-                                    readerColors: readerColors,
-                                    transformController: _transformController,
-                                    onInteractionZoom: (double z) =>
-                                        controller.setZoom(z),
-                                    onCommitRect: (
-                                      FfiPdfAnnotationKind kind,
-                                      double x0,
-                                      double y0,
-                                      double x1,
-                                      double y1,
-                                    ) =>
-                                        controller.addRectAnnotation(
-                                      kind: kind,
-                                      x0: x0,
-                                      y0: y0,
-                                      x1: x1,
-                                      y1: y1,
-                                    ),
-                                    onCommitInk:
-                                        (List<FfiNormalizedPoint> pts) =>
-                                            controller.addInkAnnotation(
-                                      points: pts,
-                                    ),
-                                    onCommitRedaction: (
-                                      double x0,
-                                      double y0,
-                                      double x1,
-                                      double y1,
-                                    ) =>
-                                        controller.stageRedactionBox(
-                                      x0: x0,
-                                      y0: y0,
-                                      x1: x1,
-                                      y1: y1,
-                                    ),
-                                    onTapNote: _promptAndAddNote,
-                                    onSelectInspectorBlock:
-                                        controller.selectInspectorBlock,
-                                    onSelectDiffHighlight:
-                                        controller.selectDiffHighlight,
-                                    onHoverDiffHighlight:
-                                        controller.setHoveredDiffHighlight,
-                                    onViewportFitWidthRatio: (double ratio) {
-                                      _fitWidthScaleRatio = ratio;
-                                    },
+                                : Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: <Widget>[
+                                      if (viewState.cleanDigitalPageImage !=
+                                              null &&
+                                          viewState.cleanDigitalPageIndex ==
+                                              viewState.currentPageIndex)
+                                        Container(
+                                          key: const Key(
+                                            'viewer-clean-digital-banner',
+                                          ),
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: AppTokens.spaceSm,
+                                            vertical: 6,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color:
+                                                colors.surfaceContainerHigh,
+                                            border: Border(
+                                              bottom: BorderSide(
+                                                color: colors.outlineVariant,
+                                              ),
+                                            ),
+                                          ),
+                                          child: Wrap(
+                                            spacing: AppTokens.spaceXs,
+                                            runSpacing: 6,
+                                            alignment:
+                                                WrapAlignment.spaceBetween,
+                                            crossAxisAlignment:
+                                                WrapCrossAlignment.center,
+                                            children: <Widget>[
+                                              Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: <Widget>[
+                                                  Icon(
+                                                    viewState
+                                                            .hasActiveCleanDigitalPage
+                                                        ? Icons
+                                                            .auto_fix_high_outlined
+                                                        : Icons.image_outlined,
+                                                    size: 16,
+                                                    color: colors.primary,
+                                                  ),
+                                                  const SizedBox(width: 6),
+                                                  Text(
+                                                    viewState
+                                                            .hasActiveCleanDigitalPage
+                                                        ? 'Clean #FFFFFF Digital View · Formatted & Aligned'
+                                                        : 'Original Raw Scan View',
+                                                    style: text.labelMedium
+                                                        ?.copyWith(
+                                                      fontWeight:
+                                                          FontWeight.w600,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                              Wrap(
+                                                spacing: 6,
+                                                runSpacing: 4,
+                                                children: <Widget>[
+                                                  ChoiceChip(
+                                                    key: const Key(
+                                                      'viewer-canvas-mode-clean',
+                                                    ),
+                                                    label: const Text(
+                                                      'Clean Digital',
+                                                    ),
+                                                    selected: viewState
+                                                        .hasActiveCleanDigitalPage,
+                                                    onSelected: (_) => controller
+                                                        .toggleCleanDigitalView(
+                                                      enabled: true,
+                                                    ),
+                                                  ),
+                                                  ChoiceChip(
+                                                    key: const Key(
+                                                      'viewer-canvas-mode-original',
+                                                    ),
+                                                    label: const Text(
+                                                      'Original Scan',
+                                                    ),
+                                                    selected: !viewState
+                                                        .hasActiveCleanDigitalPage,
+                                                    onSelected: (_) => controller
+                                                        .toggleCleanDigitalView(
+                                                      enabled: false,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      Expanded(
+                                        child: _PageViewportCanvas(
+                                          viewState: viewState,
+                                          readerColors: readerColors,
+                                          transformController:
+                                              _transformController,
+                                          onInteractionZoom: (double z) =>
+                                              controller.setZoom(z),
+                                          onCommitRect: (
+                                            FfiPdfAnnotationKind kind,
+                                            double x0,
+                                            double y0,
+                                            double x1,
+                                            double y1,
+                                          ) =>
+                                              controller.addRectAnnotation(
+                                            kind: kind,
+                                            x0: x0,
+                                            y0: y0,
+                                            x1: x1,
+                                            y1: y1,
+                                          ),
+                                          onCommitInk: (
+                                            List<FfiNormalizedPoint> pts,
+                                          ) =>
+                                              controller.addInkAnnotation(
+                                            points: pts,
+                                          ),
+                                          onCommitRedaction: (
+                                            double x0,
+                                            double y0,
+                                            double x1,
+                                            double y1,
+                                          ) =>
+                                              controller.stageRedactionBox(
+                                            x0: x0,
+                                            y0: y0,
+                                            x1: x1,
+                                            y1: y1,
+                                          ),
+                                          onTapNote: _promptAndAddNote,
+                                          onSelectInspectorBlock:
+                                              controller.selectInspectorBlock,
+                                          onSelectDiffHighlight:
+                                              controller.selectDiffHighlight,
+                                          onHoverDiffHighlight: controller
+                                              .setHoveredDiffHighlight,
+                                          onViewportFitWidthRatio:
+                                              (double ratio) {
+                                            _fitWidthScaleRatio = ratio;
+                                          },
+                                        ),
+                                      ),
+                                    ],
                                   ),
                           ),
                         ),
@@ -1757,6 +1860,12 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                                             _promptAndExportSearchablePdf(
                                           viewState,
                                           preserveOriginalScan: true,
+                                        ),
+                                        onSelectCleanDigitalView: (
+                                          bool enabled,
+                                        ) =>
+                                            controller.toggleCleanDigitalView(
+                                          enabled: enabled,
                                         ),
                                       ),
                                     ViewerInspectorTab.reconstruct =>
@@ -1926,8 +2035,18 @@ class _PageViewportCanvasState extends State<_PageViewportCanvas> {
                         viewState.currentPageIndex
                 ? viewState.pageInspection
                 : null;
+        final bool pageHasFreshOcr =
+            viewState.lastOcrPageResult?.pageIndex ==
+                    viewState.currentPageIndex &&
+                viewState.lastOcrPageResult!.fullText.trim().isNotEmpty;
         final List<FfiInspectorOverlayBlock> visibleBlocks =
-            activeInspection == null
+            activeInspection == null ||
+                    ((pageHasFreshOcr || viewState.hasActiveCleanDigitalPage) &&
+                        activeInspection.blocks.every(
+                          (FfiInspectorOverlayBlock b) =>
+                              b.kind == FfiInspectorBlockKind.figure &&
+                              b.textPreview.startsWith('Scanned page'),
+                        ))
                 ? const <FfiInspectorOverlayBlock>[]
                 : activeInspection.blocks
                     .where(
@@ -1940,29 +2059,39 @@ class _PageViewportCanvasState extends State<_PageViewportCanvas> {
 
         final Widget pageRasterLayers = Stack(
           fit: StackFit.expand,
-          children: <Widget>[
-            if (viewState.previewImage != null)
-              RawImage(
-                image: viewState.previewImage,
-                fit: BoxFit.fill,
-                filterQuality: FilterQuality.medium,
-              ),
-            if (grid != null &&
-                grid.fullWidthPx > 0 &&
-                grid.fullHeightPx > 0)
-              for (final DecodedPdfTile tile in tiles)
-                Positioned(
-                  left: tile.x / grid.fullWidthPx * pageW,
-                  top: tile.y / grid.fullHeightPx * pageH,
-                  width: tile.width / grid.fullWidthPx * pageW,
-                  height: tile.height / grid.fullHeightPx * pageH,
-                  child: RawImage(
-                    image: tile.image,
+          children: viewState.hasActiveCleanDigitalPage
+              ? <Widget>[
+                  const ColoredBox(color: Colors.white),
+                  RawImage(
+                    key: const Key('viewer-clean-digital-page-image'),
+                    image: viewState.cleanDigitalPageImage,
                     fit: BoxFit.fill,
                     filterQuality: FilterQuality.high,
                   ),
-                ),
-          ],
+                ]
+              : <Widget>[
+                  if (viewState.previewImage != null)
+                    RawImage(
+                      image: viewState.previewImage,
+                      fit: BoxFit.fill,
+                      filterQuality: FilterQuality.medium,
+                    ),
+                  if (grid != null &&
+                      grid.fullWidthPx > 0 &&
+                      grid.fullHeightPx > 0)
+                    for (final DecodedPdfTile tile in tiles)
+                      Positioned(
+                        left: tile.x / grid.fullWidthPx * pageW,
+                        top: tile.y / grid.fullHeightPx * pageH,
+                        width: tile.width / grid.fullWidthPx * pageW,
+                        height: tile.height / grid.fullHeightPx * pageH,
+                        child: RawImage(
+                          image: tile.image,
+                          fit: BoxFit.fill,
+                          filterQuality: FilterQuality.high,
+                        ),
+                      ),
+                ],
         );
 
         final Widget pagePaper = Container(
@@ -3432,6 +3561,7 @@ class _ProcessingInspectorPanel extends StatelessWidget {
     required this.onCancelOcr,
     required this.onExportSearchablePdf,
     this.onExportPreserveScanPdf,
+    required this.onSelectCleanDigitalView,
   });
 
   final DocumentViewerState viewState;
@@ -3446,6 +3576,7 @@ class _ProcessingInspectorPanel extends StatelessWidget {
   final VoidCallback onCancelOcr;
   final VoidCallback onExportSearchablePdf;
   final VoidCallback? onExportPreserveScanPdf;
+  final ValueChanged<bool> onSelectCleanDigitalView;
 
   String _kindLabel(FfiInspectorBlockKind kind) => switch (kind) {
         FfiInspectorBlockKind.heading => 'Heading',
@@ -3483,6 +3614,9 @@ class _ProcessingInspectorPanel extends StatelessWidget {
                   b.isHandwritten,
             )
             .toList(growable: false);
+    final bool ocrCompletedForPage =
+        viewState.lastOcrPageResult?.pageIndex == viewState.currentPageIndex &&
+            viewState.lastOcrPageResult!.fullText.trim().isNotEmpty;
 
     return ColoredBox(
       key: const Key('viewer-inspector-panel'),
@@ -3526,8 +3660,69 @@ class _ProcessingInspectorPanel extends StatelessWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: <Widget>[
+                if (ocrCompletedForPage) ...<Widget>[
+                  Container(
+                    key: const Key('inspector-clean-digital-ready-banner'),
+                    padding: const EdgeInsets.all(AppTokens.spaceSm),
+                    decoration: BoxDecoration(
+                      color: colors.primaryContainer,
+                      borderRadius: BorderRadius.circular(AppTokens.radiusSm),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Row(
+                          children: <Widget>[
+                            Icon(
+                              Icons.auto_fix_high_outlined,
+                              size: 18,
+                              color: colors.onPrimaryContainer,
+                            ),
+                            const SizedBox(width: AppTokens.spaceXs),
+                            Expanded(
+                              child: Text(
+                                viewState.hasActiveCleanDigitalPage
+                                    ? 'Clean #FFFFFF Digital View active'
+                                    : 'Local OCR complete (${viewState.lastOcrPageResult!.engineId})',
+                                style: text.labelMedium?.copyWith(
+                                  color: colors.onPrimaryContainer,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: <Widget>[
+                            ChoiceChip(
+                              key: const Key('viewer-view-mode-clean-chip'),
+                              label: const Text('Clean Digital'),
+                              selected: viewState.hasActiveCleanDigitalPage,
+                              onSelected: viewState.isRunningOcr
+                                  ? null
+                                  : (_) => onSelectCleanDigitalView(true),
+                            ),
+                            ChoiceChip(
+                              key: const Key('viewer-view-mode-original-chip'),
+                              label: const Text('Original Scan'),
+                              selected: !viewState.hasActiveCleanDigitalPage,
+                              onSelected: viewState.isRunningOcr
+                                  ? null
+                                  : (_) => onSelectCleanDigitalView(false),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: AppTokens.spaceXs),
+                ],
                 if (inspection != null) ...<Widget>[
-                  if (inspection.blocks.isNotEmpty &&
+                  if (!ocrCompletedForPage &&
+                      inspection.blocks.isNotEmpty &&
                       inspection.blocks.every(
                         (FfiInspectorOverlayBlock b) =>
                             b.kind == FfiInspectorBlockKind.figure &&

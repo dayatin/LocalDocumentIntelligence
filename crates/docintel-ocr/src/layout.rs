@@ -414,20 +414,58 @@ fn has_any_x_gap(lines: &[OcrLine], indices: &[usize], config: &LayoutConfig) ->
     false
 }
 
+fn line_center_y(line: &OcrLine) -> f32 {
+    (line.bbox.y0 + line.bbox.y1) * 0.5
+}
+
+fn compare_line_horizontal(a: &OcrLine, b: &OcrLine, rtl: bool) -> std::cmp::Ordering {
+    if rtl {
+        b.bbox.x1.total_cmp(&a.bbox.x1)
+    } else {
+        a.bbox.x0.total_cmp(&b.bbox.x0)
+    }
+}
+
 fn sort_leaf_lines(lines: &[OcrLine], indices: &mut [usize], rtl: bool) {
+    if indices.len() <= 1 {
+        return;
+    }
+
+    // Strict total order on center-Y prevents Rust slice::sort_by non-transitivity panics
+    // when slanted/multi-size text spans violate naive epsilon-tolerance comparators.
     indices.sort_by(|&a, &b| {
-        let ay = (lines[a].bbox.y0 + lines[a].bbox.y1) * 0.5;
-        let by = (lines[b].bbox.y0 + lines[b].bbox.y1) * 0.5;
-        let line_tol = ((lines[a].bbox.height() + lines[b].bbox.height()) * 0.25).max(0.008);
-        if (ay - by).abs() <= line_tol {
-            if rtl {
-                lines[b].bbox.x1.total_cmp(&lines[a].bbox.x1)
-            } else {
-                lines[a].bbox.x0.total_cmp(&lines[b].bbox.x0)
-            }
-        } else {
-            ay.total_cmp(&by)
+        line_center_y(&lines[a])
+            .total_cmp(&line_center_y(&lines[b]))
+            .then_with(|| compare_line_horizontal(&lines[a], &lines[b], rtl))
+            .then_with(|| a.cmp(&b))
+    });
+
+    // Group Y-sorted lines into visual horizontal bands relative to each band's anchor
+    // and sort each band strictly by horizontal reading direction.
+    let mut row_start = 0usize;
+    let mut anchor_y = line_center_y(&lines[indices[0]]);
+    let mut anchor_h = lines[indices[0]].bbox.height();
+
+    for i in 1..indices.len() {
+        let cur = &lines[indices[i]];
+        let cur_y = line_center_y(cur);
+        let tol = ((anchor_h + cur.bbox.height()) * 0.25).max(0.008);
+        if (cur_y - anchor_y).abs() > tol {
+            indices[row_start..i].sort_by(|&a, &b| {
+                compare_line_horizontal(&lines[a], &lines[b], rtl)
+                    .then_with(|| line_center_y(&lines[a]).total_cmp(&line_center_y(&lines[b])))
+                    .then_with(|| a.cmp(&b))
+            });
+            row_start = i;
+            anchor_y = cur_y;
+            anchor_h = cur.bbox.height();
         }
+    }
+
+    indices[row_start..].sort_by(|&a, &b| {
+        compare_line_horizontal(&lines[a], &lines[b], rtl)
+            .then_with(|| line_center_y(&lines[a]).total_cmp(&line_center_y(&lines[b])))
+            .then_with(|| a.cmp(&b))
     });
 }
 
@@ -803,6 +841,33 @@ mod tests {
         assert_eq!(res.blocks[2].kind, OcrBlockKind::ListItem);
         assert_eq!(res.blocks[3].kind, OcrBlockKind::Text);
         assert_eq!(res.blocks[4].kind, OcrBlockKind::Formula);
+        Ok(())
+    }
+
+    #[test]
+    fn sort_leaf_lines_handles_slanted_intransitive_y_chains_without_panic() -> DocIntelResult<()> {
+        // Construct >20 slightly tilted lines of varying heights forming cyclic
+        // epsilon-tolerance pairs (|y_i - y_{i+1}| <= tol but |y_0 - y_k| > tol)
+        // that previously triggered std::slice::sort_by total-order panic.
+        let mut lines = Vec::new();
+        for i in 0..32usize {
+            let y0 = 0.10 + (i as f32) * 0.004;
+            let h = if i % 3 == 0 { 0.036 } else { 0.018 };
+            let x0 = 0.05 + ((31 - i) as f32) * 0.025;
+            let x1 = (x0 + 0.02).min(0.99);
+            lines.push(make_line(&format!("tok_{i}"), x0, y0, x1, y0 + h)?);
+        }
+
+        let mut indices: Vec<usize> = (0..lines.len()).rev().collect();
+        sort_leaf_lines(&lines, &mut indices, false);
+        assert_eq!(indices.len(), lines.len());
+
+        let mut rtl_indices: Vec<usize> = (0..lines.len()).collect();
+        sort_leaf_lines(&lines, &mut rtl_indices, true);
+        assert_eq!(rtl_indices.len(), lines.len());
+
+        let res = analyze_page_layout(lines, &LayoutConfig::default())?;
+        assert!(!res.blocks.is_empty());
         Ok(())
     }
 }

@@ -856,20 +856,7 @@ fn populate_ruled_grid(
                 }
             }
 
-            cell_words.sort_by(|a, b| {
-                let ay = (a.bbox.y0 + a.bbox.y1) * 0.5;
-                let by = (b.bbox.y0 + b.bbox.y1) * 0.5;
-                let tol = ((a.bbox.height() + b.bbox.height()) * 0.25).max(0.005);
-                if (ay - by).abs() <= tol {
-                    if rtl {
-                        b.bbox.x1.total_cmp(&a.bbox.x1)
-                    } else {
-                        a.bbox.x0.total_cmp(&b.bbox.x0)
-                    }
-                } else {
-                    ay.total_cmp(&by)
-                }
-            });
+            sort_words_in_cell_reading_order(&mut cell_words, rtl);
 
             let cell_text = cell_words
                 .iter()
@@ -1324,6 +1311,56 @@ fn push_csv_field(out: &mut String, field: &str) {
     out.push('"');
 }
 
+fn word_center_y(word: &OcrWord) -> f32 {
+    (word.bbox.y0 + word.bbox.y1) * 0.5
+}
+
+fn compare_word_horizontal(a: &OcrWord, b: &OcrWord, rtl: bool) -> std::cmp::Ordering {
+    if rtl {
+        b.bbox.x1.total_cmp(&a.bbox.x1)
+    } else {
+        a.bbox.x0.total_cmp(&b.bbox.x0)
+    }
+}
+
+fn sort_words_in_cell_reading_order(words: &mut [OcrWord], rtl: bool) {
+    if words.len() <= 1 {
+        return;
+    }
+
+    words.sort_by(|a, b| {
+        word_center_y(a)
+            .total_cmp(&word_center_y(b))
+            .then_with(|| compare_word_horizontal(a, b, rtl))
+            .then_with(|| a.text.cmp(&b.text))
+    });
+
+    let mut row_start = 0usize;
+    let mut anchor_y = word_center_y(&words[0]);
+    let mut anchor_h = words[0].bbox.height();
+
+    for i in 1..words.len() {
+        let cur_y = word_center_y(&words[i]);
+        let tol = ((anchor_h + words[i].bbox.height()) * 0.25).max(0.005);
+        if (cur_y - anchor_y).abs() > tol {
+            words[row_start..i].sort_by(|a, b| {
+                compare_word_horizontal(a, b, rtl)
+                    .then_with(|| word_center_y(a).total_cmp(&word_center_y(b)))
+                    .then_with(|| a.text.cmp(&b.text))
+            });
+            row_start = i;
+            anchor_y = cur_y;
+            anchor_h = words[i].bbox.height();
+        }
+    }
+
+    words[row_start..].sort_by(|a, b| {
+        compare_word_horizontal(a, b, rtl)
+            .then_with(|| word_center_y(a).total_cmp(&word_center_y(b)))
+            .then_with(|| a.text.cmp(&b.text))
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1649,6 +1686,30 @@ mod tests {
                 );
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn sort_words_in_cell_reading_order_handles_slanted_y_chains_without_panic(
+    ) -> DocIntelResult<()> {
+        let mut words = Vec::new();
+        for i in 0..24usize {
+            let y0 = 0.20 + (i as f32) * 0.003;
+            let h = if i % 2 == 0 { 0.028 } else { 0.015 };
+            let x0 = 0.10 + ((23 - i) as f32) * 0.03;
+            words.push(mk_word(
+                &format!("w{i}"),
+                x0,
+                y0,
+                (x0 + 0.02).min(0.98),
+                y0 + h,
+                0.95,
+            )?);
+        }
+        sort_words_in_cell_reading_order(&mut words, false);
+        assert_eq!(words.len(), 24);
+        sort_words_in_cell_reading_order(&mut words, true);
+        assert_eq!(words.len(), 24);
         Ok(())
     }
 }
