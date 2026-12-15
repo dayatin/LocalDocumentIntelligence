@@ -981,3 +981,17 @@
 - `cargo test --workspace --locked`: `223/223` passed (`0` failed, `0` ignored) across `27` test runners.
 - `python scripts/generate_sbom.py --out-dir dist/sbom --check-policy --check-notices`: `0` violations across `384` components; `THIRD_PARTY_NOTICES.md` matches lockfiles.
 - `python scripts/verify_platform_matrix.py` (`5/5`), `python scripts/verify_requirements_traceability.py` (`87/87`), and tracked `.md` link audit (`0` broken links).
+
+## [Subphase v1.2-2.1.1] — 2026-12-15
+
+### Added
+- **Output Validator (`crates/docintel-core/src/output_validator.rs`):** Added `OutputValidationReport`, `OcrExportFormat`, `validate_searchable_pdf_output` (re-opens generated searchable PDFs via `PdfiumEngine` with pure-Rust structural fallback to verify exact page count, positive page dimensions, extractable searchable text, and original-file SHA-256 immutability), and `validate_companion_export_file` (TXT/CSV/Markdown UTF-8, JSON schema parse, OOXML `validate_docx_archive`, PNG figure signature).
+- **Universal Image & Multi-Page TIFF OCR Service (`crates/docintel-core/src/image_ocr.rs`, `lib.rs`):** Added `ImageOcrRequest`, `ImageOutputMode` (`CombinedPdf`, `IndividualPdfs`), `ImageOcrOutputArtifact`, and `run_image_ocr_service` supporting PNG, JPG/JPEG, streaming multi-page TIFFs, BMP, and WebP with optional photo-safe `preprocess_for_ocr`, SQLite `SHA-256` `ocr_page_cache` reuse, compressed `SearchablePdfWriter` atomic output, companion TXT/DOCX/JSON/CSV/Markdown/extracted-figure exporters, and non-clobbering output path protection.
+
+### Verification
+- `cargo fmt --all -- --check`: passed (`0` diffs).
+- `cargo clippy --workspace --all-targets -- -D warnings`: passed (`0` warnings).
+- `cargo deny --offline check --hide-inclusion-graph`: `advisories ok, bans ok, licenses ok, sources ok`.
+- `cargo test --workspace --locked`: `225/225` passed (`0` failed, `0` ignored) across `27` test runners (including `24/24` `docintel-core` tests).
+- `python scripts/generate_sbom.py --out-dir dist/sbom --check-policy --check-notices`: `0` violations across `384` components; `THIRD_PARTY_NOTICES.md` synced.
+- `python scripts/verify_platform_matrix.py` (`5/5`), `python scripts/verify_requirements_traceability.py` (`87/87`), and tracked `.md` link audit (`0` broken links).

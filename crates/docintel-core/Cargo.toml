@@ -17,9 +17,12 @@ docintel-image.workspace = true
 docintel-ai.workspace = true
 docintel-ocr.workspace = true
 docintel-reconstruct.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
 crc32fast.workspace = true
 flate2.workspace = true
 tempfile.workspace = true
+tiff.workspace = true

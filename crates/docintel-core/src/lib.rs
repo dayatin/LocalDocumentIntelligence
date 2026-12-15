@@ -2,9 +2,11 @@
 //!
 //! Zero network dependencies permitted.
 
+pub mod image_ocr;
 pub mod intelligence_pipeline;
 pub mod logging;
 pub mod ocr_pipeline;
+pub mod output_validator;
 pub mod power;
 pub mod scheduler;
 
@@ -14,6 +16,9 @@ pub use docintel_ocr as ocr;
 pub use docintel_pdf as pdf;
 pub use docintel_reconstruct as reconstruct;
 pub use docintel_storage as storage;
+pub use image_ocr::{
+    run_image_ocr_service, ImageOcrOutputArtifact, ImageOcrRequest, ImageOutputMode,
+};
 pub use intelligence_pipeline::{
     extract_pdf_key_values_and_translate_offline, summarize_and_classify_pdf_offline,
     PdfExtensionOptions, PdfExtensionPipelineResult, PdfIntelligencePipelineResult,
@@ -25,6 +30,10 @@ pub use logging::{
 pub use ocr_pipeline::{
     add_ocr_text_layer_to_existing_pdf, build_searchable_pdf_with_ocr, index_ocr_pages_into_fts5,
     ocr_page_to_searchable_layer,
+};
+pub use output_validator::{
+    validate_companion_export_file, validate_searchable_pdf_output, OcrExportFormat,
+    OutputValidationReport,
 };
 pub use power::{
     classify_temperature_celsius, default_model_tier_for_device, evaluate_memory_pressure,

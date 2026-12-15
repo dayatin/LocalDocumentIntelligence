@@ -1,0 +1,972 @@
+//! Universal single-image, multi-image, and multi-page TIFF OCR service + multi-format
+//! exporters (`v1.2-2.1.1`).
+//!
+//! Supports PNG, JPG/JPEG, multi-page TIFF, BMP, and WebP locally with zero network egress,
+//! configurable photo-safe preprocessing, optional SQLite `SHA-256` OCR page caching, compressed
+//! streaming searchable PDF generation (`SearchablePdfWriter`), TXT / DOCX / JSON / CSV / Markdown
+//! / extracted-figure companion exports, and automatic [`validate_searchable_pdf_output`].
+
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use docintel_image::{
+    count_image_frames_from_bytes, crop_image_to_bounds, decode_image_frame_from_bytes,
+    detect_color_photo_mask, encode_image_bytes, preprocess_for_ocr, ImageBuffer,
+    ImageDecodeOptions, ImageFormatKind, OcrPreprocessConfig, PixelFormat,
+};
+use docintel_ocr::{
+    export_ocr_to_json_pretty, export_ocr_to_markdown, OcrEngine, OcrOptions, PageOcrResult,
+};
+use docintel_pdf::{RasterImageCompression, SearchablePdfWriter, SearchableRasterPage};
+use docintel_reconstruct::{
+    emit_reconstructed_docx, solve_document_layout, DocumentIrBuilder, DocxEmitConfig,
+    IrBuildConfig, PageIrSource, PageLayoutConfig,
+};
+use docintel_storage::{sha256_file, sha256_hex, LocalDatabase, OcrPageCacheEntry};
+use docintel_types::{
+    CancelToken, DocIntelError, DocIntelResult, DocumentId, DocumentMetadata, NormalizedBBox,
+    PageIndex, ResourceLimits,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::ocr_pipeline::ocr_page_to_searchable_layer;
+use crate::output_validator::{
+    validate_companion_export_file, validate_searchable_pdf_output, OcrExportFormat,
+    OutputValidationReport,
+};
+
+/// Whether multiple input images produce one combined searchable PDF or one PDF per input file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ImageOutputMode {
+    /// Combine all input images / TIFF frames in order into one searchable PDF.
+    #[default]
+    CombinedPdf,
+    /// Generate one standalone searchable PDF per input file (multi-page TIFF stays multi-page).
+    IndividualPdfs,
+}
+
+/// Request parameters for [`run_image_ocr_service`].
+#[derive(Debug, Clone)]
+pub struct ImageOcrRequest {
+    /// Ordered list of local image files (`PNG`, `JPG/JPEG`, `TIFF`, `BMP`, `WebP`).
+    pub input_paths: Vec<PathBuf>,
+    /// Destination directory where searchable PDFs and companion exports are written.
+    pub output_dir: PathBuf,
+    /// Optional base filename stem for combined outputs (defaults to first file stem + `_searchable`).
+    pub output_stem: Option<String>,
+    /// Combined single PDF vs. individual searchable PDFs per input file.
+    pub output_mode: ImageOutputMode,
+    /// Raster stream compression used inside generated searchable PDFs.
+    pub compression: RasterImageCompression,
+    /// Target DPI used to convert pixel dimensions into PDF points (`72 * px / dpi`, default `150.0`).
+    pub dpi: f32,
+    /// Optional photo-safe OCR preprocessing applied before recognition.
+    pub preprocess: Option<OcrPreprocessConfig>,
+    /// Local OCR engine options (languages, uncertainty threshold, max det side).
+    pub ocr_options: OcrOptions,
+    /// Additional companion outputs (`TXT`, `DOCX`, `JSON`, `CSV`, `Markdown`, `ExtractedFigures`).
+    pub additional_exports: Vec<OcrExportFormat>,
+    /// When `true` (default), runs [`validate_searchable_pdf_output`] & companion checks before returning.
+    pub validate_outputs: bool,
+}
+
+impl ImageOcrRequest {
+    /// Creates a default single- or multi-image OCR request targeting `output_dir`.
+    pub fn new(input_paths: Vec<PathBuf>, output_dir: PathBuf) -> Self {
+        Self {
+            input_paths,
+            output_dir,
+            output_stem: None,
+            output_mode: ImageOutputMode::CombinedPdf,
+            compression: RasterImageCompression::default(),
+            dpi: 150.0,
+            preprocess: None,
+            ocr_options: OcrOptions::default(),
+            additional_exports: Vec::new(),
+            validate_outputs: true,
+        }
+    }
+}
+
+/// Structured result returned by [`run_image_ocr_service`].
+#[derive(Debug, Clone)]
+pub struct ImageOcrOutputArtifact {
+    /// Generated searchable PDF path(s).
+    pub searchable_pdf_paths: Vec<PathBuf>,
+    /// Optional plain-text export path (`.txt`).
+    pub txt_path: Option<PathBuf>,
+    /// Optional editable OOXML Word export path (`.docx`).
+    pub docx_path: Option<PathBuf>,
+    /// Optional structured OCR JSON export path (`.json`).
+    pub json_path: Option<PathBuf>,
+    /// Optional RFC-4180 CSV table export paths (`.csv`).
+    pub csv_paths: Vec<PathBuf>,
+    /// Optional Markdown export path (`.md`).
+    pub markdown_path: Option<PathBuf>,
+    /// Optional extracted embedded color photo / figure PNG paths.
+    pub extracted_figure_paths: Vec<PathBuf>,
+    /// Recognized [`PageOcrResult`]s in exact document page order.
+    pub pages: Vec<PageOcrResult>,
+    /// Total pages/frames processed across all input files.
+    pub total_pages_processed: u32,
+    /// Number of pages served directly from SQLite `SHA-256` `ocr_page_cache`.
+    pub cache_hits: u32,
+    /// Validation reports for every generated searchable PDF (when `validate_outputs == true`).
+    pub validations: Vec<OutputValidationReport>,
+    /// End-to-end wall time in milliseconds.
+    pub elapsed_ms: f64,
+}
+
+fn unix_now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_secs()).unwrap_or(0))
+        .unwrap_or(0)
+}
+
+fn canonical_language_key(languages: &[String]) -> String {
+    let mut norm: Vec<String> = languages
+        .iter()
+        .map(|l| l.trim().to_ascii_lowercase())
+        .filter(|l| !l.is_empty())
+        .collect();
+    if norm.is_empty() {
+        return "en".to_string();
+    }
+    norm.sort();
+    norm.dedup();
+    norm.join("+")
+}
+
+fn sanitize_stem(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches('_');
+    if trimmed.is_empty() {
+        "document".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn write_bytes_atomic(dest: &Path, bytes: &[u8]) -> DocIntelResult<()> {
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|err| DocIntelError::IoFailure {
+            code: format!("OUTPUT_DIR_CREATE_{:?}", err.kind()),
+        })?;
+    }
+    let tmp_name = format!(
+        ".{}.tmp.{}",
+        dest.file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("docintel_out"),
+        unix_now_secs()
+    );
+    let tmp_path = dest.with_file_name(tmp_name);
+    {
+        let mut f = File::create(&tmp_path).map_err(|err| DocIntelError::IoFailure {
+            code: format!("OUTPUT_TMP_CREATE_{:?}", err.kind()),
+        })?;
+        f.write_all(bytes).map_err(|err| DocIntelError::IoFailure {
+            code: format!("OUTPUT_TMP_WRITE_{:?}", err.kind()),
+        })?;
+        f.sync_all().map_err(|err| DocIntelError::IoFailure {
+            code: format!("OUTPUT_TMP_SYNC_{:?}", err.kind()),
+        })?;
+    }
+    if dest.exists() {
+        let _ = fs::remove_file(dest);
+    }
+    fs::rename(&tmp_path, dest).map_err(|err| {
+        let _ = fs::remove_file(&tmp_path);
+        DocIntelError::IoFailure {
+            code: format!("OUTPUT_TMP_RENAME_{:?}", err.kind()),
+        }
+    })
+}
+
+/// Ensures we never overwrite any original source input file.
+fn safe_non_clobbering_path(candidate: PathBuf, inputs: &[PathBuf]) -> PathBuf {
+    let cand_canon = fs::canonicalize(&candidate).ok();
+    let collides = inputs.iter().any(|inp| {
+        if inp == &candidate {
+            return true;
+        }
+        match (&cand_canon, fs::canonicalize(inp).ok()) {
+            (Some(a), Some(b)) => a == &b,
+            _ => false,
+        }
+    });
+    if !collides {
+        return candidate;
+    }
+    let stem = candidate
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("output");
+    let ext = candidate
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("pdf");
+    candidate.with_file_name(format!("{stem}_searchable.{ext}"))
+}
+
+/// Extracts prominent embedded color photo / diagram bounding box (if any) and writes it as a PNG.
+fn maybe_extract_color_figure_png(
+    img: &ImageBuffer,
+    output_dir: &Path,
+    stem: &str,
+    page_idx: u32,
+    cancel: &CancelToken,
+) -> DocIntelResult<Option<PathBuf>> {
+    let mask = detect_color_photo_mask(img, 24);
+    if mask.color_region_ratio < 0.03 {
+        return Ok(None);
+    }
+    let mut min_x = u32::MAX;
+    let mut min_y = u32::MAX;
+    let mut max_x = 0u32;
+    let mut max_y = 0u32;
+    let tile = mask.tile_size.max(1);
+    for ty in 0..mask.rows {
+        for tx in 0..mask.cols {
+            if mask.is_color_tile[ty * mask.cols + tx] {
+                let x0 = (tx as u32).saturating_mul(tile);
+                let y0 = (ty as u32).saturating_mul(tile);
+                let x1 = x0.saturating_add(tile).min(img.width);
+                let y1 = y0.saturating_add(tile).min(img.height);
+                min_x = min_x.min(x0);
+                min_y = min_y.min(y0);
+                max_x = max_x.max(x1);
+                max_y = max_y.max(y1);
+            }
+        }
+    }
+    if min_x >= max_x || min_y >= max_y {
+        return Ok(None);
+    }
+    let w = img.width.max(1) as f32;
+    let h = img.height.max(1) as f32;
+    let bbox = NormalizedBBox::new(
+        (min_x as f32 / w).clamp(0.0, 0.99),
+        (min_y as f32 / h).clamp(0.0, 0.99),
+        (max_x as f32 / w).clamp(0.01, 1.0),
+        (max_y as f32 / h).clamp(0.01, 1.0),
+    )?;
+    let cropped = crop_image_to_bounds(img, &bbox, cancel)?;
+    let png_bytes = encode_image_bytes(&cropped, ImageFormatKind::Png, 90)?;
+    let fig_dir = output_dir.join(format!("{stem}_figures"));
+    let fig_path = fig_dir.join(format!("page_{:04}_figure_01.png", page_idx + 1));
+    write_bytes_atomic(&fig_path, &png_bytes)?;
+    Ok(Some(fig_path))
+}
+
+fn recognize_with_optional_cache(
+    img: &ImageBuffer,
+    page_index: PageIndex,
+    engine: &dyn OcrEngine,
+    opts: &OcrOptions,
+    cache_db: Option<&LocalDatabase>,
+    cancel: &CancelToken,
+) -> DocIntelResult<(PageOcrResult, bool)> {
+    let lang_key = canonical_language_key(&opts.languages);
+    let engine_ver = engine.engine_id();
+    let content_sha = if cache_db.is_some() {
+        Some(sha256_hex(&img.data))
+    } else {
+        None
+    };
+
+    if let (Some(db), Some(sha)) = (cache_db, content_sha.as_deref()) {
+        if let Ok(Some(entry)) = db.get_ocr_page_cache(sha, engine_ver, &lang_key, unix_now_secs())
+        {
+            if let Ok(mut cached_page) = serde_json::from_str::<PageOcrResult>(&entry.ocr_json) {
+                cached_page.page_index = page_index;
+                return Ok((cached_page, true));
+            }
+        }
+    }
+
+    let mut result = engine.recognize_page(img, opts, cancel)?;
+    result.page_index = page_index;
+
+    if let (Some(db), Some(sha)) = (cache_db, content_sha) {
+        if let Ok(json) = serde_json::to_string(&result) {
+            let now = unix_now_secs();
+            let _ = db.put_ocr_page_cache(&OcrPageCacheEntry {
+                content_sha256: sha,
+                engine_version: engine_ver.to_string(),
+                language_key: lang_key,
+                ocr_json: json,
+                mean_confidence: f64::from(result.mean_confidence.value()),
+                created_at: now,
+                last_accessed_at: now,
+            });
+        }
+    }
+
+    Ok((result, false))
+}
+
+/// Executes end-to-end local OCR on one or more image files (including multi-page TIFFs),
+/// generating compressed searchable PDFs, optional TXT/DOCX/JSON/CSV/Markdown/figure exports,
+/// and running [`validate_searchable_pdf_output`] on every produced artifact (`v1.2-2.1.1`).
+pub fn run_image_ocr_service(
+    request: &ImageOcrRequest,
+    engine: &dyn OcrEngine,
+    cache_db: Option<&LocalDatabase>,
+    limits: &ResourceLimits,
+    cancel: &CancelToken,
+) -> DocIntelResult<ImageOcrOutputArtifact> {
+    let started = Instant::now();
+    cancel.check("image_ocr_start")?;
+    if request.input_paths.is_empty() {
+        return Err(DocIntelError::invalid_input(
+            "EMPTY_IMAGE_OCR_INPUTS",
+            "at least one input image file is required",
+        ));
+    }
+    if !request.dpi.is_finite() || request.dpi < 36.0 || request.dpi > 1_200.0 {
+        return Err(DocIntelError::invalid_input(
+            "INVALID_OCR_DPI",
+            "dpi must be within 36.0..=1200.0",
+        ));
+    }
+    request.ocr_options.validate()?;
+
+    fs::create_dir_all(&request.output_dir).map_err(|err| DocIntelError::IoFailure {
+        code: format!("IMAGE_OCR_OUTDIR_{:?}", err.kind()),
+    })?;
+
+    // Snapshot original input file SHA-256s to prove original files remain untouched.
+    let mut input_hashes: Vec<(PathBuf, String)> = Vec::with_capacity(request.input_paths.len());
+    for inp in &request.input_paths {
+        if !inp.is_file() {
+            return Err(DocIntelError::invalid_input(
+                "IMAGE_OCR_INPUT_NOT_FOUND",
+                "one or more input image files do not exist",
+            ));
+        }
+        input_hashes.push((inp.clone(), sha256_file(inp)?));
+    }
+
+    let primary_stem = request
+        .output_stem
+        .as_deref()
+        .map(sanitize_stem)
+        .unwrap_or_else(|| {
+            let first = request.input_paths[0]
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("ocr_document");
+            format!("{}_searchable", sanitize_stem(first))
+        });
+
+    let decode_opts = ImageDecodeOptions {
+        target_format: PixelFormat::Rgb8,
+        normalize_exif: true,
+        max_compressed_bytes: Some(limits.max_pdf_file_bytes),
+    };
+    let extract_figures = request
+        .additional_exports
+        .contains(&OcrExportFormat::ExtractedFigures);
+
+    let mut all_pages: Vec<PageOcrResult> = Vec::new();
+    let mut all_page_dims_pt: Vec<(f32, f32)> = Vec::new();
+    let mut searchable_pdf_paths: Vec<PathBuf> = Vec::new();
+    let mut validations: Vec<OutputValidationReport> = Vec::new();
+    let mut extracted_figure_paths: Vec<PathBuf> = Vec::new();
+    let mut cache_hits = 0u32;
+    let mut global_page_index = 0u32;
+
+    let mut combined_writer = if request.output_mode == ImageOutputMode::CombinedPdf {
+        Some(SearchablePdfWriter::new(request.compression))
+    } else {
+        None
+    };
+
+    for (file_idx, inp_path) in request.input_paths.iter().enumerate() {
+        cancel.check("image_ocr_file")?;
+        let raw_bytes = fs::read(inp_path).map_err(|err| DocIntelError::IoFailure {
+            code: format!("IMAGE_OCR_READ_{:?}", err.kind()),
+        })?;
+        let frame_count = count_image_frames_from_bytes(&raw_bytes, limits)?;
+
+        let mut individual_writer = if request.output_mode == ImageOutputMode::IndividualPdfs {
+            Some(SearchablePdfWriter::new(request.compression))
+        } else {
+            None
+        };
+        let mut file_has_text = false;
+
+        for frame_idx in 0..frame_count {
+            cancel.check("image_ocr_frame")?;
+            let decoded =
+                decode_image_frame_from_bytes(&raw_bytes, frame_idx, &decode_opts, limits, cancel)?;
+
+            let ocr_img = if let Some(ref pre_cfg) = request.preprocess {
+                preprocess_for_ocr(&decoded, pre_cfg, limits, cancel)?.image
+            } else {
+                decoded.clone()
+            };
+
+            let (page_ocr, was_hit) = recognize_with_optional_cache(
+                &ocr_img,
+                PageIndex(global_page_index),
+                engine,
+                &request.ocr_options,
+                cache_db,
+                cancel,
+            )?;
+            if was_hit {
+                cache_hits += 1;
+            }
+            if !page_ocr.full_text.trim().is_empty() {
+                file_has_text = true;
+            }
+
+            if extract_figures {
+                if let Some(fig_path) = maybe_extract_color_figure_png(
+                    &decoded,
+                    &request.output_dir,
+                    &primary_stem,
+                    global_page_index,
+                    cancel,
+                )? {
+                    if request.validate_outputs {
+                        validate_companion_export_file(
+                            &fig_path,
+                            OcrExportFormat::ExtractedFigures,
+                            limits,
+                            cancel,
+                        )?;
+                    }
+                    extracted_figure_paths.push(fig_path);
+                }
+            }
+
+            let rgb_bytes = ocr_img.to_rgb8();
+            let layer = ocr_page_to_searchable_layer(&page_ocr);
+            let w_pt = (ocr_img.width as f32 * 72.0 / request.dpi).max(1.0);
+            let h_pt = (ocr_img.height as f32 * 72.0 / request.dpi).max(1.0);
+            all_page_dims_pt.push((w_pt, h_pt));
+
+            if let Some(ref mut writer) = combined_writer {
+                writer.push_rgb_page(
+                    SearchableRasterPage {
+                        rgb_bytes: &rgb_bytes,
+                        width_px: ocr_img.width,
+                        height_px: ocr_img.height,
+                        dpi: request.dpi,
+                        words: &layer.words,
+                    },
+                    cancel,
+                )?;
+            }
+            if let Some(ref mut writer) = individual_writer {
+                writer.push_rgb_page(
+                    SearchableRasterPage {
+                        rgb_bytes: &rgb_bytes,
+                        width_px: ocr_img.width,
+                        height_px: ocr_img.height,
+                        dpi: request.dpi,
+                        words: &layer.words,
+                    },
+                    cancel,
+                )?;
+            }
+
+            all_pages.push(page_ocr);
+            global_page_index += 1;
+        }
+
+        if let Some(writer) = individual_writer {
+            let file_stem = inp_path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .map(sanitize_stem)
+                .unwrap_or_else(|| format!("image_{:03}", file_idx + 1));
+            let pdf_path = safe_non_clobbering_path(
+                request
+                    .output_dir
+                    .join(format!("{file_stem}_searchable.pdf")),
+                &request.input_paths,
+            );
+            writer.finish_to_file_atomic(&pdf_path, limits, cancel)?;
+            if request.validate_outputs {
+                let (orig_p, orig_sha) = &input_hashes[file_idx];
+                let report = validate_searchable_pdf_output(
+                    &pdf_path,
+                    frame_count,
+                    file_has_text,
+                    Some((orig_p.as_path(), orig_sha.as_str())),
+                    limits,
+                    cancel,
+                )?;
+                if !report.passed {
+                    return Err(DocIntelError::EngineFailure {
+                        subsystem: "core".to_string(),
+                        code: "OUTPUT_VALIDATION_FAILED".to_string(),
+                        detail: report.issues.join("; "),
+                    });
+                }
+                validations.push(report);
+            }
+            searchable_pdf_paths.push(pdf_path);
+        }
+    }
+
+    if let Some(writer) = combined_writer {
+        let pdf_path = safe_non_clobbering_path(
+            request.output_dir.join(format!("{primary_stem}.pdf")),
+            &request.input_paths,
+        );
+        writer.finish_to_file_atomic(&pdf_path, limits, cancel)?;
+        let any_text = all_pages.iter().any(|p| !p.full_text.trim().is_empty());
+        if request.validate_outputs {
+            let first_guard = input_hashes.first().map(|(p, s)| (p.as_path(), s.as_str()));
+            let report = validate_searchable_pdf_output(
+                &pdf_path,
+                global_page_index,
+                any_text,
+                first_guard,
+                limits,
+                cancel,
+            )?;
+            if !report.passed {
+                return Err(DocIntelError::EngineFailure {
+                    subsystem: "core".to_string(),
+                    code: "OUTPUT_VALIDATION_FAILED".to_string(),
+                    detail: report.issues.join("; "),
+                });
+            }
+            validations.push(report);
+        }
+        searchable_pdf_paths.push(pdf_path);
+    }
+
+    // Companion exports: TXT, DOCX, JSON, CSV, Markdown.
+    let mut txt_path = None;
+    let mut docx_path = None;
+    let mut json_path = None;
+    let mut csv_paths = Vec::new();
+    let mut markdown_path = None;
+
+    for &fmt in &request.additional_exports {
+        cancel.check("image_ocr_export")?;
+        match fmt {
+            OcrExportFormat::Txt => {
+                let mut combined_txt = String::new();
+                for (idx, p) in all_pages.iter().enumerate() {
+                    if idx > 0 {
+                        combined_txt.push_str("\n\n--- Page ");
+                        combined_txt.push_str(&(idx + 1).to_string());
+                        combined_txt.push_str(" ---\n\n");
+                    }
+                    combined_txt.push_str(p.full_text.trim());
+                }
+                let out_path = request.output_dir.join(format!("{primary_stem}.txt"));
+                write_bytes_atomic(&out_path, combined_txt.as_bytes())?;
+                if request.validate_outputs {
+                    validate_companion_export_file(
+                        &out_path,
+                        OcrExportFormat::Txt,
+                        limits,
+                        cancel,
+                    )?;
+                }
+                txt_path = Some(out_path);
+            }
+            OcrExportFormat::Json => {
+                let json = export_ocr_to_json_pretty(&all_pages, Some(&primary_stem))?;
+                let out_path = request.output_dir.join(format!("{primary_stem}.json"));
+                write_bytes_atomic(&out_path, json.as_bytes())?;
+                if request.validate_outputs {
+                    validate_companion_export_file(
+                        &out_path,
+                        OcrExportFormat::Json,
+                        limits,
+                        cancel,
+                    )?;
+                }
+                json_path = Some(out_path);
+            }
+            OcrExportFormat::Markdown => {
+                let md = export_ocr_to_markdown(&all_pages, true);
+                let out_path = request.output_dir.join(format!("{primary_stem}.md"));
+                write_bytes_atomic(&out_path, md.as_bytes())?;
+                if request.validate_outputs {
+                    validate_companion_export_file(
+                        &out_path,
+                        OcrExportFormat::Markdown,
+                        limits,
+                        cancel,
+                    )?;
+                }
+                markdown_path = Some(out_path);
+            }
+            OcrExportFormat::Csv => {
+                let mut table_seq = 0usize;
+                for (p_idx, page) in all_pages.iter().enumerate() {
+                    for tbl in &page.tables {
+                        table_seq += 1;
+                        let csv_text = tbl.to_csv();
+                        let out_path = request.output_dir.join(format!(
+                            "{primary_stem}_p{:03}_table_{:02}.csv",
+                            p_idx + 1,
+                            table_seq
+                        ));
+                        write_bytes_atomic(&out_path, csv_text.as_bytes())?;
+                        if request.validate_outputs {
+                            validate_companion_export_file(
+                                &out_path,
+                                OcrExportFormat::Csv,
+                                limits,
+                                cancel,
+                            )?;
+                        }
+                        csv_paths.push(out_path);
+                    }
+                }
+            }
+            OcrExportFormat::Docx => {
+                let doc_id = DocumentId(format!("img-ocr-{primary_stem}"));
+                let mut builder = DocumentIrBuilder::new(
+                    doc_id,
+                    DocumentMetadata {
+                        title: Some(primary_stem.clone()),
+                        ..DocumentMetadata::default()
+                    },
+                    IrBuildConfig::default(),
+                    *limits,
+                )?;
+                for (idx, page) in all_pages.iter().enumerate() {
+                    let (w_pt, h_pt) = all_page_dims_pt.get(idx).copied().unwrap_or((595.0, 842.0));
+                    builder.add_page(PageIrSource::OcrScan {
+                        page_index: PageIndex(u32::try_from(idx).unwrap_or(u32::MAX)),
+                        width_pt: w_pt,
+                        height_pt: h_pt,
+                        rotation_deg: 0,
+                        ocr: page.clone(),
+                    })?;
+                }
+                let ir = builder.build(cancel)?;
+                let layout =
+                    solve_document_layout(&ir, None, &PageLayoutConfig::default(), limits, cancel)?;
+                let docx = emit_reconstructed_docx(
+                    &layout,
+                    None,
+                    None,
+                    &DocxEmitConfig::default(),
+                    limits,
+                    cancel,
+                )?;
+                let out_path = request.output_dir.join(format!("{primary_stem}.docx"));
+                write_bytes_atomic(&out_path, &docx.docx_bytes)?;
+                if request.validate_outputs {
+                    validate_companion_export_file(
+                        &out_path,
+                        OcrExportFormat::Docx,
+                        limits,
+                        cancel,
+                    )?;
+                }
+                docx_path = Some(out_path);
+            }
+            OcrExportFormat::ExtractedFigures => {}
+        }
+    }
+
+    Ok(ImageOcrOutputArtifact {
+        searchable_pdf_paths,
+        txt_path,
+        docx_path,
+        json_path,
+        csv_paths,
+        markdown_path,
+        extracted_figure_paths,
+        pages: all_pages,
+        total_pages_processed: global_page_index,
+        cache_hits,
+        validations,
+        elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+    use docintel_ocr::{
+        ExtractedTable, ExtractedTableCell, OcrBlock, OcrBlockKind, OcrLine, OcrWord,
+        UncertaintyReport,
+    };
+    use docintel_types::{Confidence, Provenance};
+    use tempfile::tempdir;
+
+    struct DeterministicTestOcrEngine {
+        calls: AtomicUsize,
+    }
+
+    impl DeterministicTestOcrEngine {
+        fn new() -> Self {
+            Self {
+                calls: AtomicUsize::new(0),
+            }
+        }
+    }
+
+    impl OcrEngine for DeterministicTestOcrEngine {
+        fn engine_id(&self) -> &'static str {
+            "test_deterministic_ocr_v1"
+        }
+
+        fn recognize_page(
+            &self,
+            img: &ImageBuffer,
+            opts: &OcrOptions,
+            cancel: &CancelToken,
+        ) -> DocIntelResult<PageOcrResult> {
+            cancel.check("test_ocr")?;
+            let seq = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+            let text = format!("InvoicePage{seq} {}x{}", img.width, img.height);
+            let bbox = NormalizedBBox::new(0.08, 0.12, 0.85, 0.22)?;
+            let word = OcrWord {
+                text: text.clone(),
+                bbox,
+                confidence: Confidence::new(0.95)?,
+                provenance: Provenance::RecoveredOcr,
+                uncertain: false,
+                handwriting_suspected: false,
+            };
+            let line = OcrLine {
+                text: text.clone(),
+                words: vec![word],
+                bbox,
+                confidence: Confidence::new(0.95)?,
+                reading_order: 0,
+                uncertain: false,
+            };
+            let block = OcrBlock {
+                block_id: "b0".to_string(),
+                kind: OcrBlockKind::Text,
+                lines: vec![line],
+                bbox,
+                confidence: Confidence::new(0.95)?,
+                reading_order: 0,
+                column_index: 0,
+            };
+            let table = ExtractedTable {
+                table_id: "t0".to_string(),
+                bbox: NormalizedBBox::new(0.08, 0.30, 0.90, 0.55)?,
+                rows: 2,
+                cols: 2,
+                cells: vec![
+                    ExtractedTableCell {
+                        row: 0,
+                        col: 0,
+                        row_span: 1,
+                        col_span: 1,
+                        text: "Item".to_string(),
+                        bbox: NormalizedBBox::new(0.08, 0.30, 0.45, 0.42)?,
+                        confidence: Confidence::new(0.96)?,
+                        is_header: true,
+                        uncertain: false,
+                        words: Vec::new(),
+                    },
+                    ExtractedTableCell {
+                        row: 0,
+                        col: 1,
+                        row_span: 1,
+                        col_span: 1,
+                        text: "Amount".to_string(),
+                        bbox: NormalizedBBox::new(0.45, 0.30, 0.90, 0.42)?,
+                        confidence: Confidence::new(0.96)?,
+                        is_header: true,
+                        uncertain: false,
+                        words: Vec::new(),
+                    },
+                    ExtractedTableCell {
+                        row: 1,
+                        col: 0,
+                        row_span: 1,
+                        col_span: 1,
+                        text: format!("Line{seq}"),
+                        bbox: NormalizedBBox::new(0.08, 0.42, 0.45, 0.55)?,
+                        confidence: Confidence::new(0.94)?,
+                        is_header: false,
+                        uncertain: false,
+                        words: Vec::new(),
+                    },
+                    ExtractedTableCell {
+                        row: 1,
+                        col: 1,
+                        row_span: 1,
+                        col_span: 1,
+                        text: "120.00".to_string(),
+                        bbox: NormalizedBBox::new(0.45, 0.42, 0.90, 0.55)?,
+                        confidence: Confidence::new(0.94)?,
+                        is_header: false,
+                        uncertain: false,
+                        words: Vec::new(),
+                    },
+                ],
+                has_borders: true,
+                has_header_row: true,
+                confidence: Confidence::new(0.95)?,
+                provenance: Provenance::RecoveredOcr,
+            };
+            Ok(PageOcrResult {
+                page_index: PageIndex(0),
+                engine_id: self.engine_id().to_string(),
+                languages_applied: opts.languages.clone(),
+                full_text: text,
+                blocks: vec![block],
+                tables: vec![table],
+                formulas: Vec::new(),
+                mean_confidence: Confidence::new(0.95)?,
+                uncertain_word_count: 0,
+                handwritten_word_count: 0,
+                uncertainty_report: UncertaintyReport::default(),
+                elapsed_ms: 1.0,
+                provenance: Provenance::RecoveredOcr,
+            })
+        }
+    }
+
+    fn make_scan_with_color_figure(w: u32, h: u32, accent: [u8; 3]) -> DocIntelResult<ImageBuffer> {
+        let mut rgb = vec![240u8; (w * h * 3) as usize];
+        // Embedded color photo block in bottom-right quadrant.
+        for y in (h / 2)..(h - 12) {
+            for x in (w / 2)..(w - 12) {
+                let off = ((y * w + x) as usize) * 3;
+                rgb[off..off + 3].copy_from_slice(&accent);
+            }
+        }
+        ImageBuffer::new(w, h, PixelFormat::Rgb8, rgb, None)
+    }
+
+    #[test]
+    fn single_png_ocr_generates_validated_searchable_pdf_and_all_companion_exports(
+    ) -> DocIntelResult<()> {
+        let dir = tempdir().map_err(|_| DocIntelError::IoFailure {
+            code: "TEMPDIR".into(),
+        })?;
+        let png_path = dir.path().join("invoice_01.png");
+        let img = make_scan_with_color_figure(220, 220, [220, 45, 40])?;
+        let png_bytes = encode_image_bytes(&img, ImageFormatKind::Png, 90)?;
+        fs::write(&png_path, &png_bytes).map_err(|_| DocIntelError::IoFailure {
+            code: "WRITE_PNG".into(),
+        })?;
+
+        let out_dir = dir.path().join("out");
+        let mut req = ImageOcrRequest::new(vec![png_path.clone()], out_dir);
+        req.preprocess = Some(OcrPreprocessConfig::default());
+        req.additional_exports = vec![
+            OcrExportFormat::Txt,
+            OcrExportFormat::Docx,
+            OcrExportFormat::Json,
+            OcrExportFormat::Csv,
+            OcrExportFormat::Markdown,
+            OcrExportFormat::ExtractedFigures,
+        ];
+
+        let engine = DeterministicTestOcrEngine::new();
+        let db = LocalDatabase::open_in_memory()?;
+        let limits = ResourceLimits::desktop_default();
+        let cancel = CancelToken::new();
+
+        let artifact = run_image_ocr_service(&req, &engine, Some(&db), &limits, &cancel)?;
+        assert_eq!(artifact.total_pages_processed, 1);
+        assert_eq!(artifact.cache_hits, 0);
+        assert_eq!(artifact.searchable_pdf_paths.len(), 1);
+        assert_eq!(artifact.validations.len(), 1);
+        assert!(artifact.validations[0].passed);
+        assert_eq!(artifact.validations[0].original_unchanged, Some(true));
+        assert!(artifact.txt_path.as_ref().is_some_and(|p| p.is_file()));
+        assert!(artifact.docx_path.as_ref().is_some_and(|p| p.is_file()));
+        assert!(artifact.json_path.as_ref().is_some_and(|p| p.is_file()));
+        assert!(artifact.markdown_path.as_ref().is_some_and(|p| p.is_file()));
+        assert_eq!(artifact.csv_paths.len(), 1);
+        assert_eq!(artifact.extracted_figure_paths.len(), 1);
+
+        // Second run with same image + SQLite cache hits ocr_page_cache with zero new OCR calls.
+        let artifact2 = run_image_ocr_service(&req, &engine, Some(&db), &limits, &cancel)?;
+        assert_eq!(artifact2.cache_hits, 1);
+        assert_eq!(engine.calls.load(Ordering::SeqCst), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn multipage_tiff_and_multi_image_combined_and_individual_modes_work() -> DocIntelResult<()> {
+        let dir = tempdir().map_err(|_| DocIntelError::IoFailure {
+            code: "TEMPDIR".into(),
+        })?;
+        // 2-page TIFF
+        let tiff_path = dir.path().join("scan_multipage.tiff");
+        let mut tiff_cursor = Cursor::new(Vec::new());
+        {
+            let mut enc = tiff::encoder::TiffEncoder::new(&mut tiff_cursor)
+                .map_err(|err| DocIntelError::invalid_input("TIFF_ENC", err.to_string()))?;
+            let p0 = [230u8, 230, 230].repeat(120 * 100);
+            enc.write_image::<tiff::encoder::colortype::RGB8>(120, 100, &p0)
+                .map_err(|err| DocIntelError::invalid_input("TIFF_P0", err.to_string()))?;
+            let p1 = [210u8, 225, 240].repeat(140 * 110);
+            enc.write_image::<tiff::encoder::colortype::RGB8>(140, 110, &p1)
+                .map_err(|err| DocIntelError::invalid_input("TIFF_P1", err.to_string()))?;
+        }
+        fs::write(&tiff_path, tiff_cursor.into_inner()).map_err(|_| DocIntelError::IoFailure {
+            code: "WRITE_TIFF".into(),
+        })?;
+
+        // Extra BMP image
+        let bmp_path = dir.path().join("receipt_extra.bmp");
+        let bmp_img = make_scan_with_color_figure(100, 100, [40, 180, 60])?;
+        fs::write(
+            &bmp_path,
+            encode_image_bytes(&bmp_img, ImageFormatKind::Bmp, 90)?,
+        )
+        .map_err(|_| DocIntelError::IoFailure {
+            code: "WRITE_BMP".into(),
+        })?;
+
+        let engine = DeterministicTestOcrEngine::new();
+        let limits = ResourceLimits::desktop_default();
+        let cancel = CancelToken::new();
+
+        // Combined mode: 2 TIFF frames + 1 BMP -> 1 searchable PDF with 3 pages.
+        let combined_req = ImageOcrRequest::new(
+            vec![tiff_path.clone(), bmp_path.clone()],
+            dir.path().join("combined_out"),
+        );
+        let combined = run_image_ocr_service(&combined_req, &engine, None, &limits, &cancel)?;
+        assert_eq!(combined.total_pages_processed, 3);
+        assert_eq!(combined.searchable_pdf_paths.len(), 1);
+        assert_eq!(combined.validations[0].page_count, 3);
+        assert!(combined.validations[0].passed);
+
+        // Individual mode: 2-page TIFF -> 2-page PDF + BMP -> 1-page PDF.
+        let mut indiv_req =
+            ImageOcrRequest::new(vec![tiff_path, bmp_path], dir.path().join("indiv_out"));
+        indiv_req.output_mode = ImageOutputMode::IndividualPdfs;
+        let indiv = run_image_ocr_service(&indiv_req, &engine, None, &limits, &cancel)?;
+        assert_eq!(indiv.total_pages_processed, 3);
+        assert_eq!(indiv.searchable_pdf_paths.len(), 2);
+        assert_eq!(indiv.validations[0].page_count, 2);
+        assert_eq!(indiv.validations[1].page_count, 1);
+        assert!(indiv.validations.iter().all(|v| v.passed));
+        Ok(())
+    }
+}

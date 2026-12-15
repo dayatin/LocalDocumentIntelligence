@@ -634,7 +634,10 @@ dependencies = [
  "docintel-storage",
  "docintel-types",
  "flate2",
+ "serde",
+ "serde_json",
  "tempfile",
+ "tiff",
  "tracing",
 ]
 
