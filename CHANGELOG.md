@@ -1351,3 +1351,11 @@
 - **Real `PP-OCRv4`/`v3` CTC Word Decoding (`crates/docintel-ocr/src/ctc.rs`):** Disabled intra-word blank gap splitting (`min_blank_gap_for_split`) when `append_space_token && classes >= charset.len() + 2` so explicit `' '` classes prevent split-character output.
 ### Verified
 - Live HTTPS download of `ppocr-v4-en-standard` (`12,988,041` bytes) + `PP-OCRv4` PDF OCR verified end-to-end; `run_qa_perf_gate.py --suite full`, `generate_sbom.py --check-policy --check-notices` (`384` components), `verify_signing_workflow.py`, and `verify_platform_matrix.py` (`5/5`) passed.
+
+## [v1.3.2] — Total-Order OCR Layout Sorting, Large Outline PDF Depth Fix & Viewer Clean Digital View (2026-12-15)
+### Fixed
+- **OCR Layout & Table Non-Transitive Sort Panic (`crates/docintel-ocr/src/{layout,table}.rs`):** Replaced non-transitive epsilon Y-band comparators in `sort_leaf_lines` and `cell_words.sort_by` (`sort_words_in_cell_reading_order`) with strict total-order `total_cmp` Y-sorting followed by anchor-based horizontal visual-band clustering, eliminating `slice::sort_by` runtime panics (`PANIC_CAUGHT` at FFI) on slightly slanted text lines.
+- **Large Multi-Chapter PDF Outline Validation (`crates/docintel-pdf/src/limits_guard.rs`):** Updated `measure_max_object_nesting_depth` so legitimate `/Outlines` bookmark entries traverse horizontal/parent sibling links (`/Next`, `/Prev`, `/Parent`, `/Last`) without counting sibling chain length as recursive container depth, preserving DoS nesting protection (`build_deeply_nested_pdf(140)`) while supporting multi-hundred-page books with `> 128` headings.
+- **Viewer `OCR Page` Clean `#FFFFFF` Digital View (`app/lib/features/viewer/document_viewer_{controller,screen}.dart`, `app/test/features/viewer_screen_test.dart`):** Automatically synthesizes and activates the rasterized clean `#FFFFFF` digital reconstructed page on `runOcrCurrentPage` recovery, hides stale `Scanned page — OCR pending` / full-frame `#1` overlays when completed, and adds `Clean Digital` / `Original Scan` view switching.
+### Verified
+- End-to-end 351-page real scanned book OCR + Clean Digital PDF reconstruction/validation passed in `--release` (`Ok((351, 351))`, zero panics); `run_qa_perf_gate.py --suite full`, `generate_sbom.py --write --check-policy --check-notices`, and `verify_platform_matrix.py` (`5/5`) passed cleanly.
