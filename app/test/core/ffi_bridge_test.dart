@@ -1392,16 +1392,47 @@ void main() {
       dpi: 96,
     );
     int whitePixels = 0;
-    for (int i = 0; i + 3 < reconRaster.rgbaBytes.length; i += 4) {
-      if (reconRaster.rgbaBytes[i] >= 250 &&
-          reconRaster.rgbaBytes[i + 1] >= 250 &&
-          reconRaster.rgbaBytes[i + 2] >= 250) {
-        whitePixels += 1;
+    int darkPixels = 0;
+    int transitionRows = 0;
+    int totalTransitions = 0;
+    final int rw = reconRaster.width;
+    final int rh = reconRaster.height;
+    for (int y = 0; y < rh; y++) {
+      int rowDark = 0;
+      int rowTransitions = 0;
+      bool prevDark = false;
+      for (int x = 0; x < rw; x++) {
+        final int i = (y * rw + x) * 4;
+        final int r = reconRaster.rgbaBytes[i];
+        final int g = reconRaster.rgbaBytes[i + 1];
+        final int b = reconRaster.rgbaBytes[i + 2];
+        if (r >= 250 && g >= 250 && b >= 250) {
+          whitePixels += 1;
+        }
+        final bool isDark = r < 180 && g < 180 && b < 180;
+        if (isDark) {
+          darkPixels += 1;
+          rowDark += 1;
+        }
+        if (x > 0 && isDark != prevDark) {
+          rowTransitions += 1;
+        }
+        prevDark = isDark;
+      }
+      if (rowDark >= 6) {
+        transitionRows += 1;
+        totalTransitions += rowTransitions;
       }
     }
     expect(
       whitePixels * 2,
       greaterThanOrEqualTo(reconRaster.rgbaBytes.length ~/ 4),
+    );
+    expect(darkPixels, greaterThan(40));
+    expect(
+      transitionRows > 0 ? totalTransitions / transitionRows : 0.0,
+      greaterThanOrEqualTo(6.0),
+      reason: 'Reconstructed PDF glyph contours must not collapse into solid black boxes',
     );
     await service.closePdfDocument(reopened.docId);
 

@@ -497,6 +497,7 @@ fn stage4_351_page_scanned_book_e2e_streams_clean_white_digital_pdf_within_tier_
         ProfileCompanionFormat::Docx,
         ProfileCompanionFormat::Markdown,
         ProfileCompanionFormat::Json,
+        ProfileCompanionFormat::Html,
     ];
     let mut req =
         PdfOcrRequest::new(book_pdf.clone(), out_dir.clone()).with_processing_profile(&profile);
@@ -600,23 +601,47 @@ fn stage4_351_page_scanned_book_e2e_streams_clean_white_digital_pdf_within_tier_
         )?;
         let (out_luma, out_white) = rgba_white_paper_stats(&out_bmp.pixels_rgba);
         let mut dark_cnt = 0usize;
+        let mut transition_rows = 0usize;
+        let mut total_transitions = 0usize;
         let (mut d_xmin, mut d_xmax, mut d_ymin, mut d_ymax) = (u32::MAX, 0u32, u32::MAX, 0u32);
         for py in 0..out_bmp.height {
+            let mut row_dark = 0usize;
+            let mut row_transitions = 0usize;
+            let mut prev_dark = false;
             for px in 0..out_bmp.width {
                 let off = ((py * out_bmp.width + px) * 4) as usize;
                 let r = out_bmp.pixels_rgba[off];
                 let g = out_bmp.pixels_rgba[off + 1];
                 let b = out_bmp.pixels_rgba[off + 2];
-                if r < 80 && g < 80 && b < 80 {
+                let is_dark = r < 80 && g < 80 && b < 80;
+                if is_dark {
                     dark_cnt += 1;
+                    row_dark += 1;
                     d_xmin = d_xmin.min(px);
                     d_xmax = d_xmax.max(px);
                     d_ymin = d_ymin.min(py);
                     d_ymax = d_ymax.max(py);
                 }
+                if px > 0 && is_dark != prev_dark {
+                    row_transitions += 1;
+                }
+                prev_dark = is_dark;
+            }
+            if row_dark >= 8 {
+                transition_rows += 1;
+                total_transitions += row_transitions;
             }
         }
         let dark_frac = dark_cnt as f64 / (out_bmp.width * out_bmp.height).max(1) as f64;
+        let avg_transitions = if transition_rows > 0 {
+            total_transitions as f64 / transition_rows as f64
+        } else {
+            0.0
+        };
+        assert!(
+            avg_transitions >= 8.0 && dark_frac < 0.25,
+            "page {check_page} glyphs failed readable stroke-transition gate (black-box regression): avg_transitions={avg_transitions:.1}, dark_frac={dark_frac:.3}"
+        );
         assert!(
             out_luma > orig_luma + 15.0 && out_luma >= 245.0 && out_white >= 0.85,
             "page {check_page} clean digital PDF failed #FFFFFF visual audit: orig_luma={orig_luma:.1}, out_luma={out_luma:.1}, white={out_white:.3}, dark={dark_frac:.3} dark_box=({d_xmin}..{d_xmax},{d_ymin}..{d_ymax})/{}x{}, ext_blocks={}, ext_len={}, ext_head={:?}",
@@ -638,6 +663,13 @@ fn stage4_351_page_scanned_book_e2e_streams_clean_white_digital_pdf_within_tier_
     assert!(artifact.txt_path.as_ref().is_some_and(|p| p.is_file()));
     assert!(artifact.markdown_path.as_ref().is_some_and(|p| p.is_file()));
     assert!(artifact.json_path.as_ref().is_some_and(|p| p.is_file()));
+    let html_path = artifact.html_path.as_ref().ok_or_else(|| {
+        DocIntelError::invalid_input("MISSING_HTML", "expected HTML5 companion output")
+    })?;
+    let html_text = fs::read_to_string(html_path).map_err(|_| DocIntelError::IoFailure {
+        code: "READ_HTML".into(),
+    })?;
+    assert!(html_text.starts_with("<!DOCTYPE html>") && html_text.contains("Generative"));
 
     if let Some(rss_bytes) = sample_process_rss_bytes() {
         let rss_mb = rss_bytes as f64 / (1024.0 * 1024.0);
