@@ -1361,8 +1361,7 @@ fn group_spans_into_lines(spans: &[TextSpan]) -> Vec<Vec<TextSpan>> {
         for sp in std::mem::take(ln) {
             let sp_t = sp.text.trim().to_ascii_lowercase();
             let dup = deduped.iter().any(|prev| {
-                let x_ov =
-                    (prev.bbox.x1.min(sp.bbox.x1) - prev.bbox.x0.max(sp.bbox.x0)).max(0.0);
+                let x_ov = (prev.bbox.x1.min(sp.bbox.x1) - prev.bbox.x0.max(sp.bbox.x0)).max(0.0);
                 let min_w = prev.bbox.width().min(sp.bbox.width()).max(1e-4);
                 if x_ov / min_w < 0.45 {
                     return false;

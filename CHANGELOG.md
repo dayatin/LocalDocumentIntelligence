@@ -1523,3 +1523,8 @@
 - **Shadow-Flattened & Caption-Corridor Label-Anchored Diagram Capture (`crates/docintel-ffi/src/reconstruct_bridge.rs`, `crates/docintel-reconstruct/src/media_tables.rs`):** Applied shadow-only `correct_uneven_illumination` on `page_diagram_sources` and added a caption-corridor fallback in `detect_and_crop_page_diagrams_with_hints` so faint 1px gray Venn diagrams above `Figure X.Y` captions are reliably cropped, restored to `#FFFFFF`, and absorb their internal labels.
 ### Verified
 - `python .agents/skills/qa-perf-verifier/scripts/run_qa_perf_gate.py --suite full` (exit `0`, `2m39s`): `offline_network_isolation` `2/2`, `cargo deny --offline` ok, `cargo fmt --check` ok, `cargo clippy --workspace --all-targets -- -D warnings` `0`, `cargo test --workspace --locked` ok, `flutter analyze` `0`, `flutter test` `120/120`.
+
+
+## [2.0.3] — Scale-Aware Typography, Line-Scramble Fix & Caption-Corridor Diagram Release (2026-12-16)
+### Changed
+- **Release Manifest & SBOM Alignment (`2.0.3` / `2.0.3+10`):** Aligned `Cargo.toml`, `Cargo.lock`, `crates/docintel-types/src/lib.rs`, `app/pubspec.yaml`, `app_info.dart`, `Runner.rc`, `.github/workflows/{build-platforms,release}.yml`, `scripts/{generate_sbom,prepare_release_assets,verify_platform_matrix}.py`, `SBOM.md`, and `THIRD_PARTY_NOTICES.md` with the scale-aware typography, line-scramble, bullet-splitting, and faint Venn diagram capture fixes (`e9d5e1a`).
