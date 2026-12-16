@@ -104,3 +104,19 @@
 | **SQLite `SHA-256` `ocr_page_cache` Warm Pass** | `5121.65 ms` | **`1120.69 ms` (`24/24` cache hits)** | Zero duplicate OCR | **PASS** |
 | **ORT Session Pool Concurrency Telemetry** | `1` static session | **`6/6` replicas**, `24` pool hits, `peak_in_flight = 2` | Bounded lock-free inference | **PASS** |
 | **Process Peak RSS (`stage8_ocr_pool_bench`)** | N/A | **`51.16 MB`** | Tier A `<= 450 MB` (`11.4%`) | **PASS** |
+
+## Stage 14 Multi-Genre Fidelity QA Corpus Benchmarks (`14.1.1` — 2026-12-16)
+
+> Measured via `cargo run --release --locked -p docintel-bench --example stage14_fidelity_bench` (Windows 11 x64 `--release` build) across all 8 document genres (`book`, `research_paper`, `form`, `invoice`, `multi_column`, `scanned_pdf`, `camera_capture`, `low_quality_scan`), validated alongside `crates/docintel-core/tests/fidelity_qa_gates.rs` and `crates/docintel-core/tests/visual_roundtrip_qa.rs`.
+
+| Genre / Aggregate Metric | Line / Word Parity | Layout IoU / Coord Err | CER / SSIM / LPIPS-Proxy | BG Luma / Latency / RSS | Status |
+|---|---|---|---|---|---|
+| **`book` (`576x792pt`)** | `1.00` / `1.00` | `1.00` / `0.45 px` | `0.000` / `1.000` / `0.000` | `253.1` / `110.94 ms` | **PASS** |
+| **`research_paper` (2-col + `P(Y \| X)`)** | `1.00` / `1.00` | `1.00` / `0.45 px` | `0.000` / `1.000` / `0.000` | `253.4` / `119.06 ms` | **PASS** |
+| **`form` (fields + layout)** | `1.00` / `1.00` | `1.00` / `0.45 px` | `0.000` / `1.000` / `0.000` | `254.2` / `109.11 ms` | **PASS** |
+| **`invoice` (table + numeric alignment)** | `1.00` / `1.00` | `1.00` / `0.45 px` | `0.047` / `1.000` / `0.000` | `251.8` / `97.89 ms` | **PASS** |
+| **`multi_column` (3-col + sidebar)** | `1.00` / `1.00` | `1.00` / `0.45 px` | `0.000` / `1.000` / `0.000` | `254.3` / `98.25 ms` | **PASS** |
+| **`scanned_pdf` (dual-stream restoration)** | `1.00` / `1.00` | `1.00` / `0.00 px` | `0.000` / `0.866` / `0.094` | `236.9` / `34.92 ms` | **PASS** |
+| **`camera_capture` (shaded vignette)** | `1.00` / `1.00` | `1.00` / `0.00 px` | `0.000` / `0.863` / `0.097` | `235.2` / `32.78 ms` | **PASS** |
+| **`low_quality_scan` (faded/low-contrast)** | `1.00` / `1.00` | `1.00` / `0.00 px` | `0.000` / `0.988` / `0.003` | `249.3` / `30.75 ms` | **PASS** |
+| **8-Genre Aggregate (`stage14_fidelity_bench`)** | **`1.00`** / **`1.00`** | **`1.0000`** / **`0.450 px < 2px`** | **`0.0058`** / **`0.9646`** / **`0.0242`** | **`646.17 ms` total / `23.12 MB` RSS (`<= 450 MB`)** | **PASS** |

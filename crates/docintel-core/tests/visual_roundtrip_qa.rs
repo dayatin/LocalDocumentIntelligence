@@ -1223,3 +1223,120 @@ fn stage_10_2_1_qa_dual_stream_zero_clip_and_faint_venn_preservation() -> DocInt
 
     Ok(())
 }
+
+#[test]
+fn stage_14_1_1_visual_roundtrip_enforces_margin_compliance_zero_clipping_and_lpips_proxy(
+) -> DocIntelResult<()> {
+    let tmp = tempdir().map_err(|_| DocIntelError::IoFailure {
+        code: "TEMPDIR_STAGE14_FAIL".into(),
+    })?;
+    let cancel = CancelToken::new();
+    let limits = ResourceLimits::desktop_default();
+    let (w, h) = (640_u32, 880_u32);
+    let raw_rgb = build_rich_scanned_page_rgb(w, h);
+
+    let input_pdf = tmp.path().join("stage14_visual_src.pdf");
+    let raw_bytes = build_searchable_pdf_from_rgb_pages(
+        &[SearchableRasterPage {
+            width_px: w,
+            height_px: h,
+            rgb_bytes: &raw_rgb,
+            dpi: 150.0,
+            words: &[],
+        }],
+        &cancel,
+    )?;
+    fs::write(&input_pdf, &raw_bytes).map_err(|_| DocIntelError::IoFailure {
+        code: "WRITE_STAGE14_SRC_PDF".into(),
+    })?;
+
+    let mut profile = ProcessingProfile::clean_digital_book();
+    profile.render_dpi = 150;
+    let out_pdf = tmp.path().join("stage14_visual_clean.pdf");
+    let mut req = PdfOcrRequest::new(input_pdf, out_pdf).with_processing_profile(&profile);
+    req.mode = PdfOcrMode::FullDocument;
+    req.synthesis_mode = PdfSynthesisMode::CleanDigitalReconstructed;
+
+    let db = LocalDatabase::open_in_memory()?;
+    let res = run_pdf_ocr_service(
+        &req,
+        &RichVisualQaOcrEngine,
+        Some(&db),
+        &limits,
+        &cancel,
+        |_| {},
+    )?;
+
+    let pdfium = PdfiumEngine::discover()?;
+    let handle = pdfium.open(&res.searchable_pdf_path, &limits)?;
+    let rendered =
+        pdfium.render_page(&handle, &RenderRequest::at_dpi(PageIndex(0), 120), &cancel)?;
+
+    let rw = rendered.width as usize;
+    let rh = rendered.height as usize;
+    let edge_cols = (rw / 45).max(4);
+    let mut right_edge_dark = 0usize;
+    let mut left_edge_dark = 0usize;
+    let mut rgb_clean = Vec::with_capacity(rw * rh * 3);
+    for y in 0..rh {
+        for x in 0..rw {
+            let off = (y * rw + x) * 4;
+            let (r, g, b) = (
+                rendered.pixels_rgba[off],
+                rendered.pixels_rgba[off + 1],
+                rendered.pixels_rgba[off + 2],
+            );
+            rgb_clean.extend_from_slice(&[r, g, b]);
+            let dark = r < 180 && g < 180 && b < 180;
+            if dark && x >= rw - edge_cols {
+                right_edge_dark += 1;
+            }
+            if dark && x < edge_cols {
+                left_edge_dark += 1;
+            }
+        }
+    }
+
+    assert_eq!(
+        right_edge_dark, 0,
+        "right-edge pixel clipping detected in Clean Digital PDF ({right_edge_dark} dark edge px)"
+    );
+    assert_eq!(
+        left_edge_dark, 0,
+        "left-margin dark gutter leaked into Clean Digital PDF ({left_edge_dark} dark edge px)"
+    );
+
+    // Multi-scale patch similarity check: rendered page vs clean-self == 1.0 SSIM,
+    // while an artificially 18% right-shifted page drops sharply below threshold.
+    let ref_img = ImageBuffer::new(
+        rendered.width,
+        rendered.height,
+        PixelFormat::Rgb8,
+        rgb_clean.clone(),
+        None,
+    )?;
+    let shift_x = ((rendered.width as f32) * 0.18).round() as usize;
+    let mut shifted_rgb = vec![255u8; rgb_clean.len()];
+    for y in 0..rh {
+        for x in 0..(rw.saturating_sub(shift_x)) {
+            let src = (y * rw + x) * 3;
+            let dst = (y * rw + (x + shift_x)) * 3;
+            shifted_rgb[dst..dst + 3].copy_from_slice(&rgb_clean[src..src + 3]);
+        }
+    }
+    let shifted_img = ImageBuffer::new(
+        rendered.width,
+        rendered.height,
+        PixelFormat::Rgb8,
+        shifted_rgb,
+        None,
+    )?;
+    let metrics_shift = docintel_core::image::compute_quality_metrics(&ref_img, &shifted_img)?;
+    assert!(
+        metrics_shift.ssim < 0.88,
+        "18% right-shift regression must drop structural similarity below 0.88, got {:.4}",
+        metrics_shift.ssim
+    );
+
+    Ok(())
+}

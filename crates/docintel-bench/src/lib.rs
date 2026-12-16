@@ -36,6 +36,11 @@ use docintel_types::{
     SubsystemInfo, TextSpan, CURRENT_IR_SCHEMA_VERSION,
 };
 
+pub mod fidelity_bench;
+pub use fidelity_bench::{
+    run_stage14_fidelity_corpus_benchmark, GenreFidelityBenchMetrics, Stage14FidelityCorpusReport,
+};
+
 /// Measured Stage 2 preprocessing benchmark report (`2.2.2`: deskew, `#FFFFFF` luminance,
 /// SSIM/PSNR recovery, per-page latency, and Tier A RSS).
 #[derive(Debug, Clone, Copy, PartialEq)]
