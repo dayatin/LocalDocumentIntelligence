@@ -35,3 +35,10 @@ Run locally anytime via `python scripts/generate_sbom.py --check-policy --check-
 - **CycloneDX 1.5 Components (`dist/sbom/sbom.cdx.json`):** `384` total (`11` workspace crates at `2.0.0`, external Cargo crates from `Cargo.lock`, `106` Dart/Flutter packages, SHA-256 pinned native binaries across `PDFium chromium/8206` & `ONNX Runtime 1.23.2` incl. `android-x86_64`, plus `docintel-bundled-fonts-catalog` `Roboto Apache-2.0` / `PT Serif OFL-1.1` / `IBM Plex Mono OFL-1.1`), `167` dependency graph nodes (`metadata.component.version = 2.0.0`).
 - **SPDX 2.3 Packages (`dist/sbom/sbom.spdx.json`):** `385` packages (incl. root `docintel@2.0.0`) and `685` relationships.
 - **Policy & Signing Contracts:** `0` Tier 1–3 license or isolation violations (`cargo deny --offline check`), `python scripts/verify_signing_workflow.py` ok, `python scripts/verify_platform_matrix.py` `5/5` passed, and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) synchronized with `Cargo.lock`, `app/pubspec.lock`, and `native_deps.lock.json`.
+
+
+## 6. Verified Production Inventory (`v2.0.1`)
+
+- **CycloneDX 1.5 Components (`dist/sbom/sbom.cdx.json`):** `384` total (`11` workspace crates at `2.0.1`, external Cargo crates from `Cargo.lock`, `106` Dart/Flutter packages, SHA-256 pinned native binaries across `PDFium chromium/8206` & `ONNX Runtime 1.23.2` incl. `android-x86_64`, plus `docintel-bundled-fonts-catalog` `Roboto Apache-2.0` / `PT Serif OFL-1.1` / `IBM Plex Mono OFL-1.1`), `167` dependency graph nodes (`metadata.component.version = 2.0.1`).
+- **SPDX 2.3 Packages (`dist/sbom/sbom.spdx.json`):** `385` packages (incl. root `docintel@2.0.1`) and `685` relationships.
+- **Policy & Signing Contracts:** `0` Tier 1–3 license or isolation violations (`cargo deny --offline check`), `python scripts/verify_signing_workflow.py` ok, `python scripts/verify_platform_matrix.py` `5/5` passed, and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) synchronized with `Cargo.lock`, `app/pubspec.lock`, and `native_deps.lock.json`.

@@ -1493,3 +1493,8 @@
 ### Verified
 - Added `repro_real_book_scan_ppocrv4_page1_page2` (`crates/docintel-core/tests/visual_roundtrip_qa.rs`) exercising live `PP-OCRv4` + `CleanDigitalBook` on shaded 2-page camera-book renders with `Figure 1.1` diagram preservation, `Deg0`, `tables=0`, `abstained=0`, `hw_words <= 5`, and zero missing/truncated lines.
 - Executed `python .agents/skills/qa-perf-verifier/scripts/run_qa_perf_gate.py --suite full` (exit `0`), `cargo build -p docintel-ffi --release` (exit `0`), `cargo test --workspace --locked`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo deny --offline check`, `flutter analyze`, and `flutter test` (`120/120`).
+
+
+## [2.0.1] — Real-Scan OCR, Clean Digital Reconstruction & Release Alignment (2026-12-16)
+### Changed
+- **Release Manifest & SBOM Alignment (`2.0.1` / `2.0.1+8`):** Aligned `Cargo.toml`, `Cargo.lock`, `crates/docintel-types/src/lib.rs`, `app/pubspec.yaml`, `app_info.dart`, `Runner.rc`, `.github/workflows/{build-platforms,release}.yml`, `scripts/{generate_sbom,prepare_release_assets,verify_platform_matrix}.py`, `SBOM.md`, and `THIRD_PARTY_NOTICES.md` with the post-`v2.0.0` real-scan OCR & Clean Digital reconstruction fixes (`0932376`).
