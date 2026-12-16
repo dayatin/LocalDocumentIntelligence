@@ -551,14 +551,45 @@ fn push_latex_script(out: &mut String, op: char, token: &str) {
 
 fn is_operator_only(tok: &str) -> bool {
     let t = tok.trim();
-    matches!(t, "=" | "+" | "-" | "*" | "/" | "," | "(" | "[" | "{")
+    matches!(
+        t,
+        "=" | "+" | "-" | "*" | "/" | "|" | "∥" | "·" | "×" | "," | "(" | "[" | "{"
+    )
+}
+
+fn is_function_call_prefix(existing: &str) -> bool {
+    let trimmed = existing.trim_end();
+    if trimmed.is_empty() {
+        return false;
+    }
+    // Single-letter math function name (`P`, `f`, `g`, `Q`) at start or after delimiter/operator,
+    // or standard math operator macro (`\Pr`, `\sin`, `\cos`, `\log`, `\exp`, `\det`).
+    let last_token = trimmed
+        .rsplit(|c: char| {
+            c.is_whitespace()
+                || matches!(c, '=' | '+' | '-' | '*' | '/' | '|' | '(' | '[' | '{' | ',')
+        })
+        .next()
+        .unwrap_or("");
+    (last_token.len() == 1 && last_token.chars().all(|c| c.is_ascii_alphabetic()))
+        || matches!(
+            last_token,
+            "\\Pr" | "\\sin" | "\\cos" | "\\tan" | "\\log" | "\\ln" | "\\exp" | "\\det" | "Pr"
+        )
 }
 
 fn needs_space_before(existing: &str, next_tok: &str) -> bool {
-    if existing.ends_with(' ') || existing.ends_with('(') || existing.ends_with('{') {
+    if existing.ends_with(' ')
+        || existing.ends_with('(')
+        || existing.ends_with('[')
+        || existing.ends_with('{')
+    {
         return false;
     }
-    if next_tok == ")" || next_tok == "," {
+    if matches!(next_tok, ")" | "]" | "}" | "," | ";" | ":") {
+        return false;
+    }
+    if next_tok.starts_with('(') && is_function_call_prefix(existing) {
         return false;
     }
     true
@@ -837,6 +868,27 @@ mod tests {
         let canceled = CancelToken::new();
         canceled.cancel();
         assert!(extract_formulas_from_lines(&[], &MathConfig::default(), &canceled).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn inline_conditional_probability_preserves_spacing_without_splitting_function_paren(
+    ) -> DocIntelResult<()> {
+        let cancel = CancelToken::new();
+        let line = mk_line(vec![
+            mk_word("P", 0.12, 0.40, 0.14, 0.43, 0.96)?,
+            mk_word("(Y", 0.142, 0.40, 0.18, 0.43, 0.96)?,
+            mk_word("|", 0.185, 0.40, 0.195, 0.43, 0.95)?,
+            mk_word("X)", 0.20, 0.40, 0.23, 0.43, 0.96)?,
+            mk_word("=", 0.24, 0.40, 0.26, 0.43, 0.97)?,
+            mk_word("f", 0.27, 0.40, 0.285, 0.43, 0.96)?,
+            mk_word("(x)", 0.287, 0.40, 0.33, 0.43, 0.96)?,
+            mk_word("+", 0.34, 0.40, 0.36, 0.43, 0.97)?,
+            mk_word("0.5", 0.37, 0.40, 0.42, 0.43, 0.97)?,
+        ])?;
+        let res = extract_formulas_from_lines(&[line], &MathConfig::default(), &cancel)?;
+        assert_eq!(res.formulas.len(), 1);
+        assert_eq!(res.formulas[0].latex, "P(Y | X) = f(x) + 0.5");
         Ok(())
     }
 }

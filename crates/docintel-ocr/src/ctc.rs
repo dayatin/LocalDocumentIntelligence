@@ -35,6 +35,15 @@ pub struct CtcConfig {
     /// Neighbor-safe adaptive vertical & horizontal line-crop padding in basis points (`0..=2_500`,
     /// default `1_000` = `10%`, within `8%–12%`) applied before SVTR/CTC decoding (`17.1.1`).
     pub line_pad_bps: u16,
+    /// Minimum secondary softmax probability in basis points (`0..=5_000`, default `1_600` = `0.16`)
+    /// for the explicit space class on CTC blank frames between non-space glyphs to recover tight
+    /// missed word spaces (`"a sample"` instead of `"asample"`) without breaking intra-word blanks
+    /// or inline math (`17.1.2`). Set `0` to disable secondary probability fallback.
+    pub explicit_space_fallback_bps: u16,
+    /// Minimum CTC blank-step stride (`2..=32`, default `5`) before an explicit-space model falls
+    /// back to spatial word splitting when both explicit `' '` and secondary space probability
+    /// miss a wide gap; gated by intra-word median stride and punctuation guards (`17.1.2`).
+    pub explicit_space_blank_gap_min: usize,
 }
 
 impl Default for CtcConfig {
@@ -48,6 +57,8 @@ impl Default for CtcConfig {
             max_rec_batch_size: 8,
             cls_threshold_bps: 9_000,
             line_pad_bps: 1_000,
+            explicit_space_fallback_bps: 1_600,
+            explicit_space_blank_gap_min: 5,
         }
     }
 }
@@ -89,6 +100,18 @@ impl CtcConfig {
             return Err(DocIntelError::invalid_input(
                 "INVALID_LINE_PAD_BPS",
                 "line_pad_bps must be within 0..=2500",
+            ));
+        }
+        if self.explicit_space_fallback_bps > 5_000 {
+            return Err(DocIntelError::invalid_input(
+                "INVALID_EXPLICIT_SPACE_FALLBACK_BPS",
+                "explicit_space_fallback_bps must be within 0..=5000",
+            ));
+        }
+        if self.explicit_space_blank_gap_min < 2 || self.explicit_space_blank_gap_min > 32 {
+            return Err(DocIntelError::invalid_input(
+                "INVALID_EXPLICIT_SPACE_BLANK_GAP_MIN",
+                "explicit_space_blank_gap_min must be within 2..=32",
             ));
         }
         Ok(())
@@ -1021,6 +1044,10 @@ pub fn decode_ctc_batch(
         steps * classes
     };
 
+    let has_explicit_space_class = config.append_space_token && classes >= charset.len() + 2;
+    let space_class_idx = has_explicit_space_class.then_some(charset.len() + 1);
+    let fallback_space_prob = f64::from(config.explicit_space_fallback_bps) / 10_000.0;
+
     for b in 0..batch_n {
         let sample_slice = &flat[b * stride..(b + 1) * stride];
         let valid_ratio = (f64::from(valid_widths[b]) / bw).clamp(0.05, 1.0);
@@ -1029,9 +1056,12 @@ pub fn decode_ctc_batch(
 
         let mut token_events: Vec<(String, f64, usize)> = Vec::new();
         let mut prev_idx: Option<usize> = None;
+        let mut max_blank_space_prob = 0.0_f64;
+        let mut blank_span_start_t: Option<usize> = None;
+        let mut blank_span_len = 0_usize;
 
         for t in 0..active_steps {
-            let (best_idx, best_prob) = if is_nct {
+            let (best_idx, best_prob, space_prob) = if is_nct {
                 let row_plane = shape[2] * shape[3];
                 let class_probs = (0..classes).map(|c| {
                     if shape.len() == 4 {
@@ -1040,14 +1070,19 @@ pub fn decode_ctc_batch(
                         0.0
                     }
                 });
-                argmax_softmax_iter(class_probs)
+                argmax_softmax_with_space_iter(class_probs, space_class_idx)
             } else {
                 let row = &sample_slice[t * classes..(t + 1) * classes];
-                argmax_softmax_iter(row.iter().copied())
+                argmax_softmax_with_space_iter(row.iter().copied(), space_class_idx)
             };
 
             if best_idx == 0 {
                 prev_idx = Some(0);
+                if blank_span_start_t.is_none() {
+                    blank_span_start_t = Some(t);
+                }
+                blank_span_len += 1;
+                max_blank_space_prob = max_blank_space_prob.max(space_prob);
                 continue;
             }
             if prev_idx == Some(best_idx) {
@@ -1062,21 +1097,42 @@ pub fn decode_ctc_batch(
             } else {
                 continue;
             };
+
+            // Near-miss explicit-space recovery across CTC blanks (`"asample"` -> `"a sample"`),
+            // tightened against splitting closing punctuation or inline math calls like `P(Y | X)`.
+            if glyph != " " && has_explicit_space_class && fallback_space_prob > 0.0 {
+                if let Some((prev_glyph, _, _)) = token_events.last() {
+                    if prev_glyph != " "
+                        && should_insert_near_miss_space(
+                            prev_glyph,
+                            &glyph,
+                            max_blank_space_prob,
+                            blank_span_len,
+                            config.min_blank_gap_for_split,
+                            fallback_space_prob,
+                        )
+                    {
+                        let mid_t = blank_span_start_t.map_or(t, |s| s + (t.saturating_sub(s)) / 2);
+                        token_events.push((" ".to_string(), max_blank_space_prob, mid_t));
+                    }
+                }
+            }
+            max_blank_space_prob = 0.0;
+            blank_span_start_t = None;
+            blank_span_len = 0;
+
             token_events.push((glyph, best_prob, t));
         }
 
-        let has_explicit_space_class = config.append_space_token && classes >= charset.len() + 2;
-        let effective_blank_gap = if has_explicit_space_class {
-            usize::MAX
-        } else {
-            config.min_blank_gap_for_split
-        };
+        let explicit_outlier_min =
+            has_explicit_space_class.then_some(config.explicit_space_blank_gap_min);
         let decoded_line = build_line_from_tokens(
             &token_events,
             active_steps,
             line_boxes[b],
             opts,
-            effective_blank_gap,
+            config.min_blank_gap_for_split,
+            explicit_outlier_min,
         )?;
         out_lines.push(decoded_line);
     }
@@ -1084,9 +1140,45 @@ pub fn decode_ctc_batch(
     Ok(out_lines)
 }
 
-fn argmax_softmax_iter(vals: impl Iterator<Item = f32> + Clone) -> (usize, f64) {
+fn should_insert_near_miss_space(
+    prev_glyph: &str,
+    next_glyph: &str,
+    max_blank_space_prob: f64,
+    blank_span_len: usize,
+    min_blank_gap_for_split: usize,
+    fallback_thresh: f64,
+) -> bool {
+    if blank_span_len == 0 || fallback_thresh <= 0.0 {
+        return false;
+    }
+    // Never insert a weak fallback space before closing/tight punctuation or function parens `P(`.
+    if is_tight_trailing_punct(next_glyph) {
+        return max_blank_space_prob >= (fallback_thresh * 1.8).min(0.45);
+    }
+    if next_glyph == "(" && prev_glyph.chars().all(|c| c.is_ascii_alphabetic()) {
+        return max_blank_space_prob >= (fallback_thresh * 1.8).min(0.45);
+    }
+    if max_blank_space_prob >= fallback_thresh {
+        return true;
+    }
+    blank_span_len >= min_blank_gap_for_split && max_blank_space_prob >= fallback_thresh * 0.70
+}
+
+fn is_tight_trailing_punct(glyph: &str) -> bool {
+    matches!(
+        glyph,
+        ")" | "]" | "}" | "," | "." | ";" | ":" | "?" | "!" | "%"
+    )
+}
+
+fn argmax_softmax_with_space_iter(
+    vals: impl Iterator<Item = f32> + Clone,
+    space_idx: Option<usize>,
+) -> (usize, f64, f64) {
     let mut best_idx = 0usize;
     let mut max_val = f32::NEG_INFINITY;
+    let mut space_val = f32::NEG_INFINITY;
+    let mut has_space = false;
     let mut sum_raw = 0.0f64;
     let mut all_unit = true;
     let mut len = 0usize;
@@ -1097,6 +1189,10 @@ fn argmax_softmax_iter(vals: impl Iterator<Item = f32> + Clone) -> (usize, f64) 
             max_val = vf;
             best_idx = idx;
         }
+        if space_idx == Some(idx) {
+            space_val = vf;
+            has_space = true;
+        }
         if !(0.0..=1.0).contains(&vf) {
             all_unit = false;
         }
@@ -1105,10 +1201,15 @@ fn argmax_softmax_iter(vals: impl Iterator<Item = f32> + Clone) -> (usize, f64) 
     }
 
     if len == 0 {
-        return (0, 0.0);
+        return (0, 0.0, 0.0);
     }
     if all_unit && (sum_raw - 1.0).abs() <= 1e-3 {
-        return (best_idx, f64::from(max_val).clamp(0.0, 1.0));
+        let sp = if has_space {
+            f64::from(space_val).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        return (best_idx, f64::from(max_val).clamp(0.0, 1.0), sp);
     }
 
     let mut exp_sum = 0.0f64;
@@ -1121,7 +1222,37 @@ fn argmax_softmax_iter(vals: impl Iterator<Item = f32> + Clone) -> (usize, f64) 
     } else {
         0.0
     };
-    (best_idx, prob)
+    let space_prob = if has_space && exp_sum > 0.0 {
+        (f64::from(space_val - max_val).exp() / exp_sum).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (best_idx, prob, space_prob)
+}
+
+fn compute_adaptive_explicit_outlier_gap(
+    tokens: &[(String, f64, usize)],
+    floor_gap: usize,
+) -> usize {
+    let mut intraword_steps: Vec<usize> = Vec::new();
+    for pair in tokens.windows(2) {
+        let (ref g0, _, t0) = pair[0];
+        let (ref g1, _, t1) = pair[1];
+        if g0 != " " && g1 != " " && t1 > t0 {
+            let dt = t1 - t0;
+            // Ignore already extreme gaps when estimating typical glyph-to-glyph stride.
+            if dt <= floor_gap.saturating_mul(2).max(6) {
+                intraword_steps.push(dt);
+            }
+        }
+    }
+    if intraword_steps.is_empty() {
+        return floor_gap.max(5);
+    }
+    intraword_steps.sort_unstable();
+    let median_step = intraword_steps[intraword_steps.len() / 2];
+    let adaptive = ((median_step as f64) * 1.9).ceil() as usize;
+    adaptive.max(floor_gap).max(5)
 }
 
 fn build_line_from_tokens(
@@ -1130,6 +1261,7 @@ fn build_line_from_tokens(
     line_box: NormalizedBBox,
     opts: &OcrOptions,
     min_blank_gap: usize,
+    explicit_outlier_min: Option<usize>,
 ) -> DocIntelResult<CtcDecodedLine> {
     if tokens.is_empty() {
         let conf = Confidence::new(0.15)?;
@@ -1183,6 +1315,10 @@ fn build_line_from_tokens(
         Ok(())
     };
 
+    let adaptive_outlier_gap =
+        explicit_outlier_min.map(|floor| compute_adaptive_explicit_outlier_gap(tokens, floor));
+
+    let mut prev_non_space_glyph: Option<&str> = None;
     for (glyph, prob, t) in tokens {
         if glyph == " " {
             flush_word(
@@ -1193,17 +1329,33 @@ fn build_line_from_tokens(
                 &mut words,
             )?;
             prev_t = Some(*t);
+            prev_non_space_glyph = None;
             continue;
         }
         if let Some(pt) = prev_t {
-            if !cur_text.is_empty() && (*t - pt) > min_blank_gap {
-                flush_word(
-                    &mut cur_text,
-                    &mut cur_probs,
-                    cur_start_t,
-                    cur_end_t,
-                    &mut words,
-                )?;
+            if !cur_text.is_empty() {
+                let dt = t.saturating_sub(pt);
+                let split_by_gap = match adaptive_outlier_gap {
+                    Some(outlier_min) => {
+                        let skip_punct_split = is_tight_trailing_punct(glyph)
+                            || (glyph == "("
+                                && prev_non_space_glyph.is_some_and(|pg| {
+                                    pg.chars().all(|c| c.is_ascii_alphabetic())
+                                        && cur_text.chars().count() <= 1
+                                }));
+                        !skip_punct_split && dt >= outlier_min
+                    }
+                    None => dt > min_blank_gap,
+                };
+                if split_by_gap {
+                    flush_word(
+                        &mut cur_text,
+                        &mut cur_probs,
+                        cur_start_t,
+                        cur_end_t,
+                        &mut words,
+                    )?;
+                }
             }
         }
         if cur_text.is_empty() {
@@ -1213,6 +1365,7 @@ fn build_line_from_tokens(
         cur_text.push_str(glyph);
         cur_probs.push(*prob);
         prev_t = Some(*t);
+        prev_non_space_glyph = Some(glyph.as_str());
     }
     flush_word(
         &mut cur_text,
@@ -1593,6 +1746,106 @@ mod tests {
         )?;
         assert_eq!(decoded[0].text, "non-parametric");
         assert_eq!(decoded[1].text, "classifies a sample");
+        Ok(())
+    }
+
+    #[test]
+    fn explicit_space_fallback_fixes_asample_without_breaking_kerning_or_inline_math(
+    ) -> DocIntelResult<()> {
+        let dict: Vec<String> = ["a", "s", "m", "p", "l", "e", "P", "(", "Y", "|", "X", ")"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let classes = dict.len() + 2; // blank(0) + dict(1..=12) + explicit space(13)
+        let space_idx = dict.len() + 1;
+        let idx_of = |ch: &str| -> usize { dict.iter().position(|c| c == ch).map_or(0, |i| i + 1) };
+
+        // Row 0: "a" @1, borderline blank @2 (blank=0.66, explicit_space=0.22), "s" @3, "a" @5,
+        // intraword kerning gap (3 blanks -> dt=4) before "m" @9, "p" @11, "l" @13, "e" @15.
+        // Expected: "a sample" (recovers missed space, keeps "sample" unbroken!).
+        // Row 1: Wide blank outlier gap: "a" @1, 5 blanks (dt=6), "s" @7, "a" @9, "m" @11, "p" @13, "l" @15, "e" @17.
+        // Expected: "a sample".
+        // Row 2: Inline math "P(Y | X)": P@1, weak blank (space=0.22)@2 before '('@3 (must NOT split P(),
+        // Y@5, explicit ' '@7, '|'@9, explicit ' '@11, X@13, weak blank@14 before ')'@15 (must NOT split X)).
+        // Expected: "P(Y | X)".
+        let steps = 20usize;
+        let mut probs = vec![0.001_f32; 3 * steps * classes];
+        let set_prob = |buf: &mut [f32], batch: usize, t: usize, pairs: &[(usize, f32)]| {
+            let base = (batch * steps + t) * classes;
+            let mut assigned = 0.0_f32;
+            for &(cls, p) in pairs {
+                buf[base + cls] = p;
+                assigned += p;
+            }
+            let rest =
+                (1.0 - assigned).max(0.0) / (classes.saturating_sub(pairs.len()).max(1) as f32);
+            for c in 0..classes {
+                if !pairs.iter().any(|&(cls, _)| cls == c) {
+                    buf[base + c] = rest;
+                }
+            }
+        };
+
+        // Batch 0: borderline space after "a", plus wide intraword dt=4 inside "sample".
+        for (t, ch) in [
+            (1, "a"),
+            (3, "s"),
+            (5, "a"),
+            (9, "m"),
+            (11, "p"),
+            (13, "l"),
+            (15, "e"),
+        ] {
+            set_prob(&mut probs, 0, t, &[(idx_of(ch), 0.94)]);
+        }
+        set_prob(&mut probs, 0, 0, &[(0, 0.96)]);
+        set_prob(&mut probs, 0, 2, &[(0, 0.66), (space_idx, 0.22)]);
+        for t in [4, 6, 7, 8, 10, 12, 14, 16, 17, 18, 19] {
+            set_prob(&mut probs, 0, t, &[(0, 0.95), (space_idx, 0.01)]);
+        }
+
+        // Batch 1: wide visual blank gap (dt=6) between 'a' and 's' with low space probability.
+        for (t, ch) in [
+            (1, "a"),
+            (7, "s"),
+            (9, "a"),
+            (11, "m"),
+            (13, "p"),
+            (15, "l"),
+            (17, "e"),
+        ] {
+            set_prob(&mut probs, 1, t, &[(idx_of(ch), 0.94)]);
+        }
+        for t in [0, 2, 3, 4, 5, 6, 8, 10, 12, 14, 16, 18, 19] {
+            set_prob(&mut probs, 1, t, &[(0, 0.95), (space_idx, 0.01)]);
+        }
+
+        // Batch 2: inline math `P(Y | X)` guarded against `P (Y` or `X )`.
+        for (t, ch) in [(1, "P"), (3, "("), (5, "Y"), (9, "|"), (13, "X"), (15, ")")] {
+            set_prob(&mut probs, 2, t, &[(idx_of(ch), 0.94)]);
+        }
+        set_prob(&mut probs, 2, 7, &[(space_idx, 0.92)]);
+        set_prob(&mut probs, 2, 11, &[(space_idx, 0.92)]);
+        set_prob(&mut probs, 2, 2, &[(0, 0.68), (space_idx, 0.22)]);
+        set_prob(&mut probs, 2, 14, &[(0, 0.68), (space_idx, 0.22)]);
+        for t in [0, 4, 6, 8, 10, 12, 16, 17, 18, 19] {
+            set_prob(&mut probs, 2, t, &[(0, 0.95), (space_idx, 0.01)]);
+        }
+
+        let tensor = TensorValue::from_f32(&[3, steps, classes], probs)?;
+        let line_box = NormalizedBBox::new(0.1, 0.4, 0.9, 0.45)?;
+        let lines = decode_ctc_batch(
+            &tensor,
+            &dict,
+            &[160, 160, 160],
+            160,
+            &[line_box, line_box, line_box],
+            &OcrOptions::default(),
+            &CtcConfig::default(),
+        )?;
+        assert_eq!(lines[0].text, "a sample");
+        assert_eq!(lines[1].text, "a sample");
+        assert_eq!(lines[2].text, "P(Y | X)");
         Ok(())
     }
 }

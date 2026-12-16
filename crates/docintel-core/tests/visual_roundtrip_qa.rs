@@ -819,9 +819,10 @@ fn repro_real_book_scan_ppocrv4_page1_page2() -> DocIntelResult<()> {
                     make_blk(3, NormalizedBBox::new(0.09, 0.40, 0.90, 0.48)?, BlockKind::Paragraph { spans: vec![span_from_text("Discriminative models classify data by learning the differences between classes based on input features. Formally, they learn the conditional probabilities, P(Y|X), where Y represents the target variable and X represents the input features.", NormalizedBBox::new(0.09, 0.40, 0.90, 0.48)?)] }),
                     make_blk(4, NormalizedBBox::new(0.09, 0.49, 0.90, 0.63)?, BlockKind::Paragraph { spans: vec![span_from_text("Discriminative models can be used for both classification, where the goal is to determine the class to which an input belongs, and regression, where the goal is to predict a continuous value. For example, in fraud detection, a discriminative model might classify transactions as either legitimate or fraudulent.", NormalizedBBox::new(0.09, 0.49, 0.90, 0.63)?)] }),
                     make_blk(5, NormalizedBBox::new(0.09, 0.65, 0.75, 0.68)?, BlockKind::Paragraph { spans: vec![span_from_text("Common algorithms for developing discriminative models include:", NormalizedBBox::new(0.09, 0.65, 0.75, 0.68)?)] }),
-                    make_blk(6, NormalizedBBox::new(0.11, 0.69, 0.90, 0.75)?, BlockKind::ListItem { ordered: false, spans: vec![span_from_text("• Logistic regression: A linear model that predicts the probability of a binary outcome based on input features.", NormalizedBBox::new(0.11, 0.69, 0.90, 0.75)?)] }),
-                    make_blk(7, NormalizedBBox::new(0.11, 0.76, 0.90, 0.83)?, BlockKind::ListItem { ordered: false, spans: vec![span_from_text("• Support vector machines (SVMs): SVMs find the hyperplanes that best separate classes in the feature space.", NormalizedBBox::new(0.11, 0.76, 0.90, 0.83)?)] }),
-                    make_blk(8, NormalizedBBox::new(0.09, 0.92, 0.55, 0.955)?, BlockKind::HeaderFooter { is_header: false, spans: vec![span_from_text("2 | Chapter 1. Introduction and Overview", NormalizedBBox::new(0.09, 0.92, 0.55, 0.955)?)] }),
+                    make_blk(6, NormalizedBBox::new(0.11, 0.69, 0.90, 0.745)?, BlockKind::ListItem { ordered: false, spans: vec![span_from_text("• Logistic regression: A linear model that predicts the probability of a binary outcome based on input features.", NormalizedBBox::new(0.11, 0.69, 0.90, 0.745)?)] }),
+                    make_blk(7, NormalizedBBox::new(0.11, 0.755, 0.90, 0.815)?, BlockKind::ListItem { ordered: false, spans: vec![span_from_text("• Support vector machines (SVMs): SVMs find the hyperplanes that best separate classes in the feature space.", NormalizedBBox::new(0.11, 0.755, 0.90, 0.815)?)] }),
+                    make_blk(8, NormalizedBBox::new(0.11, 0.825, 0.90, 0.895)?, BlockKind::ListItem { ordered: false, spans: vec![span_from_text("• K-nearest neighbors (KNN): A non-parametric method that classifies a sample based on the majority label among its nearest neighbors in the feature space.", NormalizedBBox::new(0.11, 0.825, 0.90, 0.895)?)] }),
+                    make_blk(9, NormalizedBBox::new(0.09, 0.92, 0.55, 0.955)?, BlockKind::HeaderFooter { is_header: false, spans: vec![span_from_text("2 | Chapter 1. Introduction and Overview", NormalizedBBox::new(0.09, 0.92, 0.55, 0.955)?)] }),
                 ],
             },
         ],
@@ -975,6 +976,50 @@ fn repro_real_book_scan_ppocrv4_page1_page2() -> DocIntelResult<()> {
             res.handwritten_word_count
         );
         assert!(res.mean_confidence.value() >= 0.95);
+        if p == 1 {
+            // Subphase 17.1.2 gate: live Page-2 OCR CER < 0.015 across all non-diagram prose/bullets/footer,
+            // with zero merged words (`"asample"`) and intact inline math (`P(Y|X)` / `P(Y | X)`).
+            let page2_lines_non_fig: Vec<&str> = res
+                .blocks
+                .iter()
+                .flat_map(|b| b.lines.iter())
+                .filter(|l| l.bbox.y0 >= 0.30)
+                .map(|l| l.text.trim())
+                .filter(|t| !t.is_empty())
+                .collect();
+            let hyp_norm = page2_lines_non_fig
+                .join(" ")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .replace("• ", "");
+            let gt_norm = [
+                "Figure 1.1: The relationship between AI and ML",
+                "Discriminative",
+                "Discriminative models classify data by learning the differences between classes based on input features. Formally, they learn the conditional probabilities, P(Y|X), where Y represents the target variable and X represents the input features.",
+                "Discriminative models can be used for both classification, where the goal is to determine the class to which an input belongs, and regression, where the goal is to predict a continuous value. For example, in fraud detection, a discriminative model might classify transactions as either legitimate or fraudulent.",
+                "Common algorithms for developing discriminative models include:",
+                "Logistic regression: A linear model that predicts the probability of a binary outcome based on input features.",
+                "Support vector machines (SVMs): SVMs find the hyperplanes that best separate classes in the feature space.",
+                "K-nearest neighbors (KNN): A non-parametric method that classifies a sample based on the majority label among its nearest neighbors in the feature space.",
+                "2 | Chapter 1. Introduction and Overview",
+            ]
+            .join(" ");
+            let cer = docintel_core::ocr::character_error_rate(&gt_norm, &hyp_norm);
+            assert!(
+                cer < 0.015,
+                "live Page-2 OCR CER {cer:.4} exceeded 0.015 threshold; hyp={hyp_norm:?}"
+            );
+            assert!(
+                !hyp_norm.to_ascii_lowercase().contains("asample")
+                    && hyp_norm.contains("classifies a sample"),
+                "merged-word regression detected on live Page 2: {hyp_norm:?}"
+            );
+            assert!(
+                hyp_norm.contains("P(Y|X)") || hyp_norm.contains("P(Y | X)"),
+                "inline math P(Y | X) mangled on live Page 2: {hyp_norm:?}"
+            );
+        }
     }
 
     // Also run full run_pdf_ocr_service CleanDigitalBook and inspect emitted IR/PDF!
@@ -1029,6 +1074,8 @@ fn repro_real_book_scan_ppocrv4_page1_page2() -> DocIntelResult<()> {
         "represents the input features.",
         "Logistic regression:",
         "Support vector machines (SVMs):",
+        "K-nearest neighbors (KNN):",
+        "classifies a sample",
         "Chapter 1. Introduction and Overview",
     ] {
         assert!(
