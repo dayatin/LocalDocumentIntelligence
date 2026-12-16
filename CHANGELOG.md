@@ -1468,3 +1468,16 @@
 - **351-Page Book & Live FFI Visual Guards (`crates/docintel-core/tests/stage4_351p_book_acceptance.rs`, `app/test/core/ffi_bridge_test.dart`):** Upgraded the 351-page book acceptance suite to emit/verify HTML5 alongside DOCX/MD/TXT/JSON and enforce the stroke-transition non-black-box check across sampled pages `0`, `175`, and `350`; added an FFI PDFium rendered-pixel stroke-transition check on reconstructed PDFs in `ffi_bridge_test.dart`.
 ### Verified
 - `run_qa_perf_gate.py --suite full` (exit `0`): `offline_network_isolation` `2/2`, `cargo deny --offline` ok, `cargo fmt --check` ok, `clippy -D warnings` `0`, `cargo test --workspace --locked` **`299/299`** across `32` outputs (`301/301` incl. isolated `offline_network_isolation`, `0` failed, `0` ignored), `flutter analyze` `0`, `flutter test --timeout 30s` **`120/120`** (`0` failed), `visual_roundtrip_qa` `2/2` (`3.20s`), `stage4_351p_book_acceptance` `2/2` (`9.73s`), and `audit_drift.py --scan-stubs --subphase 9.1.1` (`Stub scan hits: 0`).
+
+
+## [2.0.0] — Cross-Platform Production Readiness, SBOM/Notices & Release Sign-Off (Subphase `9.2.1`, 2026-12-16)
+### Changed
+- **Version Manifest Alignment (`2.0.0` / `2.0.0+7`):** Updated `Cargo.toml` (`[workspace.package]` + internal `docintel-*` dependencies), `Cargo.lock`, `crates/docintel-types/src/lib.rs`, `app/pubspec.yaml` (`2.0.0+7`), `app/lib/core/config/app_info.dart`, `app/windows/runner/Runner.rc`, `.github/workflows/{build-platforms,release}.yml`, and `scripts/{generate_sbom,prepare_release_assets,verify_platform_matrix}.py`.
+- **Documentation & SBOM Parity (`SBOM.md`, `THIRD_PARTY_NOTICES.md`, `docs/PROJECT_WALKTHROUGH.md`):** Regenerated CycloneDX 1.5 (`384` components, `167` graph nodes) and SPDX 2.3 (`385` packages, `685` relationships) SBOM artifacts and notices including `Roboto` (`Apache-2.0`), `PT Serif` (`OFL-1.1`), and `IBM Plex Mono` (`OFL-1.1`), and updated `docs/PROJECT_WALKTHROUGH.md` for `v2.0.0` Stages `5`–`9`.
+### Verified
+- `cargo build -p docintel-ffi --locked` (`dev` + `--release` at `2.0.0`): passed (`25.01s` dev, `49.81s` release).
+- `python scripts/generate_sbom.py --check-policy --check-notices`: `0` license/isolation violations across `384` components; `THIRD_PARTY_NOTICES.md` synchronized.
+- `python scripts/verify_platform_matrix.py`: `5/5` target platforms verified (`Android`, `iOS / iPadOS`, `Windows`, `Linux`, `macOS`).
+- `python scripts/verify_signing_workflow.py` & `python scripts/verify_requirements_traceability.py`: `100%` signing fallback/secret cleanup coverage and `87/87` (`100%`) `REQ-*` mappings.
+- `python scripts/verify_release_install.py --test-local-clean-env`: isolated clean-environment FFI bundle load test passed.
+- `run_qa_perf_gate.py --suite full` (exit `0`): `offline_network_isolation` `2/2`, `cargo deny --offline` ok, `cargo fmt --check` ok, `clippy -D warnings` `0`, `cargo test --workspace --locked` **`299/299`** across `32` outputs (`301/301` incl. isolated `offline_network_isolation`, `0` failed, `0` ignored), `flutter analyze` `0`, `flutter test --timeout 30s` **`120/120`** (`0` failed), and `audit_drift.py --scan-stubs --subphase 9.2.1` (`Stub scan hits: 0`).
