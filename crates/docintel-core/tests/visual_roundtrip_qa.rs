@@ -1340,3 +1340,299 @@ fn stage_14_1_1_visual_roundtrip_enforces_margin_compliance_zero_clipping_and_lp
 
     Ok(())
 }
+
+#[test]
+fn stage_15_1_1_audit_page2_layout_box_vs_pixel_crop_and_pdf_emit() -> DocIntelResult<()> {
+    use docintel_core::image::{
+        decode_image_from_bytes, preprocess_dual_stream, ImageDecodeOptions, OcrPreprocessConfig,
+    };
+    use docintel_core::ocr::{
+        remap_page_result_to_post_deskew, OcrBlock, OcrBlockKind, OcrLine, OcrWord, PageOcrResult,
+        UncertaintyReport,
+    };
+    use docintel_core::pdf::{
+        build_searchable_pdf_from_rgb_pages, extract_page_images, SearchableRasterPage,
+    };
+    use docintel_core::reconstruct::{
+        detect_and_crop_page_diagrams, emit_reconstructed_pdf, reconstruct_semantic_text,
+        solve_document_layout, DocumentIrBuilder, IrBuildConfig, OflFallbackCatalog, PageIrSource,
+        PageLayoutConfig, PdfEmitConfig, PreserveMediaConfig, ReconstructTextConfig,
+    };
+    use docintel_core::storage::BlobStore;
+    use docintel_types::ir::{BlockKind, DocumentMetadata};
+    use docintel_types::DocumentId;
+
+    let cancel = CancelToken::new();
+    let limits = ResourceLimits::desktop_default();
+    let dir = tempdir().map_err(|_| DocIntelError::IoFailure {
+        code: "TEMPDIR_1511".into(),
+    })?;
+    let store = BlobStore::open(dir.path().join("blobs"))?;
+    let pdf_engine = PdfiumEngine::discover()?;
+
+    // Construct a Page 2 scan replica (top dark bezel + shadow gradient + faint top-half Venn diagram
+    // + Figure 1.1 caption + P1/P2 prose paragraphs below) and wrap inside a scanned PDF.
+    let (w, h) = (600_u32, 840_u32);
+    let mut rgb = vec![232_u8; (w * h * 3) as usize];
+    for y in 0..h {
+        let yf = y as f32 / h as f32;
+        for x in 0..w {
+            let xf = x as f32 / w as f32;
+            let off = ((y * w + x) * 3) as usize;
+            if y < 14 || y > h - 18 {
+                rgb[off] = 36;
+                rgb[off + 1] = 32;
+                rgb[off + 2] = 28;
+            } else {
+                let shade = ((1.0 - yf) * 16.0 + if xf > 0.80 { 22.0 } else { 0.0 }) as u8;
+                rgb[off] = 240u8.saturating_sub(shade);
+                rgb[off + 1] = 238u8.saturating_sub(shade);
+                rgb[off + 2] = 233u8.saturating_sub(shade);
+            }
+        }
+    }
+    // Paint dark/medium Venn circles in top half `[0.24..0.74, 0.06..0.31]` (`py = 50..260`).
+    for y in 50..260 {
+        for x in 144..444 {
+            let dx = x as f32 - 294.0;
+            let dy = y as f32 - 155.0;
+            let r_outer = (dx * dx / (132.0 * 132.0) + dy * dy / (92.0 * 92.0)).sqrt();
+            let d_sub1 = (((x as f32 - 246.0).powi(2)) / (46.0 * 46.0)
+                + ((y as f32 - 184.0).powi(2)) / (30.0 * 30.0))
+                .sqrt();
+            let d_sub2 = (((x as f32 - 342.0).powi(2)) / (46.0 * 46.0)
+                + ((y as f32 - 184.0).powi(2)) / (30.0 * 30.0))
+                .sqrt();
+            if (r_outer - 1.0).abs() < 0.025
+                || (d_sub1 - 1.0).abs() < 0.04
+                || (d_sub2 - 1.0).abs() < 0.04
+            {
+                let off = ((y * w + x) * 3) as usize;
+                rgb[off] = 165;
+                rgb[off + 1] = 165;
+                rgb[off + 2] = 168;
+            }
+        }
+    }
+    // Paint dark ink bands in middle prose paragraphs `[0.14..0.85, 0.42..0.56]` (`py = 352..470`).
+    for line_py in [358_u32, 378, 412, 434, 456] {
+        for y in line_py..(line_py + 10) {
+            for x in 84..510 {
+                let off = ((y * w + x) * 3) as usize;
+                rgb[off] = 18;
+                rgb[off + 1] = 18;
+                rgb[off + 2] = 20;
+            }
+        }
+    }
+
+    let scan_pdf = build_searchable_pdf_from_rgb_pages(
+        &[SearchableRasterPage {
+            rgb_bytes: &rgb,
+            width_px: w,
+            height_px: h,
+            dpi: 150.0,
+            words: &[],
+        }],
+        &cancel,
+    )?;
+    let handle = pdf_engine.open_bytes(scan_pdf, &limits)?;
+    let rendered =
+        pdf_engine.render_page(&handle, &RenderRequest::at_dpi(PageIndex(0), 150), &cancel)?;
+    let buf = ImageBuffer::new(
+        rendered.width,
+        rendered.height,
+        PixelFormat::Rgb8,
+        rendered
+            .pixels_rgba
+            .chunks_exact(4)
+            .flat_map(|c| [c[0], c[1], c[2]])
+            .collect(),
+        None,
+    )?;
+
+    let dual = preprocess_dual_stream(
+        &buf,
+        &OcrPreprocessConfig::restoration_defaults(),
+        &limits,
+        &cancel,
+    )?;
+
+    // Build deterministic post-deskew OCR blocks simulating Screenshot 2 layout.
+    let conf_hi = Confidence::new(0.98)?;
+    let mk_word = |text: &str, bbox: NormalizedBBox| OcrWord {
+        text: text.to_string(),
+        bbox,
+        confidence: conf_hi,
+        uncertain: false,
+        handwriting_suspected: false,
+        provenance: Provenance::RecoveredOcr,
+    };
+    let mk_block = |ord: u32, text: &str, bbox: NormalizedBBox| -> OcrBlock {
+        OcrBlock {
+            block_id: format!("blk_{ord}"),
+            kind: OcrBlockKind::Text,
+            bbox,
+            confidence: conf_hi,
+            reading_order: ord,
+            column_index: 0,
+            lines: vec![OcrLine {
+                text: text.to_string(),
+                words: vec![mk_word(text, bbox)],
+                bbox,
+                confidence: conf_hi,
+                reading_order: ord,
+                uncertain: false,
+            }],
+        }
+    };
+    let raw_ocr = PageOcrResult {
+        page_index: PageIndex(0),
+        engine_id: "paddle_ort_v1".to_string(),
+        languages_applied: vec!["en".to_string()],
+        full_text: "Artificial Intelligence\nMachine Learning\nDiscriminative\nGenerative\nFigure 1.1: The relationship between AI and ML\nDiscriminative models classify data by learning the differences between classes based on input features.\nDiscriminative models can be used for both classification and regression tasks.".to_string(),
+        mean_confidence: conf_hi,
+        uncertain_word_count: 0,
+        elapsed_ms: 1.0,
+        provenance: Provenance::RecoveredOcr,
+        blocks: vec![
+            mk_block(0, "Artificial Intelligence", NormalizedBBox::new(0.41, 0.08, 0.56, 0.11)?),
+            mk_block(1, "Machine Learning", NormalizedBBox::new(0.41, 0.145, 0.56, 0.175)?),
+            mk_block(2, "Discriminative", NormalizedBBox::new(0.36, 0.21, 0.45, 0.235)?),
+            mk_block(3, "Generative", NormalizedBBox::new(0.51, 0.21, 0.60, 0.235)?),
+            mk_block(
+                4,
+                "Figure 1.1: The relationship between AI and ML",
+                NormalizedBBox::new(0.32, 0.335, 0.70, 0.365)?,
+            ),
+            mk_block(
+                5,
+                "Discriminative models classify data by learning the differences between classes based on input features.",
+                NormalizedBBox::new(0.14, 0.415, 0.85, 0.465)?,
+            ),
+            mk_block(
+                6,
+                "Discriminative models can be used for both classification and regression tasks.",
+                NormalizedBBox::new(0.14, 0.475, 0.85, 0.565)?,
+            ),
+        ],
+        tables: Vec::new(),
+        formulas: Vec::new(),
+        handwritten_word_count: 0,
+        uncertainty_report: UncertaintyReport::default(),
+    };
+    let mut post_deskew_ocr = raw_ocr;
+    remap_page_result_to_post_deskew(&mut post_deskew_ocr, &dual.geometry_transform)?;
+
+    let mut builder = DocumentIrBuilder::new(
+        DocumentId("stage-1511-page2-audit".to_string()),
+        DocumentMetadata::default(),
+        IrBuildConfig::default(),
+        limits,
+    )?;
+    builder.add_page(PageIrSource::OcrScan {
+        page_index: PageIndex(0),
+        width_pt: 432.0,
+        height_pt: 612.0,
+        rotation_deg: 0,
+        ocr: post_deskew_ocr,
+    })?;
+    let raw_ir = builder.build(&cancel)?;
+    let mut sem_doc =
+        reconstruct_semantic_text(&raw_ir, &ReconstructTextConfig::default(), &limits, &cancel)?
+            .document;
+
+    let figs = detect_and_crop_page_diagrams(
+        &mut sem_doc,
+        PageIndex(0),
+        &dual.stream_a_visual,
+        &store,
+        &PreserveMediaConfig::default(),
+        &limits,
+        &cancel,
+    )?;
+    assert_eq!(figs.len(), 1, "expected 1 cropped Figure, got {figs:?}");
+
+    let fig = &figs[0];
+    let sw = dual.stream_a_visual.width;
+    let sh = dual.stream_a_visual.height;
+    let px0 = (fig.bbox.x0 * sw as f32).floor() as u32;
+    let py0 = (fig.bbox.y0 * sh as f32).floor() as u32;
+    let px1 = (fig.bbox.x1 * sw as f32).ceil() as u32;
+    let py1 = (fig.bbox.y1 * sh as f32).ceil() as u32;
+
+    // Decode actual stored PNG pixels and measure vertical centroid / dark ink rows vs layout box.
+    let cropped_png = store.get_bytes(&fig.sha256, &limits)?;
+    let decoded = decode_image_from_bytes(
+        &cropped_png,
+        &ImageDecodeOptions::default(),
+        &limits,
+        &cancel,
+    )?;
+    let gray = decoded.to_gray8();
+    let dark_px = gray.iter().filter(|&&v| v < 210).count();
+
+    let solved = solve_document_layout(
+        &sem_doc,
+        None,
+        &PageLayoutConfig::default(),
+        &limits,
+        &cancel,
+    )?;
+    let catalog = OflFallbackCatalog::with_builtin_ofl_fallbacks()?;
+    let emitted = emit_reconstructed_pdf(
+        &solved,
+        None,
+        &catalog,
+        Some(&store),
+        &PdfEmitConfig::default(),
+        &limits,
+        &cancel,
+    )?;
+    let emitted_handle = pdf_engine.open_bytes(emitted.pdf_bytes, &limits)?;
+    let emitted_imgs = extract_page_images(&pdf_engine, &emitted_handle, PageIndex(0), &cancel)?;
+    assert_eq!(emitted_imgs.len(), 1, "expected 1 emitted PDF image");
+
+    let placement_rect = solved.pages[0]
+        .body_blocks
+        .iter()
+        .find(|p| matches!(p.block.kind, BlockKind::Figure { .. }))
+        .map(|p| {
+            p.rect_pt
+                .to_pdf_bottom_up(solved.pages[0].geometry.height_pt)
+        });
+
+    eprintln!(
+        "[STAGE 15.1.1 PDF AUDIT] crop_bounds={:?} stream_a={}x{} fig_layout=[{:.4}, {:.4}, {:.4}, {:.4}] crop_px=[{}, {}, {}, {}] png_dark_px={} pdf_rect={:?} emitted_img_bbox=[{:.4}, {:.4}, {:.4}, {:.4}]",
+        dual.applied_crop_bounds,
+        sw,
+        sh,
+        fig.bbox.x0,
+        fig.bbox.y0,
+        fig.bbox.x1,
+        fig.bbox.y1,
+        px0,
+        py0,
+        px1,
+        py1,
+        dark_px,
+        placement_rect,
+        emitted_imgs[0].bbox.x0,
+        emitted_imgs[0].bbox.y0,
+        emitted_imgs[0].bbox.x1,
+        emitted_imgs[0].bbox.y1,
+    );
+
+    // Assert expected top-half Venn diagram coordinates (y0 < 0.45) across both layout-box and emitted PDF!
+    assert!(
+        fig.bbox.y0 < 0.45,
+        "expected Figure 1.1 layout box y0 < 0.45 (top half), got {:?}",
+        fig.bbox
+    );
+    assert!(
+        emitted_imgs[0].bbox.y0 < 0.45,
+        "expected emitted Figure 1.1 PDF image bbox y0 < 0.45, got {:?}",
+        emitted_imgs[0].bbox
+    );
+    Ok(())
+}

@@ -323,3 +323,16 @@ Derived on top of `v2.0.3` (`b8eba37`) to deliver `<2px` coordinate-exact unifie
 | `13.2.1` | `13` / `13.2` | 3-Mode Viewer (`Original Scan` \| `Enhanced Scan` \| `Clean Digital`) & projective `<2px` diagnostic overlays | `13.1.1` | `flutter-config-ui-engineer` + `rust-ocr-image-engineer` | `VERIFIED` |
 | `14.1.1` | `14` / `14.1` | Automated Fidelity QA gates (`line`/`word`/`char`/`IoU`/`<2px`/margin/overflow/`CER`/`SSIM`/`LPIPS-proxy`) & 8-genre `--release` corpus benchmarks | `13.2.1` | `qa-perf-verifier` + `quality-assurance` | `VERIFIED` |
 | `14.2.1` | `14` / `14.2` | Regression-proof CI/CD quality gates (`.github/workflows/ci.yml` + `run_qa_perf_gate.py`), offline scalability audit & `v2.1.0` release sign-off | `14.1.1` | `production-readiness` + `principal-architect` | `VERIFIED` |
+
+
+
+---
+
+## 18. `v2.2` Exact Figure Parity, Uniform Typography & MRC Pipeline Plan (`Stages 15` → `18`)
+
+Derived from live Page 2 `Clean Digital` and `Original Scan` visual inspection atop `v2.1.0` (`dbff8dc`). Full budgets, dependencies, target files, and acceptance gates are tracked in [SUBPHASE_TRACKER.md](SUBPHASE_TRACKER.md).
+
+- **Stage 15 (`15.1.1`..`15.2.2` — `370k tokens | 66 min`):** Audit and eliminate Y-flip/crop-offset figure corruption (`y0 < 0.45`, `IoU >= 0.85`), restore cropped diagrams with non-destructive `#FFFFFF` whitening & color preservation, and deduplicate internal figure OCR labels from `Paragraph` blocks while preserving captions.
+- **Stage 16 (`16.1.1`..`16.2.2` — `390k tokens | 71 min`):** Quantize page-wide body/list font size (`0.0 pt` std-dev, `0.72 * median_line_pt`), enforce heading/caption/footer tiers + `Tz` width fitting (`90%–100%`), recover span-level bold weights (`> 1.25x` page median ink density), and emit explicit `• ` bullets with hanging indents + bottom-anchored footer (`y1 <= 0.98`).
+- **Stage 17 (`17.1.1`..`17.2.2` — `525k tokens | 93 min`):** Add adaptive DBNet line-crop padding (`8%–12%`), tighten `ctc.rs` space thresholds (`CER < 0.015`, math-safe), upgrade `docintel-image` to MRC foreground/background separation (`<= 250 ms` A4 150 DPI, `#FFFFFF >= 98%`), and embed 1:1 coordinate-exact `SearchablePdfWriter` text layers (`SSIM >= 0.98`) in `Enhanced Scan`.
+- **Stage 18 (`18.1.1`..`18.2.2` — `310k tokens | 60 min`):** Lock in hard `diff_validator.rs` fidelity assertions (`IoU >= 0.80`, body font std-dev `== 0.0 pt`, bottom overflow `== 0`, `CER < 0.015`), re-verify 351-page book acceptance & Tier A `<= 450 MB` RSS, sync Flutter Viewer counts/modes, and complete full QA & release sign-off.

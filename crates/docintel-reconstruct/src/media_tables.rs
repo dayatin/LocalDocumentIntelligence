@@ -2230,4 +2230,186 @@ mod tests {
         );
         Ok(())
     }
+
+    #[test]
+    fn stage_15_1_1_audit_page2_layout_box_vs_pixel_crop_coordinates() -> DocIntelResult<()> {
+        let dir = TempDir::new().map_err(|_| DocIntelError::IoFailure {
+            code: "TEMP_DIR".to_string(),
+        })?;
+        let store = BlobStore::open(dir.path())?;
+        let limits = ResourceLimits::default();
+        let cancel = CancelToken::new();
+
+        // Deterministic Page 2 geometry mirroring `dokumen.pub` Page 2 camera capture:
+        // - Top-half Venn diagram `[0.24..0.72, 0.05..0.31]` (faint gray concentric arcs + fill)
+        // - Caption `"Figure 1.1: The relationship between AI and ML"` at `[0.33..0.69, 0.34..0.365]`
+        // - Section heading `"Discriminative"` + P1/P2 high-contrast text `[0.14..0.85, 0.38..0.56]`
+        let w = 600u32;
+        let h = 840u32;
+        let mut rgb = vec![240u8; (w as usize) * (h as usize) * 3];
+
+        // Faint gray Venn arcs + light tint fill inside top half (y0 = 0.05..0.31 -> py = 42..260).
+        let outer = (288.0f32, 148.0f32, 130.0f32, 92.0f32);
+        let ml = (288.0f32, 162.0f32, 95.0f32, 64.0f32);
+        let disc = (242.0f32, 184.0f32, 42.0f32, 28.0f32);
+        let gen = (334.0f32, 184.0f32, 42.0f32, 28.0f32);
+        for y in 0..h {
+            for x in 0..w {
+                let off = ((y as usize) * (w as usize) + (x as usize)) * 3;
+                let xf = x as f32;
+                let yf = y as f32;
+                let d_o = (((xf - outer.0) / outer.2).powi(2) + ((yf - outer.1) / outer.3).powi(2))
+                    .sqrt();
+                let d_m = (((xf - ml.0) / ml.2).powi(2) + ((yf - ml.1) / ml.3).powi(2)).sqrt();
+                let d_d =
+                    (((xf - disc.0) / disc.2).powi(2) + ((yf - disc.1) / disc.3).powi(2)).sqrt();
+                let d_g = (((xf - gen.0) / gen.2).powi(2) + ((yf - gen.1) / gen.3).powi(2)).sqrt();
+                if (d_o - 1.0).abs() <= 0.025
+                    || (d_m - 1.0).abs() <= 0.03
+                    || (d_d - 1.0).abs() <= 0.045
+                    || (d_g - 1.0).abs() <= 0.045
+                {
+                    rgb[off] = 188;
+                    rgb[off + 1] = 190;
+                    rgb[off + 2] = 194;
+                }
+            }
+        }
+        // Body paragraph strokes in middle corridor (y = 0.40..0.56 -> py = 336..470).
+        draw_rgb_rect(&mut rgb, [w, h], [84, 342, 510, 354], [24, 24, 24]);
+        draw_rgb_rect(&mut rgb, [w, h], [84, 362, 510, 374], [24, 24, 24]);
+        draw_rgb_rect(&mut rgb, [w, h], [84, 396, 510, 408], [24, 24, 24]);
+        draw_rgb_rect(&mut rgb, [w, h], [84, 418, 510, 430], [24, 24, 24]);
+        draw_rgb_rect(&mut rgb, [w, h], [84, 440, 510, 452], [24, 24, 24]);
+
+        let page_buf = ImageBuffer::new(w, h, PixelFormat::Rgb8, rgb, None)?;
+        let conf_hi = Confidence::new(0.97)?;
+        let mk_para = |text: &str, bbox: NormalizedBBox, ord: u32| BlockIr {
+            reading_order: ord,
+            bbox,
+            confidence: conf_hi,
+            provenance: Provenance::RecoveredOcr,
+            kind: BlockKind::Paragraph {
+                spans: vec![TextSpan {
+                    text: text.to_string(),
+                    bbox,
+                    confidence: conf_hi,
+                    provenance: Provenance::RecoveredOcr,
+                    is_handwritten: false,
+                }],
+            },
+            lines: Vec::new(),
+        };
+
+        let expected_venn_bounds = NormalizedBBox::new(0.24, 0.05, 0.72, 0.31)?;
+        let caption_box = NormalizedBBox::new(0.32, 0.335, 0.70, 0.362)?;
+        let p1_box = NormalizedBBox::new(0.14, 0.398, 0.86, 0.455)?;
+        let p2_box = NormalizedBBox::new(0.14, 0.468, 0.86, 0.560)?;
+
+        let mut doc = DocumentIr {
+            schema_version: CURRENT_IR_SCHEMA_VERSION,
+            doc_id: DocumentId("doc-1511-page2-audit".to_string()),
+            metadata: DocumentMetadata::default(),
+            pages: vec![PageIr {
+                index: PageIndex(0),
+                width_pt: 432.0,
+                height_pt: 612.0,
+                rotation_deg: 0,
+                blocks: vec![
+                    mk_para(
+                        "Artificial Intelligence",
+                        NormalizedBBox::new(0.41, 0.09, 0.55, 0.115)?,
+                        0,
+                    ),
+                    mk_para(
+                        "Machine Learning",
+                        NormalizedBBox::new(0.41, 0.15, 0.55, 0.175)?,
+                        1,
+                    ),
+                    mk_para(
+                        "Discriminative",
+                        NormalizedBBox::new(0.36, 0.21, 0.45, 0.235)?,
+                        2,
+                    ),
+                    mk_para(
+                        "Generative",
+                        NormalizedBBox::new(0.51, 0.21, 0.60, 0.235)?,
+                        3,
+                    ),
+                    mk_para(
+                        "Figure 1.1: The relationship between AI and ML",
+                        caption_box,
+                        4,
+                    ),
+                    mk_para(
+                        "Discriminative models classify data by learning the differences between classes based on input features.",
+                        p1_box,
+                        5,
+                    ),
+                    mk_para(
+                        "Discriminative models can be used for both classification and regression tasks.",
+                        p2_box,
+                        6,
+                    ),
+                ],
+            }],
+        };
+
+        let figs = detect_and_crop_page_diagrams(
+            &mut doc,
+            PageIndex(0),
+            &page_buf,
+            &store,
+            &PreserveMediaConfig::default(),
+            &limits,
+            &cancel,
+        )?;
+
+        assert_eq!(figs.len(), 1, "expected 1 isolated Figure, got {figs:?}");
+        let fig = &figs[0];
+        let px0 = (fig.bbox.x0 * w as f32).floor() as u32;
+        let py0 = (fig.bbox.y0 * h as f32).floor() as u32;
+        let px1 = (fig.bbox.x1 * w as f32).ceil() as u32;
+        let py1 = (fig.bbox.y1 * h as f32).ceil() as u32;
+
+        // Audit log: layout-box vs top-left pixel crop vs bottom-up PDF rect.
+        let pdf_lly = (1.0 - fig.bbox.y1) * 612.0;
+        let pdf_ury = (1.0 - fig.bbox.y0) * 612.0;
+        // Recompute synthetic Y-flip bug (treating top-down `y0..y1` as bottom-up without `1.0 - y`
+        // or applying double Y-flip in image crop space):
+        let double_flipped_py0 = ((1.0 - fig.bbox.y1) * h as f32).floor() as u32;
+        let double_flipped_py1 = ((1.0 - fig.bbox.y0) * h as f32).ceil() as u32;
+        eprintln!(
+            "[STAGE 15.1.1 AUDIT] layout_box=[{:.4}, {:.4}, {:.4}, {:.4}] crop_px=[{}, {}, {}, {}] size={}x{} pdf_bottom_up_y=[{:.2}..{:.2}] double_flipped_crop_px_y=[{}..{}] expected_venn=[{:.4}, {:.4}, {:.4}, {:.4}]",
+            fig.bbox.x0,
+            fig.bbox.y0,
+            fig.bbox.x1,
+            fig.bbox.y1,
+            px0,
+            py0,
+            px1,
+            py1,
+            fig.width_px,
+            fig.height_px,
+            pdf_lly,
+            pdf_ury,
+            double_flipped_py0,
+            double_flipped_py1,
+            expected_venn_bounds.x0,
+            expected_venn_bounds.y0,
+            expected_venn_bounds.x1,
+            expected_venn_bounds.y1,
+        );
+
+        assert!(
+            expected_venn_bounds.y0 < 0.45 && fig.bbox.y0 < 0.45,
+            "expected top-half Venn bounds (y0 < 0.45), got layout={:?}",
+            fig.bbox
+        );
+        assert!(
+            double_flipped_py0 > (h / 2),
+            "reproduced Y-flip offset places crop in lower page half: [{double_flipped_py0}..{double_flipped_py1}]"
+        );
+        Ok(())
+    }
 }
