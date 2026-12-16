@@ -28,9 +28,10 @@ pub use ir_builder::{
     IrProvenanceSummary, PageIrSource,
 };
 pub use media_tables::{
-    detect_and_crop_page_diagrams, normalize_document_tables, preserve_pdf_images_to_blobs,
-    verify_media_and_table_preservation, MediaPreservationAudit, PreserveMediaConfig,
-    PreservedFigure, PreservedTableDescriptor,
+    absorb_internal_figure_labels, detect_and_crop_page_diagrams,
+    detect_and_crop_page_diagrams_with_hints, normalize_document_tables,
+    preserve_pdf_images_to_blobs, verify_media_and_table_preservation, MediaPreservationAudit,
+    PreserveMediaConfig, PreservedFigure, PreservedTableDescriptor,
 };
 pub use page_layout::{
     pt_to_emu, pt_to_twips, solve_document_layout, BlockRectPt, LayoutSolverSummary,

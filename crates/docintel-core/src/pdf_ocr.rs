@@ -28,11 +28,11 @@ use docintel_pdf::{
     PdfiumEngine, RenderRequest, SearchablePageTextLayer,
 };
 use docintel_reconstruct::{
-    detect_and_crop_page_diagrams, emit_reconstructed_docx, emit_reconstructed_pdf,
-    estimate_document_typography, is_full_page_scan_bbox, normalize_document_tables,
-    preserve_pdf_images_to_blobs, reconstruct_semantic_text, solve_document_layout,
-    DocumentIrBuilder, DocxEmitConfig, IrBuildConfig, OflFallbackCatalog, PageIrSource,
-    PageLayoutConfig, PdfEmitConfig, PreserveMediaConfig, ReconstructTextConfig,
+    absorb_internal_figure_labels, detect_and_crop_page_diagrams, emit_reconstructed_docx,
+    emit_reconstructed_pdf, estimate_document_typography, is_full_page_scan_bbox,
+    normalize_document_tables, preserve_pdf_images_to_blobs, reconstruct_semantic_text,
+    solve_document_layout, DocumentIrBuilder, DocxEmitConfig, IrBuildConfig, OflFallbackCatalog,
+    PageIrSource, PageLayoutConfig, PdfEmitConfig, PreserveMediaConfig, ReconstructTextConfig,
 };
 use docintel_storage::{
     sha256_file, sha256_hex, BlobStore, LocalDatabase, OcrPageCacheEntry, TempWorkspaceManager,
@@ -612,6 +612,7 @@ pub(crate) fn synthesize_reconstructed_pdf_and_docx(
     for (p_ir, figs) in raw_ir.pages.iter_mut().zip(per_page_figures) {
         if !figs.is_empty() {
             p_ir.blocks.extend(figs);
+            absorb_internal_figure_labels(&mut p_ir.blocks);
         }
     }
 

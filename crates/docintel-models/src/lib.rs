@@ -11,8 +11,8 @@ pub mod signing;
 pub mod types;
 
 pub use curated::{
-    curated_starter_pack_specs, resolve_curated_pack_manifest, spec_to_manifest, CuratedFilePin,
-    CuratedStarterPackSpec,
+    curated_starter_pack_specs, discover_installed_layout_model_onnx,
+    resolve_curated_pack_manifest, spec_to_manifest, CuratedFilePin, CuratedStarterPackSpec,
 };
 pub use downloader::OptInHttpsDownloader;
 pub use registry::{LocalModelCatalog, DEFAULT_OFFLINE_MAX_ARTIFACT_BYTES};

@@ -6,11 +6,11 @@
 
 ## Current State
 
-- **Active Stage:** Stage `5` (`v2.0` Production Fidelity & Hybrid Reconstruction) — Phase `5.1` (`DEFECT-001`, `DEFECT-003` & `DEFECT-004` Complete; Stages `0`–`4` `18/18` subphases complete at `v1.3.2` / `b321984`)
-- **Active Phase:** Phase `5.1` Complete (`5.1.1`–`5.1.3`) → Next: Phase `6.1` (Intact Diagram & Figure Isolation)
-- **Latest Completed Subphase:** `5.1.3` (`[x] Completed` — Fix 400% Zoom Black Canvas, Live Inspector Metrics & Zero Duplicate OCR)
-- **Next Approved Subphase Candidate:** `6.1.1` (`[ ] Not Started` — Intact Diagram, Figure, Chart & Signature Isolation)
-- **Repository Baseline:** Local & remote Git on `main` (`v1.3.2` + `5.0.1`/`5.1.1`/`5.1.2`/`5.1.3`); `5.1.3` verified (`run_qa_perf_gate.py --suite full` exit `0` in `~2m`: `offline_network_isolation` `2/2`, `cargo deny --offline` ok, `cargo fmt` ok, `clippy -D warnings` `0`, `cargo test --workspace --locked` `284/284` across `32` test outputs, `flutter analyze` `0`, `flutter test` `119/119`, `audit_drift.py --scan-stubs` `0` hits).
+- **Active Stage:** Stage `6` (`v2.0` Visual Fidelity & Scan Restoration) — Phase `6.1` Complete (`DEFECT-002` Resolved; Stages `0`–`5` + `6.1.1` Complete)
+- **Active Phase:** Phase `6.1` (`6.1.1` Verified) → Next: Phase `6.2` (Scan Enhancement Upgrade)
+- **Latest Completed Subphase:** `6.1.1` (`[x] Completed` — Intact Diagram, Figure, Chart & Signature Isolation)
+- **Next Approved Subphase Candidate:** `6.2.1` (`[ ] Not Started` — Scan Enhancement Upgrade: Deblur, Book-Gutter Dewarp & Bleed Suppression)
+- **Repository Baseline:** Local & remote Git on `main` (`v1.3.2` + `5.0.1`..`6.1.1`); `6.1.1` verified (`run_qa_perf_gate.py --suite full` exit `0` in `3m01s` incl. build + stub audit: `offline_network_isolation` `2/2`, `cargo deny --offline` ok, `cargo fmt` ok, `clippy -D warnings` `0`, `cargo test --workspace --locked` `287/287` across `32` test outputs, `flutter analyze` `0`, `flutter test` `119/119`, `audit_drift.py --scan-stubs` `0` hits; real Page 2 `Figure 1.1` isolated as `1277x983 px` PNG with PDF + DOCX embedded figure count `1`).
 
 ---
 

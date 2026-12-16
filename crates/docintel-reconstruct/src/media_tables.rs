@@ -10,6 +10,7 @@ use docintel_image::{
     decode_image_from_bytes, detect_color_photo_mask, encode_image_bytes, restore_document_tone,
     ImageBuffer, ImageDecodeOptions, ImageFormatKind, PixelFormat, ShadowRemovalConfig,
 };
+use docintel_ocr::{DetectedLayoutRegion, LayoutRegionClass};
 use docintel_pdf::ExtractedImageObject;
 use docintel_storage::BlobStore;
 use docintel_types::ir::{BlockIr, BlockKind, DocumentIr, TableCell};
@@ -335,14 +336,41 @@ pub fn preserve_pdf_images_to_blobs(
     Ok(preserved)
 }
 
-/// Detects non-text visual figures/diagrams on a scanned or rendered page image (outside existing text,
-/// table, and formula regions), crops them with non-clipping padding, encodes lossless PNGs into
-/// [`BlobStore`], and appends `BlockKind::Figure` entries to `page_index` inside `doc`.
+/// Detects non-text visual figures/diagrams on a scanned or rendered page image (outside confirmed
+/// prose, table, caption, and formula regions), preserving figures with internal text labels
+/// (e.g., Venn diagrams, flowcharts, labeled charts, handwritten signatures), encoding lossless PNGs
+/// into [`BlobStore`], absorbing redundant internal label blocks, and appending `BlockKind::Figure`
+/// entries inside `doc`.
 pub fn detect_and_crop_page_diagrams(
     doc: &mut DocumentIr,
     page_index: PageIndex,
     page_image: &ImageBuffer,
     blob_store: &BlobStore,
+    config: &PreserveMediaConfig,
+    limits: &ResourceLimits,
+    cancel: &CancelToken,
+) -> DocIntelResult<Vec<PreservedFigure>> {
+    detect_and_crop_page_diagrams_with_hints(
+        doc,
+        page_index,
+        page_image,
+        blob_store,
+        &[],
+        config,
+        limits,
+        cancel,
+    )
+}
+
+/// Same as [`detect_and_crop_page_diagrams`], accepting optional neural ONNX layout detections
+/// (`PP-DocLayout` / [`DetectedLayoutRegion`]) to guide figure/signature/chart localization (`6.1.1`).
+#[allow(clippy::too_many_arguments)]
+pub fn detect_and_crop_page_diagrams_with_hints(
+    doc: &mut DocumentIr,
+    page_index: PageIndex,
+    page_image: &ImageBuffer,
+    blob_store: &BlobStore,
+    layout_hints: &[DetectedLayoutRegion],
     config: &PreserveMediaConfig,
     limits: &ResourceLimits,
     cancel: &CancelToken,
@@ -364,37 +392,64 @@ pub fn detect_and_crop_page_diagrams(
 
     strip_full_page_scan_figure_blocks(&mut page.blocks);
 
-    // Build coarse grid (max 240 cols x 320 rows) so connected-component grouping stays fast & uniform.
-    let gw = (page_image.width as usize).clamp(16, 240);
-    let gh = (page_image.height as usize).clamp(16, 320);
+    // Scale-invariant graphic grid (~5px/cell min, up to 360x480) suppresses 1px scanner paper
+    // grain on small renders while preserving thin 1-2px circles/axes on full-res 200+ DPI scans.
+    let gw = (page_image.width as usize / 5)
+        .clamp(48, 360)
+        .min((page_image.width as usize).max(16));
+    let gh = (page_image.height as usize / 5)
+        .clamp(48, 480)
+        .min((page_image.height as usize).max(16));
     let gray = page_image.to_gray8();
     let paper_luma = estimate_paper_luma(&gray);
     let ink_thresh = paper_luma.saturating_sub(config.diagram_ink_margin_luma);
     let ch = page_image.format.channels();
     let has_color = matches!(page_image.format, PixelFormat::Rgb8 | PixelFormat::Rgba8);
 
-    // Collect excluded existing regions (prose, headings, lists, headers/footers, tables, formulas, figures).
-    let excluded_boxes: Vec<NormalizedBBox> = page.blocks.iter().map(|b| b.bbox).collect();
+    // Partition page blocks: confirmed prose/captions/lists/tables/formulas stay masked during ink
+    // grouping, whereas short isolated candidate diagram labels (e.g. inside Venn circles or flowchart
+    // nodes) do NOT punch holes inside diagrams and are later absorbed if enclosed in a real Figure.
+    let mut all_text_boxes: Vec<NormalizedBBox> = Vec::with_capacity(page.blocks.len());
+    let mut confirmed_excluded_boxes: Vec<NormalizedBBox> = Vec::with_capacity(page.blocks.len());
+    let mut caption_boxes: Vec<NormalizedBBox> = Vec::new();
+    for blk in &page.blocks {
+        all_text_boxes.push(blk.bbox);
+        let txt = extract_block_text(blk);
+        if is_figure_caption_text(&txt) {
+            caption_boxes.push(blk.bbox);
+            confirmed_excluded_boxes.push(blk.bbox);
+        } else if !is_short_candidate_diagram_label(blk) {
+            confirmed_excluded_boxes.push(blk.bbox);
+        }
+    }
 
     let mut grid = vec![false; gw * gh];
+    let mut all_text_mask = vec![false; gw * gh];
     let img_w = page_image.width as usize;
     let img_h = page_image.height as usize;
+    // Skip outer ~3% scanner/camera-bezel trim so curved book spines and edge shadows cannot
+    // form a perimeter loop connecting top-to-bottom across prose corridors (`6.1.1`).
+    let border_gx = (gw * 3 / 100).max(2);
+    let border_gy = (gh * 3 / 100).max(2);
 
     for gy in 0..gh {
         if gy % 64 == 0 {
             cancel.check("diagram_grid_scan")?;
         }
-        // Skip extreme outer 1-cell border to suppress scanner frame edges.
-        if gy == 0 || gy + 1 == gh {
+        if gy < border_gy || gy + border_gy >= gh {
             continue;
         }
         let py0 = gy * img_h / gh;
         let py1 = ((gy + 1) * img_h / gh).max(py0 + 1).min(img_h);
         let cy_norm = (gy as f32 + 0.5) / gh as f32;
 
-        for gx in 1..gw.saturating_sub(1) {
+        for gx in border_gx..gw.saturating_sub(border_gx) {
             let cx_norm = (gx as f32 + 0.5) / gw as f32;
-            if is_inside_excluded(cx_norm, cy_norm, &excluded_boxes, 0.008) {
+            let cell_idx = gy * gw + gx;
+            if is_inside_excluded(cx_norm, cy_norm, &all_text_boxes, 0.003) {
+                all_text_mask[cell_idx] = true;
+            }
+            if is_inside_excluded(cx_norm, cy_norm, &confirmed_excluded_boxes, 0.006) {
                 continue;
             }
             let px0 = gx * img_w / gw;
@@ -414,7 +469,7 @@ pub fn detect_and_crop_page_diagrams(
                         let b = page_image.data[c + 2];
                         let cmax = r.max(g).max(b);
                         let cmin = r.min(g).min(b);
-                        cmax.saturating_sub(cmin) >= 28 && cmax <= 245
+                        cmax.saturating_sub(cmin) >= 30 && cmin < 240
                     } else {
                         false
                     };
@@ -423,14 +478,17 @@ pub fn detect_and_crop_page_diagrams(
                     }
                 }
             }
+            // Require >= 8.3% dark/chromatic ink pixels per cell to ignore salt-and-pepper paper grain.
             if total_samples > 0 && dark_hits * 12 >= total_samples {
-                grid[gy * gw + gx] = true;
+                grid[cell_idx] = true;
             }
         }
     }
 
-    // Apply 3x3 morphological dilation on coarse grid so chart bars/axes/boxes merge into cohesive figures.
-    let dilated = dilate_binary_grid(&grid, gw, gh, 1);
+    // Scale dilation radius to grid resolution so high-res Venn/diagram arcs bridge clean gaps
+    // without causing coarse-grid grain to bleed into neighboring margins.
+    let dilate_radius = if gw >= 180 { 2 } else { 1 };
+    let dilated = dilate_binary_grid(&grid, gw, gh, dilate_radius);
     let mut visited = vec![false; gw * gh];
     let mut raw_boxes: Vec<NormalizedBBox> = Vec::new();
 
@@ -449,14 +507,19 @@ pub fn detect_and_crop_page_diagrams(
             let mut min_gy = sy;
             let mut max_gy = sy;
             let mut core_ink_cells = 0usize;
+            let mut non_text_ink_cells = 0usize;
 
             while let Some((cx, cy)) = queue.pop_front() {
                 min_gx = min_gx.min(cx);
                 max_gx = max_gx.max(cx);
                 min_gy = min_gy.min(cy);
                 max_gy = max_gy.max(cy);
-                if grid[cy * gw + cx] {
+                let cidx = cy * gw + cx;
+                if grid[cidx] {
                     core_ink_cells += 1;
+                    if !all_text_mask[cidx] {
+                        non_text_ink_cells += 1;
+                    }
                 }
 
                 for ny in cy.saturating_sub(1)..=(cy + 1).min(gh - 1) {
@@ -470,7 +533,7 @@ pub fn detect_and_crop_page_diagrams(
                 }
             }
 
-            if core_ink_cells < 4 {
+            if core_ink_cells < 6 || non_text_ink_cells < 8 {
                 continue;
             }
             let bbox = NormalizedBBox::new(
@@ -479,29 +542,66 @@ pub fn detect_and_crop_page_diagrams(
                 (((max_gx + 1) as f32) / gw as f32).clamp(0.0, 1.0),
                 (((max_gy + 1) as f32) / gh as f32).clamp(0.0, 1.0),
             )?;
-            if bbox.width() >= config.min_diagram_width_frac
-                && bbox.height() >= config.min_diagram_height_frac
-            {
+            let w = bbox.width();
+            let h = bbox.height();
+            let is_edge_sliver = (w < 0.035 && h > 0.35)
+                || (h < 0.015 && w > 0.55)
+                || (h <= 0.05 && w >= 0.45 && (bbox.y0 >= 0.93 || bbox.y1 <= 0.07))
+                || (w <= 0.05 && h >= 0.45 && (bbox.x0 <= 0.07 || bbox.x1 >= 0.93));
+            let standard_size =
+                w >= config.min_diagram_width_frac && h >= config.min_diagram_height_frac;
+            let signature_size = w >= 0.08 && h >= 0.024 && non_text_ink_cells >= 10;
+            if !is_edge_sliver && (standard_size || signature_size) {
                 raw_boxes.push(bbox);
             }
         }
     }
 
-    // Coalesce closely adjacent diagram parts without merging across text/table corridors.
-    let merged_boxes = coalesce_adjacent_diagram_boxes(raw_boxes, &excluded_boxes, config)?;
+    // Incorporate optional neural ONNX Figure/Signature detections that overlap genuine ink without
+    // swallowing confirmed body prose.
+    for hint in layout_hints {
+        if matches!(
+            hint.class_kind,
+            LayoutRegionClass::Figure | LayoutRegionClass::Signature
+        ) && hint.confidence >= 0.45
+            && !is_full_page_scan_bbox(&hint.bbox)
+            && !confirmed_excluded_boxes
+                .iter()
+                .any(|eb| eb.iou(&hint.bbox) >= config.max_figure_text_overlap_iou)
+            && count_non_text_ink_in_box(&grid, &all_text_mask, gw, gh, &hint.bbox) >= 10
+        {
+            raw_boxes.push(hint.bbox);
+        }
+    }
+
+    // Coalesce closely adjacent diagram parts and corridor components above Figure captions
+    // without merging across confirmed body prose corridors.
+    let mut merged_boxes =
+        coalesce_adjacent_diagram_boxes(raw_boxes, &confirmed_excluded_boxes, config)?;
+    merged_boxes = coalesce_caption_corridor_boxes(
+        merged_boxes,
+        &caption_boxes,
+        &confirmed_excluded_boxes,
+        config,
+    )?;
 
     let mut preserved = Vec::new();
     for raw_bbox in merged_boxes.into_iter().take(config.max_figures_per_page) {
         cancel.check("diagram_crop_item")?;
         if is_full_page_scan_bbox(&raw_bbox)
-            || excluded_boxes
+            || confirmed_excluded_boxes
                 .iter()
                 .any(|eb| eb.iou(&raw_bbox) >= config.max_figure_text_overlap_iou)
+            || count_non_text_ink_in_box(&grid, &all_text_mask, gw, gh, &raw_bbox) < 10
         {
             continue;
         }
 
-        let padded = pad_without_clipping(&raw_bbox, config.crop_padding_frac, &excluded_boxes)?;
+        let padded = pad_without_clipping(
+            &raw_bbox,
+            config.crop_padding_frac,
+            &confirmed_excluded_boxes,
+        )?;
         if is_full_page_scan_bbox(&padded) {
             continue;
         }
@@ -536,8 +636,51 @@ pub fn detect_and_crop_page_diagrams(
         });
     }
 
-    reindex_page_blocks(&mut page.blocks);
+    absorb_internal_figure_labels(&mut page.blocks);
     Ok(preserved)
+}
+
+/// Removes short isolated label blocks (`"Artificial Intelligence"`, `"Discriminative"`, node names,
+/// axis ticks) already captured verbatim inside an overlapping [`BlockKind::Figure`] image so clean
+/// reconstructed pages do not duplicate internal diagram labels outside the graphic, then sorts and
+/// re-indexes `blocks` in top-to-bottom reading order (`6.1.1`).
+pub fn absorb_internal_figure_labels(blocks: &mut Vec<BlockIr>) {
+    let figure_boxes: Vec<NormalizedBBox> = blocks
+        .iter()
+        .filter_map(|b| match b.kind {
+            BlockKind::Figure { .. } if !is_full_page_scan_bbox(&b.bbox) => Some(b.bbox),
+            _ => None,
+        })
+        .collect();
+    if !figure_boxes.is_empty() {
+        blocks.retain(|blk| {
+            if matches!(blk.kind, BlockKind::Figure { .. })
+                || !is_short_candidate_diagram_label(blk)
+            {
+                return true;
+            }
+            let blk_area = (blk.bbox.width() * blk.bbox.height()).max(1e-6);
+            let inside_figure = figure_boxes.iter().any(|fig| {
+                let ix0 = blk.bbox.x0.max(fig.x0);
+                let iy0 = blk.bbox.y0.max(fig.y0);
+                let ix1 = blk.bbox.x1.min(fig.x1);
+                let iy1 = blk.bbox.y1.min(fig.y1);
+                if ix1 <= ix0 || iy1 <= iy0 {
+                    return false;
+                }
+                let inter_area = (ix1 - ix0) * (iy1 - iy0);
+                (inter_area / blk_area) >= 0.55
+            });
+            !inside_figure
+        });
+    }
+    blocks.sort_by(|a, b| {
+        a.bbox
+            .y0
+            .total_cmp(&b.bbox.y0)
+            .then_with(|| a.bbox.x0.total_cmp(&b.bbox.x0))
+    });
+    reindex_page_blocks(blocks);
 }
 
 /// Normalizes every `BlockKind::Table` in `doc` so cell spans (`row_span`/`col_span`) fit cleanly
@@ -757,6 +900,141 @@ fn estimate_paper_luma(gray: &[u8]) -> u8 {
     let mut samples: Vec<u8> = gray.iter().step_by(step).copied().collect();
     samples.sort_unstable();
     samples[(samples.len() * 9 / 10).min(samples.len() - 1)]
+}
+
+fn extract_block_text(blk: &BlockIr) -> String {
+    match &blk.kind {
+        BlockKind::Heading { spans, .. }
+        | BlockKind::Paragraph { spans }
+        | BlockKind::ListItem { spans, .. }
+        | BlockKind::HeaderFooter { spans, .. } => spans
+            .iter()
+            .map(|s| s.text.trim())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" "),
+        BlockKind::Table { .. } | BlockKind::Formula { .. } | BlockKind::Figure { .. } => {
+            String::new()
+        }
+    }
+}
+
+fn is_figure_caption_text(raw: &str) -> bool {
+    let lower = raw.trim().to_ascii_lowercase();
+    for prefix in [
+        "figure ", "fig. ", "fig ", "diagram ", "chart ", "exhibit ", "graph ",
+    ] {
+        if let Some(rest) = lower.strip_prefix(prefix) {
+            let r = rest.trim_start();
+            if r.chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_digit() || c == ':' || c == '(')
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn is_short_candidate_diagram_label(blk: &BlockIr) -> bool {
+    if !matches!(
+        blk.kind,
+        BlockKind::Heading { .. } | BlockKind::Paragraph { .. }
+    ) {
+        return false;
+    }
+    let txt = extract_block_text(blk);
+    let trimmed = txt.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().count() > 42
+        || trimmed.split_whitespace().count() > 5
+        || is_figure_caption_text(trimmed)
+    {
+        return false;
+    }
+    if trimmed.starts_with("- ")
+        || trimmed.starts_with("• ")
+        || trimmed.starts_with("* ")
+        || trimmed.ends_with(['.', '?', '!', ';', ':'])
+    {
+        return false;
+    }
+    blk.bbox.width() <= 0.38 && blk.bbox.height() <= 0.06
+}
+
+fn count_non_text_ink_in_box(
+    grid: &[bool],
+    all_text_mask: &[bool],
+    gw: usize,
+    gh: usize,
+    bbox: &NormalizedBBox,
+) -> usize {
+    let gx0 = ((bbox.x0 * gw as f32).floor() as usize).min(gw);
+    let gx1 = ((bbox.x1 * gw as f32).ceil() as usize).min(gw);
+    let gy0 = ((bbox.y0 * gh as f32).floor() as usize).min(gh);
+    let gy1 = ((bbox.y1 * gh as f32).ceil() as usize).min(gh);
+    let mut cnt = 0usize;
+    for gy in gy0..gy1 {
+        let row = gy * gw;
+        for gx in gx0..gx1 {
+            let idx = row + gx;
+            if grid[idx] && !all_text_mask[idx] {
+                cnt += 1;
+            }
+        }
+    }
+    cnt
+}
+
+fn coalesce_caption_corridor_boxes(
+    mut boxes: Vec<NormalizedBBox>,
+    caption_boxes: &[NormalizedBBox],
+    confirmed_excluded: &[NormalizedBBox],
+    config: &PreserveMediaConfig,
+) -> DocIntelResult<Vec<NormalizedBBox>> {
+    for cap in caption_boxes {
+        let corridor_top = confirmed_excluded
+            .iter()
+            .filter(|eb| eb.y1 <= cap.y0 - 0.02 && *eb != cap)
+            .map(|eb| eb.y1)
+            .fold(0.0_f32, f32::max);
+        let corridor_x0 = (cap.x0 - 0.25).max(0.0);
+        let corridor_x1 = (cap.x1 + 0.25).min(1.0);
+        let in_corridor: Vec<usize> = boxes
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, b)| {
+                let yc = (b.y0 + b.y1) * 0.5;
+                let xc = (b.x0 + b.x1) * 0.5;
+                if yc >= corridor_top
+                    && yc <= cap.y0 + 0.015
+                    && xc >= corridor_x0
+                    && xc <= corridor_x1
+                {
+                    Some(idx)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if in_corridor.len() >= 2 {
+            let mut merged = boxes[in_corridor[0]];
+            for &idx in &in_corridor[1..] {
+                merged = union_boxes(&merged, &boxes[idx])?;
+            }
+            let hits_prose = confirmed_excluded
+                .iter()
+                .any(|eb| eb.iou(&merged) >= config.max_figure_text_overlap_iou);
+            if !hits_prose {
+                for &idx in in_corridor.iter().rev() {
+                    boxes.remove(idx);
+                }
+                boxes.push(merged);
+            }
+        }
+    }
+    Ok(boxes)
 }
 
 fn is_inside_excluded(x: f32, y: f32, excluded: &[NormalizedBBox], margin: f32) -> bool {
@@ -1425,6 +1703,208 @@ mod tests {
             normalize_document_tables(&mut doc, &PreserveMediaConfig::default(), &cancelled)
                 .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn preserves_venn_diagram_with_internal_labels_and_absorbs_redundant_text() -> DocIntelResult<()>
+    {
+        let dir = TempDir::new().map_err(|_| DocIntelError::IoFailure {
+            code: "TEMP_DIR".to_string(),
+        })?;
+        let store = BlobStore::open(dir.path())?;
+        let limits = ResourceLimits::default();
+        let cancel = CancelToken::new();
+
+        let w = 400u32;
+        let h = 600u32;
+        let mut rgb = make_white_page_rgb(w, h);
+
+        let draw_ellipse = |buf: &mut [u8], cx: f32, cy: f32, rx: f32, ry: f32, col: [u8; 3]| {
+            for py in 0..h {
+                for px in 0..w {
+                    let dx = (px as f32 - cx) / rx;
+                    let dy = (py as f32 - cy) / ry;
+                    let r2 = dx * dx + dy * dy;
+                    if (0.90..=1.08).contains(&r2) {
+                        let off = ((py as usize) * (w as usize) + (px as usize)) * 3;
+                        buf[off] = col[0];
+                        buf[off + 1] = col[1];
+                        buf[off + 2] = col[2];
+                    }
+                }
+            }
+        };
+        draw_ellipse(&mut rgb, 200.0, 115.0, 100.0, 82.0, [40, 40, 40]);
+        draw_ellipse(&mut rgb, 200.0, 128.0, 74.0, 56.0, [45, 70, 140]);
+        draw_ellipse(&mut rgb, 165.0, 142.0, 32.0, 26.0, [50, 110, 80]);
+        draw_ellipse(&mut rgb, 235.0, 142.0, 32.0, 26.0, [130, 70, 50]);
+
+        let label_ai = NormalizedBBox::new(0.42, 0.08, 0.62, 0.11)?;
+        let label_ml = NormalizedBBox::new(0.43, 0.14, 0.60, 0.17)?;
+        let label_disc = NormalizedBBox::new(0.36, 0.22, 0.48, 0.25)?;
+        let label_gen = NormalizedBBox::new(0.55, 0.22, 0.66, 0.25)?;
+        let caption_box = NormalizedBBox::new(0.28, 0.35, 0.78, 0.38)?;
+        let standalone_heading_box = NormalizedBBox::new(0.10, 0.41, 0.26, 0.44)?;
+        let prose_box = NormalizedBBox::new(0.10, 0.46, 0.92, 0.56)?;
+
+        draw_rgb_rect(&mut rgb, [w, h], [112, 212, 312, 224], [30, 30, 30]);
+        draw_rgb_rect(&mut rgb, [w, h], [40, 248, 104, 262], [20, 20, 20]);
+        draw_rgb_rect(&mut rgb, [w, h], [40, 278, 368, 330], [20, 20, 20]);
+
+        let page_buf = ImageBuffer::new(w, h, PixelFormat::Rgb8, rgb, None)?;
+        let mk_para = |text: &str, bbox: NormalizedBBox, ord: u32, is_h: bool| -> BlockIr {
+            let span = TextSpan {
+                text: text.to_string(),
+                bbox,
+                confidence: Confidence::new(0.95).unwrap_or_else(|_| unreachable!()),
+                provenance: Provenance::RecoveredOcr,
+                is_handwritten: false,
+            };
+            BlockIr {
+                reading_order: ord,
+                bbox,
+                confidence: Confidence::new(0.95).unwrap_or_else(|_| unreachable!()),
+                provenance: Provenance::RecoveredOcr,
+                kind: if is_h {
+                    BlockKind::Heading {
+                        level: 2,
+                        spans: vec![span],
+                    }
+                } else {
+                    BlockKind::Paragraph { spans: vec![span] }
+                },
+            }
+        };
+
+        let mut doc = DocumentIr {
+            schema_version: CURRENT_IR_SCHEMA_VERSION,
+            doc_id: DocumentId("doc-611-venn".to_string()),
+            metadata: DocumentMetadata::default(),
+            pages: vec![PageIr {
+                index: PageIndex(0),
+                width_pt: 595.0,
+                height_pt: 842.0,
+                rotation_deg: 0,
+                blocks: vec![
+                    mk_para("Artificial Intelligence", label_ai, 0, true),
+                    mk_para("Machine Learning", label_ml, 1, false),
+                    mk_para("Discriminative", label_disc, 2, false),
+                    mk_para("Generative", label_gen, 3, false),
+                    mk_para(
+                        "Figure 1.1: The relationship between AI and ML",
+                        caption_box,
+                        4,
+                        false,
+                    ),
+                    mk_para("Discriminative", standalone_heading_box, 5, true),
+                    mk_para(
+                        "Discriminative models classify data by learning the differences between classes based on input features.",
+                        prose_box,
+                        6,
+                        false,
+                    ),
+                ],
+            }],
+        };
+
+        let figs = detect_and_crop_page_diagrams(
+            &mut doc,
+            PageIndex(0),
+            &page_buf,
+            &store,
+            &PreserveMediaConfig::default(),
+            &limits,
+            &cancel,
+        )?;
+        assert_eq!(
+            figs.len(),
+            1,
+            "expected 1 unified Venn Figure, got {figs:?}"
+        );
+        assert!(figs[0].bbox.y0 <= 0.08 && figs[0].bbox.y1 >= 0.28);
+        assert!(figs[0].bbox.x0 <= 0.28 && figs[0].bbox.x1 >= 0.72);
+        assert_eq!(doc.pages[0].blocks.len(), 4);
+        assert!(doc.pages[0]
+            .blocks
+            .iter()
+            .any(|b| extract_block_text(b).contains("Figure 1.1")));
+        assert!(doc.pages[0]
+            .blocks
+            .iter()
+            .any(|b| extract_block_text(b) == "Discriminative"));
+        assert!(doc.pages[0]
+            .blocks
+            .iter()
+            .any(|b| extract_block_text(b).contains("Discriminative models classify")));
+        Ok(())
+    }
+
+    #[test]
+    fn isolates_signature_stroke_without_false_positiving_plain_heading() -> DocIntelResult<()> {
+        let dir = TempDir::new().map_err(|_| DocIntelError::IoFailure {
+            code: "TEMP_DIR".to_string(),
+        })?;
+        let store = BlobStore::open(dir.path())?;
+        let limits = ResourceLimits::default();
+        let cancel = CancelToken::new();
+
+        let w = 400u32;
+        let h = 500u32;
+        let mut rgb = make_white_page_rgb(w, h);
+        draw_rgb_rect(&mut rgb, [w, h], [40, 40, 140, 58], [20, 20, 20]);
+        for step in 0..160u32 {
+            let px = 60 + step;
+            let py = (392.0 + 9.0 * ((step as f32) * 0.14).sin()) as u32;
+            for dy in 0..3u32 {
+                let off = (((py + dy) as usize) * (w as usize) + (px as usize)) * 3;
+                rgb[off] = 15;
+                rgb[off + 1] = 35;
+                rgb[off + 2] = 110;
+            }
+        }
+        let page_buf = ImageBuffer::new(w, h, PixelFormat::Rgb8, rgb, None)?;
+        let h_box = NormalizedBBox::new(0.09, 0.075, 0.36, 0.125)?;
+        let mut doc = DocumentIr {
+            schema_version: CURRENT_IR_SCHEMA_VERSION,
+            doc_id: DocumentId("doc-611-sig".to_string()),
+            metadata: DocumentMetadata::default(),
+            pages: vec![PageIr {
+                index: PageIndex(0),
+                width_pt: 595.0,
+                height_pt: 842.0,
+                rotation_deg: 0,
+                blocks: vec![BlockIr {
+                    reading_order: 0,
+                    bbox: h_box,
+                    confidence: Confidence::new(0.95)?,
+                    provenance: Provenance::RecoveredOcr,
+                    kind: BlockKind::Heading {
+                        level: 2,
+                        spans: vec![TextSpan {
+                            text: "Authorization".to_string(),
+                            bbox: h_box,
+                            confidence: Confidence::new(0.95)?,
+                            provenance: Provenance::RecoveredOcr,
+                            is_handwritten: false,
+                        }],
+                    },
+                }],
+            }],
+        };
+
+        let figs = detect_and_crop_page_diagrams(
+            &mut doc,
+            PageIndex(0),
+            &page_buf,
+            &store,
+            &PreserveMediaConfig::default(),
+            &limits,
+            &cancel,
+        )?;
+        assert_eq!(figs.len(), 1);
+        assert!(figs[0].bbox.y0 >= 0.74 && figs[0].bbox.y1 <= 0.85);
+        assert_eq!(doc.pages[0].blocks.len(), 2);
         Ok(())
     }
 }

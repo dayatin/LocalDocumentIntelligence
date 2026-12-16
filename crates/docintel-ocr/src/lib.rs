@@ -9,6 +9,7 @@ pub mod export;
 pub mod handwriting;
 pub mod languages;
 pub mod layout;
+pub mod layout_model;
 pub mod math;
 pub mod registry;
 pub mod table;
@@ -46,6 +47,10 @@ pub use languages::{
 };
 pub use layout::{
     analyze_page_layout, dehyphenate_paragraph_lines, LayoutAnalysisResult, LayoutConfig,
+};
+pub use layout_model::{
+    nms_layout_regions, parse_layout_detections_tensor, DetectedLayoutRegion, LayoutDetectorConfig,
+    LayoutRegionClass, OnnxLayoutDetector,
 };
 pub use math::{
     extract_formulas_from_lines, line_words_to_latex, looks_like_math_line, unicode_math_to_latex,

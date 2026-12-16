@@ -252,6 +252,43 @@ pub fn resolve_curated_pack_manifest(url_or_id: &str) -> Option<ModelPackageMani
     None
 }
 
+/// Discovers an installed Apache-2.0 / permissive `LayoutOrTable` ONNX model artifact (e.g.,
+/// `PP-DocLayout` / `PP-PicoDet` imported offline into `LocalModelCatalog`) returning its path (`6.1.1`).
+#[must_use]
+pub fn discover_installed_layout_model_onnx(
+    catalog: &crate::LocalModelCatalog,
+) -> Option<std::path::PathBuf> {
+    let packages = catalog.list_installed().ok()?;
+    for pkg in packages {
+        if pkg.kind != ModelPackageKind::LayoutOrTable {
+            continue;
+        }
+        let pkg_dir = &pkg.install_dir;
+        if !pkg_dir.is_dir() {
+            continue;
+        }
+        for name in ["layout.onnx", "pp_doclayout.onnx", "model.onnx"] {
+            let cand = pkg_dir.join(name);
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+        if let Ok(entries) = std::fs::read_dir(pkg_dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_file()
+                    && p.extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| e.eq_ignore_ascii_case("onnx"))
+                {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
