@@ -180,14 +180,14 @@ impl FallbackFontRole {
 /// Canonical H1–H6 font scale derived cleanly from document `body_pt` (`7.1.1`).
 #[must_use]
 pub fn heading_font_size_pt(level: u8, body_pt: f32) -> f32 {
-    let b = body_pt.clamp(8.0, 18.0);
+    let b = body_pt.clamp(8.0, 48.0);
     match level.clamp(1, 6) {
-        1 => (b * 1.82).clamp(18.0, 48.0),
-        2 => (b * 1.41).clamp(14.5, 36.0),
-        3 => (b * 1.18).clamp(12.5, 28.0),
-        4 => (b * 1.05).clamp(11.5, 24.0),
-        5 => (b * 0.96).clamp(10.5, 20.0),
-        _ => (b * 0.88).clamp(9.5, 18.0),
+        1 => (b * 1.82).clamp(18.0, (b * 2.1).max(48.0)),
+        2 => (b * 1.41).clamp(14.5, (b * 1.7).max(36.0)),
+        3 => (b * 1.18).clamp(12.5, (b * 1.45).max(28.0)),
+        4 => (b * 1.05).clamp(11.5, (b * 1.25).max(24.0)),
+        5 => (b * 0.96).clamp(10.5, (b * 1.15).max(20.0)),
+        _ => (b * 0.88).clamp(9.5, (b * 1.05).max(18.0)),
     }
 }
 
@@ -369,7 +369,9 @@ fn resolve_block_presentation_with_text(
     let mut base_role = typo
         .map(|t| t.block_style.fallback_role)
         .unwrap_or(default_role);
-    let body_base = body_pt.clamp(8.5, 48.0);
+    let body_base = body_pt.clamp(8.0, 48.0);
+    let min_sub_pt = (body_base * 0.65).clamp(5.5, 8.2);
+    let max_sub_pt = (body_base * 0.89).max(min_sub_pt);
 
     match kind {
         BlockKind::Heading { level, .. } => {
@@ -377,10 +379,21 @@ fn resolve_block_presentation_with_text(
             let italic_h6 = lvl >= 6;
             base_role = base_role.with_style(true, italic_h6 || base_role.is_italic());
             let scale_pt = heading_font_size_pt(lvl, body_base);
+            let tier_floor = if lvl <= 3 {
+                scale_pt.max(body_base * 1.16)
+            } else {
+                scale_pt
+            };
             let font_size_pt = typo
                 .map(|t| t.block_style.font_size_pt)
-                .map(|sz| if lvl <= 2 { sz.max(scale_pt) } else { scale_pt })
-                .unwrap_or(scale_pt);
+                .map(|sz| {
+                    if lvl <= 3 {
+                        sz.max(tier_floor)
+                    } else {
+                        scale_pt
+                    }
+                })
+                .unwrap_or(tier_floor);
             let text = if plain_override.is_empty() {
                 extract_block_plain_text(kind)
             } else {
@@ -449,8 +462,11 @@ fn resolve_block_presentation_with_text(
             } else {
                 plain_override.to_string()
             };
-            if is_caption_text(&plain) {
-                let caption_pt = (body_base * 0.90).clamp(8.5, (body_base * 0.96).max(10.0));
+            if is_caption_text(&plain) || is_figure_caption_text(&plain) {
+                let caption_pt = typo
+                    .map(|t| t.block_style.font_size_pt)
+                    .unwrap_or(body_base * 0.86)
+                    .clamp(min_sub_pt, max_sub_pt);
                 let runs = split_caption_runs(&plain, base_role, INK_CAPTION);
                 return ResolvedBlockPresentation {
                     font_size_pt: caption_pt,
@@ -481,12 +497,9 @@ fn resolve_block_presentation_with_text(
                 plain_override.to_string()
             };
             let font_size_pt = typo
-                .map(|t| {
-                    t.block_style
-                        .font_size_pt
-                        .clamp(8.0, (body_base * 0.92).max(9.5))
-                })
-                .unwrap_or((body_base * 0.86).clamp(8.5, 36.0));
+                .map(|t| t.block_style.font_size_pt)
+                .unwrap_or(body_base * 0.85)
+                .clamp(min_sub_pt, max_sub_pt);
             let runs = split_margin_bar_runs(&plain, base_role, INK_MARGIN);
             ResolvedBlockPresentation {
                 font_size_pt,
@@ -1518,7 +1531,7 @@ fn estimate_block_line_geometry(
     };
 
     // Estimate width ratio (source TextLine box width / measured fallback font advance width)
-    // to derive tight Tz (92%..=105%) and micro Tc spacing without distorting short tail lines.
+    // to derive tight Tz (90%..=100%) and micro Tc compression without expanding or clipping.
     let mut ratios = Vec::new();
     let mut delta_per_char = Vec::new();
     for line in &blk.lines {
@@ -1554,8 +1567,8 @@ fn estimate_block_line_geometry(
 
     ratios.sort_by(f32::total_cmp);
     let median_ratio = ratios[(ratios.len() - 1) / 2];
-    let tz_pct = if median_ratio < 0.995 || median_ratio > 1.015 {
-        (median_ratio * 100.0).clamp(92.0, 105.0)
+    let tz_pct = if median_ratio < 0.995 {
+        (median_ratio * 100.0).clamp(90.0, 100.0)
     } else {
         100.0
     };
@@ -1564,11 +1577,7 @@ fn estimate_block_line_geometry(
     } else {
         delta_per_char.sort_by(f32::total_cmp);
         let raw_tc = delta_per_char[(delta_per_char.len() - 1) / 2];
-        if median_ratio < 0.995 {
-            raw_tc.clamp(-0.20, 0.0)
-        } else {
-            raw_tc.clamp(0.0, 0.30)
-        }
+        raw_tc.clamp(-0.20, 0.0)
     };
 
     (rec_lh, tc_pt, tz_pct)
@@ -1789,19 +1798,35 @@ fn estimate_block_size_pt(
     }
 
     let mut raw_lines = collect_block_line_heights_pt(blk, page_height_pt);
-    if let Some(med_line) = median_f32(&mut raw_lines) {
-        let raw_pt = (OCR_CAP_TO_LINE_RATIO * med_line).clamp(min_pt, max_pt);
-        if (raw_pt - page_body_pt).abs() / page_body_pt.max(1.0) <= 0.08 {
-            return page_body_pt;
-        }
-        return raw_pt;
-    }
+    let raw_med_pt =
+        median_f32(&mut raw_lines).map(|m| (OCR_CAP_TO_LINE_RATIO * m).clamp(min_pt, max_pt));
     match &blk.kind {
-        BlockKind::Heading { level, .. } => heading_font_size_pt(*level, page_body_pt),
-        BlockKind::HeaderFooter { .. } => {
-            (page_body_pt * 0.85).clamp(7.0, (page_body_pt * 0.92).max(11.0))
+        BlockKind::Heading { level, .. } => {
+            let scale_pt = heading_font_size_pt(*level, page_body_pt);
+            let floor_pt = if *level <= 3 {
+                scale_pt.max(page_body_pt * 1.16)
+            } else {
+                scale_pt
+            };
+            raw_med_pt
+                .map(|raw_pt| raw_pt.max(floor_pt).clamp(min_pt, max_pt))
+                .unwrap_or_else(|| floor_pt.clamp(min_pt, max_pt))
         }
-        _ => page_body_pt,
+        BlockKind::HeaderFooter { .. } => {
+            let max_hf = (page_body_pt * 0.89).max(min_pt);
+            raw_med_pt
+                .unwrap_or_else(|| (page_body_pt * 0.85).clamp(min_pt, max_hf))
+                .clamp(min_pt, max_hf)
+        }
+        _ => raw_med_pt
+            .map(|raw_pt| {
+                if (raw_pt - page_body_pt).abs() / page_body_pt.max(1.0) <= 0.08 {
+                    page_body_pt
+                } else {
+                    raw_pt
+                }
+            })
+            .unwrap_or(page_body_pt),
     }
 }
 
@@ -3151,6 +3176,187 @@ mod tests {
             "expected small bottom footnote < 0.90 * body_pt ({}), got {footnote_pt}",
             map.body_font_size_pt
         );
+        Ok(())
+    }
+
+    #[test]
+    fn stage_16_1_2_allows_heading_above_115_caption_footer_below_090_and_90_100_tz_bounds(
+    ) -> DocIntelResult<()> {
+        let cancel = CancelToken::new();
+        let catalog = OflFallbackCatalog::with_builtin_ofl_fallbacks()?;
+        let conf = Confidence::new(0.95)?;
+        let page_h = 842.0_f32;
+
+        let mk_line = |txt: &str,
+                       x0: f32,
+                       y0: f32,
+                       x1: f32,
+                       line_h_pt: f32,
+                       ord: u32|
+         -> DocIntelResult<(
+            TextSpan,
+            docintel_types::ir::TextLine,
+            NormalizedBBox,
+        )> {
+            let b = NormalizedBBox::new(x0, y0, x1, (y0 + line_h_pt / page_h).min(0.99))?;
+            let s = TextSpan {
+                text: txt.to_string(),
+                bbox: b,
+                confidence: conf,
+                provenance: Provenance::RecoveredOcr,
+                is_handwritten: false,
+            };
+            let mut l = docintel_types::ir::TextLine::new(b, ord, conf, vec![s.clone()]);
+            l.baseline_y = b.y1;
+            Ok((s, l, b))
+        };
+
+        let (s_h2, l_h2, b_h2) = mk_line("Discriminative", 0.12, 0.36, 0.32, 16.0, 0)?;
+        let (s_cap, l_cap, b_cap) = mk_line(
+            "Figure 1.1: The relationship between AI and ML",
+            0.22,
+            0.31,
+            0.78,
+            16.0,
+            0,
+        )?;
+        let (s_p1, l_p1, b_p1) = mk_line(
+            "Discriminative models classify data by learning the differences between classes based on features.",
+            0.12,
+            0.41,
+            0.60,
+            15.0,
+            0,
+        )?;
+        let (s_li, l_li, b_li) = mk_line(
+            "• Logistic regression: A linear model predicting outcome probability.",
+            0.14,
+            0.55,
+            0.85,
+            15.0,
+            0,
+        )?;
+        let (s_ft, l_ft, b_ft) = mk_line(
+            "2 | Chapter 1: Introduction and Overview",
+            0.12,
+            0.94,
+            0.55,
+            16.0,
+            0,
+        )?;
+
+        let doc = DocumentIr {
+            schema_version: CURRENT_IR_SCHEMA_VERSION,
+            doc_id: DocumentId("typo-16-1-2".to_string()),
+            metadata: DocumentMetadata::default(),
+            pages: vec![PageIr {
+                index: PageIndex(0),
+                width_pt: 595.0,
+                height_pt: page_h,
+                rotation_deg: 0,
+                blocks: vec![
+                    BlockIr {
+                        reading_order: 0,
+                        bbox: b_cap,
+                        confidence: conf,
+                        provenance: Provenance::RecoveredOcr,
+                        kind: BlockKind::Paragraph { spans: vec![s_cap] },
+                        lines: vec![l_cap],
+                    },
+                    BlockIr {
+                        reading_order: 1,
+                        bbox: b_h2,
+                        confidence: conf,
+                        provenance: Provenance::RecoveredOcr,
+                        kind: BlockKind::Heading {
+                            level: 3,
+                            spans: vec![s_h2],
+                        },
+                        lines: vec![l_h2],
+                    },
+                    BlockIr {
+                        reading_order: 2,
+                        bbox: b_p1,
+                        confidence: conf,
+                        provenance: Provenance::RecoveredOcr,
+                        kind: BlockKind::Paragraph { spans: vec![s_p1] },
+                        lines: vec![l_p1],
+                    },
+                    BlockIr {
+                        reading_order: 3,
+                        bbox: b_li,
+                        confidence: conf,
+                        provenance: Provenance::RecoveredOcr,
+                        kind: BlockKind::ListItem {
+                            ordered: false,
+                            spans: vec![s_li],
+                        },
+                        lines: vec![l_li],
+                    },
+                    BlockIr {
+                        reading_order: 4,
+                        bbox: b_ft,
+                        confidence: conf,
+                        provenance: Provenance::RecoveredOcr,
+                        kind: BlockKind::HeaderFooter {
+                            is_header: false,
+                            spans: vec![s_ft],
+                        },
+                        lines: vec![l_ft],
+                    },
+                ],
+            }],
+        };
+
+        let map = estimate_document_typography(&doc, &[], &catalog, &cancel)?;
+        let body = map.body_font_size_pt;
+        let cap_pres = resolve_block_ir_presentation(
+            &doc.pages[0].blocks[0],
+            Some(&map.blocks[0]),
+            0.12,
+            body,
+        );
+        let h_pres = resolve_block_ir_presentation(
+            &doc.pages[0].blocks[1],
+            Some(&map.blocks[1]),
+            0.12,
+            body,
+        );
+        let ft_pres = resolve_block_ir_presentation(
+            &doc.pages[0].blocks[4],
+            Some(&map.blocks[4]),
+            0.12,
+            body,
+        );
+
+        assert!(
+            h_pres.font_size_pt > body * 1.15
+                && map.blocks[1].block_style.font_size_pt > body * 1.15,
+            "Heading H3 must exceed 1.15x body_pt ({body}): block={} pres={}",
+            map.blocks[1].block_style.font_size_pt,
+            h_pres.font_size_pt
+        );
+        assert!(
+            cap_pres.font_size_pt < body * 0.90
+                && map.blocks[0].block_style.font_size_pt < body * 0.90,
+            "Caption must be < 0.90x body_pt ({body}): block={} pres={}",
+            map.blocks[0].block_style.font_size_pt,
+            cap_pres.font_size_pt
+        );
+        assert!(
+            ft_pres.font_size_pt < body * 0.90
+                && map.blocks[4].block_style.font_size_pt < body * 0.90,
+            "Footer must be < 0.90x body_pt ({body}): block={} pres={}",
+            map.blocks[4].block_style.font_size_pt,
+            ft_pres.font_size_pt
+        );
+        for bt in &map.blocks {
+            assert!(
+                (90.0..=100.0).contains(&bt.horizontal_scale_pct),
+                "Tz horizontal scale must stay in 90%..=100%, got {}",
+                bt.horizontal_scale_pct
+            );
+        }
         Ok(())
     }
 }
