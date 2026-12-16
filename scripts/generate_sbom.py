@@ -358,16 +358,16 @@ def load_native_components() -> tuple[list[ComponentRecord], list[str]]:
                 )
             )
 
-    # Documented static typography fallback family contract from Stage 5.3.
+    # Documented static typography fallback catalog (`Apache-2.0` + `OFL-1.1` real TrueType fonts).
     components.append(
         ComponentRecord(
             bom_ref="font:noto-fallback-catalog@1.0.0",
             ecosystem="font",
-            name="noto-fallback-catalog",
+            name="docintel-bundled-fonts-catalog",
             version="1.0.0",
-            license_spdx="OFL-1.1",
-            purl="pkg:generic/noto-fallback-catalog@1.0.0",
-            description="Bundled Noto Sans / Serif / Mono fallback metric & SFNT loader",
+            license_spdx="Apache-2.0 AND OFL-1.1",
+            purl="pkg:generic/docintel-bundled-fonts-catalog@1.0.0",
+            description="Bundled Roboto (Apache-2.0), PT Serif (OFL-1.1), and IBM Plex Mono (OFL-1.1) TrueType fallback fonts",
         )
     )
     return components, violations
@@ -552,7 +552,7 @@ def render_notices(components: list[ComponentRecord], digest: str) -> str:
         f"- **External Rust Crates (`Cargo.lock`):** `{len(cargo_ext)}`",
         f"- **Dart / Flutter Packages (`app/pubspec.lock`):** `{len(pub_pkgs)}`",
         f"- **Pinned Native Binaries (`native_deps.lock.json`):** `{len(natives)}`",
-        "- **Bundled Typography Fallback Catalog:** `noto-fallback-catalog` (`OFL-1.1`)",
+        "- **Bundled Typography Fallback Catalog:** `Roboto` (`Apache-2.0`), `PT Serif` (`OFL-1.1`), `IBM Plex Mono` (`OFL-1.1`)",
         "",
         "## SPDX License Breakdown",
         "",

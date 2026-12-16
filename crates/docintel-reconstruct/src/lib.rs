@@ -48,8 +48,8 @@ pub use text_blocks::{
     ReconstructedTextResult, SemanticTextStats,
 };
 pub use typography::{
-    embed_sfnt_font_in_pdf, encode_text_as_glyph_ids_be, estimate_document_typography,
-    parse_pdf_font_descriptor, parse_sfnt_font_metrics, synthesize_valid_ofl_fallback_ttf,
+    builtin_fallback_font_bytes, embed_sfnt_font_in_pdf, encode_text_as_glyph_ids_be,
+    estimate_document_typography, parse_pdf_font_descriptor, parse_sfnt_font_metrics,
     DocumentTypographyMap, FallbackFontAsset, FallbackFontRole, FontGenericFamily, FontStyleSpec,
     OflFallbackCatalog, ResolvedBlockTypography, SfntFontMetrics, TypographyStats,
 };

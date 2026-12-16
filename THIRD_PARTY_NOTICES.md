@@ -8,7 +8,7 @@ This file is automatically synchronized by `scripts/generate_sbom.py` from `Carg
 - **External Rust Crates (`Cargo.lock`):** `254`
 - **Dart / Flutter Packages (`app/pubspec.lock`):** `106`
 - **Pinned Native Binaries (`native_deps.lock.json`):** `12`
-- **Bundled Typography Fallback Catalog:** `noto-fallback-catalog` (`OFL-1.1`)
+- **Bundled Typography Fallback Catalog:** `Roboto` (`Apache-2.0`), `PT Serif` (`OFL-1.1`), `IBM Plex Mono` (`OFL-1.1`)
 
 ## SPDX License Breakdown
 
@@ -34,12 +34,12 @@ This file is automatically synchronized by `scripts/generate_sbom.py` from `Carg
 | `Zlib OR Apache-2.0 OR MIT` | 2 | Tier 1/2 Approved |
 | `(Apache-2.0 OR MIT) AND BSD-3-Clause` | 1 | Tier 1/2 Approved |
 | `0BSD OR MIT OR Apache-2.0` | 1 | Tier 1/2 Approved |
+| `Apache-2.0 AND OFL-1.1` | 1 | Tier 1/2 Approved |
 | `Apache-2.0 OR BSL-1.0` | 1 | Tier 1/2 Approved |
 | `BSD-3-Clause/MIT` | 1 | Tier 1/2 Approved |
 | `ISC` | 1 | Tier 1/2 Approved |
 | `MIT OR Apache-2.0 OR BSD-1-Clause` | 1 | Tier 1/2 Approved |
 | `MIT OR Apache-2.0 OR LGPL-2.1-or-later` | 1 | Tier 1/2 Approved |
-| `OFL-1.1` | 1 | Tier 1/2 Approved |
 
 ## Pinned Native Prebuilt Libraries (`native_deps.lock.json`)
 

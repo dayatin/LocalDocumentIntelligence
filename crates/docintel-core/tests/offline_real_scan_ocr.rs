@@ -848,3 +848,220 @@ fn real_scan_preprocessing_improves_degraded_scan_ocr_cer_and_whitening() -> Doc
     assert!(clean_out.validations[0].passed);
     Ok(())
 }
+
+#[test]
+fn clean_digital_pdf_renders_readable_non_block_glyphs_and_passes_re_ocr_roundtrip(
+) -> DocIntelResult<()> {
+    use docintel_core::pdf::RenderRequest;
+    use docintel_core::reconstruct::{
+        emit_reconstructed_pdf, estimate_document_typography, solve_document_layout,
+        OflFallbackCatalog, PageLayoutConfig, PdfEmitConfig,
+    };
+    use docintel_types::ir::{
+        BlockIr, BlockKind, DocumentIr, DocumentMetadata, PageIr, TextSpan,
+        CURRENT_IR_SCHEMA_VERSION,
+    };
+    use docintel_types::{Confidence, NormalizedBBox};
+
+    let cancel = CancelToken::new();
+    let limits = ResourceLimits::desktop_default();
+    let conf = Confidence::new(0.96)?;
+    let heading_txt = "Introduction and Overview";
+    let body_txt = "Discriminative models classify data clearly offline.";
+
+    let doc = DocumentIr {
+        schema_version: CURRENT_IR_SCHEMA_VERSION,
+        doc_id: DocumentId("reocr_roundtrip_doc".to_string()),
+        metadata: DocumentMetadata {
+            title: Some("Visual Glyph Roundtrip".to_string()),
+            author: Some("DocIntel QA".to_string()),
+            language: Some("en".to_string()),
+        },
+        pages: vec![PageIr {
+            index: PageIndex(0),
+            width_pt: 595.0,
+            height_pt: 842.0,
+            rotation_deg: 0,
+            blocks: vec![
+                BlockIr {
+                    reading_order: 0,
+                    bbox: NormalizedBBox::new(0.10, 0.08, 0.85, 0.14)?,
+                    confidence: conf,
+                    provenance: Provenance::RecoveredOcr,
+                    kind: BlockKind::Heading {
+                        level: 1,
+                        spans: vec![TextSpan {
+                            text: heading_txt.to_string(),
+                            bbox: NormalizedBBox::new(0.10, 0.08, 0.85, 0.14)?,
+                            confidence: conf,
+                            provenance: Provenance::RecoveredOcr,
+                            is_handwritten: false,
+                        }],
+                    },
+                },
+                BlockIr {
+                    reading_order: 1,
+                    bbox: NormalizedBBox::new(0.10, 0.18, 0.88, 0.25)?,
+                    confidence: conf,
+                    provenance: Provenance::RecoveredOcr,
+                    kind: BlockKind::Paragraph {
+                        spans: vec![TextSpan {
+                            text: body_txt.to_string(),
+                            bbox: NormalizedBBox::new(0.10, 0.18, 0.88, 0.25)?,
+                            confidence: conf,
+                            provenance: Provenance::RecoveredOcr,
+                            is_handwritten: false,
+                        }],
+                    },
+                },
+            ],
+        }],
+    };
+
+    let catalog = OflFallbackCatalog::with_builtin_ofl_fallbacks()?;
+    let typo = estimate_document_typography(&doc, &[], &catalog, &cancel)?;
+    let layout = solve_document_layout(
+        &doc,
+        Some(&typo),
+        &PageLayoutConfig::default(),
+        &limits,
+        &cancel,
+    )?;
+    let emitted = emit_reconstructed_pdf(
+        &layout,
+        Some(&typo),
+        &catalog,
+        None,
+        &PdfEmitConfig::default(),
+        &limits,
+        &cancel,
+    )?;
+
+    let pdf_engine = PdfiumEngine::discover()?;
+    let handle = pdf_engine.open_bytes(emitted.pdf_bytes, &limits)?;
+    let rendered =
+        pdf_engine.render_page(&handle, &RenderRequest::at_dpi(PageIndex(0), 150), &cancel)?;
+
+    let w = rendered.width as usize;
+    let y0 = ((rendered.height as f32) * 0.05) as usize;
+    let y1 = ((rendered.height as f32) * 0.30) as usize;
+    let mut dark_px = 0usize;
+    let mut min_x = w;
+    let mut max_x = 0usize;
+    let mut min_y = y1;
+    let mut max_y = y0;
+    for y in y0..y1 {
+        for x in 0..w {
+            let off = (y * w + x) * 4;
+            if rendered.pixels_rgba[off] < 180
+                && rendered.pixels_rgba[off + 1] < 180
+                && rendered.pixels_rgba[off + 2] < 180
+            {
+                dark_px += 1;
+                min_x = min_x.min(x);
+                max_x = max_x.max(x);
+                min_y = min_y.min(y);
+                max_y = max_y.max(y);
+            }
+        }
+    }
+    assert!(dark_px > 400, "expected real glyph pixels, got {dark_px}");
+    let bbox_area = ((max_x.saturating_sub(min_x) + 1) * (max_y.saturating_sub(min_y) + 1)).max(1);
+    let fill_ratio = (dark_px as f32) / (bbox_area as f32);
+    assert!(
+        (0.03..=0.50).contains(&fill_ratio),
+        "fill_ratio={fill_ratio:.3} failed readable stroke contour gate"
+    );
+
+    // Optional live PP-OCRv4 re-OCR verification when the local starter pack is present.
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        let pkg_dir = PathBuf::from(appdata)
+            .join("dev.docintel/DocIntel/models/packages/ppocr-v4-en-standard/4.0.0");
+        if pkg_dir.join("det.onnx").is_file()
+            && pkg_dir.join("rec.onnx").is_file()
+            && pkg_dir.join("dict.txt").is_file()
+        {
+            let sha = |name: &str| -> DocIntelResult<String> {
+                let bytes = fs::read(pkg_dir.join(name)).map_err(|_| DocIntelError::IoFailure {
+                    code: "READ_PACK".to_string(),
+                })?;
+                Ok(sha256_hex(&bytes))
+            };
+            let manifest = OcrModelManifest {
+                schema_version: 1,
+                pack_id: "ppocr-v4-en-standard".to_string(),
+                artifacts: vec![
+                    OcrModelArtifact {
+                        role: OcrModelRole::TextDetection,
+                        model_id: "det".to_string(),
+                        version: "4.0.0".to_string(),
+                        license: "Apache-2.0".to_string(),
+                        onnx_sha256: sha("det.onnx")?,
+                        onnx_rel_path: "det.onnx".to_string(),
+                        charset_rel_path: None,
+                        charset_sha256: None,
+                        languages: vec!["en".to_string()],
+                        model_tier: Some("standard".to_string()),
+                    },
+                    OcrModelArtifact {
+                        role: OcrModelRole::TextRecognition,
+                        model_id: "rec".to_string(),
+                        version: "4.0.0".to_string(),
+                        license: "Apache-2.0".to_string(),
+                        onnx_sha256: sha("rec.onnx")?,
+                        onnx_rel_path: "rec.onnx".to_string(),
+                        charset_rel_path: Some("dict.txt".to_string()),
+                        charset_sha256: Some(sha("dict.txt")?),
+                        languages: vec!["en".to_string()],
+                        model_tier: Some("standard".to_string()),
+                    },
+                ],
+            };
+            let reg = LocalOcrModelRegistry::new();
+            reg.register_manifest(&pkg_dir, manifest)?;
+            let ort_path =
+                OrtRuntime::locate_library(None).ok_or_else(|| DocIntelError::IoFailure {
+                    code: "ORT_MISSING".to_string(),
+                })?;
+            let ort = Arc::new(OrtRuntime::from_library_path(
+                &ort_path,
+                OrtSessionOptions::default(),
+            )?);
+            let link = Arc::new(PaddleOrtRuntimeLink::from_registry(
+                ort,
+                &reg,
+                "ppocr-v4-en-standard",
+                &["en".to_string()],
+                ExecutionProviderPref::Auto,
+            )?);
+            let ocr_engine = PaddleOcrEngine::new(link, "x", "x", limits)?;
+            let mut rgb =
+                Vec::with_capacity((rendered.width as usize) * (rendered.height as usize) * 3);
+            for px in rendered.pixels_rgba.chunks_exact(4) {
+                rgb.extend_from_slice(&px[..3]);
+            }
+            let page_img = ImageBuffer::new(
+                rendered.width,
+                rendered.height,
+                PixelFormat::Rgb8,
+                rgb,
+                None,
+            )?;
+            let reocr = ocr_engine.recognize_page(&page_img, &OcrOptions::default(), &cancel)?;
+            let expected = format!("{heading_txt}\n{body_txt}");
+            let normalized_actual = reocr
+                .full_text
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            let normalized_expected = expected.split_whitespace().collect::<Vec<_>>().join(" ");
+            let cer = character_error_rate(&normalized_expected, &normalized_actual);
+            eprintln!("LIVE_REOCR_ROUNDTRIP: cer={cer:.4} text={normalized_actual:?}");
+            assert!(
+                cer < 0.05,
+                "re-OCR on Clean Digital PDF failed readability check: cer={cer:.4}, actual={normalized_actual:?}"
+            );
+        }
+    }
+    Ok(())
+}

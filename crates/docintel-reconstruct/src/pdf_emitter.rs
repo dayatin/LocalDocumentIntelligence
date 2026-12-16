@@ -977,7 +977,7 @@ mod tests {
             "expected blue embedded Figure pixels in rendered PDF, got {blue_fig_pixels}"
         );
 
-        // Verify explicit pure `#FFFFFF` digital background outside ink/figure regions.
+        // Verify explicit pure `#FFFFFF` digital background and non-black-box glyph strokes.
         let white_bg_pixels = rendered
             .pixels_rgba
             .chunks_exact(4)
@@ -986,6 +986,41 @@ mod tests {
         assert!(
             white_bg_pixels * 2 >= rendered.pixels_rgba.len() / 4,
             "expected >=50% explicit #FFFFFF canvas in digital reconstructed PDF, got {white_bg_pixels}"
+        );
+
+        let w = rendered.width as usize;
+        let text_top = ((rendered.height as f32) * 0.05) as usize;
+        let text_bot = ((rendered.height as f32) * 0.35) as usize;
+        let mut dark_px = 0usize;
+        let mut min_x = w;
+        let mut max_x = 0usize;
+        let mut min_y = text_bot;
+        let mut max_y = text_top;
+        for y in text_top..text_bot {
+            for x in 0..w {
+                let off = (y * w + x) * 4;
+                let r = rendered.pixels_rgba[off];
+                let g = rendered.pixels_rgba[off + 1];
+                let b = rendered.pixels_rgba[off + 2];
+                if r < 180 && g < 180 && b < 180 {
+                    dark_px += 1;
+                    min_x = min_x.min(x);
+                    max_x = max_x.max(x);
+                    min_y = min_y.min(y);
+                    max_y = max_y.max(y);
+                }
+            }
+        }
+        assert!(
+            dark_px > 200,
+            "expected readable dark glyph strokes in text band, got {dark_px}"
+        );
+        let bbox_area =
+            ((max_x.saturating_sub(min_x) + 1) * (max_y.saturating_sub(min_y) + 1)).max(1);
+        let fill_ratio = (dark_px as f32) / (bbox_area as f32);
+        assert!(
+            fill_ratio < 0.55,
+            "rendered text fill ratio {fill_ratio:.3} indicates solid black rectangles instead of real glyph outlines"
         );
         Ok(())
     }

@@ -470,7 +470,7 @@ pub fn write_reconstructed_file_atomic(target_path: &Path, bytes: &[u8]) -> DocI
 
 fn resolve_dominant_font_name(typography: Option<&DocumentTypographyMap>) -> &'static str {
     let Some(map) = typography else {
-        return "Noto Sans";
+        return "Roboto";
     };
     let serif_cnt = map
         .blocks
@@ -483,9 +483,9 @@ fn resolve_dominant_font_name(typography: Option<&DocumentTypographyMap>) -> &'s
         .filter(|b| b.block_style.generic_family == FontGenericFamily::SansSerif)
         .count();
     if serif_cnt > sans_cnt {
-        "Noto Serif"
+        "PT Serif"
     } else {
-        "Noto Sans"
+        "Roboto"
     }
 }
 
@@ -583,7 +583,7 @@ fn write_block_ooxml(
             write_comment_start(out, comment_id);
             let _ = writeln!(
                 out,
-                "<w:r><w:rPr><w:rFonts w:ascii=\"Noto Sans Mono\" w:hAnsi=\"Noto Sans Mono\"/><w:i/><w:sz w:val=\"{}\"/></w:rPr><w:t xml:space=\"preserve\">{}</w:t></w:r>",
+                "<w:r><w:rPr><w:rFonts w:ascii=\"IBM Plex Mono\" w:hAnsi=\"IBM Plex Mono\"/><w:i/><w:sz w:val=\"{}\"/></w:rPr><w:t xml:space=\"preserve\">{}</w:t></w:r>",
                 (size_pt * 2.0).round() as u32,
                 escape_xml(latex)
             );

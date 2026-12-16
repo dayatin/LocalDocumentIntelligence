@@ -4,6 +4,7 @@
 //! Zero network dependencies permitted.
 
 use std::collections::{BTreeMap, HashMap};
+use std::io::Write;
 use std::path::Path;
 
 use docintel_pdf::ExtractedPageText;
@@ -11,8 +12,10 @@ use docintel_types::ir::{BlockIr, BlockKind, DocumentIr, TextSpan};
 use docintel_types::{
     CancelToken, Confidence, DocIntelError, DocIntelResult, PageIndex, Provenance, ResourceLimits,
 };
+use flate2::write::ZlibEncoder;
+use flate2::Compression;
 use pdf_writer::types::{FontFlags, UnicodeCmap};
-use pdf_writer::{Finish, Name, Pdf, Rect, Ref, Str};
+use pdf_writer::{Filter, Finish, Name, Pdf, Rect, Ref, Str};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -85,10 +88,10 @@ impl FallbackFontRole {
     pub const fn canonical_family_name(self) -> &'static str {
         match self {
             Self::SansRegular | Self::SansBold | Self::SansItalic | Self::SansBoldItalic => {
-                "Noto Sans"
+                "Roboto"
             }
-            Self::SerifRegular | Self::SerifBold | Self::SerifItalic => "Noto Serif",
-            Self::MonoRegular | Self::MonoBold => "Noto Sans Mono",
+            Self::SerifRegular | Self::SerifBold | Self::SerifItalic => "PT Serif",
+            Self::MonoRegular | Self::MonoBold => "IBM Plex Mono",
         }
     }
 
@@ -105,15 +108,15 @@ impl FallbackFontRole {
     /// PostScript font name used when generating PDF `/FontDescriptor` entries.
     pub const fn postscript_name(self) -> &'static str {
         match self {
-            Self::SansRegular => "NotoSansFallback-Regular",
-            Self::SansBold => "NotoSansFallback-Bold",
-            Self::SansItalic => "NotoSansFallback-Italic",
-            Self::SansBoldItalic => "NotoSansFallback-BoldItalic",
-            Self::SerifRegular => "NotoSerifFallback-Regular",
-            Self::SerifBold => "NotoSerifFallback-Bold",
-            Self::SerifItalic => "NotoSerifFallback-Italic",
-            Self::MonoRegular => "NotoSansMonoFallback-Regular",
-            Self::MonoBold => "NotoSansMonoFallback-Bold",
+            Self::SansRegular => "Roboto-Regular",
+            Self::SansBold => "Roboto-Bold",
+            Self::SansItalic => "Roboto-Italic",
+            Self::SansBoldItalic => "Roboto-BoldItalic",
+            Self::SerifRegular => "PTSerif-Regular",
+            Self::SerifBold => "PTSerif-Bold",
+            Self::SerifItalic => "PTSerif-Italic",
+            Self::MonoRegular => "IBMPlexMono-Regular",
+            Self::MonoBold => "IBMPlexMono-Bold",
         }
     }
 
@@ -265,11 +268,12 @@ pub struct OflFallbackCatalog {
 }
 
 impl OflFallbackCatalog {
-    /// Initializes a deterministic, offline, `OFL-1.1`-verified fallback font catalog across all roles.
+    /// Initializes a deterministic, offline, Tier-1 licensed fallback font catalog across all roles
+    /// using real bundled `Apache-2.0` (`Roboto`) and `OFL-1.1` (`PT Serif`, `IBM Plex Mono`) TTF outlines.
     pub fn with_builtin_ofl_fallbacks() -> DocIntelResult<Self> {
         let mut fonts = BTreeMap::new();
         for role in FallbackFontRole::ALL {
-            let bytes = synthesize_valid_ofl_fallback_ttf(role);
+            let bytes = builtin_fallback_font_bytes(role).to_vec();
             let metrics = parse_sfnt_font_metrics(&bytes)?;
             let spdx = verify_tier1_font_license(&metrics)?;
             fonts.insert(
@@ -775,9 +779,9 @@ fn strip_pdf_subset_prefix(name: &str) -> &str {
 fn normalize_family_stem(raw: &str, fallback_family: FontGenericFamily) -> String {
     if raw.is_empty() {
         return match fallback_family {
-            FontGenericFamily::SansSerif => "Noto Sans".to_string(),
-            FontGenericFamily::Serif => "Noto Serif".to_string(),
-            FontGenericFamily::Monospace => "Noto Sans Mono".to_string(),
+            FontGenericFamily::SansSerif => "Roboto".to_string(),
+            FontGenericFamily::Serif => "PT Serif".to_string(),
+            FontGenericFamily::Monospace => "IBM Plex Mono".to_string(),
         };
     }
     let stem = raw
@@ -1194,338 +1198,36 @@ fn parse_name_table(name: &[u8]) -> (String, String, String, String) {
 }
 
 // ============================================================================
-// Spec-Compliant Offline `OFL-1.1` TrueType Fallback Synthesizer & PDF Embedder
+// ============================================================================
+// Bundled Real Apache-2.0 / OFL-1.1 TrueType Fonts & PDF Type0 Embedder
 // ============================================================================
 
-/// Generates a valid, PDFium/DirectWrite/CoreText-loadable SFNT TrueType (`.ttf`) fallback binary
-/// tagged `OFL-1.1` (`SIL Open Font License 1.1`) covering printable ASCII `U+0020..=U+007E`
-/// with proportional (`Sans`/`Serif`) or fixed (`Mono`) glyph metrics.
-pub fn synthesize_valid_ofl_fallback_ttf(role: FallbackFontRole) -> Vec<u8> {
-    const UNITS_PER_EM: u16 = 1000;
-    const NUM_GLYPHS: u16 = 96; // 0 = .notdef, 1..=95 = ASCII 0x20..=0x7E
-
-    let advances: Vec<u16> = (0..NUM_GLYPHS)
-        .map(|gid| {
-            if gid == 0 {
-                return 600;
-            }
-            let ch = char::from(u8::try_from(gid - 1 + 0x20).unwrap_or(b' '));
-            role_char_width_upm(role, ch)
-        })
-        .collect();
-
-    // 1. Build `glyf` + short `loca`.
-    let mut glyf = Vec::new();
-    let mut loca = Vec::with_capacity(usize::from(NUM_GLYPHS) * 2 + 2);
-    for (gid, &adv) in advances.iter().enumerate() {
-        loca.extend_from_slice(&u16::try_from(glyf.len() / 2).unwrap_or(0).to_be_bytes());
-        if gid == 1 {
-            // U+0020 Space has zero contour bytes.
-            continue;
+/// Returns the bundled static TrueType (`.ttf`) font bytes for `role`.
+///
+/// Embedded fonts: Google `Roboto` (`Apache-2.0`), ParaType `PT Serif` (`OFL-1.1`),
+/// and `IBM Plex Mono` (`OFL-1.1`) stored under `crates/docintel-reconstruct/assets/fonts/`.
+pub fn builtin_fallback_font_bytes(role: FallbackFontRole) -> &'static [u8] {
+    match role {
+        FallbackFontRole::SansRegular => include_bytes!("../assets/fonts/Roboto-Regular.ttf"),
+        FallbackFontRole::SansBold => include_bytes!("../assets/fonts/Roboto-Bold.ttf"),
+        FallbackFontRole::SansItalic => include_bytes!("../assets/fonts/Roboto-Italic.ttf"),
+        FallbackFontRole::SansBoldItalic => {
+            include_bytes!("../assets/fonts/Roboto-BoldItalic.ttf")
         }
-        let glyph_bytes =
-            encode_simple_rect_glyph(60, 0, i16::try_from(adv).unwrap_or(500) - 60, 700);
-        glyf.extend_from_slice(&glyph_bytes);
-        while glyf.len() % 2 != 0 {
-            glyf.push(0);
+        FallbackFontRole::SerifRegular => include_bytes!("../assets/fonts/PTSerif-Regular.ttf"),
+        FallbackFontRole::SerifBold => include_bytes!("../assets/fonts/PTSerif-Bold.ttf"),
+        FallbackFontRole::SerifItalic => include_bytes!("../assets/fonts/PTSerif-Italic.ttf"),
+        FallbackFontRole::MonoRegular => {
+            include_bytes!("../assets/fonts/IBMPlexMono-Regular.ttf")
         }
+        FallbackFontRole::MonoBold => include_bytes!("../assets/fonts/IBMPlexMono-Bold.ttf"),
     }
-    loca.extend_from_slice(&u16::try_from(glyf.len() / 2).unwrap_or(0).to_be_bytes());
-
-    // 2. `maxp` v1.0 (32 bytes for TrueType outlines)
-    let mut maxp = Vec::with_capacity(32);
-    maxp.extend_from_slice(&0x0001_0000u32.to_be_bytes());
-    maxp.extend_from_slice(&NUM_GLYPHS.to_be_bytes());
-    maxp.extend_from_slice(&4u16.to_be_bytes()); // maxPoints
-    maxp.extend_from_slice(&1u16.to_be_bytes()); // maxContours
-    maxp.extend_from_slice(&[0u8; 22]);
-
-    // 3. `hhea` (36 bytes)
-    let mut hhea = Vec::with_capacity(36);
-    hhea.extend_from_slice(&0x0001_0000u32.to_be_bytes());
-    hhea.extend_from_slice(&850i16.to_be_bytes()); // ascender
-    hhea.extend_from_slice(&(-220i16).to_be_bytes()); // descender
-    hhea.extend_from_slice(&120i16.to_be_bytes()); // lineGap
-    let max_adv = advances.iter().copied().max().unwrap_or(600);
-    hhea.extend_from_slice(&max_adv.to_be_bytes()); // advanceWidthMax
-    hhea.extend_from_slice(&0i16.to_be_bytes()); // minLeftSideBearing
-    hhea.extend_from_slice(&0i16.to_be_bytes()); // minRightSideBearing
-    hhea.extend_from_slice(&i16::try_from(max_adv).unwrap_or(600).to_be_bytes()); // xMaxExtent
-    hhea.extend_from_slice(&1i16.to_be_bytes()); // caretSlopeRise
-    hhea.extend_from_slice(&0i16.to_be_bytes()); // caretSlopeRun
-    hhea.extend_from_slice(&[0u8; 10]); // caretOffset + reserved
-    hhea.extend_from_slice(&0i16.to_be_bytes()); // metricDataFormat
-    hhea.extend_from_slice(&NUM_GLYPHS.to_be_bytes()); // numberOfHMetrics
-
-    // 4. `hmtx`
-    let mut hmtx = Vec::with_capacity(usize::from(NUM_GLYPHS) * 4);
-    for &adv in &advances {
-        hmtx.extend_from_slice(&adv.to_be_bytes());
-        hmtx.extend_from_slice(&60i16.to_be_bytes());
-    }
-
-    // 5. `cmap` (Platform 3 Encoding 1 Unicode BMP -> single Format 4 subtable for 0x20..=0x7E)
-    let mut fmt4 = Vec::new();
-    let seg_count_x2 = 4u16; // 2 segments: ASCII + 0xFFFF sentinel
-    let subtable_len = 16u16 + 4 * seg_count_x2;
-    fmt4.extend_from_slice(&4u16.to_be_bytes()); // format
-    fmt4.extend_from_slice(&subtable_len.to_be_bytes());
-    fmt4.extend_from_slice(&0u16.to_be_bytes()); // language
-    fmt4.extend_from_slice(&seg_count_x2.to_be_bytes());
-    fmt4.extend_from_slice(&4u16.to_be_bytes()); // searchRange
-    fmt4.extend_from_slice(&1u16.to_be_bytes()); // entrySelector
-    fmt4.extend_from_slice(&0u16.to_be_bytes()); // rangeShift
-                                                 // endCode[]
-    fmt4.extend_from_slice(&0x007Eu16.to_be_bytes());
-    fmt4.extend_from_slice(&0xFFFFu16.to_be_bytes());
-    fmt4.extend_from_slice(&0u16.to_be_bytes()); // reservedPad
-                                                 // startCode[]
-    fmt4.extend_from_slice(&0x0020u16.to_be_bytes());
-    fmt4.extend_from_slice(&0xFFFFu16.to_be_bytes());
-    // idDelta[]: glyph = code + (1 - 0x20) = code - 31
-    fmt4.extend_from_slice(&(-31i16).to_be_bytes());
-    fmt4.extend_from_slice(&1i16.to_be_bytes());
-    // idRangeOffset[]
-    fmt4.extend_from_slice(&0u16.to_be_bytes());
-    fmt4.extend_from_slice(&0u16.to_be_bytes());
-
-    let mut cmap = Vec::with_capacity(20 + fmt4.len());
-    cmap.extend_from_slice(&0u16.to_be_bytes()); // version
-    cmap.extend_from_slice(&2u16.to_be_bytes()); // numTables: (0,3) and (3,1)
-    let fmt4_off = 4u32 + 16u32;
-    cmap.extend_from_slice(&0u16.to_be_bytes());
-    cmap.extend_from_slice(&3u16.to_be_bytes());
-    cmap.extend_from_slice(&fmt4_off.to_be_bytes());
-    cmap.extend_from_slice(&3u16.to_be_bytes());
-    cmap.extend_from_slice(&1u16.to_be_bytes());
-    cmap.extend_from_slice(&fmt4_off.to_be_bytes());
-    cmap.extend_from_slice(&fmt4);
-
-    // 6. `OS/2` (version 2, 96 bytes)
-    let mut os2 = vec![0u8; 96];
-    os2[0..2].copy_from_slice(&2u16.to_be_bytes());
-    let avg_adv =
-        i16::try_from(advances.iter().map(|&a| u32::from(a)).sum::<u32>() / u32::from(NUM_GLYPHS))
-            .unwrap_or(520);
-    os2[2..4].copy_from_slice(&avg_adv.to_be_bytes());
-    let weight: u16 = if role.is_bold() { 700 } else { 400 };
-    os2[4..6].copy_from_slice(&weight.to_be_bytes());
-    os2[6..8].copy_from_slice(&5u16.to_be_bytes()); // usWidthClass Medium
-    os2[8..10].copy_from_slice(&0u16.to_be_bytes()); // fsType Installable Embedding
-    let fs_sel: u16 = match (role.is_bold(), role.is_italic()) {
-        (false, false) => 0x0040,
-        (true, false) => 0x0020,
-        (false, true) => 0x0001,
-        (true, true) => 0x0021,
-    };
-    os2[62..64].copy_from_slice(&fs_sel.to_be_bytes());
-    os2[64..66].copy_from_slice(&0x0020u16.to_be_bytes()); // usFirstCharIndex
-    os2[66..68].copy_from_slice(&0x007Eu16.to_be_bytes()); // usLastCharIndex
-    os2[68..70].copy_from_slice(&800i16.to_be_bytes()); // sTypoAscender
-    os2[70..72].copy_from_slice(&(-200i16).to_be_bytes()); // sTypoDescender
-    os2[72..74].copy_from_slice(&150i16.to_be_bytes()); // sTypoLineGap
-    os2[74..76].copy_from_slice(&850u16.to_be_bytes()); // usWinAscent
-    os2[76..78].copy_from_slice(&220u16.to_be_bytes()); // usWinDescent
-    os2[86..88].copy_from_slice(&520i16.to_be_bytes()); // sxHeight
-    os2[88..90].copy_from_slice(&720i16.to_be_bytes()); // sCapHeight
-
-    // 7. `post` (version 3.0, 32 bytes)
-    let mut post = vec![0u8; 32];
-    post[0..4].copy_from_slice(&0x0003_0000u32.to_be_bytes());
-    if role.is_italic() {
-        post[4..8].copy_from_slice(&(-12i32 * 65536).to_be_bytes());
-    }
-    let fixed_pitch: u32 = if role.generic_family() == FontGenericFamily::Monospace {
-        1
-    } else {
-        0
-    };
-    post[12..16].copy_from_slice(&fixed_pitch.to_be_bytes());
-
-    // 8. `name` (UTF-16BE records declaring SIL OFL-1.1 metadata cleanly)
-    let family = format!("{} Fallback", role.canonical_family_name());
-    let sub = role.subfamily_name();
-    let full = format!("{family} {sub}");
-    let ps = role.postscript_name();
-    let entries: &[(u16, &str)] = &[
-        (
-            0,
-            "Bundled Fallback Metrics (DocIntel Local Reconstruction)",
-        ),
-        (1, &family),
-        (2, sub),
-        (4, &full),
-        (6, ps),
-        (13, "Licensed under SIL Open Font License 1.1 (OFL-1.1)"),
-        (14, "https://scripts.sil.org/OFL"),
-    ];
-    let name_table = build_name_table(entries);
-
-    // 9. `head` (54 bytes; checksum adjustment updated after assembling directory)
-    let mut head = vec![0u8; 54];
-    head[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes()); // major.minor
-    head[4..8].copy_from_slice(&0x0001_0000u32.to_be_bytes()); // fontRevision
-    head[12..16].copy_from_slice(&0x5F0F_3CF5u32.to_be_bytes()); // magicNumber
-    head[16..18].copy_from_slice(&0x0003u16.to_be_bytes()); // flags
-    head[18..20].copy_from_slice(&UNITS_PER_EM.to_be_bytes());
-    head[36..38].copy_from_slice(&0i16.to_be_bytes()); // xMin
-    head[38..40].copy_from_slice(&(-220i16).to_be_bytes()); // yMin
-    head[40..42].copy_from_slice(&i16::try_from(max_adv).unwrap_or(800).to_be_bytes()); // xMax
-    head[42..44].copy_from_slice(&850i16.to_be_bytes()); // yMax
-    let mac_style: u16 =
-        (if role.is_bold() { 1 } else { 0 }) | (if role.is_italic() { 2 } else { 0 });
-    head[44..46].copy_from_slice(&mac_style.to_be_bytes());
-    head[46..48].copy_from_slice(&8u16.to_be_bytes()); // lowestRecPPEM
-                                                       // indexToLocFormat = 0 (short u16/2 offsets)
-
-    // Assemble tables in sorted ASCII tag order: `OS/2`, `cmap`, `glyf`, `head`, `hhea`, `hmtx`, `loca`, `maxp`, `name`, `post`.
-    let raw_tables: [(&[u8; 4], Vec<u8>); 10] = [
-        (b"OS/2", os2),
-        (b"cmap", cmap),
-        (b"glyf", glyf),
-        (b"head", head),
-        (b"hhea", hhea),
-        (b"hmtx", hmtx),
-        (b"loca", loca),
-        (b"maxp", maxp),
-        (b"name", name_table),
-        (b"post", post),
-    ];
-
-    assemble_sfnt(&raw_tables)
 }
 
-fn assemble_sfnt(tables: &[(&[u8; 4], Vec<u8>)]) -> Vec<u8> {
-    let num_tables = tables.len();
-    let header_len = 12 + num_tables * 16;
-    let max_pow2 = (1usize << (usize::BITS - 1 - num_tables.leading_zeros())).min(num_tables);
-    let search_range = u16::try_from(max_pow2 * 16).unwrap_or(16);
-    let entry_selector = u16::try_from(max_pow2.trailing_zeros()).unwrap_or(0);
-    let range_shift = u16::try_from(num_tables * 16)
-        .unwrap_or(0)
-        .saturating_sub(search_range);
-
-    let mut buf = Vec::new();
-    buf.extend_from_slice(&0x0001_0000u32.to_be_bytes());
-    buf.extend_from_slice(&u16::try_from(num_tables).unwrap_or(0).to_be_bytes());
-    buf.extend_from_slice(&search_range.to_be_bytes());
-    buf.extend_from_slice(&entry_selector.to_be_bytes());
-    buf.extend_from_slice(&range_shift.to_be_bytes());
-    buf.resize(header_len, 0);
-
-    let mut head_offset = 0usize;
-    for (idx, (tag, data)) in tables.iter().enumerate() {
-        let table_off = buf.len();
-        if *tag == b"head" {
-            head_offset = table_off;
-        }
-        buf.extend_from_slice(data);
-        while buf.len() % 4 != 0 {
-            buf.push(0);
-        }
-        let checksum = sfnt_table_checksum(&buf[table_off..]);
-        let rec = 12 + idx * 16;
-        buf[rec..rec + 4].copy_from_slice(*tag);
-        buf[rec + 4..rec + 8].copy_from_slice(&checksum.to_be_bytes());
-        buf[rec + 8..rec + 12]
-            .copy_from_slice(&u32::try_from(table_off).unwrap_or(0).to_be_bytes());
-        buf[rec + 12..rec + 16]
-            .copy_from_slice(&u32::try_from(data.len()).unwrap_or(0).to_be_bytes());
-    }
-
-    // Stamp whole-font checkSumAdjustment in `head[8..12]`.
-    if head_offset != 0 && head_offset + 12 <= buf.len() {
-        let total_sum = sfnt_table_checksum(&buf);
-        let adj = 0xB1B0_AFBAu32.wrapping_sub(total_sum);
-        buf[head_offset + 8..head_offset + 12].copy_from_slice(&adj.to_be_bytes());
-    }
-
-    buf
-}
-
-fn sfnt_table_checksum(padded: &[u8]) -> u32 {
-    let mut sum = 0u32;
-    for chunk in padded.chunks(4) {
-        let mut b = [0u8; 4];
-        b[..chunk.len()].copy_from_slice(chunk);
-        sum = sum.wrapping_add(u32::from_be_bytes(b));
-    }
-    sum
-}
-
-fn build_name_table(entries: &[(u16, &str)]) -> Vec<u8> {
-    let mut storage = Vec::new();
-    let mut recs = Vec::with_capacity(entries.len() * 12);
-    for &(name_id, text) in entries {
-        let off = u16::try_from(storage.len()).unwrap_or(0);
-        let start = storage.len();
-        for u in text.encode_utf16() {
-            storage.extend_from_slice(&u.to_be_bytes());
-        }
-        let len = u16::try_from(storage.len() - start).unwrap_or(0);
-        recs.extend_from_slice(&3u16.to_be_bytes()); // Windows
-        recs.extend_from_slice(&1u16.to_be_bytes()); // Unicode BMP
-        recs.extend_from_slice(&0x0409u16.to_be_bytes()); // en-US
-        recs.extend_from_slice(&name_id.to_be_bytes());
-        recs.extend_from_slice(&len.to_be_bytes());
-        recs.extend_from_slice(&off.to_be_bytes());
-    }
-    let storage_offset = u16::try_from(6 + recs.len()).unwrap_or(6);
-    let mut table = Vec::with_capacity(usize::from(storage_offset) + storage.len());
-    table.extend_from_slice(&0u16.to_be_bytes());
-    table.extend_from_slice(&u16::try_from(entries.len()).unwrap_or(0).to_be_bytes());
-    table.extend_from_slice(&storage_offset.to_be_bytes());
-    table.extend_from_slice(&recs);
-    table.extend_from_slice(&storage);
-    table
-}
-
-fn encode_simple_rect_glyph(x_min: i16, y_min: i16, x_max: i16, y_max: i16) -> Vec<u8> {
-    let safe_x_max = x_max.max(x_min + 20);
-    let mut g = Vec::new();
-    g.extend_from_slice(&1i16.to_be_bytes()); // numberOfContours = 1
-    g.extend_from_slice(&x_min.to_be_bytes());
-    g.extend_from_slice(&y_min.to_be_bytes());
-    g.extend_from_slice(&safe_x_max.to_be_bytes());
-    g.extend_from_slice(&y_max.to_be_bytes());
-    g.extend_from_slice(&3u16.to_be_bytes()); // endPtsOfContours[0] = 3 (4 points)
-    g.extend_from_slice(&0u16.to_be_bytes()); // instructionLength = 0
-    g.extend_from_slice(&[0x01u8; 4]); // 4 x On-curve flags (i16 delta format)
-                                       // X deltas: (x_min, 0, safe_x_max - x_min, 0) -> (x_min, x_min, x_max, x_max)? Clockwise rectangle:
-                                       // P0(x_min, y_min) -> P1(0, +h) -> P2(+w, 0) -> P3(0, -h)
-    let w = safe_x_max - x_min;
-    let h = y_max - y_min;
-    for dx in [x_min, 0, w, 0] {
-        g.extend_from_slice(&dx.to_be_bytes());
-    }
-    for dy in [y_min, h, 0, -h] {
-        g.extend_from_slice(&dy.to_be_bytes());
-    }
-    g
-}
-
-const fn role_char_width_upm(role: FallbackFontRole, ch: char) -> u16 {
-    if matches!(role.generic_family(), FontGenericFamily::Monospace) {
-        return 600;
-    }
-    let base: u16 = match ch {
-        ' ' => 260,
-        'i' | 'l' | '!' | '.' | ',' | ':' | ';' | '|' | '\'' => 278,
-        'f' | 'j' | 'r' | 't' | '(' | ')' | '[' | ']' | '/' | '\\' => 340,
-        'm' | 'w' | 'M' | 'W' => 820,
-        'A'..='Z' => 680,
-        '0'..='9' => 556,
-        _ => 535,
-    };
-    let adjusted = match role.generic_family() {
-        FontGenericFamily::Serif => base + 12,
-        _ => base,
-    };
-    if role.is_bold() {
-        adjusted + 28
-    } else {
-        adjusted
-    }
+fn compress_sfnt_stream(raw: &[u8]) -> Option<Vec<u8>> {
+    let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
+    enc.write_all(raw).ok()?;
+    enc.finish().ok()
 }
 
 /// Embeds a parsed SFNT TrueType font into a `pdf_writer::Pdf` as a standalone `/Type0` (`/Identity-H`),
@@ -1608,7 +1310,14 @@ pub fn embed_sfnt_font_in_pdf(
     desc.font_file2(stream_id);
     desc.finish();
 
-    let mut fstream = pdf.stream(stream_id, &asset.bytes);
+    let compressed = compress_sfnt_stream(&asset.bytes);
+    let mut fstream = if let Some(ref zbytes) = compressed {
+        let mut s = pdf.stream(stream_id, zbytes);
+        s.filter(Filter::FlateDecode);
+        s
+    } else {
+        pdf.stream(stream_id, &asset.bytes)
+    };
     fstream.pair(
         Name(b"Length1"),
         i32::try_from(asset.bytes.len()).unwrap_or(0),
@@ -1623,9 +1332,14 @@ pub fn embed_sfnt_font_in_pdf(
             supplement: 0,
         },
     );
+    let mut seen_gids = std::collections::HashSet::with_capacity(asset.metrics.cmap.len());
     for (&cp, &gid) in &asset.metrics.cmap {
-        if let Some(ch) = char::from_u32(cp) {
-            uni_cmap.pair(gid, ch);
+        if let Some(ch) = char::from_u32(cp).filter(|&c| !c.is_control()) {
+            // Preserve the lowest canonical Unicode scalar when multiple compatibility
+            // codepoints (e.g. U+0020 vs U+00A0, U+03A9 vs U+2126) share one glyph ID.
+            if seen_gids.insert(gid) {
+                uni_cmap.pair(gid, ch);
+            }
         }
     }
     let cmap_bytes = uni_cmap.finish();
@@ -1826,15 +1540,22 @@ mod tests {
         let sans_reg = catalog
             .get(FallbackFontRole::SansRegular)
             .ok_or_else(|| DocIntelError::invalid_input("TEST", "missing SansRegular"))?;
-        assert_eq!(sans_reg.spdx_license, "OFL-1.1");
+        assert_eq!(sans_reg.spdx_license, "Apache-2.0");
         assert!(!sans_reg.metrics.is_bold);
         assert!(!sans_reg.metrics.is_italic);
         assert!(!sans_reg.metrics.is_fixed_pitch);
+        assert!(sans_reg.metrics.num_glyphs > 200);
         // Proportional sans gives narrower advance for `'i'` than `'M'`.
         assert!(
             sans_reg.metrics.measure_text_width_pt("iii", 12.0)
                 < sans_reg.metrics.measure_text_width_pt("MMM", 12.0)
         );
+
+        let serif_reg = catalog
+            .get(FallbackFontRole::SerifRegular)
+            .ok_or_else(|| DocIntelError::invalid_input("TEST", "missing SerifRegular"))?;
+        assert_eq!(serif_reg.spdx_license, "OFL-1.1");
+        assert!(!serif_reg.metrics.is_fixed_pitch);
 
         let mono_bold = catalog
             .get(FallbackFontRole::MonoBold)
@@ -1854,8 +1575,8 @@ mod tests {
         assert!(parse_sfnt_font_metrics(b"NOT_A_FONT").is_err());
 
         // Font missing Tier-1 license notice in `name` table is rejected by SecurityViolation.
-        let base_bytes = synthesize_valid_ofl_fallback_ttf(FallbackFontRole::SansRegular);
-        let unlicensed_bytes = strip_ofl_license_strings_for_test(&base_bytes);
+        let base_bytes = builtin_fallback_font_bytes(FallbackFontRole::MonoRegular);
+        let unlicensed_bytes = strip_ofl_license_strings_for_test(base_bytes);
         let parsed_unlicensed = parse_sfnt_font_metrics(&unlicensed_bytes)?;
         assert_eq!(parsed_unlicensed.detected_spdx_license, None);
         let err = catalog
@@ -1975,17 +1696,43 @@ mod tests {
             extracted.full_text
         );
 
-        // Also rasterize page 0 via PDFium to confirm embedded glyph outlines draw visible dark ink!
+        // Also rasterize page 0 via PDFium to confirm real readable TrueType glyph outlines
+        // draw dark strokes with crisp internal white apertures (never solid black rectangles >0.70 fill!).
         let rendered =
             engine.render_page(&handle, &RenderRequest::at_dpi(PageIndex(0), 150), &cancel)?;
-        let dark_pixels = rendered
-            .pixels_rgba
-            .chunks_exact(4)
-            .filter(|px| px[0] < 200 && px[1] < 200 && px[2] < 200)
-            .count();
+        let w = rendered.width as usize;
+        let top_band_end = ((rendered.height as f32) * 0.25) as usize;
+        let mut band_dark = 0usize;
+        let mut band_light = 0usize;
+        let mut row_has_ink = false;
+        let mut min_x = w;
+        let mut max_x = 0usize;
+        let mut min_y = top_band_end;
+        let mut max_y = 0usize;
+        for y in 0..top_band_end {
+            for x in 0..w {
+                let off = (y * w + x) * 4;
+                let lum = u16::from(rendered.pixels_rgba[off])
+                    + u16::from(rendered.pixels_rgba[off + 1])
+                    + u16::from(rendered.pixels_rgba[off + 2]);
+                if lum < 600 {
+                    band_dark += 1;
+                    row_has_ink = true;
+                    min_x = min_x.min(x);
+                    max_x = max_x.max(x);
+                    min_y = min_y.min(y);
+                    max_y = max_y.max(y);
+                } else {
+                    band_light += 1;
+                }
+            }
+        }
+        assert!(row_has_ink && band_dark > 100 && band_light > 100);
+        let tight_area = ((max_x - min_x + 1) * (max_y - min_y + 1)).max(1);
+        let ink_fill_ratio = (band_dark as f32) / (tight_area as f32);
         assert!(
-            dark_pixels > 100,
-            "expected embedded TrueType glyph ink on rendered page, got {dark_pixels} dark pixels"
+            (0.05..=0.55).contains(&ink_fill_ratio),
+            "glyph ink fill ratio {ink_fill_ratio:.3} looks like solid block rectangles instead of real outlines!"
         );
         Ok(())
     }

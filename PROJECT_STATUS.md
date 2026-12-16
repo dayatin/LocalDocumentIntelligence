@@ -6,11 +6,11 @@
 
 ## Current State
 
-- **Active Stage:** Stage `4` — Unified Configuration, Performance Optimization & E2E Acceptance (**COMPLETE — 18/18 subphases verified** in `SUBPHASE_TRACKER.md`)
-- **Active Phase:** Phase `4.2` — Performance & E2E Acceptance (**COMPLETE**)
-- **Latest Completed Subphase:** `4.2.2` (`VERIFIED` — Stage 4 / Master Execution Plan Closed)
-- **Current Subphase:** `4.2.2` (`VERIFIED`, final Stage 4 closeout complete)
-- **Repository Baseline:** Local & remote Git on `main` (`v1.0.0`, `v1.1.0`, & `v1.2.0` tagged; Stage 0 at `7e3bbcc`, `1.1.1` at `0f34199`, `1.1.2` at `bd99b79`, `1.1.3` at `94dce39`, `1.2.1` at `0fe5bec`, `1.2.2` at `c0a9fd1`, `2.1.1` at `6ac7ff1`, `2.1.2` at `6e89eb8`, `2.2.1` at `5099149`, `2.2.2` at `ef97494`, `3.1.1` at `abab46a`, `3.1.2` at `6e2c1b6`, `3.2.1` at `7b062d1`, `3.2.2` at `288f730`, `4.1.1` at `9438895`, `4.1.2` at `00db46f`, `4.2.1` at `a9292f4`); `4.2.2` `VERIFIED` (`stage4_351p_book_acceptance` `2/2` in `22.77s`, `run_qa_perf_gate.py --suite full` exit `0` in `1m56s`: `offline_network_isolation` `2/2`, `cargo deny --offline` ok, `cargo fmt` ok, `clippy -D warnings` `0`, `cargo test --workspace --locked` `273/273` across `31` runners, `flutter analyze` `0`, `flutter test` `117/117`, SBOM `384` components ok, `0` stub hits).
+- **Active Stage:** Stage `5` (`v2.0` Production Fidelity & Hybrid Reconstruction) — Phase `5.1` (`DEFECT-001` P0 Typography Fix Complete; Stages `0`–`4` `18/18` subphases complete at `v1.3.2` / `b321984`)
+- **Active Phase:** Phase `5.1` — Critical P0 Visual & OCR Readability Repairs
+- **Latest Completed Subphase:** `5.1.1` (`[x] Completed` — Real Embedded TrueType Fonts & Readable PDF Typography)
+- **Next Approved Subphase Candidate:** `5.1.2` (`[ ] Not Started` — Fix Truncated OCR Lines, DBNet Unclipping & Post-OCR Normalization)
+- **Repository Baseline:** Local & remote Git on `main` (`v1.3.2` at `b321984`); Stage `5.0.1` (`docs/MASTER_GAP_ANALYSIS_AND_ARCHITECTURE.md` + 8 specialized `.agents/skills/`) and `5.1.1` verified (`run_qa_perf_gate.py --suite full` exit `0` in `4m36s`: `offline_network_isolation` `2/2`, `cargo deny --offline` ok, `cargo fmt` ok, `clippy -D warnings` `0`, `cargo test --workspace --locked` `278/278` across `31` runners, `flutter analyze` `0`, `flutter test` `118/118`, live `PP-OCRv4` re-OCR `cer=0.0000`, `generate_sbom.py` `384` components ok, `verify_platform_matrix.py` `5/5`, `0` stub hits).
 
 ---
 
