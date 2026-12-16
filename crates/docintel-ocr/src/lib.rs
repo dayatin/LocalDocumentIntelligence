@@ -25,9 +25,10 @@ pub use ctc::{
 };
 pub use dbnet::{extract_dbnet_regions, DbNetConfig, DetectedTextRegion};
 pub use engine::{
-    align_det_dimensions, image_to_imagenet_nchw, normalize_cache_models_dir,
-    remap_page_result_crop_and_rotation, MultiScriptOcrRouter, OcrEngine, OcrEngineCache,
-    OcrEngineCacheKey, OcrEngineCacheStats, PaddleOcrEngine, PaddleOrtRuntimeLink,
+    align_det_dimensions, build_ocr_pipeline_diagnostics, image_to_imagenet_nchw,
+    normalize_cache_models_dir, remap_page_result_by_matrix, remap_page_result_crop_and_rotation,
+    remap_page_result_to_post_deskew, remap_page_result_to_source, MultiScriptOcrRouter, OcrEngine,
+    OcrEngineCache, OcrEngineCacheKey, OcrEngineCacheStats, PaddleOcrEngine, PaddleOrtRuntimeLink,
 };
 pub use export::{
     export_ocr_to_json_pretty, export_ocr_to_markdown, write_ocr_export_atomic, OcrDocumentExport,
@@ -69,7 +70,8 @@ pub use tesseract::{
     parse_tesseract_list_langs, parse_tesseract_tsv, TesseractOcrEngine, TesseractProbeInfo,
 };
 pub use types::{
-    OcrBackendKind, OcrBlock, OcrBlockKind, OcrLine, OcrOptions, OcrWord, PageOcrResult,
+    DiagnosticLayoutRegion, DiagnosticOverlayBox, DiagnosticPolygonRegion, OcrBackendKind,
+    OcrBlock, OcrBlockKind, OcrLine, OcrOptions, OcrPipelineDiagnostics, OcrWord, PageOcrResult,
 };
 
 use docintel_types::SubsystemInfo;

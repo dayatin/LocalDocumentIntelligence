@@ -671,6 +671,29 @@ Future<FfiOcrPageResult> ocrPdfPage({
   tier: tier,
 );
 
+/// Inspects full local OCR pipeline diagnostics (`10.1.1`) for a PDF or raster page as pretty
+/// JSON: forward/inverse `PageGeometryTransform` matrices, `<2px` round-trip error, DBNet
+/// detection polygons, layout regions, visual overlay boxes, and optional `DocumentIr` snapshot.
+Future<String> inspectOcrPipelineDiagnostics({
+  required String path,
+  String? workspaceDir,
+  required String modelsDir,
+  required int pageIndex,
+  required List<String> languages,
+  required int dpi,
+  required bool includeDocumentIrSnapshot,
+  required FfiDeviceTier tier,
+}) => RustLib.instance.api.crateApiInspectOcrPipelineDiagnostics(
+  path: path,
+  workspaceDir: workspaceDir,
+  modelsDir: modelsDir,
+  pageIndex: pageIndex,
+  languages: languages,
+  dpi: dpi,
+  includeDocumentIrSnapshot: includeDocumentIrSnapshot,
+  tier: tier,
+);
+
 /// Executes multi-document queued offline OCR via [`BoundedJobScheduler`] with device-tier
 /// bounded concurrency, SQLite checkpoint persistence, cooperative cancellation, and FTS5 indexing (`v1.1-2.2.1`).
 Stream<FfiBatchOcrStreamEvent> streamBatchOcrLibraryDocuments({

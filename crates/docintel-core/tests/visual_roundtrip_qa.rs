@@ -1038,3 +1038,86 @@ fn repro_real_book_scan_ppocrv4_page1_page2() -> DocIntelResult<()> {
 
     Ok(())
 }
+
+#[test]
+fn stage_10_1_1_qa_coordinate_roundtrip_and_zero_right_shift_on_shaded_camera_page(
+) -> DocIntelResult<()> {
+    use docintel_core::image::{preprocess_for_ocr, OcrPreprocessConfig};
+    use docintel_core::ocr::build_ocr_pipeline_diagnostics;
+    use docintel_types::PageGeometryTransform;
+
+    let (w, h) = (480_u32, 640_u32);
+    let mut rgb = vec![248_u8; (w * h * 3) as usize];
+    for y in 24..(h - 24) {
+        for x in 18..(w - 28) {
+            let mut luma = if x > w - 48 {
+                68_i32
+            } else {
+                150 + ((x as f32 / w as f32) * 35.0) as i32
+            };
+            if (96..480).contains(&y) && (y % 28) < 7 && (48..(w - 72)).contains(&x) {
+                luma = 18;
+            }
+            let off = ((y * w + x) * 3) as usize;
+            let v = luma.clamp(0, 255) as u8;
+            rgb[off] = v;
+            rgb[off + 1] = v;
+            rgb[off + 2] = v;
+        }
+    }
+    let camera_page = ImageBuffer::new(w, h, PixelFormat::Rgb8, rgb, None)?;
+    let pre = preprocess_for_ocr(
+        &camera_page,
+        &OcrPreprocessConfig::restoration_defaults(),
+        &ResourceLimits::desktop_default(),
+        &CancelToken::new(),
+    )?;
+
+    assert_eq!(
+        pre.applied_crop_bounds, None,
+        "shaded camera book page inside white PDF margins must preserve full frame (0% right shift)"
+    );
+    let max_err = pre.geometry_transform.round_trip_max_error_px();
+    assert!(
+        max_err < 2.0,
+        "PageGeometryTransform round-trip error {max_err:.3}px exceeded 2.0px"
+    );
+
+    let crop_to_src = pre.geometry_transform.crop_to_source_norm();
+    let sample_box = NormalizedBBox::new(0.15, 0.25, 0.80, 0.55)?;
+    let mapped = PageGeometryTransform::map_bbox_with_matrix(sample_box, &crop_to_src)?;
+    assert!(
+        (mapped.x0 - sample_box.x0).abs() < 0.03,
+        "unexpected x0 right-shift: src={} mapped={}",
+        sample_box.x0,
+        mapped.x0
+    );
+
+    let diag = build_ocr_pipeline_diagnostics(
+        &PageOcrResult {
+            page_index: PageIndex(0),
+            engine_id: "paddle_ort_v1".to_string(),
+            languages_applied: vec!["en".to_string()],
+            blocks: Vec::new(),
+            tables: Vec::new(),
+            formulas: Vec::new(),
+            full_text: String::new(),
+            mean_confidence: Confidence::new(0.99)?,
+            uncertain_word_count: 0,
+            handwritten_word_count: 0,
+            uncertainty_report: UncertaintyReport::default(),
+            elapsed_ms: 0.5,
+            provenance: Provenance::RecoveredOcr,
+        },
+        &[],
+        Some(&pre.geometry_transform.crop_to_post_deskew_norm),
+        Some(&pre.geometry_transform),
+        &pre.stages_executed,
+        "post_deskew_pre_crop_norm",
+        None,
+    );
+    assert!(diag.round_trip_max_error_px < 2.0);
+    assert!(diag.warnings.is_empty());
+
+    Ok(())
+}

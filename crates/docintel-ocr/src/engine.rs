@@ -55,6 +55,17 @@ pub trait OcrEngine: Send + Sync {
         cancel: &CancelToken,
     ) -> DocIntelResult<PageOcrResult>;
 
+    /// Runs local OCR recognition and also returns raw DBNet text detections for diagnostics (`10.1.1`).
+    fn recognize_page_with_regions(
+        &self,
+        img: &ImageBuffer,
+        opts: &OcrOptions,
+        cancel: &CancelToken,
+    ) -> DocIntelResult<(PageOcrResult, Vec<DetectedTextRegion>)> {
+        let res = self.recognize_page(img, opts, cancel)?;
+        Ok((res, Vec::new()))
+    }
+
     /// Optional hint to pre-warm up to `workers` pooled inference sessions prior to
     /// multi-threaded page OCR (`8.1.1`).
     fn prewarm_for_workers(&self, _workers: usize) {}
@@ -382,11 +393,204 @@ impl OcrEngine for PaddleOcrEngine {
         opts: &OcrOptions,
         cancel: &CancelToken,
     ) -> DocIntelResult<PageOcrResult> {
+        let (res, _) = self.recognize_page_internal(img, opts, cancel, true)?;
+        Ok(res)
+    }
+
+    fn recognize_page_with_regions(
+        &self,
+        img: &ImageBuffer,
+        opts: &OcrOptions,
+        cancel: &CancelToken,
+    ) -> DocIntelResult<(PageOcrResult, Vec<DetectedTextRegion>)> {
         self.recognize_page_internal(img, opts, cancel, true)
     }
 
     fn prewarm_for_workers(&self, workers: usize) {
         self.link.prewarm_workers(workers);
+    }
+}
+
+/// Remaps all normalized bounding boxes inside [`PageOcrResult`] using an arbitrary
+/// `3x3` projective/affine matrix (`10.1.1`).
+pub fn remap_page_result_by_matrix(
+    page: &mut PageOcrResult,
+    matrix: &docintel_types::ProjectiveMatrix3x3,
+) -> DocIntelResult<()> {
+    let map_box = |b: NormalizedBBox| -> DocIntelResult<NormalizedBBox> {
+        docintel_types::PageGeometryTransform::map_bbox_with_matrix(b, matrix)
+    };
+    for blk in &mut page.blocks {
+        blk.bbox = map_box(blk.bbox)?;
+        for line in &mut blk.lines {
+            line.bbox = map_box(line.bbox)?;
+            for word in &mut line.words {
+                word.bbox = map_box(word.bbox)?;
+            }
+        }
+    }
+    for tbl in &mut page.tables {
+        tbl.bbox = map_box(tbl.bbox)?;
+        for cell in &mut tbl.cells {
+            cell.bbox = map_box(cell.bbox)?;
+            for word in &mut cell.words {
+                word.bbox = map_box(word.bbox)?;
+            }
+        }
+    }
+    for f in &mut page.formulas {
+        f.bbox = map_box(f.bbox)?;
+    }
+    for ind in &mut page.uncertainty_report.indicators {
+        ind.bbox = map_box(ind.bbox)?;
+    }
+    Ok(())
+}
+
+/// Maps all bounding boxes inside [`PageOcrResult`] from cropped OCR raster space into the
+/// unified post-deskew, pre-crop `[0..1]` coordinate frame (`10.1.1`).
+pub fn remap_page_result_to_post_deskew(
+    page: &mut PageOcrResult,
+    transform: &docintel_types::PageGeometryTransform,
+) -> DocIntelResult<()> {
+    remap_page_result_by_matrix(page, &transform.crop_to_post_deskew_norm)
+}
+
+/// Maps all bounding boxes inside [`PageOcrResult`] from cropped OCR raster space into
+/// original unrotated source page coordinates (inverting perspective, crop, deskew, and coarse rotation) (`10.1.1`).
+pub fn remap_page_result_to_source(
+    page: &mut PageOcrResult,
+    transform: &docintel_types::PageGeometryTransform,
+) -> DocIntelResult<()> {
+    let mat = transform.crop_to_source_norm();
+    remap_page_result_by_matrix(page, &mat)
+}
+
+/// Builds a structured [`crate::types::OcrPipelineDiagnostics`] payload from OCR outputs,
+/// raw DBNet polygon detections, and the applied [`docintel_types::PageGeometryTransform`] (`10.1.1`).
+pub fn build_ocr_pipeline_diagnostics(
+    page: &PageOcrResult,
+    raw_regions: &[DetectedTextRegion],
+    matrix_from_ocr_to_target: Option<&docintel_types::ProjectiveMatrix3x3>,
+    geometry_transform: Option<&docintel_types::PageGeometryTransform>,
+    pre_stages: &[&str],
+    coordinate_space: &str,
+    document_ir_snapshot_json: Option<String>,
+) -> crate::types::OcrPipelineDiagnostics {
+    use crate::types::{
+        DiagnosticLayoutRegion, DiagnosticOverlayBox, DiagnosticPolygonRegion,
+        OcrPipelineDiagnostics,
+    };
+
+    let map_box = |b: NormalizedBBox| -> NormalizedBBox {
+        match matrix_from_ocr_to_target {
+            Some(m) => {
+                docintel_types::PageGeometryTransform::map_bbox_with_matrix(b, m).unwrap_or(b)
+            }
+            None => b,
+        }
+    };
+    let map_quad = |quad: [Point2f; 4]| -> [[f32; 2]; 4] {
+        let mut pts = [docintel_types::NormalizedPoint2f { x: 0.0, y: 0.0 }; 4];
+        for (i, p) in quad.iter().enumerate() {
+            pts[i] = docintel_types::NormalizedPoint2f { x: p.x, y: p.y };
+        }
+        let mapped = match matrix_from_ocr_to_target {
+            Some(m) => docintel_types::PageGeometryTransform::map_quad_with_matrix(pts, m),
+            None => pts,
+        };
+        [
+            [mapped[0].x, mapped[0].y],
+            [mapped[1].x, mapped[1].y],
+            [mapped[2].x, mapped[2].y],
+            [mapped[3].x, mapped[3].y],
+        ]
+    };
+
+    let mut visual_overlays = Vec::new();
+    let mut dbnet_polygons = Vec::with_capacity(raw_regions.len());
+    for (idx, r) in raw_regions.iter().enumerate() {
+        let mb = map_box(r.bbox);
+        let mq = map_quad(r.quad);
+        dbnet_polygons.push(DiagnosticPolygonRegion {
+            polygon_norm: mq,
+            bbox: mb,
+            score: r.score,
+            angle_deg: r.angle_deg,
+        });
+        visual_overlays.push(DiagnosticOverlayBox {
+            label: format!("det_{idx}"),
+            role: "dbnet_polygon".to_string(),
+            reading_order: u32::try_from(idx).unwrap_or(u32::MAX),
+            x0: mb.x0,
+            y0: mb.y0,
+            x1: mb.x1,
+            y1: mb.y1,
+            confidence: r.score,
+            tag: format!("angle={:.2}deg", r.angle_deg),
+        });
+    }
+
+    let mut layout_regions = Vec::with_capacity(page.blocks.len());
+    for (idx, blk) in page.blocks.iter().enumerate() {
+        let kind_str = format!("{:?}", blk.kind);
+        layout_regions.push(DiagnosticLayoutRegion {
+            block_id: blk.block_id.clone(),
+            kind: kind_str.clone(),
+            bbox: blk.bbox,
+            confidence: blk.confidence.value(),
+            reading_order: blk.reading_order,
+            column_index: blk.column_index,
+            line_count: blk.lines.len(),
+        });
+        visual_overlays.push(DiagnosticOverlayBox {
+            label: format!("#{}", idx + 1),
+            role: "layout_block".to_string(),
+            reading_order: blk.reading_order,
+            x0: blk.bbox.x0,
+            y0: blk.bbox.y0,
+            x1: blk.bbox.x1,
+            y1: blk.bbox.y1,
+            confidence: blk.confidence.value(),
+            tag: kind_str,
+        });
+        for line in &blk.lines {
+            visual_overlays.push(DiagnosticOverlayBox {
+                label: format!("L{}", line.reading_order),
+                role: "ocr_line".to_string(),
+                reading_order: line.reading_order,
+                x0: line.bbox.x0,
+                y0: line.bbox.y0,
+                x1: line.bbox.x1,
+                y1: line.bbox.y1,
+                confidence: line.confidence.value(),
+                tag: format!("words={}", line.words.len()),
+            });
+        }
+    }
+
+    let mut warnings = Vec::new();
+    let round_trip_max_error_px = geometry_transform
+        .map(docintel_types::PageGeometryTransform::round_trip_max_error_px)
+        .unwrap_or(0.0);
+    if round_trip_max_error_px >= 2.0 {
+        warnings.push(format!(
+            "geometry round-trip error {round_trip_max_error_px:.3}px exceeded 2.0px budget"
+        ));
+    }
+
+    OcrPipelineDiagnostics {
+        schema_version: 1,
+        page_index: page.page_index,
+        coordinate_space: coordinate_space.to_string(),
+        geometry_transform: geometry_transform.cloned(),
+        round_trip_max_error_px,
+        preprocessing_stages: pre_stages.iter().map(|s| (*s).to_string()).collect(),
+        dbnet_polygons,
+        layout_regions,
+        visual_overlays,
+        document_ir_snapshot_json,
+        warnings,
     }
 }
 
@@ -650,7 +854,7 @@ impl PaddleOcrEngine {
         opts: &OcrOptions,
         cancel: &CancelToken,
         allow_page_flip_180: bool,
-    ) -> DocIntelResult<PageOcrResult> {
+    ) -> DocIntelResult<(PageOcrResult, Vec<DetectedTextRegion>)> {
         let start = Instant::now();
         cancel.check("ocr_start")?;
         opts.validate()?;
@@ -743,10 +947,21 @@ impl PaddleOcrEngine {
                 }
                 if allow_page_flip_180 && should_flip_page_180(&all_flips) {
                     let flipped_page = rotate_image_coarse(img, CoarseOrientation::Deg180)?;
-                    let mut upright_res =
+                    let (mut upright_res, mut upright_regions) =
                         self.recognize_page_internal(&flipped_page, opts, cancel, false)?;
                     remap_page_result_bboxes(&mut upright_res, CoarseOrientation::Deg180)?;
-                    return Ok(upright_res);
+                    for reg in &mut upright_regions {
+                        if let Ok(mapped) =
+                            map_normalized_bbox_from_rotated(reg.bbox, CoarseOrientation::Deg180)
+                        {
+                            reg.bbox = mapped;
+                        }
+                        for corner in &mut reg.quad {
+                            corner.x = (1.0 - corner.x).clamp(0.0, 1.0);
+                            corner.y = (1.0 - corner.y).clamp(0.0, 1.0);
+                        }
+                    }
+                    return Ok((upright_res, upright_regions));
                 }
                 // Suppress isolated false-positive 180° flips when >= 75% of lines on a multi-line page are upright.
                 let flipped_count = all_flips.iter().filter(|&&f| f).count();
@@ -953,21 +1168,24 @@ impl PaddleOcrEngine {
             Confidence::new((conf_sum / f64::from(conf_count)).clamp(0.0, 1.0) as f32)?
         };
 
-        Ok(PageOcrResult {
-            page_index: PageIndex(0),
-            engine_id: self.engine_id().to_string(),
-            languages_applied: opts.languages.clone(),
-            full_text: layout_res.full_text,
-            blocks: layout_res.blocks,
-            tables: table_res.tables,
-            formulas: formula_res.formulas,
-            mean_confidence: mean_conf,
-            uncertain_word_count: uncertain_words,
-            handwritten_word_count: uncertainty_report.handwritten_word_count,
-            uncertainty_report,
-            elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
-            provenance: Provenance::RecoveredOcr,
-        })
+        Ok((
+            PageOcrResult {
+                page_index: PageIndex(0),
+                engine_id: self.engine_id().to_string(),
+                languages_applied: opts.languages.clone(),
+                full_text: layout_res.full_text,
+                blocks: layout_res.blocks,
+                tables: table_res.tables,
+                formulas: formula_res.formulas,
+                mean_confidence: mean_conf,
+                uncertain_word_count: uncertain_words,
+                handwritten_word_count: uncertainty_report.handwritten_word_count,
+                uncertainty_report,
+                elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
+                provenance: Provenance::RecoveredOcr,
+            },
+            regions,
+        ))
     }
 
     fn refine_formulas_via_onnx(

@@ -207,7 +207,8 @@ pub fn detect_page_boundary(
         && edge_center_contrast < 55.0
         && border_stats.iqr < 42.0)
         || contrasting_edges < 3
-        || (center_mean >= 140.0 && border_stats.median >= 130.0 && edge_center_contrast < 65.0);
+        || (center_mean >= 140.0 && border_stats.median >= 130.0 && edge_center_contrast < 65.0)
+        || (border_stats.median >= 210.0 && center_mean >= 105.0);
 
     if full_frame_paper {
         let quad = PageQuad::full_frame();
@@ -299,31 +300,29 @@ pub fn detect_page_boundary(
     }
 
     let bounds = quad.bounding_box()?;
-    // Guard against uneven lighting/shadow gradients causing `detect_page_boundary` to crop away
-    // readable light paper (`>= 135` luma) along large outer slabs of the document frame.
+    // Guard against uneven lighting/shadow gradients or inverted light-border classification
+    // causing `detect_page_boundary` to crop away readable light paper (`>= 120` median luma).
     let wf_f = w as f32;
     let hf_f = h as f32;
-    let strip_mean = |x0: usize, y0: usize, x1: usize, y1: usize| -> f32 {
-        let mut s = 0_u64;
-        let mut c = 0_u64;
+    let strip_median = |x0: usize, y0: usize, x1: usize, y1: usize| -> f32 {
+        let mut vals = Vec::new();
         for yy in y0.min(h)..y1.min(h) {
             for xx in x0.min(w)..x1.min(w) {
-                s += u64::from(smoothed[yy * w + xx]);
-                c += 1;
+                vals.push(smoothed[yy * w + xx]);
             }
         }
-        if c == 0 {
-            0.0
-        } else {
-            (s as f32) / (c as f32)
+        if vals.is_empty() {
+            return 0.0;
         }
+        vals.sort_unstable();
+        f32::from(vals[vals.len() / 2])
     };
-    let trims_light_paper = (bounds.x0 >= 0.10
-        && strip_mean(0, 0, (bounds.x0 * wf_f) as usize, h) >= 135.0)
-        || (bounds.x1 <= 0.90 && strip_mean((bounds.x1 * wf_f) as usize, 0, w, h) >= 135.0)
-        || (bounds.y0 >= 0.10 && strip_mean(0, 0, w, (bounds.y0 * hf_f) as usize) >= 135.0)
-        || (bounds.y1 <= 0.90 && strip_mean(0, (bounds.y1 * hf_f) as usize, w, h) >= 135.0);
-    if paper_brighter && trims_light_paper {
+    let trims_light_paper = (bounds.x0 >= 0.08
+        && strip_median(0, 0, (bounds.x0 * wf_f) as usize, h) >= 120.0)
+        || (bounds.x1 <= 0.92 && strip_median((bounds.x1 * wf_f) as usize, 0, w, h) >= 120.0)
+        || (bounds.y0 >= 0.08 && strip_median(0, 0, w, (bounds.y0 * hf_f) as usize) >= 120.0)
+        || (bounds.y1 <= 0.92 && strip_median(0, (bounds.y1 * hf_f) as usize, w, h) >= 120.0);
+    if trims_light_paper {
         let fallback = PageQuad::full_frame();
         return Ok(PageDetectionResult {
             quad: fallback,
@@ -1291,6 +1290,40 @@ mod tests {
         assert!(
             cropped.data[(cropped.height as usize / 2) * cropped.width as usize] > 200,
             "left gutter still present after crop"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn camera_page_with_white_margins_and_shaded_interior_never_crops_or_shifts_right(
+    ) -> DocIntelResult<()> {
+        // Reproduces smartphone book photo padded inside white PDF margins on top/left/bottom
+        // and dark desk strip on right, which previously inverted `paper_brighter = false`
+        // and cropped ~18% off the left side of readable book paper.
+        let cancel = CancelToken::new();
+        let (w, h) = (320_usize, 440_usize);
+        let mut gray = vec![252_u8; w * h];
+        for y in 16..(h - 16) {
+            for x in 14..w {
+                if x >= w - 12 || y >= h - 22 {
+                    gray[y * w + x] = 24;
+                } else {
+                    let xf = x as f32 / w as f32;
+                    let paper = if xf < 0.28 {
+                        205.0 - xf * 60.0
+                    } else {
+                        170.0 - (xf - 0.28) * 35.0
+                    };
+                    gray[y * w + x] = paper.round().clamp(115.0, 225.0) as u8;
+                }
+            }
+        }
+        let img = ImageBuffer::new(w as u32, h as u32, PixelFormat::Gray8, gray, None)?;
+        let det = detect_page_boundary(&img, &PageDetectConfig::default(), &cancel)?;
+        assert!(
+            det.is_full_frame_fallback && det.bounds.x0 == 0.0,
+            "light-padded shaded book scan unexpectedly cropped: {:?}",
+            det.bounds
         );
         Ok(())
     }

@@ -34,10 +34,11 @@ pub use enhance::{
     ToneRestorationResult, ToneRestorationStats, WhiteBalanceConfig,
 };
 pub use geometry::{
-    auto_crop_and_flatten_page, compute_homography, deskew_image, dewarp_book_spine,
-    estimate_skew_angle, quad_needs_perspective_rectification, rectify_perspective,
-    rotate_image_subpixel, AutoPageGeometryConfig, AutoPageGeometryResult, BookDewarpConfig,
-    BookDewarpResult, DeskewConfig, DeskewResult, HomographyMatrix, SkewEstimate,
+    auto_crop_and_flatten_page, compute_deskew_norm_matrices, compute_homography, deskew_image,
+    dewarp_book_spine, estimate_skew_angle, quad_needs_perspective_rectification,
+    rectify_perspective, rectify_perspective_with_homography, rotate_image_subpixel,
+    AutoPageGeometryConfig, AutoPageGeometryResult, BookDewarpConfig, BookDewarpResult,
+    DeskewConfig, DeskewResult, HomographyMatrix, SkewEstimate,
 };
 pub use illumination::{
     correct_uneven_illumination, BackgroundUniformityReport, IlluminationResult,

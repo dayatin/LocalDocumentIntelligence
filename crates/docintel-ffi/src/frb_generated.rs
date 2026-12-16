@@ -38,7 +38,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.12.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1292014355;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1647318326;
 
 // Section: executor
 
@@ -1407,6 +1407,55 @@ fn wire__crate__api__inspect_image_handwriting_uncertainty_impl(
                     let output_ok = crate::api::inspect_image_handwriting_uncertainty(
                         api_image_path,
                         api_regions,
+                        api_tier,
+                    )?;
+                    Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__api__inspect_ocr_pipeline_diagnostics_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "inspect_ocr_pipeline_diagnostics",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_path = <String>::sse_decode(&mut deserializer);
+            let api_workspace_dir = <Option<String>>::sse_decode(&mut deserializer);
+            let api_models_dir = <String>::sse_decode(&mut deserializer);
+            let api_page_index = <u32>::sse_decode(&mut deserializer);
+            let api_languages = <Vec<String>>::sse_decode(&mut deserializer);
+            let api_dpi = <u32>::sse_decode(&mut deserializer);
+            let api_include_document_ir_snapshot = <bool>::sse_decode(&mut deserializer);
+            let api_tier = <crate::api::FfiDeviceTier>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, String>((move || {
+                    let output_ok = crate::api::inspect_ocr_pipeline_diagnostics(
+                        api_path,
+                        api_workspace_dir,
+                        api_models_dir,
+                        api_page_index,
+                        api_languages,
+                        api_dpi,
+                        api_include_document_ir_snapshot,
                         api_tier,
                     )?;
                     Ok(output_ok)
@@ -6705,95 +6754,101 @@ fn pde_ffi_dispatcher_primary_impl(
             rust_vec_len,
             data_len,
         ),
-        37 => wire__crate__api__inspect_pdf_page_processing_impl(port, ptr, rust_vec_len, data_len),
-        38 => wire__crate__api__list_curated_starter_packs_impl(port, ptr, rust_vec_len, data_len),
-        39 => wire__crate__api__list_installed_models_impl(port, ptr, rust_vec_len, data_len),
-        40 => wire__crate__api__list_model_versions_impl(port, ptr, rust_vec_len, data_len),
-        41 => wire__crate__api__list_ocr_batch_tasks_impl(port, ptr, rust_vec_len, data_len),
-        42 => wire__crate__api__list_pdf_annotations_impl(port, ptr, rust_vec_len, data_len),
-        43 => wire__crate__api__merge_pdf_documents_ffi_impl(port, ptr, rust_vec_len, data_len),
-        44 => {
+        37 => wire__crate__api__inspect_ocr_pipeline_diagnostics_impl(
+            port,
+            ptr,
+            rust_vec_len,
+            data_len,
+        ),
+        38 => wire__crate__api__inspect_pdf_page_processing_impl(port, ptr, rust_vec_len, data_len),
+        39 => wire__crate__api__list_curated_starter_packs_impl(port, ptr, rust_vec_len, data_len),
+        40 => wire__crate__api__list_installed_models_impl(port, ptr, rust_vec_len, data_len),
+        41 => wire__crate__api__list_model_versions_impl(port, ptr, rust_vec_len, data_len),
+        42 => wire__crate__api__list_ocr_batch_tasks_impl(port, ptr, rust_vec_len, data_len),
+        43 => wire__crate__api__list_pdf_annotations_impl(port, ptr, rust_vec_len, data_len),
+        44 => wire__crate__api__merge_pdf_documents_ffi_impl(port, ptr, rust_vec_len, data_len),
+        45 => {
             wire__crate__api__ocr_images_to_searchable_pdf_impl(port, ptr, rust_vec_len, data_len)
         }
-        45 => wire__crate__api__ocr_images_with_profile_impl(port, ptr, rust_vec_len, data_len),
-        46 => wire__crate__api__ocr_pdf_page_impl(port, ptr, rust_vec_len, data_len),
-        47 => wire__crate__api__ocr_pdf_to_searchable_pdf_impl(port, ptr, rust_vec_len, data_len),
-        48 => wire__crate__api__ocr_pdf_with_profile_impl(port, ptr, rust_vec_len, data_len),
-        49 => wire__crate__api__open_pdf_document_impl(port, ptr, rust_vec_len, data_len),
-        50 => wire__crate__api__pause_job_impl(port, ptr, rust_vec_len, data_len),
-        51 => wire__crate__api__pause_or_cancel_ocr_batch_impl(port, ptr, rust_vec_len, data_len),
-        52 => wire__crate__api__probe_hardware_capabilities_impl(port, ptr, rust_vec_len, data_len),
-        53 => {
+        46 => wire__crate__api__ocr_images_with_profile_impl(port, ptr, rust_vec_len, data_len),
+        47 => wire__crate__api__ocr_pdf_page_impl(port, ptr, rust_vec_len, data_len),
+        48 => wire__crate__api__ocr_pdf_to_searchable_pdf_impl(port, ptr, rust_vec_len, data_len),
+        49 => wire__crate__api__ocr_pdf_with_profile_impl(port, ptr, rust_vec_len, data_len),
+        50 => wire__crate__api__open_pdf_document_impl(port, ptr, rust_vec_len, data_len),
+        51 => wire__crate__api__pause_job_impl(port, ptr, rust_vec_len, data_len),
+        52 => wire__crate__api__pause_or_cancel_ocr_batch_impl(port, ptr, rust_vec_len, data_len),
+        53 => wire__crate__api__probe_hardware_capabilities_impl(port, ptr, rust_vec_len, data_len),
+        54 => {
             wire__crate__api__reconstruct_document_preview_impl(port, ptr, rust_vec_len, data_len)
         }
-        54 => wire__crate__api__register_trusted_model_key_impl(port, ptr, rust_vec_len, data_len),
-        55 => wire__crate__api__remove_installed_model_impl(port, ptr, rust_vec_len, data_len),
-        56 => wire__crate__api__remove_ocr_batch_task_impl(port, ptr, rust_vec_len, data_len),
-        57 => wire__crate__api__render_document_cover_thumbnail_impl(
+        55 => wire__crate__api__register_trusted_model_key_impl(port, ptr, rust_vec_len, data_len),
+        56 => wire__crate__api__remove_installed_model_impl(port, ptr, rust_vec_len, data_len),
+        57 => wire__crate__api__remove_ocr_batch_task_impl(port, ptr, rust_vec_len, data_len),
+        58 => wire__crate__api__render_document_cover_thumbnail_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        58 => wire__crate__api__render_pdf_page_preview_impl(port, ptr, rust_vec_len, data_len),
-        59 => wire__crate__api__render_pdf_viewport_tiles_impl(port, ptr, rust_vec_len, data_len),
-        60 => wire__crate__api__reorder_pdf_pages_ffi_impl(port, ptr, rust_vec_len, data_len),
-        61 => wire__crate__api__restore_image_preview_impl(port, ptr, rust_vec_len, data_len),
-        62 => wire__crate__api__restore_scan_preview_tuned_impl(port, ptr, rust_vec_len, data_len),
-        63 => wire__crate__api__resume_job_impl(port, ptr, rust_vec_len, data_len),
-        64 => {
+        59 => wire__crate__api__render_pdf_page_preview_impl(port, ptr, rust_vec_len, data_len),
+        60 => wire__crate__api__render_pdf_viewport_tiles_impl(port, ptr, rust_vec_len, data_len),
+        61 => wire__crate__api__reorder_pdf_pages_ffi_impl(port, ptr, rust_vec_len, data_len),
+        62 => wire__crate__api__restore_image_preview_impl(port, ptr, rust_vec_len, data_len),
+        63 => wire__crate__api__restore_scan_preview_tuned_impl(port, ptr, rust_vec_len, data_len),
+        64 => wire__crate__api__resume_job_impl(port, ptr, rust_vec_len, data_len),
+        65 => {
             wire__crate__api__retry_failed_ocr_batch_tasks_impl(port, ptr, rust_vec_len, data_len)
         }
-        65 => wire__crate__api__rollback_model_package_impl(port, ptr, rust_vec_len, data_len),
-        66 => wire__crate__api__rotate_pdf_page_impl(port, ptr, rust_vec_len, data_len),
-        67 => {
+        66 => wire__crate__api__rollback_model_package_impl(port, ptr, rust_vec_len, data_len),
+        67 => wire__crate__api__rotate_pdf_page_impl(port, ptr, rust_vec_len, data_len),
+        68 => {
             wire__crate__api__run_cancellable_probe_stream_impl(port, ptr, rust_vec_len, data_len)
         }
-        68 => wire__crate__api__run_ep_micro_benchmark_impl(port, ptr, rust_vec_len, data_len),
-        69 => wire__crate__api__run_image_batch_restoration_impl(port, ptr, rust_vec_len, data_len),
-        70 => wire__crate__api__run_ocr_batch_queue_impl(port, ptr, rust_vec_len, data_len),
-        71 => wire__crate__api__run_ocr_batch_with_profile_impl(port, ptr, rust_vec_len, data_len),
-        72 => wire__crate__api__save_app_settings_impl(port, ptr, rust_vec_len, data_len),
-        73 => wire__crate__api__save_processing_profile_impl(port, ptr, rust_vec_len, data_len),
-        74 => wire__crate__api__save_workspace_settings_impl(port, ptr, rust_vec_len, data_len),
-        75 => wire__crate__api__search_library_fts_impl(port, ptr, rust_vec_len, data_len),
-        76 => wire__crate__api__search_pdf_document_text_impl(port, ptr, rust_vec_len, data_len),
-        77 => {
+        69 => wire__crate__api__run_ep_micro_benchmark_impl(port, ptr, rust_vec_len, data_len),
+        70 => wire__crate__api__run_image_batch_restoration_impl(port, ptr, rust_vec_len, data_len),
+        71 => wire__crate__api__run_ocr_batch_queue_impl(port, ptr, rust_vec_len, data_len),
+        72 => wire__crate__api__run_ocr_batch_with_profile_impl(port, ptr, rust_vec_len, data_len),
+        73 => wire__crate__api__save_app_settings_impl(port, ptr, rust_vec_len, data_len),
+        74 => wire__crate__api__save_processing_profile_impl(port, ptr, rust_vec_len, data_len),
+        75 => wire__crate__api__save_workspace_settings_impl(port, ptr, rust_vec_len, data_len),
+        76 => wire__crate__api__search_library_fts_impl(port, ptr, rust_vec_len, data_len),
+        77 => wire__crate__api__search_pdf_document_text_impl(port, ptr, rust_vec_len, data_len),
+        78 => {
             wire__crate__api__set_active_processing_profile_impl(port, ptr, rust_vec_len, data_len)
         }
-        78 => wire__crate__api__split_pdf_document_ffi_impl(port, ptr, rust_vec_len, data_len),
-        79 => wire__crate__api__stream_batch_ocr_library_documents_impl(
+        79 => wire__crate__api__split_pdf_document_ffi_impl(port, ptr, rust_vec_len, data_len),
+        80 => wire__crate__api__stream_batch_ocr_library_documents_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        80 => wire__crate__api__stream_download_verified_model_bundle_impl(
+        81 => wire__crate__api__stream_download_verified_model_bundle_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        81 => {
+        82 => {
             wire__crate__api__stream_image_batch_restoration_impl(port, ptr, rust_vec_len, data_len)
         }
-        82 => wire__crate__api__stream_image_batch_restoration_tuned_impl(
+        83 => wire__crate__api__stream_image_batch_restoration_tuned_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        83 => wire__crate__api__stream_ocr_library_document_impl(port, ptr, rust_vec_len, data_len),
-        84 => wire__crate__api__strip_pdf_metadata_impl(port, ptr, rust_vec_len, data_len),
-        85 => {
+        84 => wire__crate__api__stream_ocr_library_document_impl(port, ptr, rust_vec_len, data_len),
+        85 => wire__crate__api__strip_pdf_metadata_impl(port, ptr, rust_vec_len, data_len),
+        86 => {
             wire__crate__api__update_library_document_tags_impl(port, ptr, rust_vec_len, data_len)
         }
-        86 => wire__crate__api__update_pdf_metadata_impl(port, ptr, rust_vec_len, data_len),
-        87 => {
+        87 => wire__crate__api__update_pdf_metadata_impl(port, ptr, rust_vec_len, data_len),
+        88 => {
             wire__crate__api__validate_image_dimensions_ffi_impl(port, ptr, rust_vec_len, data_len)
         }
-        88 => wire__crate__api__validate_relative_path_ffi_impl(port, ptr, rust_vec_len, data_len),
-        89 => wire__crate__api__verify_installed_model_impl(port, ptr, rust_vec_len, data_len),
+        89 => wire__crate__api__validate_relative_path_ffi_impl(port, ptr, rust_vec_len, data_len),
+        90 => wire__crate__api__verify_installed_model_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }

@@ -12,7 +12,10 @@ pub mod profile;
 
 pub use cancel::CancelToken;
 pub use error::{DocIntelError, DocIntelResult};
-pub use geometry::{Confidence, NormalizedBBox, Provenance};
+pub use geometry::{
+    Confidence, NormalizedBBox, NormalizedPoint2f, PageGeometryTransform, ProjectiveMatrix3x3,
+    Provenance,
+};
 pub use ir::{
     BlockIr, BlockKind, DocumentId, DocumentIr, DocumentMetadata, PageIndex, PageIr, TableCell,
     TextSpan, CURRENT_IR_SCHEMA_VERSION,

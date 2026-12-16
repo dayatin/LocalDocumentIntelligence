@@ -14,8 +14,9 @@ use docintel_core::image::{
     RestorationConfig, RestorationPreset, RestorationResult, ScalingConfig, StageTimingsReport,
 };
 use docintel_core::ocr::{
-    inspect_image_handwriting_regions, HandwritingConfig, OcrBackendKind, OcrBlockKind, OcrOptions,
-    UncertaintyReason, UncertaintyReport,
+    build_ocr_pipeline_diagnostics, inspect_image_handwriting_regions,
+    remap_page_result_to_post_deskew, remap_page_result_to_source, HandwritingConfig,
+    OcrBackendKind, OcrBlockKind, OcrOptions, UncertaintyReason, UncertaintyReport,
 };
 use docintel_core::pdf::{
     apply_pdf_redactions as core_apply_pdf_redactions, build_searchable_pdf_from_rgb_pages,
@@ -5300,14 +5301,36 @@ pub fn ocr_pdf_page(
             ep_pref,
             ..OcrOptions::default()
         };
-        let mut page_res = ocr_engine.recognize_page(&pre.image, &opts, &cancel)?;
-        docintel_core::ocr::remap_page_result_crop_and_rotation(
-            &mut page_res,
-            pre.applied_crop_bounds,
-            pre.applied_coarse_rotation,
-        )?;
+        let (raw_page_res, raw_regions) =
+            ocr_engine.recognize_page_with_regions(&pre.image, &opts, &cancel)?;
+        let mut post_deskew_res = raw_page_res.clone();
+        remap_page_result_to_post_deskew(&mut post_deskew_res, &pre.geometry_transform)?;
+        post_deskew_res.page_index = PageIndex(page_index);
+
+        let mut page_res = raw_page_res;
+        remap_page_result_to_source(&mut page_res, &pre.geometry_transform)?;
         page_res.page_index = PageIndex(page_index);
-        ocr_bridge::put_cached_page_ocr(src_path, page_index, &opts.languages, &page_res);
+
+        let diag = build_ocr_pipeline_diagnostics(
+            &post_deskew_res,
+            &raw_regions,
+            Some(&pre.geometry_transform.crop_to_post_deskew_norm),
+            Some(&pre.geometry_transform),
+            &pre.stages_executed,
+            "post_deskew_pre_crop_norm",
+            None,
+        );
+        ocr_bridge::put_cached_page_artifacts(
+            src_path,
+            page_index,
+            &opts.languages,
+            ocr_bridge::CachedOcrArtifacts {
+                source_ocr: page_res.clone(),
+                post_deskew_ocr: post_deskew_res,
+                geometry_transform: pre.geometry_transform,
+                diagnostics: diag,
+            },
+        );
 
         let mut indexed_in_fts = false;
         if let (Some(ws), Some(did)) = (
@@ -5331,6 +5354,199 @@ pub fn ocr_pdf_page(
         }
 
         Ok(page_ocr_to_ffi(page_res, indexed_in_fts))
+    })
+}
+
+/// Inspects full local OCR pipeline diagnostics (`10.1.1`) for a PDF or raster page as pretty
+/// JSON: forward/inverse `PageGeometryTransform` matrices, `<2px` round-trip error, DBNet
+/// detection polygons, layout regions, visual overlay boxes, and optional `DocumentIr` snapshot.
+#[allow(clippy::too_many_arguments)]
+pub fn inspect_ocr_pipeline_diagnostics(
+    path: String,
+    workspace_dir: Option<String>,
+    models_dir: String,
+    page_index: u32,
+    languages: Vec<String>,
+    dpi: u32,
+    include_document_ir_snapshot: bool,
+    tier: FfiDeviceTier,
+) -> Result<String, String> {
+    ffi_boundary("ocr", || {
+        let trimmed_path = path.trim();
+        if trimmed_path.is_empty() {
+            return Err(DocIntelError::invalid_input(
+                "EMPTY_OCR_PATH",
+                "target path for OCR diagnostics must not be empty",
+            ));
+        }
+        let src_path = Path::new(trimmed_path);
+        let device_tier: DeviceTier = tier.into();
+        let limits = ResourceLimits::for_tier(device_tier);
+        let cancel = CancelToken::new();
+        let langs = ocr_bridge::normalize_ocr_languages(&languages);
+
+        let build_ir_snapshot = |page_idx: u32,
+                                 w_pt: f64,
+                                 h_pt: f64,
+                                 post_deskew_ocr: docintel_core::ocr::PageOcrResult|
+         -> Result<String, DocIntelError> {
+            let doc_id_str = src_path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("diag-doc")
+                .to_string();
+            let mut builder = DocumentIrBuilder::new(
+                DocumentId(doc_id_str.clone()),
+                DocumentMetadata {
+                    title: Some(doc_id_str),
+                    author: None,
+                    language: langs.first().cloned(),
+                },
+                IrBuildConfig::default(),
+                limits,
+            )?;
+            builder.add_page(PageIrSource::OcrScan {
+                page_index: PageIndex(page_idx),
+                width_pt: w_pt as f32,
+                height_pt: h_pt as f32,
+                rotation_deg: 0,
+                ocr: post_deskew_ocr,
+            })?;
+            let raw_ir = builder.build(&cancel)?;
+            docintel_core::reconstruct::serialize_document_ir_pretty(&raw_ir, &limits)
+        };
+
+        if let Some(mut cached) =
+            ocr_bridge::get_cached_page_artifacts(src_path, page_index, &langs)
+        {
+            if include_document_ir_snapshot
+                && cached.diagnostics.document_ir_snapshot_json.is_none()
+            {
+                let is_pdf = ocr_bridge::path_looks_like_pdf(src_path)?;
+                let (w_pt, h_pt) = if is_pdf {
+                    let (pdf_engine, handle) = open_or_reuse_pdf_for_path(src_path, &limits)?;
+                    let total_pages = pdf_engine.page_count(&handle)?;
+                    if page_index >= total_pages {
+                        return Err(DocIntelError::invalid_input(
+                            "PAGE_INDEX_OUT_OF_RANGE",
+                            format!("page_index {page_index} exceeds page count {total_pages}"),
+                        ));
+                    }
+                    handle
+                        .page_sizes_pt()
+                        .get(page_index as usize)
+                        .map(|s| (f64::from(s.width_pt), f64::from(s.height_pt)))
+                        .unwrap_or((595.0, 842.0))
+                } else {
+                    let (_img, w, h) =
+                        ocr_bridge::decode_image_page_for_ocr(src_path, &limits, &cancel)?;
+                    (w, h)
+                };
+                let (out_w, out_h) = match cached.geometry_transform.coarse_rotation_deg {
+                    90 | 270 => (h_pt, w_pt),
+                    _ => (w_pt, h_pt),
+                };
+                cached.diagnostics.document_ir_snapshot_json = Some(build_ir_snapshot(
+                    page_index,
+                    out_w,
+                    out_h,
+                    cached.post_deskew_ocr.clone(),
+                )?);
+                ocr_bridge::put_cached_page_artifacts(src_path, page_index, &langs, cached.clone());
+            }
+            return cached.diagnostics.to_json_pretty();
+        }
+
+        let ep_pref = resolve_workspace_ep_pref(workspace_dir.as_deref());
+        let ocr_engine =
+            ocr_bridge::build_local_ocr_engine_with_ep(&models_dir, &langs, device_tier, ep_pref)?;
+        let is_pdf = ocr_bridge::path_looks_like_pdf(src_path)?;
+        let (img, w_pt, h_pt) = if is_pdf {
+            let (pdf_engine, handle) = open_or_reuse_pdf_for_path(src_path, &limits)?;
+            let total_pages = pdf_engine.page_count(&handle)?;
+            if page_index >= total_pages {
+                return Err(DocIntelError::invalid_input(
+                    "PAGE_INDEX_OUT_OF_RANGE",
+                    format!("page_index {page_index} exceeds page count {total_pages}"),
+                ));
+            }
+            ocr_bridge::render_pdf_page_for_ocr(
+                &pdf_engine,
+                &handle,
+                page_index,
+                dpi,
+                &limits,
+                &cancel,
+            )?
+        } else {
+            if page_index != 0 {
+                return Err(DocIntelError::invalid_input(
+                    "PAGE_INDEX_OUT_OF_RANGE",
+                    "raster image documents only contain page 0",
+                ));
+            }
+            ocr_bridge::decode_image_page_for_ocr(src_path, &limits, &cancel)?
+        };
+
+        let pre = preprocess_for_ocr(
+            &img,
+            &OcrPreprocessConfig::restoration_defaults(),
+            &limits,
+            &cancel,
+        )?;
+        let opts = OcrOptions {
+            languages: langs.clone(),
+            backend: OcrBackendKind::Auto,
+            ep_pref,
+            ..OcrOptions::default()
+        };
+        let (raw_page_res, raw_regions) =
+            ocr_engine.recognize_page_with_regions(&pre.image, &opts, &cancel)?;
+        let mut post_deskew_res = raw_page_res.clone();
+        remap_page_result_to_post_deskew(&mut post_deskew_res, &pre.geometry_transform)?;
+        post_deskew_res.page_index = PageIndex(page_index);
+
+        let mut source_res = raw_page_res;
+        remap_page_result_to_source(&mut source_res, &pre.geometry_transform)?;
+        source_res.page_index = PageIndex(page_index);
+
+        let (out_w, out_h) = match pre.geometry_transform.coarse_rotation_deg {
+            90 | 270 => (h_pt, w_pt),
+            _ => (w_pt, h_pt),
+        };
+        let ir_json = if include_document_ir_snapshot {
+            Some(build_ir_snapshot(
+                page_index,
+                out_w,
+                out_h,
+                post_deskew_res.clone(),
+            )?)
+        } else {
+            None
+        };
+        let diag = build_ocr_pipeline_diagnostics(
+            &post_deskew_res,
+            &raw_regions,
+            Some(&pre.geometry_transform.crop_to_post_deskew_norm),
+            Some(&pre.geometry_transform),
+            &pre.stages_executed,
+            "post_deskew_pre_crop_norm",
+            ir_json,
+        );
+        let json_out = diag.to_json_pretty()?;
+        ocr_bridge::put_cached_page_artifacts(
+            src_path,
+            page_index,
+            &langs,
+            ocr_bridge::CachedOcrArtifacts {
+                source_ocr: source_res,
+                post_deskew_ocr: post_deskew_res,
+                geometry_transform: pre.geometry_transform,
+                diagnostics: diag,
+            },
+        );
+        Ok(json_out)
     })
 }
 
@@ -5479,9 +5695,34 @@ fn run_streaming_ocr_core(
                 &limits,
                 cancel,
             )?;
-            let mut res = ocr_engine.recognize_page(&pre.image, &ocr_opts, cancel)?;
+            let (raw_res, raw_regions) =
+                ocr_engine.recognize_page_with_regions(&pre.image, &ocr_opts, cancel)?;
+            let mut post_deskew_res = raw_res.clone();
+            remap_page_result_to_post_deskew(&mut post_deskew_res, &pre.geometry_transform)?;
+            post_deskew_res.page_index = PageIndex(pidx);
+            let mut res = raw_res;
+            remap_page_result_to_source(&mut res, &pre.geometry_transform)?;
             res.page_index = PageIndex(pidx);
-            ocr_bridge::put_cached_page_ocr(&blob_abs, pidx, &ocr_opts.languages, &res);
+            let diag = build_ocr_pipeline_diagnostics(
+                &post_deskew_res,
+                &raw_regions,
+                Some(&pre.geometry_transform.crop_to_post_deskew_norm),
+                Some(&pre.geometry_transform),
+                &pre.stages_executed,
+                "post_deskew_pre_crop_norm",
+                None,
+            );
+            ocr_bridge::put_cached_page_artifacts(
+                &blob_abs,
+                pidx,
+                &ocr_opts.languages,
+                ocr_bridge::CachedOcrArtifacts {
+                    source_ocr: res.clone(),
+                    post_deskew_ocr: post_deskew_res,
+                    geometry_transform: pre.geometry_transform,
+                    diagnostics: diag,
+                },
+            );
             index_ocr_pages_into_fts5(
                 &mut db,
                 &doc_key,
@@ -11500,6 +11741,190 @@ mod tests {
         );
         let snap4 = delete_processing_profile(ws_str, "custom_ledger_fast".to_string());
         assert!(matches!(snap4, Ok(ref s) if s.profiles.len() == 3));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stage_10_1_1_inspect_ocr_pipeline_diagnostics_tracks_geometry_and_ir_snapshot() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(1);
+        let dir = std::env::temp_dir().join(format!("docintel_ffi_diag_test_{nanos}"));
+        assert!(std::fs::create_dir_all(&dir).is_ok());
+
+        // Shaded white-margined camera page (border >= 210, gray interior >= 135, dark gutter on right).
+        let (w, h) = (320u32, 420u32);
+        let mut rgb = vec![248u8; (w * h * 3) as usize];
+        for y in 24..(h - 24) {
+            for x in 18..(w - 22) {
+                let mut v = if x > w - 42 {
+                    68u8
+                } else {
+                    155_i32.saturating_add(((x as f32 / w as f32) * 35.0) as i32) as u8
+                };
+                if (64..82).contains(&y) && (52..240).contains(&x) {
+                    v = 20;
+                }
+                let off = ((y * w + x) * 3) as usize;
+                rgb[off] = v;
+                rgb[off + 1] = v;
+                rgb[off + 2] = v;
+            }
+        }
+        let img_res = ImageBuffer::new(w, h, PixelFormat::Rgb8, rgb, None);
+        assert!(img_res.is_ok());
+        let Ok(img_buf) = img_res else {
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        };
+        let img_p = dir.join("shaded_page2.png");
+        let png = docintel_core::image::encode_image_bytes(&img_buf, ImageFormatKind::Png, 90)
+            .unwrap_or_default();
+        assert!(std::fs::write(&img_p, png).is_ok());
+
+        let pre_res = preprocess_for_ocr(
+            &img_buf,
+            &OcrPreprocessConfig::restoration_defaults(),
+            &ResourceLimits::desktop_default(),
+            &CancelToken::new(),
+        );
+        assert!(pre_res.is_ok(), "preprocess_for_ocr failed: {pre_res:?}");
+        let Ok(pre) = pre_res else {
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        };
+        assert_eq!(
+            pre.applied_crop_bounds, None,
+            "shaded white-margined book page must not crop interior/shift right"
+        );
+        assert!(
+            pre.geometry_transform.round_trip_max_error_px() < 2.0,
+            "round-trip transform error exceeded 2px: {}",
+            pre.geometry_transform.round_trip_max_error_px()
+        );
+
+        let Ok(conf) = docintel_types::Confidence::new(0.96) else {
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        };
+        let Ok(sample_bbox) = NormalizedBBox::new(0.18, 0.16, 0.72, 0.22) else {
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        };
+        let raw_page = docintel_core::ocr::PageOcrResult {
+            page_index: PageIndex(0),
+            engine_id: "paddle_ort_v1".to_string(),
+            languages_applied: vec!["en".to_string()],
+            blocks: vec![docintel_core::ocr::OcrBlock {
+                block_id: "b1".to_string(),
+                kind: OcrBlockKind::Text,
+                bbox: sample_bbox,
+                confidence: conf,
+                reading_order: 0,
+                column_index: 0,
+                lines: vec![docintel_core::ocr::OcrLine {
+                    text: "Discriminative models classify data".to_string(),
+                    bbox: sample_bbox,
+                    confidence: conf,
+                    reading_order: 0,
+                    uncertain: false,
+                    words: vec![docintel_core::ocr::OcrWord {
+                        text: "Discriminative".to_string(),
+                        bbox: sample_bbox,
+                        confidence: conf,
+                        uncertain: false,
+                        handwriting_suspected: false,
+                        provenance: Provenance::RecoveredOcr,
+                    }],
+                }],
+            }],
+            tables: Vec::new(),
+            formulas: Vec::new(),
+            full_text: "Discriminative models classify data".to_string(),
+            mean_confidence: conf,
+            uncertain_word_count: 0,
+            handwritten_word_count: 0,
+            uncertainty_report: UncertaintyReport::default(),
+            elapsed_ms: 1.0,
+            provenance: Provenance::RecoveredOcr,
+        };
+        let raw_regions = vec![docintel_core::ocr::DetectedTextRegion {
+            quad: [
+                Point2f {
+                    x: sample_bbox.x0,
+                    y: sample_bbox.y0,
+                },
+                Point2f {
+                    x: sample_bbox.x1,
+                    y: sample_bbox.y0,
+                },
+                Point2f {
+                    x: sample_bbox.x1,
+                    y: sample_bbox.y1,
+                },
+                Point2f {
+                    x: sample_bbox.x0,
+                    y: sample_bbox.y1,
+                },
+            ],
+            bbox: sample_bbox,
+            score: 0.96,
+            angle_deg: 0.0,
+        }];
+        let mut post_deskew = raw_page.clone();
+        assert!(
+            remap_page_result_to_post_deskew(&mut post_deskew, &pre.geometry_transform).is_ok()
+        );
+        let mut source_ocr = raw_page;
+        assert!(remap_page_result_to_source(&mut source_ocr, &pre.geometry_transform).is_ok());
+
+        let diag = build_ocr_pipeline_diagnostics(
+            &post_deskew,
+            &raw_regions,
+            Some(&pre.geometry_transform.crop_to_post_deskew_norm),
+            Some(&pre.geometry_transform),
+            &pre.stages_executed,
+            "post_deskew_pre_crop_norm",
+            None,
+        );
+        let langs = vec!["en".to_string()];
+        ocr_bridge::put_cached_page_artifacts(
+            &img_p,
+            0,
+            &langs,
+            ocr_bridge::CachedOcrArtifacts {
+                source_ocr,
+                post_deskew_ocr: post_deskew,
+                geometry_transform: pre.geometry_transform,
+                diagnostics: diag,
+            },
+        );
+
+        let diag_json_res = inspect_ocr_pipeline_diagnostics(
+            img_p.to_string_lossy().to_string(),
+            None,
+            dir.to_string_lossy().to_string(),
+            0,
+            langs,
+            150,
+            true,
+            FfiDeviceTier::HighSpecDesktop,
+        );
+        assert!(
+            diag_json_res.is_ok(),
+            "inspect_ocr_pipeline_diagnostics failed: {diag_json_res:?}"
+        );
+        if let Ok(json_str) = diag_json_res {
+            assert!(json_str.contains("\"coordinate_space\": \"post_deskew_pre_crop_norm\""));
+            assert!(json_str.contains("\"dbnet_polygons\""));
+            assert!(json_str.contains("\"layout_regions\""));
+            assert!(json_str.contains("\"visual_overlays\""));
+            assert!(json_str.contains("\"document_ir_snapshot_json\""));
+            assert!(json_str.contains("\"crop_to_post_deskew_norm\""));
+            assert!(json_str.contains("\"warnings\": []"));
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }

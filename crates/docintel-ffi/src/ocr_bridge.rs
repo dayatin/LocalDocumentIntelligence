@@ -17,16 +17,18 @@ use docintel_core::ai::{
 };
 use docintel_core::image::{decode_image_from_file, ImageBuffer, ImageDecodeOptions, PixelFormat};
 use docintel_core::ocr::{
-    normalize_cache_models_dir, LocalOcrModelRegistry, OcrEngine, OcrEngineCache,
-    OcrEngineCacheKey, OcrModelArtifact, OcrModelManifest, OcrModelRole, PaddleOcrEngine,
-    PaddleOrtRuntimeLink, PageOcrResult, TesseractOcrEngine,
+    normalize_cache_models_dir, DetectedTextRegion, LocalOcrModelRegistry, OcrEngine,
+    OcrEngineCache, OcrEngineCacheKey, OcrModelArtifact, OcrModelManifest, OcrModelRole,
+    OcrPipelineDiagnostics, PaddleOcrEngine, PaddleOrtRuntimeLink, PageOcrResult,
+    TesseractOcrEngine,
 };
 use docintel_core::pdf::{PdfEngine, PdfHandle, PdfiumEngine, RenderRequest};
 use docintel_models::{
     InstalledModelRecord, LocalModelCatalog, ModelPackageKind, ModelPackageTier,
 };
 use docintel_types::{
-    CancelToken, DeviceTier, DocIntelError, DocIntelResult, PageIndex, ResourceLimits,
+    CancelToken, DeviceTier, DocIntelError, DocIntelResult, PageGeometryTransform, PageIndex,
+    ResourceLimits,
 };
 
 static ORT_RUNTIME_CACHE: LazyLock<Mutex<Option<Arc<dyn InferenceRuntime>>>> =
@@ -45,9 +47,19 @@ struct PageOcrCacheKey {
     languages: Vec<String>,
 }
 
+/// Cached OCR outputs across source and unified post-deskew spaces plus diagnostics (`10.1.1`).
+#[derive(Debug, Clone)]
+pub(crate) struct CachedOcrArtifacts {
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) source_ocr: PageOcrResult,
+    pub(crate) post_deskew_ocr: PageOcrResult,
+    pub(crate) geometry_transform: PageGeometryTransform,
+    pub(crate) diagnostics: OcrPipelineDiagnostics,
+}
+
 struct PageOcrSessionCache {
     order: VecDeque<PageOcrCacheKey>,
-    entries: HashMap<PageOcrCacheKey, PageOcrResult>,
+    entries: HashMap<PageOcrCacheKey, CachedOcrArtifacts>,
     hits: u64,
     misses: u64,
 }
@@ -78,13 +90,12 @@ fn make_ocr_cache_key(path: &Path, page_index: u32, langs: &[String]) -> PageOcr
     }
 }
 
-/// Stores a computed [`PageOcrResult`] in the bounded in-memory session cache so subsequent
-/// Clean Digital View synthesis, Reconstruct preview, or export skips duplicate OCR (`5.1.3`).
-pub(crate) fn put_cached_page_ocr(
+/// Stores source/post-deskew OCR artifacts and pipeline diagnostics in the bounded session cache (`10.1.1`).
+pub(crate) fn put_cached_page_artifacts(
     path: &Path,
     page_index: u32,
     langs: &[String],
-    res: &PageOcrResult,
+    artifacts: CachedOcrArtifacts,
 ) {
     let key = make_ocr_cache_key(path, page_index, langs);
     if let Ok(mut guard) = PAGE_OCR_SESSION_CACHE.lock() {
@@ -96,16 +107,16 @@ pub(crate) fn put_cached_page_ocr(
             }
         }
         guard.order.push_back(key.clone());
-        guard.entries.insert(key, res.clone());
+        guard.entries.insert(key, artifacts);
     }
 }
 
-/// Returns a previously computed [`PageOcrResult`] for `(path, page_index, langs)` if cached.
-pub(crate) fn get_cached_page_ocr(
+/// Returns cached OCR artifacts (source coordinates, post-deskew coordinates, geometry transforms, and diagnostics).
+pub(crate) fn get_cached_page_artifacts(
     path: &Path,
     page_index: u32,
     langs: &[String],
-) -> Option<PageOcrResult> {
+) -> Option<CachedOcrArtifacts> {
     let key = make_ocr_cache_key(path, page_index, langs);
     if let Ok(mut guard) = PAGE_OCR_SESSION_CACHE.lock() {
         if let Some(found) = guard.entries.get(&key).cloned() {
@@ -119,6 +130,49 @@ pub(crate) fn get_cached_page_ocr(
         guard.misses = guard.misses.saturating_add(1);
     }
     None
+}
+
+/// Stores a computed [`PageOcrResult`] in the bounded in-memory session cache so subsequent
+/// Clean Digital View synthesis, Reconstruct preview, or export skips duplicate OCR (`5.1.3`).
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn put_cached_page_ocr(
+    path: &Path,
+    page_index: u32,
+    langs: &[String],
+    res: &PageOcrResult,
+) {
+    let mut page_for_diag = res.clone();
+    page_for_diag.page_index = PageIndex(page_index);
+    let diag = docintel_core::ocr::build_ocr_pipeline_diagnostics(
+        &page_for_diag,
+        &[],
+        None,
+        None,
+        &[],
+        "source_page_norm",
+        None,
+    );
+    put_cached_page_artifacts(
+        path,
+        page_index,
+        langs,
+        CachedOcrArtifacts {
+            source_ocr: res.clone(),
+            post_deskew_ocr: res.clone(),
+            geometry_transform: PageGeometryTransform::identity(1, 1),
+            diagnostics: diag,
+        },
+    );
+}
+
+/// Returns a previously computed [`PageOcrResult`] (in source coordinates) for `(path, page_index, langs)` if cached.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn get_cached_page_ocr(
+    path: &Path,
+    page_index: u32,
+    langs: &[String],
+) -> Option<PageOcrResult> {
+    get_cached_page_artifacts(path, page_index, langs).map(|a| a.source_ocr)
 }
 
 /// Evicts any cached page OCR entries for `path` (called when PDFs are edited, rotated, or deleted).
@@ -163,6 +217,19 @@ impl OcrEngine for SharedOcrEngine {
         cancel: &CancelToken,
     ) -> DocIntelResult<docintel_core::ocr::PageOcrResult> {
         self.0.recognize_page(img, opts, cancel)
+    }
+
+    fn recognize_page_with_regions(
+        &self,
+        img: &ImageBuffer,
+        opts: &docintel_core::ocr::OcrOptions,
+        cancel: &CancelToken,
+    ) -> DocIntelResult<(docintel_core::ocr::PageOcrResult, Vec<DetectedTextRegion>)> {
+        self.0.recognize_page_with_regions(img, opts, cancel)
+    }
+
+    fn prewarm_for_workers(&self, workers: usize) {
+        self.0.prewarm_for_workers(workers);
     }
 }
 

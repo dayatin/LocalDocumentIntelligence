@@ -8,10 +8,13 @@ use std::path::Path;
 use std::time::Instant;
 
 use docintel_core::image::{
-    correct_uneven_illumination, preprocess_for_ocr, rotate_image_coarse, CoarseOrientation,
-    ImageBuffer, OcrPreprocessConfig, ShadowRemovalConfig,
+    correct_uneven_illumination, preprocess_for_ocr, rotate_image_coarse, rotate_image_subpixel,
+    CoarseOrientation, ImageBuffer, OcrPreprocessConfig, ShadowRemovalConfig,
 };
-use docintel_core::ocr::{OcrEngine, OcrOptions};
+use docintel_core::ocr::{
+    build_ocr_pipeline_diagnostics, remap_page_result_to_post_deskew, remap_page_result_to_source,
+    OcrEngine, OcrOptions,
+};
 use docintel_core::pdf::{
     extract_page_images, extract_page_text, read_pdf_file_bounded, ExtractedImageObject, PdfEngine,
 };
@@ -28,14 +31,47 @@ use docintel_core::reconstruct::{
 use docintel_core::storage::{BlobStore, TempWorkspaceManager};
 use docintel_types::ir::{BlockKind, DocumentIr, DocumentMetadata, PageIr};
 use docintel_types::{
-    CancelToken, DeviceTier, DocIntelError, DocIntelResult, DocumentId, PageIndex, ResourceLimits,
+    CancelToken, DeviceTier, DocIntelError, DocIntelResult, DocumentId, PageGeometryTransform,
+    PageIndex, ResourceLimits,
 };
 
 use crate::api::open_or_reuse_pdf_for_path;
 use crate::ocr_bridge::{
-    build_local_ocr_engine, decode_image_page_for_ocr, get_cached_page_ocr, path_looks_like_pdf,
-    put_cached_page_ocr, render_pdf_page_for_ocr,
+    build_local_ocr_engine, decode_image_page_for_ocr, get_cached_page_artifacts,
+    path_looks_like_pdf, put_cached_page_artifacts, render_pdf_page_for_ocr, CachedOcrArtifacts,
 };
+
+fn build_post_deskew_pre_crop_diagram_source(
+    source_img: &ImageBuffer,
+    transform: &PageGeometryTransform,
+    limits: &ResourceLimits,
+    cancel: &CancelToken,
+) -> DocIntelResult<ImageBuffer> {
+    let coarse = match transform.coarse_rotation_deg {
+        90 => CoarseOrientation::Deg90Cw,
+        180 => CoarseOrientation::Deg180,
+        270 => CoarseOrientation::Deg270Cw,
+        _ => CoarseOrientation::Deg0,
+    };
+    let mut aligned = if coarse == CoarseOrientation::Deg0 {
+        source_img.clone()
+    } else {
+        rotate_image_coarse(source_img, coarse)?
+    };
+    if transform.deskew_angle_deg.is_finite() && transform.deskew_angle_deg.abs() >= 1e-6 {
+        aligned = rotate_image_subpixel(&aligned, -transform.deskew_angle_deg, limits, cancel)?;
+    }
+    Ok(correct_uneven_illumination(
+        &aligned,
+        &ShadowRemovalConfig {
+            target_paper_luma: 250,
+            ..ShadowRemovalConfig::default()
+        },
+        cancel,
+    )
+    .map(|r| r.image)
+    .unwrap_or(aligned))
+}
 
 /// Options controlling offline reconstruction and diff validation.
 #[derive(Debug, Clone)]
@@ -318,24 +354,10 @@ pub(crate) fn run_reconstruction_pipeline(
                     &limits,
                     cancel,
                 )?;
-                // Keep diagram cropping strictly aligned to the uncropped, un-warped, bleed-preserved
-                // source page `buf` with shadow-flattening only so faint gray Venn circles stand out
-                // cleanly against uniform ~250 paper without drifting out of alignment with `ocr_res`.
-                let diag_src = correct_uneven_illumination(
-                    &buf,
-                    &ShadowRemovalConfig {
-                        target_paper_luma: 250,
-                        ..ShadowRemovalConfig::default()
-                    },
-                    cancel,
-                )
-                .map(|r| r.image)
-                .unwrap_or_else(|_| buf.clone());
-                page_diagram_sources.push((page_idx, diag_src));
-                let resolved_ocr = if let Some(cached_ocr) =
-                    get_cached_page_ocr(src_path, src_pidx, &ocr_opts.languages)
+                let (resolved_ocr, diag_transform) = if let Some(cached) =
+                    get_cached_page_artifacts(src_path, src_pidx, &ocr_opts.languages)
                 {
-                    Some(cached_ocr)
+                    (Some(cached.post_deskew_ocr), cached.geometry_transform)
                 } else {
                     if ocr_engine.is_none() {
                         ocr_engine = try_build_optional_ocr_engine(models_dir, languages, tier);
@@ -347,24 +369,63 @@ pub(crate) fn run_reconstruction_pipeline(
                             &limits,
                             cancel,
                         )?;
-                        let mut ocr_res = ocr.recognize_page(&pre.image, &ocr_opts, cancel)?;
-                        docintel_core::ocr::remap_page_result_crop_and_rotation(
-                            &mut ocr_res,
-                            pre.applied_crop_bounds,
-                            pre.applied_coarse_rotation,
+                        let (raw_ocr, raw_regions) =
+                            ocr.recognize_page_with_regions(&pre.image, &ocr_opts, cancel)?;
+                        let mut post_deskew_res = raw_ocr.clone();
+                        remap_page_result_to_post_deskew(
+                            &mut post_deskew_res,
+                            &pre.geometry_transform,
                         )?;
-                        put_cached_page_ocr(src_path, src_pidx, &ocr_opts.languages, &ocr_res);
-                        Some(ocr_res)
+                        post_deskew_res.page_index = PageIndex(src_pidx);
+                        let mut source_res = raw_ocr;
+                        remap_page_result_to_source(&mut source_res, &pre.geometry_transform)?;
+                        source_res.page_index = PageIndex(src_pidx);
+                        let diag = build_ocr_pipeline_diagnostics(
+                            &post_deskew_res,
+                            &raw_regions,
+                            Some(&pre.geometry_transform.crop_to_post_deskew_norm),
+                            Some(&pre.geometry_transform),
+                            &pre.stages_executed,
+                            "post_deskew_pre_crop_norm",
+                            None,
+                        );
+                        let gt = pre.geometry_transform;
+                        put_cached_page_artifacts(
+                            src_path,
+                            src_pidx,
+                            &ocr_opts.languages,
+                            CachedOcrArtifacts {
+                                source_ocr: source_res,
+                                post_deskew_ocr: post_deskew_res.clone(),
+                                geometry_transform: gt.clone(),
+                                diagnostics: diag,
+                            },
+                        );
+                        (Some(post_deskew_res), gt)
                     } else {
-                        None
+                        (None, PageGeometryTransform::identity(buf.width, buf.height))
                     }
                 };
+                // Keep diagram cropping strictly aligned in the unified post-deskew pre-crop `[0..1]`
+                // space paired with shadow-flattening only so faint diagrams stand out clearly on
+                // uniform ~250 paper without drifting out of alignment with `post_deskew_ocr` (`10.1.1`).
+                let diag_src = build_post_deskew_pre_crop_diagram_source(
+                    &buf,
+                    &diag_transform,
+                    &limits,
+                    cancel,
+                )?;
+                page_diagram_sources.push((page_idx, diag_src));
                 if let Some(mut ocr_res) = resolved_ocr {
+                    let (out_w_pt, out_h_pt) = match diag_transform.coarse_rotation_deg {
+                        90 | 270 => (h_pt, w_pt),
+                        _ => (w_pt, h_pt),
+                    };
                     ocr_res.page_index = page_idx;
                     builder.add_page(PageIrSource::HybridPdfAndOcr {
                         page_index: page_idx,
-                        width_pt: w_pt,
-                        height_pt: h_pt,
+                        width_pt: out_w_pt,
+                        height_pt: out_h_pt,
                         rotation_deg: 0,
                         native_text: text_page,
                         images: imgs,
@@ -389,44 +450,66 @@ pub(crate) fn run_reconstruction_pipeline(
         raw_ir = builder.build(cancel)?;
     } else {
         let (img, w_pt, h_pt) = decode_image_page_for_ocr(src_path, &limits, cancel)?;
-        let pre = preprocess_for_ocr(
-            &img,
-            &OcrPreprocessConfig::restoration_defaults(),
-            &limits,
-            cancel,
-        )?;
-        let baseline_orig = if pre.applied_coarse_rotation == CoarseOrientation::Deg0 {
-            img
+        let (resolved_single, diag_transform) = if let Some(cached_single) =
+            get_cached_page_artifacts(src_path, 0, &ocr_opts.languages)
+        {
+            (
+                Some(cached_single.post_deskew_ocr),
+                cached_single.geometry_transform,
+            )
         } else {
-            rotate_image_coarse(&img, pre.applied_coarse_rotation)?
-        };
-        page_diagram_sources.push((PageIndex(0), baseline_orig.clone()));
-        orig_page_images.push((PageIndex(0), baseline_orig));
-        let (out_w_pt, out_h_pt) = match pre.applied_coarse_rotation {
-            CoarseOrientation::Deg90Cw | CoarseOrientation::Deg270Cw => (h_pt, w_pt),
-            CoarseOrientation::Deg0 | CoarseOrientation::Deg180 => (w_pt, h_pt),
-        };
-
-        let resolved_single =
-            if let Some(cached_single) = get_cached_page_ocr(src_path, 0, &ocr_opts.languages) {
-                Some(cached_single)
+            let pre = preprocess_for_ocr(
+                &img,
+                &OcrPreprocessConfig::restoration_defaults(),
+                &limits,
+                cancel,
+            )?;
+            if ocr_engine.is_none() {
+                ocr_engine = try_build_optional_ocr_engine(models_dir, languages, tier);
+            }
+            if let Some(ref ocr) = ocr_engine {
+                let (raw_ocr, raw_regions) =
+                    ocr.recognize_page_with_regions(&pre.image, &ocr_opts, cancel)?;
+                let mut post_deskew_res = raw_ocr.clone();
+                remap_page_result_to_post_deskew(&mut post_deskew_res, &pre.geometry_transform)?;
+                post_deskew_res.page_index = PageIndex(0);
+                let mut source_res = raw_ocr;
+                remap_page_result_to_source(&mut source_res, &pre.geometry_transform)?;
+                source_res.page_index = PageIndex(0);
+                let diag = build_ocr_pipeline_diagnostics(
+                    &post_deskew_res,
+                    &raw_regions,
+                    Some(&pre.geometry_transform.crop_to_post_deskew_norm),
+                    Some(&pre.geometry_transform),
+                    &pre.stages_executed,
+                    "post_deskew_pre_crop_norm",
+                    None,
+                );
+                let gt = pre.geometry_transform;
+                put_cached_page_artifacts(
+                    src_path,
+                    0,
+                    &ocr_opts.languages,
+                    CachedOcrArtifacts {
+                        source_ocr: source_res,
+                        post_deskew_ocr: post_deskew_res.clone(),
+                        geometry_transform: gt.clone(),
+                        diagnostics: diag,
+                    },
+                );
+                (Some(post_deskew_res), gt)
             } else {
-                if ocr_engine.is_none() {
-                    ocr_engine = try_build_optional_ocr_engine(models_dir, languages, tier);
-                }
-                if let Some(ref ocr) = ocr_engine {
-                    let mut ocr_res = ocr.recognize_page(&pre.image, &ocr_opts, cancel)?;
-                    docintel_core::ocr::remap_page_result_crop_and_rotation(
-                        &mut ocr_res,
-                        pre.applied_crop_bounds,
-                        CoarseOrientation::Deg0,
-                    )?;
-                    put_cached_page_ocr(src_path, 0, &ocr_opts.languages, &ocr_res);
-                    Some(ocr_res)
-                } else {
-                    None
-                }
-            };
+                (None, pre.geometry_transform)
+            }
+        };
+        let diag_src =
+            build_post_deskew_pre_crop_diagram_source(&img, &diag_transform, &limits, cancel)?;
+        page_diagram_sources.push((PageIndex(0), diag_src.clone()));
+        orig_page_images.push((PageIndex(0), diag_src));
+        let (out_w_pt, out_h_pt) = match diag_transform.coarse_rotation_deg {
+            90 | 270 => (h_pt, w_pt),
+            _ => (w_pt, h_pt),
+        };
         if let Some(mut ocr_res) = resolved_single {
             ocr_res.page_index = PageIndex(0);
             let mut builder = DocumentIrBuilder::new(

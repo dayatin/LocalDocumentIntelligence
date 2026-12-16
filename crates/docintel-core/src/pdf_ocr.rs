@@ -15,10 +15,7 @@ use std::time::Instant;
 
 static PDF_OCR_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
-use docintel_image::{
-    map_normalized_bbox_from_crop_and_rotation, preprocess_for_ocr, CoarseOrientation, ImageBuffer,
-    OcrPreprocessConfig, PixelFormat,
-};
+use docintel_image::{preprocess_for_ocr, ImageBuffer, OcrPreprocessConfig, PixelFormat};
 use docintel_ocr::{
     export_ocr_to_json_pretty, export_ocr_to_markdown, OcrBlock, OcrBlockKind, OcrEngine, OcrLine,
     OcrOptions, OcrWord, PageOcrResult, UncertaintyReport,
@@ -41,7 +38,7 @@ use docintel_storage::{sha256_file, sha256_hex, BlobStore, LocalDatabase, TempWo
 use docintel_types::ir::BlockIr;
 use docintel_types::{
     CancelToken, Confidence, DeviceTier, DocIntelError, DocIntelResult, DocumentId,
-    DocumentMetadata, NormalizedBBox, PageIndex, Provenance, ResourceLimits,
+    DocumentMetadata, NormalizedBBox, PageGeometryTransform, PageIndex, Provenance, ResourceLimits,
 };
 use serde::{Deserialize, Serialize};
 
@@ -852,18 +849,12 @@ where
                     }
 
                     let res: DocIntelResult<ScannedPdfSlotOutput> = (|| {
-                        let (ocr_img, applied_coarse_rotation, applied_crop_bounds) =
-                            if let Some(pre_cfg) = pre_cfg_opt {
-                                let pre =
-                                    preprocess_for_ocr(&job.rgb_img, pre_cfg, limits, cancel)?;
-                                (
-                                    pre.image,
-                                    pre.applied_coarse_rotation,
-                                    pre.applied_crop_bounds,
-                                )
-                            } else {
-                                (job.rgb_img, CoarseOrientation::Deg0, None)
-                            };
+                        let (ocr_img, geometry_transform_opt) = if let Some(pre_cfg) = pre_cfg_opt {
+                            let pre = preprocess_for_ocr(&job.rgb_img, pre_cfg, limits, cancel)?;
+                            (pre.image, Some(pre.geometry_transform))
+                        } else {
+                            (job.rgb_img, None)
+                        };
 
                         let content_sha = if has_cache_db {
                             Some(sha256_hex(&ocr_img.data))
@@ -929,14 +920,12 @@ where
 
                         let overlay_layer = if !wants_clean_digital_pdf {
                             let mut layer = ocr_page_to_searchable_layer(&page_ocr);
-                            if applied_coarse_rotation != CoarseOrientation::Deg0
-                                || applied_crop_bounds.is_some()
-                            {
+                            if let Some(ref gt) = geometry_transform_opt {
+                                let crop_to_src = gt.crop_to_source_norm();
                                 for w in &mut layer.words {
-                                    if let Ok(mapped) = map_normalized_bbox_from_crop_and_rotation(
+                                    if let Ok(mapped) = PageGeometryTransform::map_bbox_with_matrix(
                                         w.bbox,
-                                        applied_crop_bounds,
-                                        applied_coarse_rotation,
+                                        &crop_to_src,
                                     ) {
                                         w.bbox = mapped;
                                     }
@@ -1250,16 +1239,12 @@ where
                 )?;
                 drop(rendered);
 
-                let (ocr_img, applied_coarse_rotation, applied_crop_bounds) =
+                let (ocr_img, geometry_transform_opt) =
                     if let Some(ref pre_cfg) = request.preprocess {
                         let pre = preprocess_for_ocr(&rgb_img, pre_cfg, limits, cancel)?;
-                        (
-                            pre.image,
-                            pre.applied_coarse_rotation,
-                            pre.applied_crop_bounds,
-                        )
+                        (pre.image, Some(pre.geometry_transform))
                     } else {
-                        (rgb_img, CoarseOrientation::Deg0, None)
+                        (rgb_img, None)
                     };
 
                 let (page_ocr, was_hit) = recognize_page_with_optional_cache(
@@ -1302,15 +1287,12 @@ where
 
                 if !wants_clean_digital_pdf {
                     let mut layer = ocr_page_to_searchable_layer(&page_ocr);
-                    if applied_coarse_rotation != CoarseOrientation::Deg0
-                        || applied_crop_bounds.is_some()
-                    {
+                    if let Some(ref gt) = geometry_transform_opt {
+                        let crop_to_src = gt.crop_to_source_norm();
                         for w in &mut layer.words {
-                            if let Ok(mapped) = map_normalized_bbox_from_crop_and_rotation(
-                                w.bbox,
-                                applied_crop_bounds,
-                                applied_coarse_rotation,
-                            ) {
+                            if let Ok(mapped) =
+                                PageGeometryTransform::map_bbox_with_matrix(w.bbox, &crop_to_src)
+                            {
                                 w.bbox = mapped;
                             }
                         }
@@ -1625,6 +1607,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
+    use docintel_image::CoarseOrientation;
     use docintel_pdf::{
         build_searchable_pdf_from_rgb_pages, InvisibleTextSpan, SearchableRasterPage,
     };

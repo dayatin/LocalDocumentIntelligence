@@ -5,7 +5,8 @@ use crate::math::ExtractedFormula;
 use crate::table::ExtractedTable;
 use docintel_ai::ExecutionProviderPref;
 use docintel_types::{
-    Confidence, DocIntelError, DocIntelResult, NormalizedBBox, PageIndex, Provenance,
+    Confidence, DocIntelError, DocIntelResult, NormalizedBBox, PageGeometryTransform, PageIndex,
+    Provenance,
 };
 use serde::{Deserialize, Serialize};
 
@@ -198,4 +199,97 @@ pub struct PageOcrResult {
     pub elapsed_ms: f64,
     /// Provenance marker (`Provenance::RecoveredOcr`).
     pub provenance: Provenance,
+}
+
+/// Raw DBNet oriented polygon (`quad`) diagnostic entry (`10.1.1`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DiagnosticPolygonRegion {
+    /// Four clockwise corner points `[x, y]` in `[0.0..=1.0]`.
+    pub polygon_norm: [[f32; 2]; 4],
+    /// Axis-aligned normalized bounding box (`0.0..=1.0`).
+    pub bbox: NormalizedBBox,
+    /// Mean core foreground probability (`0.0..=1.0`).
+    pub score: f32,
+    /// Oriented major-axis angle in degrees.
+    pub angle_deg: f32,
+}
+
+/// Semantic layout block region captured during OCR diagnostics (`10.1.1`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DiagnosticLayoutRegion {
+    /// Block identifier (`"blk_0"`).
+    pub block_id: String,
+    /// Block kind (`"Text"`, `"Heading"`, `"ListItem"`, `"TableCell"`, `"Formula"`, `"Caption"`, etc.).
+    pub kind: String,
+    /// Block bounds in reported coordinate space.
+    pub bbox: NormalizedBBox,
+    /// Mean confidence (`0.0..=1.0`).
+    pub confidence: f32,
+    /// Sequential reading order.
+    pub reading_order: u32,
+    /// Column index.
+    pub column_index: u32,
+    /// Constituent line count.
+    pub line_count: usize,
+}
+
+/// Visual overlay box emitted by pipeline diagnostics for Inspector/Overlay alignment checks (`10.1.1`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DiagnosticOverlayBox {
+    /// Display label (`"#1"`, `"det_0"`, etc.).
+    pub label: String,
+    /// Overlay role (`"dbnet_polygon"`, `"ocr_line"`, `"layout_block"`, `"table"`, `"formula"`).
+    pub role: String,
+    /// Sequential reading order.
+    pub reading_order: u32,
+    /// Normalized bounds (`0.0..=1.0`).
+    pub x0: f32,
+    /// Normalized top (`0.0..=1.0`).
+    pub y0: f32,
+    /// Normalized right (`0.0..=1.0`).
+    pub x1: f32,
+    /// Normalized bottom (`0.0..=1.0`).
+    pub y1: f32,
+    /// Confidence (`0.0..=1.0`).
+    pub confidence: f32,
+    /// Redacted preview label/tag (never PII).
+    pub tag: String,
+}
+
+/// Comprehensive OCR pipeline diagnostic payload for coordinate verification & debugging (`Stage 10.1.1`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OcrPipelineDiagnostics {
+    /// Diagnostic schema version (`1`).
+    pub schema_version: u32,
+    /// Zero-based inspected page index.
+    pub page_index: PageIndex,
+    /// Coordinate frame used by all reported boxes (`"post_deskew_pre_crop_norm"` or `"source_norm"`).
+    pub coordinate_space: String,
+    /// Complete forward/inverse rotation, deskew, and crop/perspective matrices.
+    pub geometry_transform: Option<PageGeometryTransform>,
+    /// Worst-case round-trip pixel error across `source <-> post_deskew <-> crop`.
+    pub round_trip_max_error_px: f64,
+    /// Ordered preprocessing stage names executed before OCR.
+    pub preprocessing_stages: Vec<String>,
+    /// Raw DBNet detected text polygons transformed into `coordinate_space`.
+    pub dbnet_polygons: Vec<DiagnosticPolygonRegion>,
+    /// Layout-clustered blocks in `coordinate_space`.
+    pub layout_regions: Vec<DiagnosticLayoutRegion>,
+    /// Combined visual overlays (`dbnet_polygon`, `ocr_line`, `layout_block`, `table`, `formula`).
+    pub visual_overlays: Vec<DiagnosticOverlayBox>,
+    /// Canonical `DocumentIr` / `PageIr` serialized JSON snapshot (optional).
+    pub document_ir_snapshot_json: Option<String>,
+    /// Advisory diagnostics / fallback warnings.
+    pub warnings: Vec<String>,
+}
+
+impl OcrPipelineDiagnostics {
+    /// Serializes this diagnostic report to deterministic pretty JSON.
+    pub fn to_json_pretty(&self) -> DocIntelResult<String> {
+        serde_json::to_string_pretty(self).map_err(|err| DocIntelError::EngineFailure {
+            subsystem: "ocr".to_string(),
+            code: "OCR_DIAG_JSON_SERIALIZE".to_string(),
+            detail: err.to_string(),
+        })
+    }
 }

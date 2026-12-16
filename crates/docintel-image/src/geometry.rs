@@ -1,7 +1,9 @@
 //! Projective perspective correction (4-point DLT homography warp) and
 //! coarse-to-fine projection-profile deskewing (`REQ-IMG-003`).
 
-use docintel_types::{CancelToken, DocIntelError, DocIntelResult, NormalizedBBox, ResourceLimits};
+use docintel_types::{
+    CancelToken, DocIntelError, DocIntelResult, NormalizedBBox, ProjectiveMatrix3x3, ResourceLimits,
+};
 
 use crate::crop::{
     crop_image_by_quad, crop_image_to_bounds, detect_dark_margin_bounds, detect_page_boundary,
@@ -157,6 +159,10 @@ pub struct AutoPageGeometryResult {
     pub detected_quad: Option<PageQuad>,
     /// Effective normalized crop bounds applied inside `image`, or `None` when full frame kept.
     pub crop_bounds: Option<NormalizedBBox>,
+    /// Exact normalized projective transform from cropped raster `[0..1]` -> input `[0..1]` (`10.1.1`).
+    pub crop_to_input_norm: ProjectiveMatrix3x3,
+    /// Inverse normalized projective transform from input `[0..1]` -> cropped raster `[0..1]` (`10.1.1`).
+    pub input_to_crop_norm: ProjectiveMatrix3x3,
     /// Confidence from boundary detection (`0.0..=1.0`).
     pub crop_confidence: f32,
     /// `true` if spatial bounds changed due to border crop, perspective flatten, or gutter trim.
@@ -222,6 +228,71 @@ fn compose_normalized_subcrop(
     }
 }
 
+fn exact_subcrop_norm_matrix(
+    src_w: u32,
+    src_h: u32,
+    bounds: &NormalizedBBox,
+) -> ProjectiveMatrix3x3 {
+    let sw = src_w.max(1);
+    let sh = src_h.max(1);
+    let x0 = ((bounds.x0 * sw as f32).floor() as u32).min(sw.saturating_sub(1));
+    let y0 = ((bounds.y0 * sh as f32).floor() as u32).min(sh.saturating_sub(1));
+    let x1 = ((bounds.x1 * sw as f32).ceil() as u32).clamp(x0 + 1, sw);
+    let y1 = ((bounds.y1 * sh as f32).ceil() as u32).clamp(y0 + 1, sh);
+    let cw = f64::from(x1 - x0);
+    let ch = f64::from(y1 - y0);
+    let wf = f64::from(sw);
+    let hf = f64::from(sh);
+    ProjectiveMatrix3x3::from_scale_translate(
+        cw / wf,
+        ch / hf,
+        f64::from(x0) / wf,
+        f64::from(y0) / hf,
+    )
+}
+
+/// Computes normalized forward (`post_deskew -> pre_deskew`) and inverse (`pre_deskew -> post_deskew`)
+/// affine matrices matching [`rotate_image_subpixel`] for a clockwise tilt `skew_angle_deg`.
+#[must_use]
+pub fn compute_deskew_norm_matrices(
+    width_px: u32,
+    height_px: u32,
+    skew_angle_deg: f32,
+) -> (ProjectiveMatrix3x3, ProjectiveMatrix3x3) {
+    if !skew_angle_deg.is_finite() || skew_angle_deg.abs() < 1e-6 || width_px < 2 || height_px < 2 {
+        return (
+            ProjectiveMatrix3x3::identity(),
+            ProjectiveMatrix3x3::identity(),
+        );
+    }
+    // `deskew_image` applies `rotate_image_subpixel(image, -skew_angle_deg)`.
+    let angle = -f64::from(skew_angle_deg).to_radians();
+    let cos_a = angle.cos();
+    let sin_a = angle.sin();
+    let max_x = f64::from(width_px.saturating_sub(1)).max(1.0);
+    let max_y = f64::from(height_px.saturating_sub(1)).max(1.0);
+    let cx = max_x * 0.5;
+    let cy = max_y * 0.5;
+
+    let m_to_pre = ProjectiveMatrix3x3 {
+        entries: [
+            cos_a,
+            (max_y / max_x) * sin_a,
+            (cx * (1.0 - cos_a) - cy * sin_a) / max_x,
+            -(max_x / max_y) * sin_a,
+            cos_a,
+            (cx * sin_a + cy * (1.0 - cos_a)) / max_y,
+            0.0,
+            0.0,
+            1.0,
+        ],
+    };
+    let m_to_post = m_to_pre
+        .invert()
+        .unwrap_or_else(ProjectiveMatrix3x3::identity);
+    (m_to_pre, m_to_post)
+}
+
 /// Automatically detects page borders, flattens keystone perspective, and trims dark
 /// scanner margins / book-gutter strips while preserving clean borderless pages untouched.
 pub fn auto_crop_and_flatten_page(
@@ -236,6 +307,8 @@ pub fn auto_crop_and_flatten_page(
             image: image.clone(),
             detected_quad: None,
             crop_bounds: None,
+            crop_to_input_norm: ProjectiveMatrix3x3::identity(),
+            input_to_crop_norm: ProjectiveMatrix3x3::identity(),
             crop_confidence: 0.0,
             applied_crop: false,
             applied_perspective: false,
@@ -247,6 +320,7 @@ pub fn auto_crop_and_flatten_page(
     let mut current = image.clone();
     let mut detected_quad = None;
     let mut crop_bounds: Option<NormalizedBBox> = None;
+    let mut crop_to_input_norm = ProjectiveMatrix3x3::identity();
     let mut crop_confidence = 0.0_f32;
     let mut applied_crop = false;
     let mut applied_perspective = false;
@@ -258,18 +332,40 @@ pub fn auto_crop_and_flatten_page(
         crop_confidence = det.confidence;
         let area = det.quad.area();
         if det.confidence >= 0.45 && !det.is_full_frame_fallback && area > 0.24 && area < 0.96 {
+            let quad_bbox = det.quad.bounding_box()?;
             if config.enable_perspective_flattening
                 && quad_needs_perspective_rectification(
                     &det.quad,
                     config.perspective_skew_threshold,
                 )
             {
-                current = rectify_perspective(image, &det.quad, limits, cancel)?;
+                let (warped, inv_h_px) =
+                    rectify_perspective_with_homography(image, &det.quad, limits, cancel)?;
+                let norm_to_dst_px = ProjectiveMatrix3x3::from_scale_translate(
+                    f64::from(warped.width.saturating_sub(1)).max(1.0),
+                    f64::from(warped.height.saturating_sub(1)).max(1.0),
+                    0.0,
+                    0.0,
+                );
+                let src_px_to_norm = ProjectiveMatrix3x3::from_scale_translate(
+                    1.0 / f64::from(image.width.max(1)),
+                    1.0 / f64::from(image.height.max(1)),
+                    0.0,
+                    0.0,
+                );
+                crop_to_input_norm = src_px_to_norm
+                    .multiply(&ProjectiveMatrix3x3 {
+                        entries: inv_h_px.entries,
+                    })
+                    .multiply(&norm_to_dst_px);
+                current = warped;
                 applied_perspective = true;
             } else {
+                crop_to_input_norm =
+                    exact_subcrop_norm_matrix(image.width, image.height, &quad_bbox);
                 current = crop_image_by_quad(image, &det.quad, 0.0, cancel)?;
             }
-            crop_bounds = Some(det.quad.bounding_box()?);
+            crop_bounds = Some(quad_bbox);
             applied_crop = true;
         }
     }
@@ -277,6 +373,8 @@ pub fn auto_crop_and_flatten_page(
     if config.enable_gutter_removal && current.width >= 16 && current.height >= 16 {
         if let Some(gutter_box) = detect_dark_margin_bounds(&current, &config.crop_detect, cancel)?
         {
+            let sub_mat = exact_subcrop_norm_matrix(current.width, current.height, &gutter_box);
+            crop_to_input_norm = crop_to_input_norm.multiply(&sub_mat);
             current = crop_image_to_bounds(&current, &gutter_box, cancel)?;
             crop_bounds = Some(compose_normalized_subcrop(crop_bounds, &gutter_box)?);
             applied_gutter_trim = true;
@@ -284,11 +382,16 @@ pub fn auto_crop_and_flatten_page(
         }
     }
 
+    let input_to_crop_norm = crop_to_input_norm
+        .invert()
+        .unwrap_or_else(ProjectiveMatrix3x3::identity);
     let used_clean_fallback = !applied_crop && !applied_perspective && !applied_gutter_trim;
     Ok(AutoPageGeometryResult {
         image: current,
         detected_quad,
         crop_bounds,
+        crop_to_input_norm,
+        input_to_crop_norm,
         crop_confidence,
         applied_crop,
         applied_perspective,
@@ -365,13 +468,13 @@ pub fn compute_homography(
 }
 
 /// Rectifies perspective keystone distortion cleanly by warping `quad` corners onto an upright
-/// destination rectangle with bilinear resampling and `ResourceLimits` checks.
-pub fn rectify_perspective(
+/// destination rectangle, returning both the warped buffer and the inverse pixel homography `dst -> src`.
+pub fn rectify_perspective_with_homography(
     image: &ImageBuffer,
     quad: &PageQuad,
     limits: &ResourceLimits,
     cancel: &CancelToken,
-) -> DocIntelResult<ImageBuffer> {
+) -> DocIntelResult<(ImageBuffer, HomographyMatrix)> {
     cancel.check("perspective_start")?;
     let w_f = image.width as f64;
     let h_f = image.height as f64;
@@ -436,7 +539,20 @@ pub fn rectify_perspective(
         }
     }
 
-    ImageBuffer::new(dst_w, dst_h, image.format, out, image.header.clone())
+    let img = ImageBuffer::new(dst_w, dst_h, image.format, out, image.header.clone())?;
+    Ok((img, inv_h))
+}
+
+/// Rectifies perspective keystone distortion cleanly by warping `quad` corners onto an upright
+/// destination rectangle with bilinear resampling and `ResourceLimits` checks.
+pub fn rectify_perspective(
+    image: &ImageBuffer,
+    quad: &PageQuad,
+    limits: &ResourceLimits,
+    cancel: &CancelToken,
+) -> DocIntelResult<ImageBuffer> {
+    let (img, _) = rectify_perspective_with_homography(image, quad, limits, cancel)?;
+    Ok(img)
 }
 
 /// Estimates document skew angle (`-max_abs_angle_deg..=+max_abs_angle_deg`) via multi-scale

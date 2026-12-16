@@ -4,7 +4,10 @@
 //! normalization, contrast enhancement, and optional adaptive thresholding **without**
 //! washing out or binarizing embedded photographs, logos, or colored diagrams.
 
-use docintel_types::{CancelToken, DocIntelError, DocIntelResult, NormalizedBBox, ResourceLimits};
+use docintel_types::{
+    CancelToken, DocIntelError, DocIntelResult, NormalizedBBox, PageGeometryTransform,
+    ProjectiveMatrix3x3, ResourceLimits,
+};
 
 use crate::crop::PageDetectConfig;
 use crate::denoise::{
@@ -15,8 +18,8 @@ use crate::enhance::{
     synthesize_clean_white_background, SauvolaConfig,
 };
 use crate::geometry::{
-    auto_crop_and_flatten_page, deskew_image, dewarp_book_spine, AutoPageGeometryConfig,
-    BookDewarpConfig, DeskewConfig,
+    auto_crop_and_flatten_page, compute_deskew_norm_matrices, deskew_image, dewarp_book_spine,
+    AutoPageGeometryConfig, BookDewarpConfig, DeskewConfig,
 };
 use crate::illumination::{correct_uneven_illumination, ShadowRemovalConfig};
 use crate::sharpen::{deblur_document_image, DeblurConfig};
@@ -232,6 +235,8 @@ pub struct ColorRegionMask {
 pub struct OcrPreprocessResult {
     /// Preprocessed RGB8 image ready for OCR detection & recognition.
     pub image: ImageBuffer,
+    /// Complete reversible coordinate mapping across `source <-> post_deskew_pre_crop <-> cropped` (`10.1.1`).
+    pub geometry_transform: PageGeometryTransform,
     /// Coarse `0°`/`90°`/`180°`/`270°` rotation applied.
     pub applied_coarse_rotation: CoarseOrientation,
     /// Fine deskew angle applied in degrees.
@@ -681,6 +686,8 @@ pub fn preprocess_for_ocr(
     )?;
 
     // 1. Optional 90°/270° coarse orientation normalization.
+    let source_w = img.width;
+    let source_h = img.height;
     let mut applied_coarse_rotation = CoarseOrientation::Deg0;
     if config.auto_orient_90 {
         cancel.check("ocr_preprocess_orient")?;
@@ -692,21 +699,29 @@ pub fn preprocess_for_ocr(
         stages_executed.push("coarse_orient");
     }
 
-    // 2. Optional fine deskew (±15°).
+    // 2. Optional fine deskew (±15°). Track exact pixel-level post_deskew dimensions & angle.
     let mut applied_deskew_deg = 0.0f32;
+    let mut applied_deskew_rotation_deg = 0.0f32;
     if config.deskew {
         cancel.check("ocr_preprocess_deskew")?;
         let deskewed = deskew_image(&current, &DeskewConfig::default(), limits, cancel)?;
         applied_deskew_deg = deskewed.estimate.skew_angle_deg;
+        if deskewed.applied_rotation {
+            applied_deskew_rotation_deg = deskewed.estimate.skew_angle_deg;
+        }
         current = deskewed.image;
         stages_executed.push("deskew");
     }
+    let post_deskew_w = current.width;
+    let post_deskew_h = current.height;
 
     // 3. Optional auto page-border crop, dark-margin/book-gutter removal, & perspective flattening
     // (with clean-page fallback when borders are already tight white paper).
     let mut applied_crop_bounds = None;
     let mut applied_perspective_rectification = false;
     let mut applied_gutter_trim = false;
+    let mut crop_to_post_deskew_norm = ProjectiveMatrix3x3::identity();
+    let mut post_deskew_to_crop_norm = ProjectiveMatrix3x3::identity();
     if config.auto_crop_page || config.remove_dark_margins || config.rectify_perspective {
         cancel.check("ocr_preprocess_crop_flatten")?;
         let geom_cfg = AutoPageGeometryConfig {
@@ -721,12 +736,16 @@ pub fn preprocess_for_ocr(
         applied_crop_bounds = geom.crop_bounds;
         applied_perspective_rectification = geom.applied_perspective;
         applied_gutter_trim = geom.applied_gutter_trim;
+        crop_to_post_deskew_norm = geom.crop_to_input_norm;
+        post_deskew_to_crop_norm = geom.input_to_crop_norm;
         if geom.applied_crop || geom.applied_perspective || geom.applied_gutter_trim {
             stages_executed.push("auto_crop_flatten");
         } else {
             stages_executed.push("crop_clean_fallback");
         }
     }
+    let cropped_w = current.width;
+    let cropped_h = current.height;
 
     // 4. Optional noise removal.
     if config.denoise {
@@ -854,8 +873,45 @@ pub fn preprocess_for_ocr(
         })?;
     }
 
+    let coarse_to_source_norm = match applied_coarse_rotation {
+        CoarseOrientation::Deg0 => ProjectiveMatrix3x3::identity(),
+        CoarseOrientation::Deg90Cw => ProjectiveMatrix3x3 {
+            entries: [0.0, 1.0, 0.0, -1.0, 0.0, 1.0, 0.0, 0.0, 1.0],
+        },
+        CoarseOrientation::Deg180 => ProjectiveMatrix3x3 {
+            entries: [-1.0, 0.0, 1.0, 0.0, -1.0, 1.0, 0.0, 0.0, 1.0],
+        },
+        CoarseOrientation::Deg270Cw => ProjectiveMatrix3x3 {
+            entries: [0.0, -1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+        },
+    };
+    let (deskew_to_oriented_norm, _) =
+        compute_deskew_norm_matrices(post_deskew_w, post_deskew_h, applied_deskew_rotation_deg);
+    let post_deskew_to_source_norm = coarse_to_source_norm.multiply(&deskew_to_oriented_norm);
+    let source_to_post_deskew_norm = post_deskew_to_source_norm
+        .invert()
+        .unwrap_or_else(ProjectiveMatrix3x3::identity);
+
+    let geometry_transform = PageGeometryTransform {
+        source_width_px: source_w,
+        source_height_px: source_h,
+        post_deskew_width_px: post_deskew_w,
+        post_deskew_height_px: post_deskew_h,
+        cropped_width_px: cropped_w,
+        cropped_height_px: cropped_h,
+        coarse_rotation_deg: applied_coarse_rotation.degrees_cw(),
+        deskew_angle_deg: applied_deskew_rotation_deg,
+        crop_bounds: applied_crop_bounds,
+        applied_perspective: applied_perspective_rectification,
+        crop_to_post_deskew_norm,
+        post_deskew_to_crop_norm,
+        post_deskew_to_source_norm,
+        source_to_post_deskew_norm,
+    };
+
     Ok(OcrPreprocessResult {
         image: current,
+        geometry_transform,
         applied_coarse_rotation,
         applied_deskew_deg,
         applied_crop_bounds,
@@ -1227,6 +1283,51 @@ mod tests {
         // Thin diagram line stays visibly darker than paper
         let diag_px = out.image.data[((110 * w + 120) * 3) as usize];
         assert!(diag_px <= 175, "diagram stroke erased: {diag_px}");
+        Ok(())
+    }
+
+    #[test]
+    fn preprocess_for_ocr_tracks_unified_post_deskew_transform_under_2px() -> DocIntelResult<()> {
+        let cancel = CancelToken::new();
+        let limits = ResourceLimits::desktop_default();
+        let (w, h) = (360_u32, 480_u32);
+        let mut rgb = vec![28_u8; (w * h * 3) as usize];
+        // Bright book paper shifted inside dark outer margins (12% L/R, 8% T/B) with 4° tilt text
+        for y in 40..(h - 40) {
+            for x in 44..(w - 44) {
+                let off = ((y * w + x) * 3) as usize;
+                rgb[off] = 246;
+                rgb[off + 1] = 246;
+                rgb[off + 2] = 246;
+            }
+        }
+        for row in [100_i32, 160, 220, 280, 340] {
+            for x in 70..(w - 70) {
+                let dy = ((x as f32 - 180.0) * (4.0_f32).to_radians().tan()).round() as i32;
+                for t in 0..4 {
+                    let yy = (row + dy + t).clamp(45, h as i32 - 45) as u32;
+                    let off = ((yy * w + x) * 3) as usize;
+                    rgb[off] = 24;
+                    rgb[off + 1] = 24;
+                    rgb[off + 2] = 24;
+                }
+            }
+        }
+        let img = ImageBuffer::new(w, h, PixelFormat::Rgb8, rgb, None)?;
+        let res = preprocess_for_ocr(
+            &img,
+            &OcrPreprocessConfig::restoration_defaults(),
+            &limits,
+            &cancel,
+        )?;
+        let err = res.geometry_transform.round_trip_max_error_px();
+        assert!(
+            err < 2.0,
+            "expected <2px round-trip coordinate error, got {err:.4}px (transform={:?})",
+            res.geometry_transform
+        );
+        assert_eq!(res.geometry_transform.source_width_px, w);
+        assert_eq!(res.geometry_transform.source_height_px, h);
         Ok(())
     }
 }
