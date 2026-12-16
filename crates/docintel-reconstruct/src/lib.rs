@@ -34,9 +34,10 @@ pub use media_tables::{
     PreserveMediaConfig, PreservedFigure, PreservedTableDescriptor,
 };
 pub use page_layout::{
-    pt_to_emu, pt_to_twips, solve_document_layout, BlockRectPt, LayoutSolverSummary,
-    PageGeometryPt, PageLayoutConfig, SolvedBlockPlacement, SolvedDocumentLayout, SolvedLayoutZone,
-    SolvedPageLayout, EMUS_PER_PT, TWIPS_PER_PT,
+    infer_block_alignment, pt_to_emu, pt_to_twips, solve_document_layout, BlockRectPt,
+    LayoutSolverSummary, PageGeometryPt, PageLayoutConfig, SolvedBlockPlacement,
+    SolvedDocumentLayout, SolvedLayoutZone, SolvedPageLayout, TextAlignment, EMUS_PER_PT,
+    TWIPS_PER_PT,
 };
 pub use pdf_emitter::{emit_reconstructed_pdf, EmittedPdfArtifact, PdfEmitConfig};
 pub use table_export::{
@@ -44,15 +45,16 @@ pub use table_export::{
     extract_document_table_sheets, ExtractedTableSheet, TableExportFormat, TableMergeSpan,
 };
 pub use text_blocks::{
-    extract_block_plain_text, extract_document_outline, parse_list_marker,
+    extract_block_plain_text, extract_document_outline, is_caption_text, parse_list_marker,
     reconstruct_semantic_text, HeadingOutlineEntry, ParsedListMarker, ReconstructTextConfig,
     ReconstructedTextResult, SemanticTextStats,
 };
 pub use typography::{
     builtin_fallback_font_bytes, embed_sfnt_font_in_pdf, encode_text_as_glyph_ids_be,
-    estimate_document_typography, parse_pdf_font_descriptor, parse_sfnt_font_metrics,
-    DocumentTypographyMap, FallbackFontAsset, FallbackFontRole, FontGenericFamily, FontStyleSpec,
-    OflFallbackCatalog, ResolvedBlockTypography, SfntFontMetrics, TypographyStats,
+    estimate_document_typography, heading_font_size_pt, parse_pdf_font_descriptor,
+    parse_sfnt_font_metrics, resolve_block_presentation, DocumentTypographyMap, FallbackFontAsset,
+    FallbackFontRole, FontGenericFamily, FontStyleSpec, InlineTextRun, OflFallbackCatalog,
+    ResolvedBlockPresentation, ResolvedBlockTypography, SfntFontMetrics, TypographyStats,
 };
 
 use docintel_types::SubsystemInfo;

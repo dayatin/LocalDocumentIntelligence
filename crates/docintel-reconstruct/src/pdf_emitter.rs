@@ -16,11 +16,15 @@ use flate2::Compression;
 use pdf_writer::{Content, Filter, Finish, Name, Pdf, Rect, Ref, Str, TextStr};
 use serde::{Deserialize, Serialize};
 
-use crate::page_layout::{PageGeometryPt, SolvedBlockPlacement, SolvedDocumentLayout};
-use crate::text_blocks::{extract_block_plain_text, extract_document_outline};
+use crate::page_layout::{
+    infer_block_alignment, PageGeometryPt, SolvedBlockPlacement, SolvedDocumentLayout,
+    TextAlignment,
+};
+use crate::text_blocks::extract_document_outline;
 use crate::typography::{
-    embed_sfnt_font_in_pdf, encode_text_as_glyph_ids_be, DocumentTypographyMap, FallbackFontAsset,
-    FallbackFontRole, OflFallbackCatalog, ResolvedBlockTypography,
+    embed_sfnt_font_in_pdf, encode_text_as_glyph_ids_be, resolve_block_presentation,
+    DocumentTypographyMap, FallbackFontAsset, FallbackFontRole, InlineTextRun, OflFallbackCatalog,
+    ResolvedBlockTypography,
 };
 
 /// Configuration governing editable reconstructed PDF generation (`REQ-REC-006`).
@@ -95,8 +99,23 @@ pub fn emit_reconstructed_pdf(
     let info_id = Ref::new(3);
     let mut next_id = 4i32;
 
-    // 1. Determine distinct FallbackFontRoles referenced (always include SansRegular as baseline).
-    let mut used_roles: Vec<FallbackFontRole> = vec![FallbackFontRole::SansRegular];
+    let typo_lookup: HashMap<(u32, u32), &ResolvedBlockTypography> = typography
+        .map(|t| {
+            t.blocks
+                .iter()
+                .map(|b| ((b.page_index.0, b.reading_order), b))
+                .collect()
+        })
+        .unwrap_or_default();
+    let body_pt = typography.map(|t| t.body_font_size_pt).unwrap_or(11.0);
+
+    // 1. Determine distinct FallbackFontRoles referenced across typography + inline styled runs.
+    let mut used_roles: Vec<FallbackFontRole> = vec![
+        FallbackFontRole::SansRegular,
+        FallbackFontRole::SansBold,
+        FallbackFontRole::SansItalic,
+        FallbackFontRole::MonoRegular,
+    ];
     if let Some(typo) = typography {
         for r in &typo.stats.fallback_roles_used {
             if !used_roles.contains(r) {
@@ -104,11 +123,37 @@ pub fn emit_reconstructed_pdf(
             }
         }
     }
-    if !used_roles.contains(&FallbackFontRole::SansBold) {
-        used_roles.push(FallbackFontRole::SansBold);
-    }
-    if !used_roles.contains(&FallbackFontRole::MonoRegular) {
-        used_roles.push(FallbackFontRole::MonoRegular);
+    for solved_page in &layout.pages {
+        for placement in solved_page
+            .header_blocks
+            .iter()
+            .chain(solved_page.body_blocks.iter())
+            .chain(solved_page.footer_blocks.iter())
+        {
+            let b_typo = typo_lookup
+                .get(&(
+                    solved_page.geometry.page_index.0,
+                    placement.source_reading_order,
+                ))
+                .copied()
+                .or_else(|| {
+                    typo_lookup
+                        .get(&(
+                            solved_page.geometry.page_index.0,
+                            placement.solved_reading_order,
+                        ))
+                        .copied()
+                });
+            let pres = resolve_block_presentation(&placement.block.kind, b_typo, body_pt);
+            if !used_roles.contains(&pres.base_role) {
+                used_roles.push(pres.base_role);
+            }
+            for r in &pres.runs {
+                if !used_roles.contains(&r.role) {
+                    used_roles.push(r.role);
+                }
+            }
+        }
     }
 
     let mut font_refs: BTreeMap<FallbackFontRole, (String, Ref, &FallbackFontAsset)> =
@@ -192,15 +237,6 @@ pub fn emit_reconstructed_pdf(
         xobj.finish();
     }
 
-    let typo_lookup: HashMap<(u32, u32), &ResolvedBlockTypography> = typography
-        .map(|t| {
-            t.blocks
-                .iter()
-                .map(|b| ((b.page_index.0, b.reading_order), b))
-                .collect()
-        })
-        .unwrap_or_default();
-
     // 3. Emit page streams and page dictionary entries.
     let mut page_ids = Vec::with_capacity(layout.pages.len().max(1));
     let mut tables_drawn_count = 0u32;
@@ -273,6 +309,7 @@ pub fn emit_reconstructed_pdf(
                     &mut content,
                     placement,
                     b_typo,
+                    body_pt,
                     geom,
                     &font_refs,
                     &mut unicode_atlas,
@@ -423,6 +460,7 @@ fn draw_placement_to_pdf_stream<'a>(
     content: &mut Content,
     placement: &SolvedBlockPlacement,
     typo: Option<&ResolvedBlockTypography>,
+    body_pt: f32,
     geom: &PageGeometryPt,
     font_refs: &BTreeMap<FallbackFontRole, (String, Ref, &FallbackFontAsset)>,
     unicode_atlas: &mut UnicodeType3Atlas,
@@ -432,32 +470,11 @@ fn draw_placement_to_pdf_stream<'a>(
 ) -> bool {
     let rect = &placement.rect_pt;
     let [llx, lly, _urx, ury] = rect.to_pdf_bottom_up(geom.height_pt);
-    let default_role = match &placement.block.kind {
-        BlockKind::Heading { .. } => FallbackFontRole::SansBold,
-        BlockKind::Formula { .. } => FallbackFontRole::MonoRegular,
-        _ => FallbackFontRole::SansRegular,
-    };
-    let role = typo
-        .map(|t| t.block_style.fallback_role)
-        .unwrap_or(default_role);
-    let font_size_pt = typo
-        .map(|t| t.block_style.font_size_pt)
-        .unwrap_or_else(|| match &placement.block.kind {
-            BlockKind::Heading { level: 1, .. } => 18.0,
-            BlockKind::Heading { level: 2, .. } => 14.0,
-            BlockKind::Heading { .. } => 12.0,
-            BlockKind::HeaderFooter { .. } => 9.0,
-            _ => 11.0,
-        });
+    let pres = resolve_block_presentation(&placement.block.kind, typo, body_pt);
 
     match &placement.block.kind {
         BlockKind::Figure { blob_ref } => {
-            if let Some((key, prep)) = img_objects.get_key_value(blob_ref) {
-                let _ = key;
-                // Leak-free lifetime borrow directly from `img_objects` via static string lookup in map:
-                // We can store `r_name` onto `page_img_refs` by looking up static ref in `img_objects` (`'a` matches `img_objects` borrow? Actually let's check lifetime: passing `'a` reference cleanly from `img_objects`).
-                //Wait: borrow lifetime `'a` works if `img_objects` has lifetime `'a`! Notice `img_objects` here is `&'a HashMap`.
-                // Wait: in signature `img_objects` needs `'a`. Let's use `&'a HashMap`!
+            if let Some((_key, prep)) = img_objects.get_key_value(blob_ref) {
                 if !page_img_refs
                     .iter()
                     .any(|(n, _)| *n == prep.resource_name.as_str())
@@ -479,12 +496,32 @@ fn draw_placement_to_pdf_stream<'a>(
             false
         }
         BlockKind::Table { rows, cols, cells } => {
-            let r_cnt = (*rows).max(1) as f32;
-            let c_cnt = (*cols).max(1) as f32;
+            let r_cnt_usize = usize::try_from((*rows).max(1)).unwrap_or(1);
+            let c_cnt_usize = usize::try_from((*cols).max(1)).unwrap_or(1);
+            let r_cnt = r_cnt_usize as f32;
+            let c_cnt = c_cnt_usize as f32;
             let total_w = rect.width_pt.max(60.0);
             let total_h = rect.height_pt.max(24.0);
             let col_w = total_w / c_cnt;
             let row_h = total_h / r_cnt;
+
+            // Map every logical cell slot `(r, c)` to its owning anchor `(anchor_r, anchor_c)` so
+            // grid stroke segments skip interior borders of merged `col_span` / `row_span` cells.
+            let mut owner_grid: Vec<Vec<Option<(u32, u32)>>> =
+                vec![vec![None; c_cnt_usize]; r_cnt_usize];
+            for cell in cells {
+                let r_end = (cell.row + cell.row_span.max(1)).min(*rows);
+                let c_end = (cell.col + cell.col_span.max(1)).min(*cols);
+                for r in cell.row..r_end {
+                    for c in cell.col..c_end {
+                        if let (Ok(ri), Ok(ci)) = (usize::try_from(r), usize::try_from(c)) {
+                            if ri < r_cnt_usize && ci < c_cnt_usize {
+                                owner_grid[ri][ci] = Some((cell.row, cell.col));
+                            }
+                        }
+                    }
+                }
+            }
 
             if config.draw_table_rules {
                 // Header row light slate fill (`#F1F5F9`).
@@ -496,31 +533,45 @@ fn draw_placement_to_pdf_stream<'a>(
                     content.restore_state();
                 }
 
-                // Grid border stroke.
+                // Merge-aware vector border strokes.
                 content.save_state();
                 content.set_stroke_rgb(0.58, 0.64, 0.72);
                 content.set_line_width(0.6);
                 content.rect(llx, lly, total_w, total_h);
-                for r in 1..(*rows) {
+                for r in 1..r_cnt_usize {
                     let y = ury - (r as f32) * row_h;
-                    content.move_to(llx, y);
-                    content.line_to(llx + total_w, y);
+                    for c in 0..c_cnt_usize {
+                        let same_owner =
+                            owner_grid[r][c].is_some() && owner_grid[r][c] == owner_grid[r - 1][c];
+                        if !same_owner {
+                            let x0 = llx + (c as f32) * col_w;
+                            content.move_to(x0, y);
+                            content.line_to(x0 + col_w, y);
+                        }
+                    }
                 }
-                for c in 1..(*cols) {
+                for c in 1..c_cnt_usize {
                     let x = llx + (c as f32) * col_w;
-                    content.move_to(x, lly);
-                    content.line_to(x, ury);
+                    for (r, row_owners) in owner_grid.iter().enumerate() {
+                        let same_owner =
+                            row_owners[c].is_some() && row_owners[c] == row_owners[c - 1];
+                        if !same_owner {
+                            let y_top = ury - (r as f32) * row_h;
+                            content.move_to(x, y_top - row_h);
+                            content.line_to(x, y_top);
+                        }
+                    }
                 }
                 content.stroke();
                 content.restore_state();
             }
 
-            let cell_role = if role.is_bold() {
-                FallbackFontRole::SansRegular
+            let cell_base_role = if pres.base_role.is_bold() {
+                pres.base_role.with_style(false, pres.base_role.is_italic())
             } else {
-                role
+                pres.base_role
             };
-            let cell_font_sz = font_size_pt.clamp(7.0, 10.5);
+            let cell_font_sz = pres.font_size_pt.clamp(7.0, 10.5);
             for cell in cells {
                 let text: String = cell
                     .spans
@@ -532,38 +583,134 @@ fn draw_placement_to_pdf_stream<'a>(
                 if text.is_empty() {
                     continue;
                 }
+                let is_header_row = cell.row == 0 && *rows >= 2;
+                let cell_role = if is_header_row {
+                    cell_base_role.with_style(true, false)
+                } else {
+                    cell_base_role
+                };
+                let cell_color = if is_header_row {
+                    [0.05, 0.08, 0.14]
+                } else {
+                    [0.10, 0.12, 0.16]
+                };
+                let cell_runs = [InlineTextRun {
+                    text,
+                    role: cell_role,
+                    is_bold: cell_role.is_bold(),
+                    is_italic: cell_role.is_italic(),
+                    is_monospace: false,
+                    color_rgb: cell_color,
+                }];
                 let cell_x = llx + (cell.col as f32) * col_w + 3.0;
-                let cell_top = ury - (cell.row as f32) * row_h - cell_font_sz - 2.0;
+                let cell_top = (ury - (cell.row as f32) * row_h - 2.0).max(lly + 4.0);
                 let cell_max_w = (col_w * (cell.col_span.max(1) as f32) - 6.0).max(16.0);
-                draw_wrapped_text_lines(
+                let cell_max_h = (row_h * (cell.row_span.max(1) as f32) - 3.0).max(8.0);
+                draw_styled_text_lines(
                     content,
-                    &text,
+                    &cell_runs,
                     cell_x,
-                    cell_top.max(lly + 2.0),
+                    cell_top,
                     cell_max_w,
+                    cell_max_h,
                     cell_font_sz,
-                    if cell.row == 0 && *rows >= 2 {
-                        FallbackFontRole::SansBold
-                    } else {
-                        cell_role
-                    },
+                    cell_role,
+                    TextAlignment::Left,
                     font_refs,
                     unicode_atlas,
                 );
             }
             true
         }
-        _ => {
-            let text = extract_block_plain_text(&placement.block.kind);
-            if !text.trim().is_empty() {
-                draw_wrapped_text_lines(
+        BlockKind::ListItem { .. } => {
+            if !pres.runs.is_empty() {
+                let hang_pt = 14.0f32.min((rect.width_pt * 0.25).max(8.0));
+                let body_max_w = (rect.width_pt - hang_pt).max(20.0);
+                let avail_h = (rect.height_pt + 2.0).max(pres.font_size_pt * 1.4);
+                let eff_pt = draw_styled_text_lines(
                     content,
-                    &text,
+                    &pres.runs,
+                    llx + hang_pt,
+                    ury,
+                    body_max_w,
+                    avail_h,
+                    pres.font_size_pt,
+                    pres.base_role,
+                    TextAlignment::Left,
+                    font_refs,
+                    unicode_atlas,
+                );
+                if let Some(marker) = &pres.list_marker {
+                    let marker_role = pres.base_role.with_style(true, false);
+                    let marker_run = [InlineTextRun {
+                        text: marker.clone(),
+                        role: marker_role,
+                        is_bold: true,
+                        is_italic: false,
+                        is_monospace: false,
+                        color_rgb: [0.08, 0.10, 0.14],
+                    }];
+                    draw_styled_text_lines(
+                        content,
+                        &marker_run,
+                        llx,
+                        ury,
+                        hang_pt,
+                        avail_h,
+                        eff_pt,
+                        marker_role,
+                        TextAlignment::Left,
+                        font_refs,
+                        unicode_atlas,
+                    );
+                }
+            }
+            false
+        }
+        BlockKind::HeaderFooter { is_header, .. } => {
+            if !pres.runs.is_empty() {
+                // Subtle hairline rule separating running header/footer cleanly from body flow.
+                let rule_y = if *is_header { lly - 2.0 } else { ury + 2.0 };
+                if rule_y > 6.0 && rule_y < geom.height_pt - 6.0 {
+                    content.save_state();
+                    content.set_stroke_rgb(0.82, 0.85, 0.90);
+                    content.set_line_width(0.45);
+                    content.move_to(geom.margin_left_pt, rule_y);
+                    content.line_to(geom.width_pt - geom.margin_right_pt, rule_y);
+                    content.stroke();
+                    content.restore_state();
+                }
+                let align = infer_block_alignment(placement, geom);
+                draw_styled_text_lines(
+                    content,
+                    &pres.runs,
                     llx,
                     ury,
                     rect.width_pt.max(24.0),
-                    font_size_pt,
-                    role,
+                    (rect.height_pt + 2.0).max(12.0),
+                    pres.font_size_pt,
+                    pres.base_role,
+                    align,
+                    font_refs,
+                    unicode_atlas,
+                );
+            }
+            false
+        }
+        _ => {
+            if !pres.runs.is_empty() {
+                let align = infer_block_alignment(placement, geom);
+                let avail_h = (ury - 1.5).max(rect.height_pt).max(12.0);
+                draw_styled_text_lines(
+                    content,
+                    &pres.runs,
+                    llx,
+                    ury,
+                    rect.width_pt.max(24.0),
+                    avail_h,
+                    pres.font_size_pt,
+                    pres.base_role,
+                    align,
                     font_refs,
                     unicode_atlas,
                 );
@@ -573,110 +720,209 @@ fn draw_placement_to_pdf_stream<'a>(
     }
 }
 
+#[derive(Clone)]
+struct StyledWord {
+    text: String,
+    role: FallbackFontRole,
+    color_rgb: [f32; 3],
+    space_before: bool,
+}
+
+/// Wraps and renders styled inline tokens aligned cleanly (`Left`/`Center`/`Right`) using real TTF `hmtx` widths.
 #[allow(clippy::too_many_arguments)]
-fn draw_wrapped_text_lines(
+fn draw_styled_text_lines(
     content: &mut Content,
-    text: &str,
+    runs: &[InlineTextRun],
     x_pt: f32,
     box_top_y_pt: f32,
     max_width_pt: f32,
+    max_height_pt: f32,
     font_size_pt: f32,
-    preferred_role: FallbackFontRole,
+    base_role: FallbackFontRole,
+    align: TextAlignment,
     font_refs: &BTreeMap<FallbackFontRole, (String, Ref, &FallbackFontAsset)>,
     unicode_atlas: &mut UnicodeType3Atlas,
-) {
-    let selected = font_refs
-        .get(&preferred_role)
-        .or_else(|| font_refs.get(&FallbackFontRole::SansRegular))
-        .or_else(|| font_refs.values().next());
+) -> f32 {
+    let lookup_asset = |role: FallbackFontRole| -> Option<&FallbackFontAsset> {
+        font_refs
+            .get(&role)
+            .or_else(|| font_refs.get(&base_role))
+            .or_else(|| font_refs.get(&FallbackFontRole::SansRegular))
+            .or_else(|| font_refs.values().next())
+            .map(|s| s.2)
+    };
 
-    let normalized_txt = normalize_for_embedded_font(text, selected.map(|s| s.2));
-    let asset_opt = selected.map(|s| s.2);
+    // Split inline runs into atomic styled words while remembering whitespace separation across run boundaries.
+    let mut words: Vec<StyledWord> = Vec::new();
+    let mut prev_ended_with_ws = false;
+    for (r_idx, run) in runs.iter().enumerate() {
+        let asset_opt = lookup_asset(run.role);
+        let norm = normalize_for_embedded_font(&run.text, asset_opt);
+        let starts_ws = norm.starts_with(char::is_whitespace);
+        let ends_ws = norm.ends_with(char::is_whitespace);
+        for (w_idx, w) in norm.split_whitespace().enumerate() {
+            let need_space = if words.is_empty() {
+                false
+            } else if w_idx > 0 {
+                true
+            } else {
+                r_idx > 0 && (starts_ws || prev_ended_with_ws)
+            };
+            words.push(StyledWord {
+                text: w.to_string(),
+                role: run.role,
+                color_rgb: run.color_rgb,
+                space_before: need_space,
+            });
+        }
+        prev_ended_with_ws = ends_ws;
+    }
+
+    if words.is_empty() {
+        return font_size_pt.max(4.0);
+    }
+
+    type StyledSegment = (String, FallbackFontRole, [f32; 3]);
+    type StyledWrappedLine = (Vec<StyledSegment>, f32);
+
+    let wrap_styled = |pt: f32| -> Vec<StyledWrappedLine> {
+        let mut lines: Vec<StyledWrappedLine> = Vec::new();
+        let mut cur_segs: Vec<StyledSegment> = Vec::new();
+        let mut cur_w = 0.0f32;
+        let limit_w = max_width_pt.max(8.0);
+
+        for w in &words {
+            let asset_opt = lookup_asset(w.role);
+            let piece = if cur_segs.is_empty() || !w.space_before {
+                w.text.clone()
+            } else {
+                format!(" {}", w.text)
+            };
+            let piece_w = measure_rendered_line_pt(&piece, pt, asset_opt);
+            if !cur_segs.is_empty() && cur_w + piece_w > limit_w {
+                lines.push((cur_segs, cur_w));
+                let fresh_w = measure_rendered_line_pt(&w.text, pt, asset_opt);
+                cur_segs = vec![(w.text.clone(), w.role, w.color_rgb)];
+                cur_w = fresh_w;
+            } else {
+                if let Some(last) = cur_segs.last_mut() {
+                    if last.1 == w.role && last.2 == w.color_rgb {
+                        last.0.push_str(&piece);
+                    } else {
+                        cur_segs.push((piece, w.role, w.color_rgb));
+                    }
+                } else {
+                    cur_segs.push((piece, w.role, w.color_rgb));
+                }
+                cur_w += piece_w;
+            }
+        }
+        if !cur_segs.is_empty() {
+            lines.push((cur_segs, cur_w));
+        }
+        lines
+    };
+
+    let base_asset = lookup_asset(base_role);
     let mut eff_font_size_pt = font_size_pt.max(4.0);
-    let mut lines = wrap_text_for_width(&normalized_txt, max_width_pt, eff_font_size_pt, asset_opt);
-    let mut leading = asset_opt
+    let mut wrapped = wrap_styled(eff_font_size_pt);
+    let mut leading = base_asset
         .map(|a| a.metrics.measure_line_height_pt(eff_font_size_pt))
         .unwrap_or(eff_font_size_pt * 1.25)
         .max(eff_font_size_pt * 1.05);
 
-    let avail_h_pt = (box_top_y_pt - 1.5).max(8.0);
+    let avail_h_pt = max_height_pt.min((box_top_y_pt - 1.5).max(8.0)).max(8.0);
     while eff_font_size_pt > 4.0 {
-        let max_line_w = lines
-            .iter()
-            .map(|l| measure_rendered_line_pt(l, eff_font_size_pt, asset_opt))
-            .fold(0.0f32, f32::max);
-        let fits_h = (lines.len() as f32) * leading <= avail_h_pt;
+        let max_line_w = wrapped.iter().map(|(_, w)| *w).fold(0.0f32, f32::max);
+        let fits_h = (wrapped.len() as f32) * leading <= avail_h_pt;
         let fits_w = max_line_w <= max_width_pt.max(8.0);
         if fits_h && fits_w {
             break;
         }
-        eff_font_size_pt = (eff_font_size_pt * 0.78).max(4.0);
-        lines = wrap_text_for_width(&normalized_txt, max_width_pt, eff_font_size_pt, asset_opt);
-        leading = asset_opt
+        eff_font_size_pt = (eff_font_size_pt * 0.80).max(4.0);
+        wrapped = wrap_styled(eff_font_size_pt);
+        leading = base_asset
             .map(|a| a.metrics.measure_line_height_pt(eff_font_size_pt))
             .unwrap_or(eff_font_size_pt * 1.25)
             .max(eff_font_size_pt * 1.05);
     }
 
     let start_y_pt = (box_top_y_pt - eff_font_size_pt * 0.85).max(1.5);
-
     content.save_state();
-    content.set_fill_rgb(0.08, 0.10, 0.14);
 
-    for (idx, line) in lines.iter().enumerate() {
+    for (idx, (segs, line_w)) in wrapped.iter().enumerate() {
         let line_y = start_y_pt - (idx as f32) * leading;
         if line_y < 0.5 {
             break;
         }
-        content.begin_text();
-        content.next_line(x_pt, line_y);
-
-        let is_primary_char = |ch: char| -> bool {
-            match selected {
-                Some((_, _, asset)) => asset.metrics.cmap.contains_key(&(ch as u32)),
-                None => ch.is_ascii() && !ch.is_control(),
-            }
+        let line_x = match align {
+            TextAlignment::Left => x_pt,
+            TextAlignment::Center => x_pt + ((max_width_pt - *line_w).max(0.0)) * 0.5,
+            TextAlignment::Right => x_pt + (max_width_pt - *line_w).max(0.0),
         };
 
-        let mut pos = 0usize;
-        while pos < line.len() {
-            let Some(ch0) = line[pos..].chars().next() else {
-                break;
+        let mut last_color: Option<[f32; 3]> = None;
+        content.begin_text();
+        content.next_line(line_x, line_y);
+
+        for (seg_text, role, color) in segs {
+            if last_color != Some(*color) {
+                content.set_fill_rgb(color[0], color[1], color[2]);
+                last_color = Some(*color);
+            }
+            let selected = font_refs
+                .get(role)
+                .or_else(|| font_refs.get(&base_role))
+                .or_else(|| font_refs.get(&FallbackFontRole::SansRegular))
+                .or_else(|| font_refs.values().next());
+            let is_primary_char = |ch: char| -> bool {
+                match selected {
+                    Some((_, _, asset)) => asset.metrics.cmap.contains_key(&(ch as u32)),
+                    None => ch.is_ascii() && !ch.is_control(),
+                }
             };
-            let primary = is_primary_char(ch0);
-            let start = pos;
-            pos += ch0.len_utf8();
-            while pos < line.len() {
-                if let Some(ch) = line[pos..].chars().next() {
-                    if is_primary_char(ch) != primary {
+
+            let mut pos = 0usize;
+            while pos < seg_text.len() {
+                let Some(ch0) = seg_text[pos..].chars().next() else {
+                    break;
+                };
+                let primary = is_primary_char(ch0);
+                let start = pos;
+                pos += ch0.len_utf8();
+                while pos < seg_text.len() {
+                    if let Some(ch) = seg_text[pos..].chars().next() {
+                        if is_primary_char(ch) != primary {
+                            break;
+                        }
+                        pos += ch.len_utf8();
+                    } else {
                         break;
                     }
-                    pos += ch.len_utf8();
-                } else {
-                    break;
                 }
-            }
-            let seg = &line[start..pos];
-            if primary {
-                if let Some((res_name, _, asset)) = selected {
-                    content.set_font(Name(res_name.as_bytes()), eff_font_size_pt);
-                    let encoded = encode_text_as_glyph_ids_be(seg, asset);
-                    content.show(Str(&encoded));
+                let chunk = &seg_text[start..pos];
+                if primary {
+                    if let Some((res_name, _, asset)) = selected {
+                        content.set_font(Name(res_name.as_bytes()), eff_font_size_pt);
+                        let encoded = encode_text_as_glyph_ids_be(chunk, asset);
+                        content.show(Str(&encoded));
+                    } else {
+                        content.set_font(Name(b"F0"), eff_font_size_pt);
+                        content.show(Str(chunk.as_bytes()));
+                    }
                 } else {
-                    content.set_font(Name(b"F0"), eff_font_size_pt);
-                    content.show(Str(seg.as_bytes()));
-                }
-            } else {
-                for (plane_idx, codes) in unicode_atlas.encode_runs(seg) {
-                    let u_name = format!("{OCR_UNICODE_FONT_PREFIX}{plane_idx}");
-                    content.set_font(Name(u_name.as_bytes()), eff_font_size_pt);
-                    content.show(Str(&codes));
+                    for (plane_idx, codes) in unicode_atlas.encode_runs(chunk) {
+                        let u_name = format!("{OCR_UNICODE_FONT_PREFIX}{plane_idx}");
+                        content.set_font(Name(u_name.as_bytes()), eff_font_size_pt);
+                        content.show(Str(&codes));
+                    }
                 }
             }
         }
         content.end_text();
     }
     content.restore_state();
+    eff_font_size_pt
 }
 
 fn measure_rendered_line_pt(
@@ -711,40 +957,6 @@ fn normalize_for_embedded_font(text: &str, asset: Option<&FallbackFontAsset>) ->
         }
     }
     out
-}
-
-fn wrap_text_for_width(
-    text: &str,
-    max_width_pt: f32,
-    font_size_pt: f32,
-    asset: Option<&FallbackFontAsset>,
-) -> Vec<String> {
-    let measure = |s: &str| -> f32 { measure_rendered_line_pt(s, font_size_pt, asset) };
-
-    let words: Vec<&str> = text.split_whitespace().collect();
-    if words.is_empty() {
-        return Vec::new();
-    }
-
-    let mut lines = Vec::new();
-    let mut cur = String::new();
-    for w in words {
-        if cur.is_empty() {
-            cur.push_str(w);
-        } else {
-            let cand = format!("{cur} {w}");
-            if measure(&cand) <= max_width_pt {
-                cur = cand;
-            } else {
-                lines.push(cur);
-                cur = w.to_string();
-            }
-        }
-    }
-    if !cur.is_empty() {
-        lines.push(cur);
-    }
-    lines
 }
 
 fn flatten_image_to_rgb8(w: u32, h: u32, fmt: PixelFormat, data: &[u8]) -> Vec<u8> {

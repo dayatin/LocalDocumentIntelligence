@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 use std::path::Path;
 
+use crate::text_blocks::{extract_block_plain_text, is_caption_text, parse_list_marker};
 use docintel_pdf::ExtractedPageText;
 use docintel_types::ir::{BlockIr, BlockKind, DocumentIr, TextSpan};
 use docintel_types::{
@@ -146,6 +147,455 @@ impl FallbackFontRole {
             Self::SansItalic | Self::SansBoldItalic | Self::SerifItalic
         )
     }
+
+    /// Derives a sibling fallback slot inside the same font family matching requested bold/italic flags.
+    pub const fn with_style(self, bold: bool, italic: bool) -> Self {
+        match self.generic_family() {
+            FontGenericFamily::SansSerif => match (bold, italic) {
+                (true, true) => Self::SansBoldItalic,
+                (true, false) => Self::SansBold,
+                (false, true) => Self::SansItalic,
+                (false, false) => Self::SansRegular,
+            },
+            FontGenericFamily::Serif => match (bold, italic) {
+                (true, _) => Self::SerifBold,
+                (false, true) => Self::SerifItalic,
+                (false, false) => Self::SerifRegular,
+            },
+            FontGenericFamily::Monospace => {
+                if bold {
+                    Self::MonoBold
+                } else {
+                    Self::MonoRegular
+                }
+            }
+        }
+    }
+}
+
+/// Canonical H1–H6 font scale derived cleanly from document `body_pt` (`7.1.1`).
+#[must_use]
+pub fn heading_font_size_pt(level: u8, body_pt: f32) -> f32 {
+    let b = body_pt.clamp(8.0, 18.0);
+    match level.clamp(1, 6) {
+        1 => (b * 1.82).clamp(18.0, 48.0),
+        2 => (b * 1.41).clamp(14.5, 36.0),
+        3 => (b * 1.18).clamp(12.5, 28.0),
+        4 => (b * 1.05).clamp(11.5, 24.0),
+        5 => (b * 0.96).clamp(10.5, 20.0),
+        _ => (b * 0.88).clamp(9.5, 18.0),
+    }
+}
+
+/// Inline styled text fragment emitted identically by PDF and DOCX emitters (`7.1.1`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct InlineTextRun {
+    /// UTF-8 fragment text preserving separating spaces when adjoining runs differ in style.
+    pub text: String,
+    /// Bundled fallback font role for this run.
+    pub role: FallbackFontRole,
+    /// True bold flag.
+    pub is_bold: bool,
+    /// True italic flag.
+    pub is_italic: bool,
+    /// Monospace flag.
+    pub is_monospace: bool,
+    /// Normalized sRGB ink color (`0.0..=1.0`).
+    pub color_rgb: [f32; 3],
+}
+
+/// Resolved presentation attributes (font scale, list hanging marker, and styled inline runs) for a block (`7.1.1`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResolvedBlockPresentation {
+    /// Block font size in PDF points.
+    pub font_size_pt: f32,
+    /// Primary fallback font role for block metrics and wrapping fallback.
+    pub base_role: FallbackFontRole,
+    /// Optional hanging list prefix (`"•"`, `"1."`, etc.) rendered at left margin before body indent.
+    pub list_marker: Option<String>,
+    /// True when the block is a detected figure/table caption.
+    pub is_caption: bool,
+    /// Ordered inline styled runs ready for PDF and OOXML emission.
+    pub runs: Vec<InlineTextRun>,
+}
+
+/// Resolves semantic block styling (`H1..H6` scale, list hanging marker + bold lead-ins,
+/// italicized captions, inline math expressions, and slate running headers/footers) (`7.1.1`).
+#[must_use]
+pub fn resolve_block_presentation(
+    kind: &BlockKind,
+    typo: Option<&ResolvedBlockTypography>,
+    body_pt: f32,
+) -> ResolvedBlockPresentation {
+    const INK_BODY: [f32; 3] = [0.08, 0.10, 0.14];
+    const INK_HEADING: [f32; 3] = [0.05, 0.08, 0.14];
+    const INK_CAPTION: [f32; 3] = [0.20, 0.25, 0.35];
+    const INK_MARGIN: [f32; 3] = [0.28, 0.33, 0.42];
+
+    let default_role = match kind {
+        BlockKind::Heading { level, .. } if *level >= 6 => FallbackFontRole::SansBoldItalic,
+        BlockKind::Heading { .. } => FallbackFontRole::SansBold,
+        BlockKind::Formula { .. } => FallbackFontRole::MonoRegular,
+        _ => FallbackFontRole::SansRegular,
+    };
+    let mut base_role = typo
+        .map(|t| t.block_style.fallback_role)
+        .unwrap_or(default_role);
+    let body_base = body_pt.clamp(8.5, 16.0);
+
+    match kind {
+        BlockKind::Heading { level, .. } => {
+            let lvl = (*level).clamp(1, 6);
+            let italic_h6 = lvl >= 6;
+            base_role = base_role.with_style(true, italic_h6 || base_role.is_italic());
+            let scale_pt = heading_font_size_pt(lvl, body_base);
+            let font_size_pt = typo
+                .map(|t| t.block_style.font_size_pt)
+                .map(|sz| if lvl <= 2 { sz.max(scale_pt) } else { scale_pt })
+                .unwrap_or(scale_pt);
+            let text = extract_block_plain_text(kind);
+            let runs = if text.trim().is_empty() {
+                Vec::new()
+            } else {
+                vec![InlineTextRun {
+                    text,
+                    role: base_role,
+                    is_bold: true,
+                    is_italic: italic_h6 || base_role.is_italic(),
+                    is_monospace: base_role.generic_family() == FontGenericFamily::Monospace,
+                    color_rgb: INK_HEADING,
+                }]
+            };
+            ResolvedBlockPresentation {
+                font_size_pt,
+                base_role,
+                list_marker: None,
+                is_caption: false,
+                runs,
+            }
+        }
+        BlockKind::ListItem { ordered, .. } => {
+            let plain = extract_block_plain_text(kind);
+            let parsed = parse_list_marker(&plain);
+            let marker = parsed
+                .as_ref()
+                .map(|m| m.marker.clone())
+                .unwrap_or_else(|| {
+                    if *ordered {
+                        "1.".to_string()
+                    } else {
+                        "•".to_string()
+                    }
+                });
+            let content = parsed
+                .map(|m| m.content_text)
+                .unwrap_or_else(|| plain.trim().to_string());
+            let body_role = base_role.with_style(false, base_role.is_italic());
+            let font_size_pt = typo
+                .map(|t| t.block_style.font_size_pt)
+                .unwrap_or(body_base);
+            let runs = split_lead_in_and_math_runs(&content, body_role, INK_BODY);
+            ResolvedBlockPresentation {
+                font_size_pt,
+                base_role: body_role,
+                list_marker: Some(marker),
+                is_caption: false,
+                runs,
+            }
+        }
+        BlockKind::Paragraph { .. } => {
+            let plain = extract_block_plain_text(kind);
+            if is_caption_text(&plain) {
+                let caption_pt = (body_base * 0.88).clamp(8.5, 10.0);
+                let runs = split_caption_runs(&plain, base_role, INK_CAPTION);
+                return ResolvedBlockPresentation {
+                    font_size_pt: caption_pt,
+                    base_role: base_role.with_style(false, true),
+                    list_marker: None,
+                    is_caption: true,
+                    runs,
+                };
+            }
+            let font_size_pt = typo
+                .map(|t| t.block_style.font_size_pt)
+                .unwrap_or(body_base);
+            let runs = split_prose_inline_runs(&plain, base_role, INK_BODY);
+            ResolvedBlockPresentation {
+                font_size_pt,
+                base_role,
+                list_marker: None,
+                is_caption: false,
+                runs,
+            }
+        }
+        BlockKind::HeaderFooter { .. } => {
+            let plain = extract_block_plain_text(kind);
+            let font_size_pt = typo
+                .map(|t| t.block_style.font_size_pt.clamp(8.0, 9.5))
+                .unwrap_or(8.8);
+            let runs = split_margin_bar_runs(&plain, base_role, INK_MARGIN);
+            ResolvedBlockPresentation {
+                font_size_pt,
+                base_role,
+                list_marker: None,
+                is_caption: false,
+                runs,
+            }
+        }
+        BlockKind::Formula { latex } => ResolvedBlockPresentation {
+            font_size_pt: typo
+                .map(|t| t.block_style.font_size_pt)
+                .unwrap_or(body_base),
+            base_role: FallbackFontRole::MonoRegular,
+            list_marker: None,
+            is_caption: false,
+            runs: if latex.trim().is_empty() {
+                Vec::new()
+            } else {
+                vec![InlineTextRun {
+                    text: latex.clone(),
+                    role: FallbackFontRole::MonoRegular,
+                    is_bold: false,
+                    is_italic: true,
+                    is_monospace: true,
+                    color_rgb: INK_BODY,
+                }]
+            },
+        },
+        _ => {
+            let plain = extract_block_plain_text(kind);
+            let font_size_pt = typo
+                .map(|t| t.block_style.font_size_pt)
+                .unwrap_or(body_base);
+            let runs = if plain.trim().is_empty() {
+                Vec::new()
+            } else {
+                vec![InlineTextRun {
+                    text: plain,
+                    role: base_role,
+                    is_bold: base_role.is_bold(),
+                    is_italic: base_role.is_italic(),
+                    is_monospace: base_role.generic_family() == FontGenericFamily::Monospace,
+                    color_rgb: INK_BODY,
+                }]
+            };
+            ResolvedBlockPresentation {
+                font_size_pt,
+                base_role,
+                list_marker: None,
+                is_caption: false,
+                runs,
+            }
+        }
+    }
+}
+
+fn split_lead_in_and_math_runs(
+    content: &str,
+    body_role: FallbackFontRole,
+    color_rgb: [f32; 3],
+) -> Vec<InlineTextRun> {
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    if let Some(colon_idx) = trimmed.find(':') {
+        let prefix = &trimmed[..=colon_idx];
+        let label = prefix.trim_end_matches(':').trim();
+        let word_count = label.split_whitespace().count();
+        let rest = &trimmed[colon_idx + 1..];
+        let rest_starts_prose = rest.starts_with(' ') && !rest.trim().is_empty();
+        if (1..=7).contains(&word_count)
+            && label.len() <= 54
+            && label.chars().any(|c| c.is_alphabetic())
+            && !label.contains('.')
+            && !label.contains("http")
+            && rest_starts_prose
+        {
+            let bold_role = body_role.with_style(true, false);
+            let mut out = vec![InlineTextRun {
+                text: prefix.to_string(),
+                role: bold_role,
+                is_bold: true,
+                is_italic: false,
+                is_monospace: bold_role.generic_family() == FontGenericFamily::Monospace,
+                color_rgb,
+            }];
+            out.extend(split_prose_inline_runs(rest, body_role, color_rgb));
+            return out;
+        }
+    }
+    split_prose_inline_runs(trimmed, body_role, color_rgb)
+}
+
+fn split_caption_runs(
+    text: &str,
+    base_role: FallbackFontRole,
+    color_rgb: [f32; 3],
+) -> Vec<InlineTextRun> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    if let Some(sep_idx) = trimmed.find([':', '—', '–']) {
+        let sep_ch = trimmed[sep_idx..].chars().next().unwrap_or(':');
+        let split_at = sep_idx + sep_ch.len_utf8();
+        let prefix = &trimmed[..split_at];
+        let body = &trimmed[split_at..];
+        if !prefix.trim().is_empty() && !body.trim().is_empty() {
+            return vec![
+                InlineTextRun {
+                    text: prefix.to_string(),
+                    role: base_role.with_style(true, false),
+                    is_bold: true,
+                    is_italic: false,
+                    is_monospace: false,
+                    color_rgb,
+                },
+                InlineTextRun {
+                    text: body.to_string(),
+                    role: base_role.with_style(false, true),
+                    is_bold: false,
+                    is_italic: true,
+                    is_monospace: false,
+                    color_rgb,
+                },
+            ];
+        }
+    }
+    vec![InlineTextRun {
+        text: trimmed.to_string(),
+        role: base_role.with_style(false, true),
+        is_bold: false,
+        is_italic: true,
+        is_monospace: false,
+        color_rgb,
+    }]
+}
+
+fn split_margin_bar_runs(
+    text: &str,
+    base_role: FallbackFontRole,
+    color_rgb: [f32; 3],
+) -> Vec<InlineTextRun> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    if let Some(bar_idx) = trimmed.find('|') {
+        let left = trimmed[..bar_idx].trim();
+        let right = trimmed[bar_idx + 1..].trim();
+        if !left.is_empty()
+            && left.len() <= 6
+            && left.chars().all(|c| c.is_ascii_digit())
+            && !right.is_empty()
+        {
+            return vec![
+                InlineTextRun {
+                    text: format!("{left} | "),
+                    role: base_role.with_style(true, false),
+                    is_bold: true,
+                    is_italic: false,
+                    is_monospace: false,
+                    color_rgb,
+                },
+                InlineTextRun {
+                    text: right.to_string(),
+                    role: base_role.with_style(false, false),
+                    is_bold: false,
+                    is_italic: false,
+                    is_monospace: false,
+                    color_rgb,
+                },
+            ];
+        }
+    }
+    vec![InlineTextRun {
+        text: trimmed.to_string(),
+        role: base_role,
+        is_bold: base_role.is_bold(),
+        is_italic: base_role.is_italic(),
+        is_monospace: false,
+        color_rgb,
+    }]
+}
+
+/// Highlights inline conditional/function notation like `P(Y | X)` in italic inside prose while leaving normal text unchanged.
+fn split_prose_inline_runs(
+    text: &str,
+    base_role: FallbackFontRole,
+    color_rgb: [f32; 3],
+) -> Vec<InlineTextRun> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    if base_role.is_italic() || base_role.generic_family() == FontGenericFamily::Monospace {
+        return vec![InlineTextRun {
+            text: text.to_string(),
+            role: base_role,
+            is_bold: base_role.is_bold(),
+            is_italic: base_role.is_italic(),
+            is_monospace: base_role.generic_family() == FontGenericFamily::Monospace,
+            color_rgb,
+        }];
+    }
+
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut cursor = 0usize;
+    let mut i = 0usize;
+    while i + 3 < bytes.len() {
+        let ch = bytes[i];
+        let prev_ok = i == 0 || bytes[i - 1].is_ascii_whitespace() || bytes[i - 1] == b'(';
+        if ch.is_ascii_alphabetic() && prev_ok && bytes[i + 1] == b'(' {
+            if let Some(close_rel) = text[i + 2..].find(')') {
+                let close_idx = i + 2 + close_rel;
+                let inner = &text[i + 2..close_idx];
+                let mathy = !inner.is_empty()
+                    && inner.len() <= 16
+                    && (inner.contains('|')
+                        || inner.contains(',')
+                        || (inner.len() <= 2 && inner.chars().all(|c| c.is_ascii_alphabetic())));
+                if mathy {
+                    if i > cursor {
+                        out.push(InlineTextRun {
+                            text: text[cursor..i].to_string(),
+                            role: base_role,
+                            is_bold: base_role.is_bold(),
+                            is_italic: false,
+                            is_monospace: false,
+                            color_rgb,
+                        });
+                    }
+                    let italic_role = base_role.with_style(base_role.is_bold(), true);
+                    out.push(InlineTextRun {
+                        text: text[i..=close_idx].to_string(),
+                        role: italic_role,
+                        is_bold: base_role.is_bold(),
+                        is_italic: true,
+                        is_monospace: false,
+                        color_rgb,
+                    });
+                    cursor = close_idx + 1;
+                    i = cursor;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+
+    if cursor < text.len() {
+        out.push(InlineTextRun {
+            text: text[cursor..].to_string(),
+            role: base_role,
+            is_bold: base_role.is_bold(),
+            is_italic: false,
+            is_monospace: false,
+            color_rgb,
+        });
+    }
+    out
 }
 
 /// Complete resolved font & style description for a text span or block.
@@ -755,12 +1205,7 @@ fn estimate_block_size_pt(blk: &BlockIr, page_height_pt: f32, body_pt: f32) -> f
         return raw_pt;
     }
     match &blk.kind {
-        BlockKind::Heading { level, .. } => match level {
-            1 => (body_pt * 1.85).clamp(16.0, 48.0),
-            2 => (body_pt * 1.45).clamp(13.0, 36.0),
-            3 => (body_pt * 1.25).clamp(11.5, 28.0),
-            _ => (body_pt * 1.10).clamp(10.5, 24.0),
-        },
+        BlockKind::Heading { level, .. } => heading_font_size_pt(*level, body_pt),
         BlockKind::HeaderFooter { .. } => (body_pt * 0.85).clamp(7.0, 11.0),
         _ => body_pt,
     }

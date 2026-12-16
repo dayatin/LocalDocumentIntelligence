@@ -11,7 +11,7 @@ use docintel_types::{
 use serde::{Deserialize, Serialize};
 
 use crate::ir_builder::validate_document_ir;
-use crate::text_blocks::extract_block_plain_text;
+use crate::text_blocks::{extract_block_plain_text, is_caption_text};
 use crate::typography::{DocumentTypographyMap, ResolvedBlockTypography};
 
 /// OOXML conversion constant (`1 PDF point = 20 dxa twips`).
@@ -177,6 +177,62 @@ pub struct PageGeometryPt {
     pub content_width_pt: f32,
     /// Usable vertical body height (`height_pt - margin_top_pt - margin_bottom_pt`).
     pub content_height_pt: f32,
+}
+
+/// Horizontal paragraph/block text alignment inferred from solved page coordinates (`7.1.1`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TextAlignment {
+    /// Standard left-aligned flow.
+    Left,
+    /// Horizontally centered heading, formula, caption, or display block.
+    Center,
+    /// Flush-right footer/header/annotation alignment.
+    Right,
+}
+
+/// Infers horizontal block alignment (`Left`, `Center`, `Right`) from `placement.rect_pt`
+/// within page body margins cleanly (`7.1.1`).
+#[must_use]
+pub fn infer_block_alignment(
+    placement: &SolvedBlockPlacement,
+    geom: &PageGeometryPt,
+) -> TextAlignment {
+    match &placement.block.kind {
+        BlockKind::Formula { .. } | BlockKind::Figure { .. } => return TextAlignment::Center,
+        BlockKind::ListItem { .. } | BlockKind::Table { .. } => return TextAlignment::Left,
+        _ => {}
+    }
+
+    let plain = extract_block_plain_text(&placement.block.kind);
+    let trimmed = plain.trim();
+    if is_caption_text(trimmed) && placement.rect_pt.width_pt < geom.content_width_pt * 0.92 {
+        let center_x = placement.rect_pt.x_pt + placement.rect_pt.width_pt * 0.5;
+        let page_mid = geom.margin_left_pt + geom.content_width_pt * 0.5;
+        if (center_x - page_mid).abs() <= geom.content_width_pt * 0.16 {
+            return TextAlignment::Center;
+        }
+    }
+
+    let left_gap = (placement.rect_pt.x_pt - geom.margin_left_pt).max(0.0);
+    let right_edge = geom.width_pt - geom.margin_right_pt;
+    let right_gap = (right_edge - placement.rect_pt.right_pt()).max(0.0);
+    let body_w = geom.content_width_pt.max(24.0);
+
+    // Narrow blocks sitting symmetrically inside margins are centered titles/headings/captions.
+    if left_gap >= 18.0
+        && right_gap >= 18.0
+        && (left_gap - right_gap).abs() <= (body_w * 0.08).max(16.0)
+        && placement.rect_pt.width_pt <= body_w * 0.85
+    {
+        return TextAlignment::Center;
+    }
+
+    if left_gap >= body_w * 0.38 && right_gap <= 22.0 && placement.rect_pt.width_pt <= body_w * 0.55
+    {
+        return TextAlignment::Right;
+    }
+
+    TextAlignment::Left
 }
 
 /// Single semantic block placed inside the solved spatial page grid.
@@ -698,6 +754,7 @@ fn partition_and_solve_body(
                             lines_w * it.line_height_pt.max(8.0)
                         }
                     }
+                    BlockKind::Table { rows, .. } => (*rows).max(1) as f32 * 16.0,
                     _ => 0.0,
                 };
                 let max_bottom = bottom_ceiling_pt.max(placed_top + 2.0);
@@ -1320,6 +1377,15 @@ mod tests {
                 "Section 2 Notes",
                 "Section 2 Body Text",
             ]
+        );
+        // Verify centered footer alignment inferred accurately ("Page Footer" x=0.40..0.60).
+        assert_eq!(
+            infer_block_alignment(&p.footer_blocks[0], &p.geometry),
+            TextAlignment::Center
+        );
+        assert_eq!(
+            infer_block_alignment(&p.body_blocks[2], &p.geometry),
+            TextAlignment::Left
         );
         Ok(())
     }

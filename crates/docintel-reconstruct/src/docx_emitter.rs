@@ -21,10 +21,13 @@ use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
 use crate::page_layout::{
-    pt_to_emu, pt_to_twips, PageGeometryPt, SolvedBlockPlacement, SolvedDocumentLayout,
+    infer_block_alignment, pt_to_emu, pt_to_twips, PageGeometryPt, SolvedBlockPlacement,
+    SolvedDocumentLayout, TextAlignment,
 };
-use crate::text_blocks::parse_list_marker;
-use crate::typography::{DocumentTypographyMap, FontGenericFamily, ResolvedBlockTypography};
+use crate::typography::{
+    resolve_block_presentation, DocumentTypographyMap, FontGenericFamily, InlineTextRun,
+    ResolvedBlockTypography,
+};
 
 /// Configuration governing DOCX (OOXML) document synthesis (`REQ-REC-006`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -162,24 +165,26 @@ pub fn emit_reconstructed_docx(
         }
     }
 
-    // 2. Collect representative running header / footer texts.
-    let mut header_text: Option<String> = None;
-    let mut footer_text: Option<String> = None;
+    // 2. Collect representative running header / footer texts with inferred horizontal alignment.
+    let mut header_info: Option<(String, TextAlignment)> = None;
+    let mut footer_info: Option<(String, TextAlignment)> = None;
     if config.include_headers_footers {
         for p in &layout.pages {
-            if header_text.is_none() {
+            if header_info.is_none() {
                 if let Some(hb) = p.header_blocks.first() {
                     let t = crate::text_blocks::extract_block_plain_text(&hb.block.kind);
                     if !t.trim().is_empty() {
-                        header_text = Some(t);
+                        let align = infer_block_alignment(hb, &p.geometry);
+                        header_info = Some((t, align));
                     }
                 }
             }
-            if footer_text.is_none() {
+            if footer_info.is_none() {
                 if let Some(fb) = p.footer_blocks.first() {
                     let t = crate::text_blocks::extract_block_plain_text(&fb.block.kind);
                     if !t.trim().is_empty() {
-                        footer_text = Some(t);
+                        let align = infer_block_alignment(fb, &p.geometry);
+                        footer_info = Some((t, align));
                     }
                 }
             }
@@ -191,6 +196,7 @@ pub fn emit_reconstructed_docx(
     let mut body_elements_emitted = 0u32;
     let mut drawing_id_seq = 1u32;
 
+    let body_pt = typography.map(|t| t.body_font_size_pt).unwrap_or(11.0);
     let typo_lookup: HashMap<(u32, u32), &ResolvedBlockTypography> = typography
         .map(|t| {
             t.blocks
@@ -234,6 +240,8 @@ pub fn emit_reconstructed_docx(
                     &mut body_xml,
                     p,
                     b_typo,
+                    body_pt,
+                    &page.geometry,
                     body_font,
                     &blob_to_rel,
                     comment_id,
@@ -268,8 +276,8 @@ pub fn emit_reconstructed_docx(
             content_height_pt: 684.0,
         });
 
-    let header_rel_id = header_text.as_ref().map(|_| "rId3".to_string());
-    let footer_rel_id = footer_text.as_ref().map(|_| "rId4".to_string());
+    let header_rel_id = header_info.as_ref().map(|_| "rId3".to_string());
+    let footer_rel_id = footer_info.as_ref().map(|_| "rId4".to_string());
 
     let mut final_sect = String::new();
     write_section_pr_xml(
@@ -297,14 +305,14 @@ pub fn emit_reconstructed_docx(
     let core_xml = build_core_props_xml(doc);
     let root_rels_xml = build_root_rels_xml();
     let doc_rels_xml = build_document_rels_xml(
-        header_text.is_some(),
-        footer_text.is_some(),
+        header_info.is_some(),
+        footer_info.is_some(),
         !comments.is_empty(),
         &media_assets,
     );
     let content_types_xml = build_content_types_xml(
-        header_text.is_some(),
-        footer_text.is_some(),
+        header_info.is_some(),
+        footer_info.is_some(),
         !comments.is_empty(),
         !media_assets.is_empty(),
     );
@@ -321,13 +329,13 @@ pub fn emit_reconstructed_docx(
     ];
 
     let header_xml;
-    if let Some(ht) = header_text {
-        header_xml = build_header_footer_xml(true, &ht, body_font);
+    if let Some((ht, align)) = header_info {
+        header_xml = build_header_footer_xml(true, &ht, align, body_font);
         entries.push(("word/header1.xml", header_xml.into_bytes()));
     }
     let footer_xml;
-    if let Some(ft) = footer_text {
-        footer_xml = build_header_footer_xml(false, &ft, body_font);
+    if let Some((ft, align)) = footer_info {
+        footer_xml = build_header_footer_xml(false, &ft, align, body_font);
         entries.push(("word/footer1.xml", footer_xml.into_bytes()));
     }
     let comments_xml;
@@ -523,46 +531,66 @@ fn maybe_push_provenance_comment(
     Some(id)
 }
 
+fn alignment_jc_tag(align: TextAlignment) -> &'static str {
+    match align {
+        TextAlignment::Left => "",
+        TextAlignment::Center => "<w:jc w:val=\"center\"/>",
+        TextAlignment::Right => "<w:jc w:val=\"right\"/>",
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn write_block_ooxml(
     out: &mut String,
     placement: &SolvedBlockPlacement,
     typo: Option<&ResolvedBlockTypography>,
+    body_pt: f32,
+    geom: &PageGeometryPt,
     default_font: &str,
     blob_to_rel: &HashMap<String, String>,
     comment_id: Option<u32>,
     drawing_id_seq: &mut u32,
 ) {
-    let font_name = typo
-        .map(|t| t.block_style.fallback_role.canonical_family_name())
-        .unwrap_or(default_font);
-    let size_pt = typo.map(|t| t.block_style.font_size_pt).unwrap_or(11.0);
-    let bold = typo.is_some_and(|t| t.block_style.is_bold);
-    let italic = typo.is_some_and(|t| t.block_style.is_italic);
+    let pres = resolve_block_presentation(&placement.block.kind, typo, body_pt);
+    let align = infer_block_alignment(placement, geom);
+    let jc = alignment_jc_tag(align);
+    let font_name = if pres.base_role.generic_family() == FontGenericFamily::SansSerif
+        && !default_font.is_empty()
+    {
+        default_font
+    } else {
+        pres.base_role.canonical_family_name()
+    };
     let space_before_twips = pt_to_twips(placement.space_before_pt).max(0);
 
     match &placement.block.kind {
-        BlockKind::Heading { level, spans } => {
+        BlockKind::Heading { level, .. } => {
             let lvl = (*level).clamp(1, 6);
             let _ = writeln!(
                 out,
-                "<w:p><w:pPr><w:pStyle w:val=\"Heading{lvl}\"/><w:spacing w:before=\"{space_before_twips}\" w:after=\"120\"/></w:pPr>"
+                "<w:p><w:pPr><w:pStyle w:val=\"Heading{lvl}\"/>{jc}<w:spacing w:before=\"{space_before_twips}\" w:after=\"120\"/></w:pPr>"
             );
             write_comment_start(out, comment_id);
-            write_text_spans_runs(out, spans, font_name, size_pt, true, italic);
+            write_inline_runs_ooxml(out, &pres.runs, font_name, pres.font_size_pt);
             write_comment_end(out, comment_id);
             out.push_str("</w:p>\n");
         }
-        BlockKind::Paragraph { spans } => {
+        BlockKind::Paragraph { .. } => {
+            let style_tag = if pres.is_caption {
+                "<w:pStyle w:val=\"Caption\"/>"
+            } else {
+                ""
+            };
             let _ = writeln!(
                 out,
-                "<w:p><w:pPr><w:spacing w:before=\"{space_before_twips}\" w:after=\"100\"/></w:pPr>"
+                "<w:p><w:pPr>{style_tag}{jc}<w:spacing w:before=\"{space_before_twips}\" w:after=\"100\"/></w:pPr>"
             );
             write_comment_start(out, comment_id);
-            write_text_spans_runs(out, spans, font_name, size_pt, bold, italic);
+            write_inline_runs_ooxml(out, &pres.runs, font_name, pres.font_size_pt);
             write_comment_end(out, comment_id);
             out.push_str("</w:p>\n");
         }
-        BlockKind::ListItem { ordered, spans } => {
+        BlockKind::ListItem { ordered, .. } => {
             let num_id = if *ordered { 2 } else { 1 };
             let _ = writeln!(
                 out,
@@ -570,13 +598,20 @@ fn write_block_ooxml(
                  <w:spacing w:before=\"40\" w:after=\"60\"/></w:pPr>"
             );
             write_comment_start(out, comment_id);
-            let stripped = strip_list_marker_from_first_span(spans);
-            write_text_spans_runs(out, &stripped, font_name, size_pt, bold, italic);
+            write_inline_runs_ooxml(out, &pres.runs, font_name, pres.font_size_pt);
             write_comment_end(out, comment_id);
             out.push_str("</w:p>\n");
         }
         BlockKind::Table { rows, cols, cells } => {
-            write_table_ooxml(out, placement, *rows, *cols, cells, font_name, size_pt);
+            write_table_ooxml(
+                out,
+                placement,
+                *rows,
+                *cols,
+                cells,
+                font_name,
+                pres.font_size_pt,
+            );
         }
         BlockKind::Formula { latex } => {
             out.push_str("<w:p><w:pPr><w:jc w:val=\"center\"/><w:spacing w:before=\"120\" w:after=\"120\"/></w:pPr>");
@@ -584,7 +619,7 @@ fn write_block_ooxml(
             let _ = writeln!(
                 out,
                 "<w:r><w:rPr><w:rFonts w:ascii=\"IBM Plex Mono\" w:hAnsi=\"IBM Plex Mono\"/><w:i/><w:sz w:val=\"{}\"/></w:rPr><w:t xml:space=\"preserve\">{}</w:t></w:r>",
-                (size_pt * 2.0).round() as u32,
+                (pres.font_size_pt.clamp(6.0, 72.0) * 2.0).round() as u32,
                 escape_xml(latex)
             );
             write_comment_end(out, comment_id);
@@ -617,9 +652,9 @@ fn write_block_ooxml(
                 );
             }
         }
-        BlockKind::HeaderFooter { spans, .. } => {
-            out.push_str("<w:p>");
-            write_text_spans_runs(out, spans, font_name, size_pt, bold, italic);
+        BlockKind::HeaderFooter { .. } => {
+            let _ = writeln!(out, "<w:p><w:pPr>{jc}</w:pPr>");
+            write_inline_runs_ooxml(out, &pres.runs, font_name, pres.font_size_pt);
             out.push_str("</w:p>\n");
         }
     }
@@ -728,6 +763,52 @@ fn write_table_ooxml(
     out.push_str("</w:tbl>\n");
 }
 
+fn write_inline_runs_ooxml(
+    out: &mut String,
+    runs: &[InlineTextRun],
+    default_font: &str,
+    size_pt: f32,
+) {
+    let half_pts = (size_pt.clamp(6.0, 72.0) * 2.0).round() as u32;
+    for run in runs {
+        if run.text.is_empty() {
+            continue;
+        }
+        let font_name = if run.is_monospace {
+            "IBM Plex Mono"
+        } else if !default_font.is_empty() && !run.role.canonical_family_name().contains("Serif") {
+            default_font
+        } else {
+            run.role.canonical_family_name()
+        };
+        let r_u8 = (run.color_rgb[0].clamp(0.0, 1.0) * 255.0).round() as u8;
+        let g_u8 = (run.color_rgb[1].clamp(0.0, 1.0) * 255.0).round() as u8;
+        let b_u8 = (run.color_rgb[2].clamp(0.0, 1.0) * 255.0).round() as u8;
+        out.push_str("<w:r><w:rPr>");
+        let _ = write!(
+            out,
+            "<w:rFonts w:ascii=\"{}\" w:hAnsi=\"{}\" w:cs=\"{}\"/>",
+            escape_xml(font_name),
+            escape_xml(font_name),
+            escape_xml(font_name)
+        );
+        if run.is_bold {
+            out.push_str("<w:b/>");
+        }
+        if run.is_italic {
+            out.push_str("<w:i/>");
+        }
+        let _ = write!(
+            out,
+            "<w:color w:val=\"{r_u8:02X}{g_u8:02X}{b_u8:02X}\"/>\
+             <w:sz w:val=\"{half_pts}\"/><w:szCs w:val=\"{half_pts}\"/>"
+        );
+        out.push_str("</w:rPr><w:t xml:space=\"preserve\">");
+        out.push_str(&escape_xml(&run.text));
+        out.push_str("</w:t></w:r>");
+    }
+}
+
 fn write_text_spans_runs(
     out: &mut String,
     spans: &[TextSpan],
@@ -770,16 +851,6 @@ fn write_text_spans_runs(
     out.push_str("</w:rPr><w:t xml:space=\"preserve\">");
     out.push_str(&escape_xml(&joined));
     out.push_str("</w:t></w:r>");
-}
-
-fn strip_list_marker_from_first_span(spans: &[TextSpan]) -> Vec<TextSpan> {
-    let mut out = spans.to_vec();
-    if let Some(first) = out.first_mut() {
-        if let Some(parsed) = parse_list_marker(&first.text) {
-            first.text = parsed.content_text;
-        }
-    }
-    out
 }
 
 fn write_comment_start(out: &mut String, comment_id: Option<u32>) {
@@ -850,11 +921,12 @@ fn build_styles_xml(body_font: &str) -> String {
          <w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\">\
          <w:name w:val=\"Normal\"/><w:rPr><w:rFonts w:ascii=\"{f}\" w:hAnsi=\"{f}\"/><w:sz w:val=\"22\"/></w:rPr></w:style>\n\
          <w:style w:type=\"paragraph\" w:styleId=\"Heading1\"><w:name w:val=\"heading 1\"/><w:basedOn w:val=\"Normal\"/><w:rPr><w:b/><w:sz w:val=\"40\"/></w:rPr></w:style>\n\
-         <w:style w:type=\"paragraph\" w:styleId=\"Heading2\"><w:name w:val=\"heading 2\"/><w:basedOn w:val=\"Normal\"/><w:rPr><w:b/><w:sz w:val=\"32\"/></w:rPr></w:style>\n\
+         <w:style w:type=\"paragraph\" w:styleId=\"Heading2\"><w:name w:val=\"heading 2\"/><w:basedOn w:val=\"Normal\"/><w:rPr><w:b/><w:sz w:val=\"31\"/></w:rPr></w:style>\n\
          <w:style w:type=\"paragraph\" w:styleId=\"Heading3\"><w:name w:val=\"heading 3\"/><w:basedOn w:val=\"Normal\"/><w:rPr><w:b/><w:sz w:val=\"26\"/></w:rPr></w:style>\n\
-         <w:style w:type=\"paragraph\" w:styleId=\"Heading4\"><w:name w:val=\"heading 4\"/><w:basedOn w:val=\"Normal\"/><w:rPr><w:b/><w:sz w:val=\"24\"/></w:rPr></w:style>\n\
-         <w:style w:type=\"paragraph\" w:styleId=\"Heading5\"><w:name w:val=\"heading 5\"/><w:basedOn w:val=\"Normal\"/><w:rPr><w:b/><w:sz w:val=\"22\"/></w:rPr></w:style>\n\
-         <w:style w:type=\"paragraph\" w:styleId=\"Heading6\"><w:name w:val=\"heading 6\"/><w:basedOn w:val=\"Normal\"/><w:rPr><w:b/><w:sz w:val=\"20\"/></w:rPr></w:style>\n\
+         <w:style w:type=\"paragraph\" w:styleId=\"Heading4\"><w:name w:val=\"heading 4\"/><w:basedOn w:val=\"Normal\"/><w:rPr><w:b/><w:sz w:val=\"23\"/></w:rPr></w:style>\n\
+         <w:style w:type=\"paragraph\" w:styleId=\"Heading5\"><w:name w:val=\"heading 5\"/><w:basedOn w:val=\"Normal\"/><w:rPr><w:b/><w:sz w:val=\"21\"/></w:rPr></w:style>\n\
+         <w:style w:type=\"paragraph\" w:styleId=\"Heading6\"><w:name w:val=\"heading 6\"/><w:basedOn w:val=\"Normal\"/><w:rPr><w:b/><w:i/><w:sz w:val=\"19\"/></w:rPr></w:style>\n\
+         <w:style w:type=\"paragraph\" w:styleId=\"Caption\"><w:name w:val=\"caption\"/><w:basedOn w:val=\"Normal\"/><w:rPr><w:i/><w:color w:val=\"334155\"/><w:sz w:val=\"19\"/></w:rPr></w:style>\n\
          <w:style w:type=\"table\" w:styleId=\"TableGrid\"><w:name w:val=\"Table Grid\"/></w:style>\n\
          </w:styles>\n"
     )
@@ -890,14 +962,20 @@ fn build_core_props_xml(doc: &DocumentIr) -> String {
     )
 }
 
-fn build_header_footer_xml(is_header: bool, text: &str, font: &str) -> String {
+fn build_header_footer_xml(
+    is_header: bool,
+    text: &str,
+    align: TextAlignment,
+    font: &str,
+) -> String {
     let tag = if is_header { "hdr" } else { "ftr" };
+    let jc = alignment_jc_tag(align);
     let f = escape_xml(font);
     let t = escape_xml(text);
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
          <w:{tag} xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\n\
-         <w:p><w:r><w:rPr><w:rFonts w:ascii=\"{f}\" w:hAnsi=\"{f}\"/><w:sz w:val=\"18\"/></w:rPr>\
+         <w:p><w:pPr>{jc}</w:pPr><w:r><w:rPr><w:rFonts w:ascii=\"{f}\" w:hAnsi=\"{f}\"/><w:color w:val=\"475569\"/><w:sz w:val=\"18\"/></w:rPr>\
          <w:t xml:space=\"preserve\">{t}</w:t></w:r></w:p>\n</w:{tag}>\n"
     )
 }
@@ -1741,6 +1819,343 @@ mod tests {
         assert!(doc_xml.contains("<w:gridSpan w:val=\"2\"/><w:vMerge w:val=\"restart\"/>"));
         assert!(doc_xml.contains("<w:gridSpan w:val=\"2\"/><w:vMerge/>"));
         assert_eq!(doc_xml.matches("<w:tr>").count(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn rich_page1_and_page2_hierarchy_lists_captions_footers_and_merged_tables_match_between_pdf_and_docx(
+    ) -> DocIntelResult<()> {
+        let cancel = CancelToken::new();
+        let limits = ResourceLimits::default();
+        let tmp = tempfile::tempdir().map_err(|_| DocIntelError::IoFailure {
+            code: "TEMP_DIR".into(),
+        })?;
+        let store = BlobStore::open(tmp.path().join("blobs"))?;
+
+        // Minimal 16x16 valid PNG stored for Page 2 Figure 1.1
+        let fig_rgb = [40u8, 110, 220].repeat(16 * 16);
+        let fig_buf = docintel_image::ImageBuffer::new(
+            16,
+            16,
+            docintel_image::PixelFormat::Rgb8,
+            fig_rgb,
+            None,
+        )?;
+        let fig_png =
+            docintel_image::encode_image_bytes(&fig_buf, docintel_image::ImageFormatKind::Png, 90)?;
+        let fig_blob = store.put_bytes(&fig_png, &limits)?;
+        let blob_ref = format!("sha256:{}", fig_blob.sha256);
+
+        let conf = docintel_types::Confidence::new(0.95)?;
+        let mk_span = |t: &str, y0: f32, y1: f32, x0: f32, x1: f32| -> DocIntelResult<TextSpan> {
+            Ok(TextSpan {
+                text: t.to_string(),
+                bbox: NormalizedBBox::new(x0, y0, x1, y1)?,
+                confidence: conf,
+                provenance: Provenance::RecoveredOcr,
+                is_handwritten: false,
+            })
+        };
+
+        let doc = DocumentIr {
+            schema_version: CURRENT_IR_SCHEMA_VERSION,
+            doc_id: DocumentId("doc-711-fidelity".to_string()),
+            metadata: DocumentMetadata {
+                title: Some("GenAI System Design Fidelity Test".to_string()),
+                ..DocumentMetadata::default()
+            },
+            pages: vec![
+                PageIr {
+                    index: PageIndex(0),
+                    width_pt: 576.0,
+                    height_pt: 792.0,
+                    rotation_deg: 0,
+                    blocks: vec![
+                        BlockIr {
+                            reading_order: 0,
+                            bbox: NormalizedBBox::new(0.14, 0.14, 0.86, 0.18)?,
+                            confidence: conf,
+                            provenance: Provenance::RecoveredOcr,
+                            kind: BlockKind::Heading {
+                                level: 1,
+                                spans: vec![mk_span(
+                                    "Introduction and Overview",
+                                    0.14,
+                                    0.172,
+                                    0.14,
+                                    0.86,
+                                )?],
+                            },
+                        },
+                        BlockIr {
+                            reading_order: 1,
+                            bbox: NormalizedBBox::new(0.10, 0.25, 0.45, 0.28)?,
+                            confidence: conf,
+                            provenance: Provenance::RecoveredOcr,
+                            kind: BlockKind::Heading {
+                                level: 2,
+                                spans: vec![mk_span("GenAI overview", 0.25, 0.274, 0.10, 0.45)?],
+                            },
+                        },
+                        BlockIr {
+                            reading_order: 2,
+                            bbox: NormalizedBBox::new(0.10, 0.32, 0.90, 0.39)?,
+                            confidence: conf,
+                            provenance: Provenance::RecoveredOcr,
+                            kind: BlockKind::Paragraph {
+                                spans: vec![mk_span(
+                                    "Discriminative models learn P(Y | X) where Y is the label.",
+                                    0.32,
+                                    0.338,
+                                    0.10,
+                                    0.90,
+                                )?],
+                            },
+                        },
+                        BlockIr {
+                            reading_order: 3,
+                            bbox: NormalizedBBox::new(0.10, 0.43, 0.90, 0.50)?,
+                            confidence: conf,
+                            provenance: Provenance::RecoveredOcr,
+                            kind: BlockKind::ListItem {
+                                ordered: false,
+                                spans: vec![mk_span(
+                                    "• Logistic regression: A linear model for binary outcomes.",
+                                    0.43,
+                                    0.448,
+                                    0.10,
+                                    0.90,
+                                )?],
+                            },
+                        },
+                        BlockIr {
+                            reading_order: 4,
+                            bbox: NormalizedBBox::new(0.10, 0.55, 0.45, 0.58)?,
+                            confidence: conf,
+                            provenance: Provenance::RecoveredOcr,
+                            kind: BlockKind::Heading {
+                                level: 3,
+                                spans: vec![mk_span("Subheading Detail", 0.55, 0.570, 0.10, 0.45)?],
+                            },
+                        },
+                        BlockIr {
+                            reading_order: 5,
+                            bbox: NormalizedBBox::new(0.10, 0.62, 0.45, 0.65)?,
+                            confidence: conf,
+                            provenance: Provenance::RecoveredOcr,
+                            kind: BlockKind::Heading {
+                                level: 6,
+                                spans: vec![mk_span("Minor Note", 0.62, 0.635, 0.10, 0.45)?],
+                            },
+                        },
+                    ],
+                },
+                PageIr {
+                    index: PageIndex(1),
+                    width_pt: 576.0,
+                    height_pt: 792.0,
+                    rotation_deg: 0,
+                    blocks: vec![
+                        BlockIr {
+                            reading_order: 0,
+                            bbox: NormalizedBBox::new(0.24, 0.06, 0.82, 0.34)?,
+                            confidence: conf,
+                            provenance: Provenance::RecoveredOcr,
+                            kind: BlockKind::Figure {
+                                blob_ref: blob_ref.clone(),
+                            },
+                        },
+                        BlockIr {
+                            reading_order: 1,
+                            bbox: NormalizedBBox::new(0.24, 0.36, 0.76, 0.39)?,
+                            confidence: conf,
+                            provenance: Provenance::RecoveredOcr,
+                            kind: BlockKind::Paragraph {
+                                spans: vec![mk_span(
+                                    "Figure 1.1: The relationship between AI and ML",
+                                    0.36,
+                                    0.39,
+                                    0.24,
+                                    0.76,
+                                )?],
+                            },
+                        },
+                        BlockIr {
+                            reading_order: 2,
+                            bbox: NormalizedBBox::new(0.10, 0.43, 0.90, 0.52)?,
+                            confidence: conf,
+                            provenance: Provenance::RecoveredOcr,
+                            kind: BlockKind::ListItem {
+                                ordered: true,
+                                spans: vec![mk_span(
+                                    "1. Support vector machines: Separates classes smoothly.",
+                                    0.43,
+                                    0.52,
+                                    0.10,
+                                    0.90,
+                                )?],
+                            },
+                        },
+                        BlockIr {
+                            reading_order: 3,
+                            bbox: NormalizedBBox::new(0.10, 0.56, 0.90, 0.72)?,
+                            confidence: conf,
+                            provenance: Provenance::RecoveredOcr,
+                            kind: BlockKind::Table {
+                                rows: 2,
+                                cols: 3,
+                                cells: vec![
+                                    TableCell {
+                                        row: 0,
+                                        col: 0,
+                                        row_span: 2,
+                                        col_span: 2,
+                                        spans: vec![mk_span("Category", 0.56, 0.72, 0.10, 0.62)?],
+                                    },
+                                    TableCell {
+                                        row: 0,
+                                        col: 2,
+                                        row_span: 1,
+                                        col_span: 1,
+                                        spans: vec![mk_span("Precision", 0.56, 0.64, 0.62, 0.90)?],
+                                    },
+                                    TableCell {
+                                        row: 1,
+                                        col: 2,
+                                        row_span: 1,
+                                        col_span: 1,
+                                        spans: vec![mk_span("0.98", 0.64, 0.72, 0.62, 0.90)?],
+                                    },
+                                ],
+                            },
+                        },
+                        BlockIr {
+                            reading_order: 4,
+                            bbox: NormalizedBBox::new(0.08, 0.92, 0.65, 0.95)?,
+                            confidence: conf,
+                            provenance: Provenance::RecoveredOcr,
+                            kind: BlockKind::HeaderFooter {
+                                is_header: false,
+                                spans: vec![mk_span(
+                                    "2 | Chapter 1. Introduction and Overview",
+                                    0.92,
+                                    0.95,
+                                    0.08,
+                                    0.65,
+                                )?],
+                            },
+                        },
+                    ],
+                },
+            ],
+        };
+
+        let catalog = crate::typography::OflFallbackCatalog::with_builtin_ofl_fallbacks()?;
+        let typo = crate::typography::estimate_document_typography(&doc, &[], &catalog, &cancel)?;
+        let solved = crate::page_layout::solve_document_layout(
+            &doc,
+            Some(&typo),
+            &PageLayoutConfig::default(),
+            &limits,
+            &cancel,
+        )?;
+
+        // 1. Emit DOCX and verify H1/H2/H3/H6, centered caption, bold/italic inline runs, lists, merged table, footer, & figure.
+        let docx = emit_reconstructed_docx(
+            &solved,
+            Some(&typo),
+            Some(&store),
+            &DocxEmitConfig::default(),
+            &limits,
+            &cancel,
+        )?;
+        let docx_rep = validate_docx_archive(&docx.docx_bytes, &limits, &cancel)?;
+        assert!(docx_rep.valid_zip_and_xml && docx_rep.valid_ooxml_package);
+        let parts: HashMap<String, Vec<u8>> =
+            parse_and_inflate_pkzip_bounded(&docx.docx_bytes, &limits, &cancel)?
+                .into_iter()
+                .collect();
+        let doc_xml = std::str::from_utf8(
+            parts
+                .get("word/document.xml")
+                .ok_or_else(|| DocIntelError::invalid_input("TEST", "missing document.xml"))?,
+        )
+        .unwrap_or("");
+        assert!(doc_xml.contains("<w:pStyle w:val=\"Heading1\"/>"));
+        assert!(doc_xml.contains("<w:pStyle w:val=\"Heading2\"/>"));
+        assert!(doc_xml.contains("<w:pStyle w:val=\"Heading3\"/>"));
+        assert!(doc_xml.contains("<w:pStyle w:val=\"Heading6\"/>"));
+        assert!(doc_xml.contains("<w:pStyle w:val=\"Caption\"/><w:jc w:val=\"center\"/>"));
+        assert!(doc_xml.contains("<w:b/>") && doc_xml.contains("<w:i/>"));
+        assert!(doc_xml.contains("Logistic regression:"));
+        assert!(doc_xml.contains("Support vector machines:"));
+        assert!(doc_xml.contains("<w:gridSpan w:val=\"2\"/><w:vMerge w:val=\"restart\"/>"));
+        let ftr_xml = std::str::from_utf8(
+            parts
+                .get("word/footer1.xml")
+                .ok_or_else(|| DocIntelError::invalid_input("TEST", "missing footer1.xml"))?,
+        )
+        .unwrap_or("");
+        assert!(ftr_xml.contains("Chapter 1. Introduction and Overview"));
+        assert!(parts.contains_key("word/media/image1.png"));
+
+        // 2. Emit Clean Digital PDF and verify via PDFium: crisp `#FFFFFF` background + all text + figure preserved!
+        let pdf = crate::pdf_emitter::emit_reconstructed_pdf(
+            &solved,
+            Some(&typo),
+            &catalog,
+            Some(&store),
+            &crate::pdf_emitter::PdfEmitConfig::default(),
+            &limits,
+            &cancel,
+        )?;
+        assert!(pdf.embedded_images_count == 1);
+        assert!(pdf.tables_drawn_count == 1);
+
+        let pdf_engine = docintel_pdf::PdfiumEngine::discover()?;
+        let handle = pdf_engine.open_bytes(pdf.pdf_bytes, &limits)?;
+        let p0_txt =
+            docintel_pdf::extract::extract_page_text(&pdf_engine, &handle, PageIndex(0), &cancel)?;
+        let p1_txt =
+            docintel_pdf::extract::extract_page_text(&pdf_engine, &handle, PageIndex(1), &cancel)?;
+        let p0_norm = p0_txt
+            .full_text
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let p1_norm = p1_txt
+            .full_text
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            p0_norm.contains("Introduction and Overview")
+                && p0_norm.contains("GenAI overview")
+                && p0_norm.contains("Logistic regression:")
+                && p0_norm.contains("P(Y | X)"),
+            "page 0 extracted PDF text incomplete: {:?}",
+            p0_norm
+        );
+        assert!(
+            p1_norm.contains("Figure 1.1:")
+                && p1_norm.contains("Support vector machines:")
+                && p1_norm.contains("Category")
+                && p1_norm.contains("Precision")
+                && p1_norm.contains("Chapter 1. Introduction and Overview"),
+            "page 1 extracted PDF text incomplete: {:?}",
+            p1_norm
+        );
+
+        // Visually verify rendered clean `#FFFFFF` canvas & embedded figure via PDFium render
+        use docintel_pdf::{PdfEngine, RenderRequest};
+        let p1_render =
+            pdf_engine.render_page(&handle, &RenderRequest::at_dpi(PageIndex(1), 150), &cancel)?;
+        assert!(
+            p1_render.pixels_rgba[0] >= 250
+                && p1_render.pixels_rgba[1] >= 250
+                && p1_render.pixels_rgba[2] >= 250,
+            "top-left corner must be clean #FFFFFF"
+        );
         Ok(())
     }
 }

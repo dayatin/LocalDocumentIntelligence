@@ -509,7 +509,7 @@ fn detect_header_footer_candidate(
         .copied()
         .unwrap_or(0)
         >= 2;
-    let is_page_num = looks_like_page_number(&text);
+    let is_page_num = looks_like_page_number(&text) || looks_like_running_margin_bar(&text);
 
     if blk.bbox.y1 <= config.header_band_max_y
         && (repeats || is_page_num || blk.bbox.y1 <= config.header_band_max_y * 0.6)
@@ -520,6 +520,27 @@ fn detect_header_footer_candidate(
         return Some(false);
     }
     None
+}
+
+/// Returns `true` if `text` is a figure, diagram, chart, or table caption (`7.1.1`),
+/// preventing accidental promotion to headings or coalescing into body paragraphs.
+#[must_use]
+pub fn is_caption_text(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 220 {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    const PREFIXES: [&str; 6] = ["figure ", "fig. ", "fig ", "table ", "chart ", "diagram "];
+    for prefix in PREFIXES {
+        if let Some(rest) = lower.strip_prefix(prefix) {
+            let rest = rest.trim_start();
+            if rest.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn collect_margin_text_frequencies(
@@ -581,6 +602,18 @@ fn looks_like_page_number(text: &str) -> bool {
     let digits_only: String = t.chars().filter(|c| c.is_ascii_digit()).collect();
     let letters_only: String = t.chars().filter(|c| c.is_alphabetic()).collect();
     !digits_only.is_empty() && letters_only.is_empty() && t.len() <= 12
+}
+
+/// Recognizes single-page running book footers/headers like `"2 | Chapter 1. Introduction"` or `"Appendix A | 14"`.
+fn looks_like_running_margin_bar(text: &str) -> bool {
+    let t = text.trim();
+    if !t.contains('|') {
+        return false;
+    }
+    t.split('|').any(|seg| {
+        let s = seg.trim();
+        !s.is_empty() && s.len() <= 6 && s.chars().all(|c| c.is_ascii_digit())
+    })
 }
 
 fn split_paragraph_lists(
@@ -749,11 +782,14 @@ fn should_merge_paragraphs(
         return false;
     }
 
-    // Always merge when previous block ends with a hyphen break and next starts lowercase.
+    // Never coalesce distinct captions (`Figure 1.1: ...`, `Table 2: ...`) into prose paragraphs.
     let prev_lines = group_spans_into_lines(prev_spans);
     let next_lines = group_spans_into_lines(next_spans);
     let prev_text = join_lines_plain_text(&prev_lines);
     let next_text = join_lines_plain_text(&next_lines);
+    if is_caption_text(&prev_text) || is_caption_text(&next_text) {
+        return false;
+    }
 
     if ends_with_breakable_hyphen(&prev_text) && starts_with_lowercase_alpha(&next_text) {
         return true;
@@ -1013,6 +1049,7 @@ fn is_heading_candidate(
     if trimmed.is_empty()
         || line_count > config.max_heading_lines
         || trimmed.chars().count() > config.max_heading_chars
+        || is_caption_text(trimmed)
     {
         return false;
     }
@@ -2156,6 +2193,23 @@ mod tests {
             BlockKind::ListItem { ordered: true, .. }
         ));
         assert!(matches!(blks[2].kind, BlockKind::Paragraph { .. }));
+        Ok(())
+    }
+
+    #[test]
+    fn captions_and_running_margin_bars_classify_accurately() -> DocIntelResult<()> {
+        assert!(is_caption_text(
+            "Figure 1.1: The relationship between AI and ML"
+        ));
+        assert!(is_caption_text("Table 2 — Throughput Comparison"));
+        assert!(!is_caption_text(
+            "Figure out the total cost later in chapter 2."
+        ));
+        assert!(looks_like_running_margin_bar(
+            "2 | Chapter 1. Introduction and Overview"
+        ));
+        assert!(looks_like_running_margin_bar("Appendix B | 14"));
+        assert!(!looks_like_running_margin_bar("Left cell | Right cell"));
         Ok(())
     }
 }
