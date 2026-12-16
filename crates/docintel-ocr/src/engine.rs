@@ -17,9 +17,9 @@ use docintel_types::{
 };
 
 use crate::ctc::{
-    classify_crop_orientations_180, decode_ctc_batch, extract_rec_crops,
-    group_indices_into_width_buckets, pack_rec_crops_into_tensor, prepare_cls_batch_tensor,
-    prepare_rec_batch_tensor, should_flip_page_180, CtcConfig,
+    classify_crop_orientations_180, decode_ctc_batch, extract_rec_crops_with_splits,
+    group_indices_into_width_buckets_capped, merge_split_rec_chunks, pack_rec_crops_into_tensor,
+    prepare_cls_batch_tensor, prepare_rec_batch_tensor, should_flip_page_180, CtcConfig,
 };
 use crate::dbnet::{extract_dbnet_regions, DbNetConfig, DetectedTextRegion};
 use crate::handwriting::{
@@ -462,8 +462,12 @@ impl PaddleOcrEngine {
 
         if !regions.is_empty() {
             cancel.check("ocr_before_rec")?;
-            let (mut scaled_crops, valid_widths) =
-                extract_rec_crops(img, &regions, &self.ctc, &self.limits, cancel)?;
+            let slices =
+                extract_rec_crops_with_splits(img, &regions, &self.ctc, &self.limits, cancel)?;
+            let slice_regions: Vec<usize> = slices.iter().map(|s| s.region_idx).collect();
+            let slice_boxes: Vec<NormalizedBBox> = slices.iter().map(|s| s.slice_bbox).collect();
+            let valid_widths: Vec<u32> = slices.iter().map(|s| s.valid_width).collect();
+            let mut scaled_crops: Vec<ImageBuffer> = slices.into_iter().map(|s| s.crop).collect();
 
             // Optional 180-degree angle classification (`cls_session`) before recognition (`2.1.1`).
             if self.link.cls_session_id().is_some() {
@@ -499,19 +503,25 @@ impl PaddleOcrEngine {
                     remap_page_result_bboxes(&mut upright_res, CoarseOrientation::Deg180)?;
                     return Ok(upright_res);
                 }
-                for (idx, should_flip) in all_flips.into_iter().enumerate() {
-                    if should_flip {
-                        scaled_crops[idx] =
-                            rotate_image_coarse(&scaled_crops[idx], CoarseOrientation::Deg180)?;
+                // Suppress isolated false-positive 180° flips when >= 75% of lines on a multi-line page are upright.
+                let flipped_count = all_flips.iter().filter(|&&f| f).count();
+                let allow_individual_flips =
+                    all_flips.len() < 4 || (flipped_count.saturating_mul(4) >= all_flips.len());
+                if allow_individual_flips {
+                    for (idx, should_flip) in all_flips.into_iter().enumerate() {
+                        if should_flip {
+                            scaled_crops[idx] =
+                                rotate_image_coarse(&scaled_crops[idx], CoarseOrientation::Deg180)?;
+                        }
                     }
                 }
             }
 
-            // Width-bucketed mini-batch recognition (`v1.2-1.3.1`) minimizing zero-padding overhead.
+            // Width-bucketed mini-batch recognition (`v1.2-1.3.1`) with capped batch size for wide lines.
             let buckets =
-                group_indices_into_width_buckets(&valid_widths, self.ctc.max_rec_batch_size);
-            let mut decoded_by_idx: Vec<Option<crate::ctc::CtcDecodedLine>> =
-                vec![None; regions.len()];
+                group_indices_into_width_buckets_capped(&valid_widths, self.ctc.max_rec_batch_size);
+            let mut decoded_slices: Vec<Option<crate::ctc::CtcDecodedLine>> =
+                vec![None; scaled_crops.len()];
 
             for bucket in buckets {
                 cancel.check("ocr_rec_bucket")?;
@@ -519,7 +529,7 @@ impl PaddleOcrEngine {
                     bucket.iter().map(|&idx| &scaled_crops[idx]).collect();
                 let bucket_widths: Vec<u32> = bucket.iter().map(|&idx| valid_widths[idx]).collect();
                 let bucket_boxes: Vec<NormalizedBBox> =
-                    bucket.iter().map(|&idx| regions[idx].bbox).collect();
+                    bucket.iter().map(|&idx| slice_boxes[idx]).collect();
 
                 let (rec_batch_tensor, batch_width_px) =
                     pack_rec_crops_into_tensor(&bucket_crops, &bucket_widths, &self.ctc)?;
@@ -547,15 +557,26 @@ impl PaddleOcrEngine {
                     &self.ctc,
                 )?;
                 for (orig_idx, line) in bucket.into_iter().zip(bucket_decoded) {
-                    decoded_by_idx[orig_idx] = Some(line);
+                    decoded_slices[orig_idx] = Some(line);
+                }
+            }
+
+            let mut per_region_chunks: Vec<Vec<crate::ctc::CtcDecodedLine>> =
+                vec![Vec::new(); regions.len()];
+            for (slice_idx, maybe_decoded) in decoded_slices.into_iter().enumerate() {
+                if let Some(decoded) = maybe_decoded {
+                    if let Some(bucket) = per_region_chunks.get_mut(slice_regions[slice_idx]) {
+                        bucket.push(decoded);
+                    }
                 }
             }
 
             ocr_lines.reserve(regions.len());
-            for (idx, maybe_decoded) in decoded_by_idx.into_iter().enumerate() {
-                let Some(decoded) = maybe_decoded else {
+            for (idx, chunks) in per_region_chunks.into_iter().enumerate() {
+                if chunks.is_empty() {
                     continue;
-                };
+                }
+                let decoded = merge_split_rec_chunks(&chunks, regions[idx].bbox)?;
                 let mut normalized_text = if decoded.text.is_empty() {
                     String::new()
                 } else {
@@ -1187,6 +1208,7 @@ mod tests {
     use std::fs;
 
     use super::*;
+    use crate::group_indices_into_width_buckets;
     use crate::registry::{sha256_hex, OcrModelArtifact, OcrModelManifest, OcrModelRole};
     use docintel_ai::OrtRuntime;
     use docintel_image::PixelFormat;

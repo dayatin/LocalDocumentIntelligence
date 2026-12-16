@@ -26,7 +26,7 @@ impl Default for DbNetConfig {
         Self {
             binary_thresh: 0.30,
             box_thresh: 0.50,
-            unclip_ratio: 1.50,
+            unclip_ratio: 1.65,
             min_box_side_px: 3,
             max_candidates: 1_000,
         }

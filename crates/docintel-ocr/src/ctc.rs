@@ -38,7 +38,7 @@ impl Default for CtcConfig {
     fn default() -> Self {
         Self {
             rec_image_height: 48,
-            rec_max_width: 640,
+            rec_max_width: 1440,
             width_align_multiple: 8,
             append_space_token: true,
             min_blank_gap_for_split: 2,
@@ -103,6 +103,166 @@ pub struct CtcDecodedLine {
     pub uncertain: bool,
 }
 
+/// One scaled recognition crop originating from `region_idx` (`chunks_total` slices for wide lines).
+#[derive(Debug, Clone)]
+pub struct RecCropSlice {
+    /// Index of the source `DetectedTextRegion`.
+    pub region_idx: usize,
+    /// Zero-based horizontal slice index within this region.
+    pub chunk_idx: usize,
+    /// Total horizontal slices produced for this region (`>= 1`).
+    pub chunks_total: usize,
+    /// Normalized bounding box covered by this horizontal slice in page coordinates.
+    pub slice_bbox: NormalizedBBox,
+    /// Pre-scaled image crop (`height == config.rec_image_height`).
+    pub crop: ImageBuffer,
+    /// Valid unpadded width of `crop` in pixels (`<= config.rec_max_width`).
+    pub valid_width: u32,
+}
+
+fn crop_detected_region(
+    img: &ImageBuffer,
+    region: &DetectedTextRegion,
+    limits: &ResourceLimits,
+    cancel: &CancelToken,
+) -> DocIntelResult<ImageBuffer> {
+    if region.angle_deg.abs() > 0.35 {
+        if let Ok(warped) = PageQuad::from_points(region.quad)
+            .and_then(|q| rectify_perspective(img, &q, limits, cancel))
+        {
+            if warped.width >= 2 && warped.height >= 2 {
+                return Ok(warped);
+            }
+        }
+    }
+    crop_image_to_bounds(img, &region.bbox, cancel)
+}
+
+fn scale_crop_for_rec(
+    crop: ImageBuffer,
+    target_w: u32,
+    target_h: u32,
+    limits: &ResourceLimits,
+    cancel: &CancelToken,
+) -> DocIntelResult<ImageBuffer> {
+    if crop.width == target_w && crop.height == target_h {
+        Ok(crop)
+    } else {
+        Ok(scale_document_image(
+            &crop,
+            &ScalingConfig::lanczos3(target_w, target_h),
+            limits,
+            cancel,
+        )?
+        .image)
+    }
+}
+
+/// Extracts and aspect-scales detected text-line crops to `config.rec_image_height`,
+/// splitting ultra-wide lines whose ideal width exceeds `config.rec_max_width` into overlapping slices.
+pub fn extract_rec_crops_with_splits(
+    img: &ImageBuffer,
+    regions: &[DetectedTextRegion],
+    config: &CtcConfig,
+    limits: &ResourceLimits,
+    cancel: &CancelToken,
+) -> DocIntelResult<Vec<RecCropSlice>> {
+    cancel.check("rec_prep_start")?;
+    config.validate()?;
+    if regions.is_empty() {
+        return Err(DocIntelError::invalid_input(
+            "EMPTY_REC_REGIONS",
+            "at least one detected region is required to prepare recognizer batch",
+        ));
+    }
+
+    let target_h = config.rec_image_height;
+    let align = config.width_align_multiple;
+    let mut slices = Vec::with_capacity(regions.len());
+
+    for (region_idx, region) in regions.iter().enumerate() {
+        if region_idx % 16 == 0 {
+            cancel.check("rec_prep_crop")?;
+        }
+        let crop = crop_detected_region(img, region, limits, cancel)?;
+        let cw = crop.width.max(1);
+        let ch = crop.height.max(1);
+        let aspect_w = ((f64::from(cw) * f64::from(target_h)) / f64::from(ch))
+            .ceil()
+            .max(f64::from(align)) as u32;
+
+        if aspect_w <= config.rec_max_width {
+            let resized = scale_crop_for_rec(crop, aspect_w, target_h, limits, cancel)?;
+            slices.push(RecCropSlice {
+                region_idx,
+                chunk_idx: 0,
+                chunks_total: 1,
+                slice_bbox: region.bbox,
+                crop: resized,
+                valid_width: aspect_w,
+            });
+            continue;
+        }
+
+        // Ultra-wide line (> rec_max_width at target_h): slice horizontally with ~15% overlap
+        // so CTC sequence length stays uncompressed for every segment.
+        let src_chunk_w =
+            (((f64::from(config.rec_max_width) * f64::from(ch)) / f64::from(target_h)).floor()
+                as u32)
+                .clamp(16, cw);
+        let stride_px = ((f64::from(src_chunk_w) * 0.85).floor() as u32).max(8);
+        let mut ranges: Vec<(u32, u32)> = Vec::new();
+        let mut sx = 0u32;
+        while sx < cw {
+            let ex = sx.saturating_add(src_chunk_w).min(cw);
+            ranges.push((sx, ex));
+            if ex >= cw {
+                break;
+            }
+            sx = sx.saturating_add(stride_px);
+            if cw.saturating_sub(sx) < (src_chunk_w / 3).max(8) {
+                let tail_start = cw.saturating_sub(src_chunk_w);
+                if ranges
+                    .last()
+                    .is_some_and(|&(prev_s, _)| tail_start > prev_s)
+                {
+                    ranges.push((tail_start, cw));
+                }
+                break;
+            }
+        }
+
+        let chunks_total = ranges.len().max(1);
+        let reg_w = region.bbox.width().max(1e-5);
+        for (chunk_idx, (x_px0, x_px1)) in ranges.into_iter().enumerate() {
+            let nx0 = (f64::from(x_px0) / f64::from(cw)).clamp(0.0, 0.999) as f32;
+            let nx1 = (f64::from(x_px1) / f64::from(cw)).clamp(f64::from(nx0) + 0.001, 1.0) as f32;
+            let sub_box = NormalizedBBox::new(nx0, 0.0, nx1, 1.0)?;
+            let sub_crop = crop_image_to_bounds(&crop, &sub_box, cancel)?;
+            let sub_aspect_w = (((f64::from(sub_crop.width.max(1)) * f64::from(target_h))
+                / f64::from(sub_crop.height.max(1)))
+            .ceil()
+            .max(f64::from(align)) as u32)
+                .min(config.rec_max_width);
+            let resized = scale_crop_for_rec(sub_crop, sub_aspect_w, target_h, limits, cancel)?;
+            let slice_x0 = (region.bbox.x0 + reg_w * nx0).clamp(0.0, 1.0);
+            let slice_x1 = (region.bbox.x0 + reg_w * nx1).clamp(slice_x0, 1.0);
+            let slice_bbox =
+                NormalizedBBox::new(slice_x0, region.bbox.y0, slice_x1, region.bbox.y1)?;
+            slices.push(RecCropSlice {
+                region_idx,
+                chunk_idx,
+                chunks_total,
+                slice_bbox,
+                crop: resized,
+                valid_width: sub_aspect_w,
+            });
+        }
+    }
+
+    Ok(slices)
+}
+
 /// Extracts and aspect-scales detected text-line crops to `config.rec_image_height`.
 ///
 /// Returns `(scaled_crops, valid_widths)` aligned with `regions`.
@@ -131,16 +291,7 @@ pub fn extract_rec_crops(
         if idx % 16 == 0 {
             cancel.check("rec_prep_crop")?;
         }
-        let crop = if region.angle_deg.abs() > 2.5 {
-            match PageQuad::from_points(region.quad)
-                .and_then(|q| rectify_perspective(img, &q, limits, cancel))
-            {
-                Ok(warped) if warped.width >= 2 && warped.height >= 2 => warped,
-                _ => crop_image_to_bounds(img, &region.bbox, cancel)?,
-            }
-        } else {
-            crop_image_to_bounds(img, &region.bbox, cancel)?
-        };
+        let crop = crop_detected_region(img, region, limits, cancel)?;
 
         let cw = crop.width.max(1);
         let ch = crop.height.max(1);
@@ -148,14 +299,7 @@ pub fn extract_rec_crops(
             .ceil()
             .max(f64::from(align)) as u32;
         let clamped_w = aspect_w.min(config.rec_max_width);
-
-        let resized = scale_document_image(
-            &crop,
-            &ScalingConfig::lanczos3(clamped_w, target_h),
-            limits,
-            cancel,
-        )?
-        .image;
+        let resized = scale_crop_for_rec(crop, clamped_w, target_h, limits, cancel)?;
 
         valid_widths.push(clamped_w);
         scaled_crops.push(resized);
@@ -179,6 +323,128 @@ pub fn group_indices_into_width_buckets(
     let mut order: Vec<usize> = (0..valid_widths.len()).collect();
     order.sort_by_key(|&idx| (valid_widths[idx], idx));
     order.chunks(chunk).map(|c| c.to_vec()).collect()
+}
+
+/// Groups crop indices into width-sorted mini-batches while capping batch size for wide lines
+/// so high `rec_max_width` crops keep memory and ONNX padding allocations bounded.
+pub fn group_indices_into_width_buckets_capped(
+    valid_widths: &[u32],
+    max_batch_size: usize,
+) -> Vec<Vec<usize>> {
+    if valid_widths.is_empty() {
+        return Vec::new();
+    }
+    let base_cap = max_batch_size.max(1);
+    let mut order: Vec<usize> = (0..valid_widths.len()).collect();
+    order.sort_by_key(|&idx| (valid_widths[idx], idx));
+
+    let width_tier = |w: u32| -> (u8, usize) {
+        if w > 1_024 {
+            (2, base_cap.min(2))
+        } else if w > 640 {
+            (1, base_cap.min(4))
+        } else {
+            (0, base_cap)
+        }
+    };
+
+    let mut buckets = Vec::new();
+    let mut pos = 0usize;
+    while pos < order.len() {
+        let (tier, tier_cap) = width_tier(valid_widths[order[pos]]);
+        let end = (pos + tier_cap).min(order.len());
+        let mut actual_end = end;
+        for j in (pos + 1)..end {
+            if width_tier(valid_widths[order[j]]).0 != tier {
+                actual_end = j;
+                break;
+            }
+        }
+        buckets.push(order[pos..actual_end].to_vec());
+        pos = actual_end;
+    }
+    buckets
+}
+
+/// Merges horizontally split overlapping CTC recognition results for one line back into a single
+/// [`CtcDecodedLine`], deduplicating overlapped boundary words.
+pub fn merge_split_rec_chunks(
+    chunks: &[CtcDecodedLine],
+    full_line_box: NormalizedBBox,
+) -> DocIntelResult<CtcDecodedLine> {
+    if chunks.is_empty() {
+        let conf = Confidence::new(0.15)?;
+        return Ok(CtcDecodedLine {
+            text: String::new(),
+            words: Vec::new(),
+            confidence: conf,
+            uncertain: true,
+        });
+    }
+    if chunks.len() == 1 {
+        return Ok(chunks[0].clone());
+    }
+
+    let mut merged_words: Vec<OcrWord> = chunks[0].words.clone();
+    for next in &chunks[1..] {
+        if next.words.is_empty() {
+            continue;
+        }
+        if merged_words.is_empty() {
+            merged_words.extend(next.words.iter().cloned());
+            continue;
+        }
+        let max_k = merged_words.len().min(next.words.len()).min(6);
+        let mut overlap = 0usize;
+        for k in (1..=max_k).rev() {
+            let tail = &merged_words[merged_words.len() - k..];
+            let head = &next.words[..k];
+            let all_match = tail.iter().zip(head.iter()).all(|(a, b)| {
+                a.text.trim().eq_ignore_ascii_case(b.text.trim()) && !a.text.trim().is_empty()
+            });
+            if all_match {
+                overlap = k;
+                break;
+            }
+        }
+        merged_words.extend(next.words[overlap..].iter().cloned());
+    }
+
+    if merged_words.is_empty() {
+        let conf = Confidence::new(0.15)?;
+        return Ok(CtcDecodedLine {
+            text: chunks
+                .iter()
+                .map(|c| c.text.trim())
+                .filter(|t| !t.is_empty())
+                .collect::<Vec<_>>()
+                .join(" "),
+            words: Vec::new(),
+            confidence: conf,
+            uncertain: true,
+        });
+    }
+
+    let text = merged_words
+        .iter()
+        .map(|w| w.text.as_str())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mean_conf = merged_words
+        .iter()
+        .map(|w| f64::from(w.confidence.value()))
+        .sum::<f64>()
+        / (merged_words.len() as f64);
+    let confidence = Confidence::new(mean_conf.clamp(0.0, 1.0) as f32)?;
+    let uncertain = merged_words.iter().any(|w| w.uncertain);
+    let _ = full_line_box;
+
+    Ok(CtcDecodedLine {
+        text,
+        words: merged_words,
+        confidence,
+        uncertain,
+    })
 }
 
 /// Packs pre-scaled crops into a padded `[B, 3, H, W_bucket]` `f32` tensor normalized to `[-1.0, 1.0]`.
@@ -264,29 +530,45 @@ pub fn prepare_cls_batch_tensor(
         }
         let cw = crop.width.max(1);
         let ch = crop.height.max(1);
-        let scaled_w = ((f64::from(cw) * f64::from(cls_h)) / f64::from(ch))
+        let natural_w = ((f64::from(cw) * f64::from(cls_h)) / f64::from(ch))
             .ceil()
-            .clamp(1.0, f64::from(cls_w)) as u32;
-        let resized = if crop.width == scaled_w && crop.height == cls_h {
-            (*crop).clone()
+            .max(1.0) as u32;
+        let (resized, x_offset) = if natural_w <= cls_w {
+            let scaled = if crop.width == natural_w && crop.height == cls_h {
+                (*crop).clone()
+            } else {
+                scale_document_image(
+                    crop,
+                    &ScalingConfig::lanczos3(natural_w, cls_h),
+                    limits,
+                    cancel,
+                )?
+                .image
+            };
+            (scaled, 0usize)
         } else {
-            scale_document_image(
+            let capped_w = natural_w.min(cls_w.saturating_mul(8));
+            let scaled = scale_document_image(
                 crop,
-                &ScalingConfig::lanczos3(scaled_w, cls_h),
+                &ScalingConfig::lanczos3(capped_w, cls_h),
                 limits,
                 cancel,
             )?
-            .image
+            .image;
+            let offset = (scaled.width as usize).saturating_sub(cls_w as usize) / 2;
+            (scaled, offset)
         };
         let rgb = resized.to_rgb8();
-        let rw = (resized.width as usize).min(cls_w as usize);
+        let rw = (resized.width as usize)
+            .saturating_sub(x_offset)
+            .min(cls_w as usize);
         let rh = (resized.height as usize).min(cls_h as usize);
         let base = b_idx * sample_elems;
         for y in 0..rh {
             let src_row = y * (resized.width as usize) * 3;
             let dst_row = y * (cls_w as usize);
             for x in 0..rw {
-                let px = &rgb[src_row + x * 3..][..3];
+                let px = &rgb[src_row + (x_offset + x) * 3..][..3];
                 tensor_data[base + dst_row + x] = (f32::from(px[0]) / 255.0 - 0.5) / 0.5;
                 tensor_data[base + plane_elems + dst_row + x] =
                     (f32::from(px[1]) / 255.0 - 0.5) / 0.5;
@@ -701,6 +983,110 @@ mod tests {
         )?;
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].text, "Gen AI");
+        Ok(())
+    }
+
+    #[test]
+    fn wide_line_config_split_bucket_capping_and_chunk_merge_work() -> DocIntelResult<()> {
+        let cfg = CtcConfig::default();
+        assert_eq!(cfg.rec_max_width, 1440);
+
+        let img = ImageBuffer::new(
+            2_400,
+            64,
+            docintel_image::PixelFormat::Rgb8,
+            vec![240u8; 2_400 * 64 * 3],
+            None,
+        )?;
+        let normal_reg = DetectedTextRegion {
+            bbox: NormalizedBBox::new(0.0, 0.0, 0.45, 0.75)?,
+            quad: [
+                docintel_image::Point2f { x: 0.0, y: 0.0 },
+                docintel_image::Point2f { x: 0.45, y: 0.0 },
+                docintel_image::Point2f { x: 0.45, y: 0.75 },
+                docintel_image::Point2f { x: 0.0, y: 0.75 },
+            ],
+            score: 0.99,
+            angle_deg: 0.0,
+        };
+        let ultra_wide_reg = DetectedTextRegion {
+            bbox: NormalizedBBox::new(0.0, 0.0, 1.0, 0.75)?,
+            quad: [
+                docintel_image::Point2f { x: 0.0, y: 0.0 },
+                docintel_image::Point2f { x: 1.0, y: 0.0 },
+                docintel_image::Point2f { x: 1.0, y: 0.75 },
+                docintel_image::Point2f { x: 0.0, y: 0.75 },
+            ],
+            score: 0.99,
+            angle_deg: 0.0,
+        };
+
+        let slices = extract_rec_crops_with_splits(
+            &img,
+            &[normal_reg, ultra_wide_reg],
+            &cfg,
+            &ResourceLimits::default(),
+            &CancelToken::new(),
+        )?;
+        let norm_slices: Vec<_> = slices.iter().filter(|s| s.region_idx == 0).collect();
+        let wide_slices: Vec<_> = slices.iter().filter(|s| s.region_idx == 1).collect();
+        assert_eq!(norm_slices.len(), 1);
+        assert!(norm_slices[0].valid_width <= cfg.rec_max_width);
+        assert!(wide_slices.len() >= 2);
+        assert!(wide_slices
+            .iter()
+            .all(|s| s.valid_width <= cfg.rec_max_width));
+
+        let buckets = group_indices_into_width_buckets_capped(
+            &[120, 140, 800, 820, 840, 1280, 1320, 1400],
+            8,
+        );
+        assert_eq!(buckets[0], vec![0, 1]);
+        assert!(buckets[1].len() <= 4);
+        assert!(buckets.iter().skip(2).all(|b| b.len() <= 2));
+
+        let word = |txt: &str| -> DocIntelResult<OcrWord> {
+            Ok(OcrWord {
+                text: txt.to_string(),
+                bbox: NormalizedBBox::new(0.0, 0.0, 0.2, 0.5)?,
+                confidence: Confidence::new(0.95)?,
+                uncertain: false,
+                handwriting_suspected: false,
+                provenance: Provenance::RecoveredOcr,
+            })
+        };
+        let chunk_a = CtcDecodedLine {
+            text: "Support vector machines find classes".to_string(),
+            words: vec![
+                word("Support")?,
+                word("vector")?,
+                word("machines")?,
+                word("find")?,
+                word("classes")?,
+            ],
+            confidence: Confidence::new(0.95)?,
+            uncertain: false,
+        };
+        let chunk_b = CtcDecodedLine {
+            text: "find classes in feature space".to_string(),
+            words: vec![
+                word("find")?,
+                word("classes")?,
+                word("in")?,
+                word("feature")?,
+                word("space")?,
+            ],
+            confidence: Confidence::new(0.95)?,
+            uncertain: false,
+        };
+        let merged = merge_split_rec_chunks(
+            &[chunk_a, chunk_b],
+            NormalizedBBox::new(0.0, 0.0, 1.0, 1.0)?,
+        )?;
+        assert_eq!(
+            merged.text,
+            "Support vector machines find classes in feature space"
+        );
         Ok(())
     }
 }

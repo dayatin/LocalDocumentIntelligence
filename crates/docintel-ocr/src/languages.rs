@@ -416,7 +416,8 @@ pub fn detect_dominant_script(text: &str) -> OcrScriptFamily {
 }
 
 /// Normalizes recognized OCR strings: strips disallowed control glyphs/U+FFFD while preserving
-/// Unicode combining marks (Devanagari/Arabic/Latin accents), and collapses redundant spaces.
+/// Unicode combining marks (Devanagari/Arabic/Latin accents), collapses redundant spaces, and
+/// restores missing ASCII punctuation spacing (`,`, `;`, `:`, sentence-ending `.`) safely.
 pub fn normalize_ocr_unicode(text: &str, _script: OcrScriptFamily) -> String {
     let mut lines_out = Vec::new();
     for raw_line in text.lines() {
@@ -426,10 +427,58 @@ pub fn normalize_ocr_unicode(text: &str, _script: OcrScriptFamily) -> String {
             .collect();
         let normalized_ws = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
         if !normalized_ws.is_empty() {
-            lines_out.push(normalized_ws);
+            lines_out.push(normalize_punctuation_spacing(&normalized_ws));
         }
     }
     lines_out.join("\n")
+}
+
+/// Inserts missing spaces after `,`, `;`, `:`, or sentence-ending `.` without corrupting
+/// numeric decimals (`1.1`), thousands separators (`1,000`), URLs (`https://`), or initialisms (`e.g.`).
+pub fn normalize_punctuation_spacing(line: &str) -> String {
+    if line.is_empty() {
+        return String::new();
+    }
+    let chars: Vec<char> = line.chars().collect();
+    let n = chars.len();
+    let mut out = String::with_capacity(line.len().saturating_add(4));
+
+    for i in 0..n {
+        let c = chars[i];
+        out.push(c);
+        let Some(&next) = chars.get(i + 1) else {
+            continue;
+        };
+        let next2 = chars.get(i + 2).copied();
+        let prev = i.checked_sub(1).and_then(|j| chars.get(j).copied());
+        let prev2 = i.checked_sub(2).and_then(|j| chars.get(j).copied());
+
+        match c {
+            ',' | ';' => {
+                if next.is_ascii_alphabetic() {
+                    out.push(' ');
+                }
+            }
+            ':' => {
+                let not_scheme = !(next == '/' && next2 == Some('/'));
+                let left_ok = prev.is_some_and(|p| p.is_ascii_alphabetic() || p == ')');
+                if not_scheme && left_ok && next.is_ascii_alphabetic() {
+                    out.push(' ');
+                }
+            }
+            '.' => {
+                let word_stem = prev.is_some_and(|p| p.is_ascii_lowercase())
+                    && prev2.is_some_and(|p| p.is_ascii_lowercase());
+                let new_sentence =
+                    next.is_ascii_uppercase() && next2.is_some_and(|n2| n2.is_ascii_lowercase());
+                if word_stem && new_sentence {
+                    out.push(' ');
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// Converts visual left-to-right scanned RTL token order (common in horizontal CTC decoders
@@ -572,4 +621,21 @@ fn levenshtein_slice<T: PartialEq>(a: &[T], b: &[T]) -> usize {
         std::mem::swap(&mut prev, &mut curr);
     }
     prev[n]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn punctuation_spacing_restores_prose_without_corrupting_numbers_or_urls() {
+        assert_eq!(
+            normalize_punctuation_spacing("input features.Formally,they learn P(Y | X),where Y"),
+            "input features. Formally, they learn P(Y | X), where Y"
+        );
+        assert_eq!(
+            normalize_punctuation_spacing("Neural networks:These models cost $1,000 in v1.1 (e.g. https://docintel.local:8080/a.html)."),
+            "Neural networks: These models cost $1,000 in v1.1 (e.g. https://docintel.local:8080/a.html)."
+        );
+    }
 }

@@ -49,7 +49,7 @@ impl Default for OcrOptions {
             uncertainty_threshold: 0.70,
             detect_orientation: true,
             flag_handwriting: true,
-            max_det_side_px: 960,
+            max_det_side_px: 1280,
         }
     }
 }

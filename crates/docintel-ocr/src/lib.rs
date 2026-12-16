@@ -17,8 +17,10 @@ pub mod types;
 
 pub use ctc::{
     classify_crop_orientations_180, decode_ctc_batch, extract_rec_crops,
-    group_indices_into_width_buckets, pack_rec_crops_into_tensor, prepare_cls_batch_tensor,
-    prepare_rec_batch_tensor, should_flip_page_180, CtcConfig, CtcDecodedLine,
+    extract_rec_crops_with_splits, group_indices_into_width_buckets,
+    group_indices_into_width_buckets_capped, merge_split_rec_chunks, pack_rec_crops_into_tensor,
+    prepare_cls_batch_tensor, prepare_rec_batch_tensor, should_flip_page_180, CtcConfig,
+    CtcDecodedLine, RecCropSlice,
 };
 pub use dbnet::{extract_dbnet_regions, DbNetConfig, DetectedTextRegion};
 pub use engine::{
@@ -38,11 +40,13 @@ pub use handwriting::{
 pub use languages::{
     builtin_language_packs, character_error_rate, detect_dominant_script,
     detect_script_distribution, evaluate_multilingual_accuracy, lookup_language_descriptor,
-    normalize_ocr_unicode, primary_script_for_languages, reorder_visual_rtl_line_to_logical,
-    resolve_tesseract_lang_arg, word_error_rate, LanguagePackDescriptor,
-    MultilingualAccuracyReport, MultilingualEvalSample, OcrScriptFamily,
+    normalize_ocr_unicode, normalize_punctuation_spacing, primary_script_for_languages,
+    reorder_visual_rtl_line_to_logical, resolve_tesseract_lang_arg, word_error_rate,
+    LanguagePackDescriptor, MultilingualAccuracyReport, MultilingualEvalSample, OcrScriptFamily,
 };
-pub use layout::{analyze_page_layout, LayoutAnalysisResult, LayoutConfig};
+pub use layout::{
+    analyze_page_layout, dehyphenate_paragraph_lines, LayoutAnalysisResult, LayoutConfig,
+};
 pub use math::{
     extract_formulas_from_lines, line_words_to_latex, looks_like_math_line, unicode_math_to_latex,
     ExtractedFormula, FormulaExtractionResult, FormulaKind, MathConfig,

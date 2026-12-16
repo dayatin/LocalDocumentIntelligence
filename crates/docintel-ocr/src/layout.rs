@@ -144,10 +144,14 @@ pub fn analyze_page_layout(
                 let mut line = lines[idx].clone();
                 line.reading_order = global_line_order;
                 global_line_order = global_line_order.saturating_add(1);
+                block_lines.push(line);
+            }
+
+            dehyphenate_paragraph_lines(&mut block_lines);
+            for line in &block_lines {
                 if !line.text.trim().is_empty() {
                     para_line_strings.push(line.text.clone());
                 }
-                block_lines.push(line);
             }
 
             let blk_bbox = union_line_bboxes(&block_lines)?;
@@ -181,6 +185,65 @@ pub fn analyze_page_layout(
         full_text: block_texts.join("\n\n"),
         column_count,
     })
+}
+
+/// Joins soft line-wrap hyphens across consecutive lines inside a paragraph block
+/// (e.g., `"repre-"` + `"sents the"` -> `"represents"` + `"the"`), leaving genuine standalone
+/// dashes (`--`, ` -`) and already complete words untouched.
+pub fn dehyphenate_paragraph_lines(block_lines: &mut [OcrLine]) {
+    if block_lines.len() < 2 {
+        return;
+    }
+    for i in 0..(block_lines.len() - 1) {
+        let trimmed_curr = block_lines[i].text.trim_end().to_string();
+        if trimmed_curr.ends_with("--") || trimmed_curr.ends_with(" -") {
+            continue;
+        }
+        let Some(stem_without_hyphen) = trimmed_curr.strip_suffix('-') else {
+            continue;
+        };
+        if !stem_without_hyphen
+            .chars()
+            .last()
+            .is_some_and(|c| c.is_ascii_alphabetic())
+        {
+            continue;
+        }
+
+        let trimmed_next = block_lines[i + 1].text.trim_start().to_string();
+        let mut split_idx = None;
+        for (idx, ch) in trimmed_next.char_indices() {
+            if ch.is_whitespace() {
+                split_idx = Some(idx);
+                break;
+            }
+        }
+        let (head_word, remainder) = match split_idx {
+            Some(pos) => (&trimmed_next[..pos], trimmed_next[pos..].trim_start()),
+            None => (trimmed_next.as_str(), ""),
+        };
+        if !head_word
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_lowercase())
+        {
+            continue;
+        }
+
+        let merged_word_suffix = head_word.to_string();
+        block_lines[i].text = format!("{stem_without_hyphen}{merged_word_suffix}");
+        if let Some(last_w) = block_lines[i].words.last_mut() {
+            let w_trim = last_w.text.trim_end();
+            if let Some(stem) = w_trim.strip_suffix('-') {
+                last_w.text = format!("{stem}{merged_word_suffix}");
+            }
+        }
+
+        block_lines[i + 1].text = remainder.to_string();
+        if !block_lines[i + 1].words.is_empty() {
+            block_lines[i + 1].words.remove(0);
+        }
+    }
 }
 
 fn decompose_xy_region(
@@ -868,6 +931,41 @@ mod tests {
 
         let res = analyze_page_layout(lines, &LayoutConfig::default())?;
         assert!(!res.blocks.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn paragraph_dehyphenation_joins_wrapped_words_and_preserves_plain_breaks() -> DocIntelResult<()>
+    {
+        let lines = vec![
+            make_line(
+                "conditional probabilities, P(Y | X), where Y repre-",
+                0.10,
+                0.20,
+                0.90,
+                0.22,
+            )?,
+            make_line(
+                "sents the target variable and X is an input feature.",
+                0.10,
+                0.225,
+                0.85,
+                0.245,
+            )?,
+            make_line(
+                "This next line stays untouched — keep -- intact.",
+                0.10,
+                0.250,
+                0.85,
+                0.270,
+            )?,
+        ];
+        let res = analyze_page_layout(lines, &LayoutConfig::default())?;
+        assert!(res
+            .full_text
+            .contains("where Y represents\nthe target variable"));
+        assert!(!res.full_text.contains("repre-\nsents"));
+        assert!(res.full_text.contains("keep -- intact."));
         Ok(())
     }
 }

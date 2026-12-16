@@ -1370,3 +1370,14 @@
 ### Verified
 - `clean_digital_pdf_renders_readable_non_block_glyphs_and_passes_re_ocr_roundtrip`: live `PP-OCRv4` re-OCR on rendered Clean Digital PDF measured **`cer=0.0000`**.
 - `run_qa_perf_gate.py --suite full` (`4m36s`, exit `0`): `offline_network_isolation` `2/2`, `cargo deny --offline` ok, `cargo fmt` ok, `clippy -D warnings` `0`, `cargo test --workspace --locked` `278/278` across `31` runners (`0` failed, `0` ignored), `flutter analyze` `0`, `flutter test` `118/118`, `generate_sbom.py --write --check-policy --check-notices` (`384` components ok), `verify_platform_matrix.py` (`5/5`), and `audit_drift.py --scan-stubs` (`Stub scan hits: 0`).
+
+
+## [v2.0-5.1.2] — Wide-Line CTC Slicing, DBNet Unclipping & Post-OCR Normalization (2026-12-16)
+### Added
+- **Ultra-Wide Line Slicing & Memory-Capped Bucketing (`crates/docintel-ocr/src/{ctc,engine,lib}.rs`):** Added `extract_rec_crops_with_splits` (`15%` horizontal overlap splitting when `aspect_w > rec_max_width`), `group_indices_into_width_buckets_capped` (`<= 4` items for widths `> 640px`, `<= 2` items for widths `> 1024px`), and `merge_split_rec_chunks` (boundary word deduplication).
+- **Post-OCR Spacing & Wrap Dehyphenation (`crates/docintel-ocr/src/{languages,layout,lib}.rs`):** Added `normalize_punctuation_spacing` (restoring spaces after `,`, `;`, `:`, and sentence `.` while preserving `1.1`, `$1,000`, `e.g.`, `https://`) and `dehyphenate_paragraph_lines` (joining soft-wrapped trailing hyphens like `repre-\nsents` -> `represents`).
+### Fixed
+- **DEFECT-003 (Truncated & Mis-Oriented Wide Book Lines) (`crates/docintel-ocr/src/{ctc,dbnet,types,engine}.rs`):** Raised `CtcConfig::rec_max_width` (`640 -> 1440`), `OcrOptions::max_det_side_px` (`960 -> 1280`), `DbNetConfig::unclip_ratio` (`1.50 -> 1.65`), lowered `rectify_perspective` activation (`angle_deg.abs() > 0.35`), fixed `prepare_cls_batch_tensor` centered-window aspect preservation (eliminating 4.4x squashing false positives), and added a multi-line upright page consensus guard in `engine.rs`.
+### Verified
+- Real Page 2 `PP-OCRv4` diagnostic on `dokumen.pub_...` jumped from `963` truncated/dropped chars to **`1,836` full-line characters** with intact formulas (`P(Y | X)`), punctuation spaces, and dehyphenated paragraphs.
+- `run_qa_perf_gate.py --suite full` (`3m16s`, exit `0`): `offline_network_isolation` `2/2`, `cargo deny --offline` ok, `cargo fmt` ok, `clippy -D warnings` `0`, `cargo test --workspace --locked` `283/283` across `32` test outputs (`0` failed, `0` ignored), `flutter analyze` `0`, `flutter test` `118/118`, `audit_drift.py --scan-stubs` (`Stub scan hits: 0`).
