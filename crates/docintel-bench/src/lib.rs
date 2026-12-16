@@ -471,6 +471,7 @@ pub fn run_stage8_rss_and_tier_profile(
                         is_handwritten: false,
                     }],
                 },
+                lines: Vec::new(),
             });
         }
         pages.push(PageIr {
@@ -984,6 +985,7 @@ pub fn run_stage8_100plus_page_stress_benchmark(
                             is_handwritten: false,
                         }],
                     },
+                    lines: Vec::new(),
                 },
                 BlockIr {
                     reading_order: 1,
@@ -1002,6 +1004,7 @@ pub fn run_stage8_100plus_page_stress_benchmark(
                             is_handwritten: false,
                         }],
                     },
+                    lines: Vec::new(),
                 },
             ],
         });

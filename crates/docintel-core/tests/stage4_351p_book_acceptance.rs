@@ -844,6 +844,7 @@ fn stage4_live_onnx_degraded_book_scan_visual_audit_isolates_diagrams_and_cleans
                         is_handwritten: false,
                     }],
                 },
+                lines: Vec::new(),
             }],
         }],
     };

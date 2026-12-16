@@ -1528,6 +1528,7 @@ mod tests {
                                 Provenance::RecoveredDirect,
                             )?],
                         },
+                        lines: Vec::new(),
                     },
                     BlockIr {
                         reading_order: 1,
@@ -1543,6 +1544,7 @@ mod tests {
                                 Provenance::RecoveredDirect,
                             )?],
                         },
+                        lines: Vec::new(),
                     },
                     BlockIr {
                         reading_order: 2,
@@ -1557,6 +1559,7 @@ mod tests {
                                 Provenance::RecoveredOcr,
                             )?],
                         },
+                        lines: Vec::new(),
                     },
                     BlockIr {
                         reading_order: 3,
@@ -1572,6 +1575,7 @@ mod tests {
                                 Provenance::RecoveredOcr,
                             )?],
                         },
+                        lines: Vec::new(),
                     },
                     BlockIr {
                         reading_order: 4,
@@ -1620,6 +1624,7 @@ mod tests {
                                 },
                             ],
                         },
+                        lines: Vec::new(),
                     },
                     BlockIr {
                         reading_order: 5,
@@ -1629,6 +1634,7 @@ mod tests {
                         kind: BlockKind::Formula {
                             latex: "x^2 + y^2 = r^2".to_string(),
                         },
+                        lines: Vec::new(),
                     },
                     BlockIr {
                         reading_order: 6,
@@ -1636,6 +1642,7 @@ mod tests {
                         confidence: docintel_types::Confidence::new(1.0)?,
                         provenance: Provenance::RecoveredDirect,
                         kind: BlockKind::Figure { blob_ref },
+                        lines: Vec::new(),
                     },
                     BlockIr {
                         reading_order: 7,
@@ -1646,6 +1653,7 @@ mod tests {
                             is_header: false,
                             spans: vec![span("Page 1", b_ftr, 0.99, Provenance::RecoveredDirect)?],
                         },
+                        lines: Vec::new(),
                     },
                 ],
             }],
@@ -1785,6 +1793,7 @@ mod tests {
                             },
                         ],
                     },
+                    lines: Vec::new(),
                 }],
             }],
         };
@@ -1886,6 +1895,7 @@ mod tests {
                                     0.86,
                                 )?],
                             },
+                            lines: Vec::new(),
                         },
                         BlockIr {
                             reading_order: 1,
@@ -1896,6 +1906,7 @@ mod tests {
                                 level: 2,
                                 spans: vec![mk_span("GenAI overview", 0.25, 0.274, 0.10, 0.45)?],
                             },
+                            lines: Vec::new(),
                         },
                         BlockIr {
                             reading_order: 2,
@@ -1911,6 +1922,7 @@ mod tests {
                                     0.90,
                                 )?],
                             },
+                            lines: Vec::new(),
                         },
                         BlockIr {
                             reading_order: 3,
@@ -1927,6 +1939,7 @@ mod tests {
                                     0.90,
                                 )?],
                             },
+                            lines: Vec::new(),
                         },
                         BlockIr {
                             reading_order: 4,
@@ -1937,6 +1950,7 @@ mod tests {
                                 level: 3,
                                 spans: vec![mk_span("Subheading Detail", 0.55, 0.570, 0.10, 0.45)?],
                             },
+                            lines: Vec::new(),
                         },
                         BlockIr {
                             reading_order: 5,
@@ -1947,6 +1961,7 @@ mod tests {
                                 level: 6,
                                 spans: vec![mk_span("Minor Note", 0.62, 0.635, 0.10, 0.45)?],
                             },
+                            lines: Vec::new(),
                         },
                     ],
                 },
@@ -1964,6 +1979,7 @@ mod tests {
                             kind: BlockKind::Figure {
                                 blob_ref: blob_ref.clone(),
                             },
+                            lines: Vec::new(),
                         },
                         BlockIr {
                             reading_order: 1,
@@ -1979,6 +1995,7 @@ mod tests {
                                     0.76,
                                 )?],
                             },
+                            lines: Vec::new(),
                         },
                         BlockIr {
                             reading_order: 2,
@@ -1995,6 +2012,7 @@ mod tests {
                                     0.90,
                                 )?],
                             },
+                            lines: Vec::new(),
                         },
                         BlockIr {
                             reading_order: 3,
@@ -2028,6 +2046,7 @@ mod tests {
                                     },
                                 ],
                             },
+                            lines: Vec::new(),
                         },
                         BlockIr {
                             reading_order: 4,
@@ -2044,6 +2063,7 @@ mod tests {
                                     0.65,
                                 )?],
                             },
+                            lines: Vec::new(),
                         },
                     ],
                 },

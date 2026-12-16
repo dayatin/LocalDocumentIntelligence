@@ -124,6 +124,7 @@ impl ExtractedFormula {
             kind: BlockKind::Formula {
                 latex: self.latex.clone(),
             },
+            lines: Vec::new(),
         }
     }
 }

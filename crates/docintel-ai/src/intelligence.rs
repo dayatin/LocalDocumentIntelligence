@@ -1483,6 +1483,7 @@ mod tests {
                                     Provenance::InferredLayout,
                                 )],
                             },
+                            lines: Vec::new(),
                         },
                         BlockIr {
                             reading_order: 1,
@@ -1495,6 +1496,7 @@ mod tests {
                                     Provenance::RecoveredDirect,
                                 )],
                             },
+                            lines: Vec::new(),
                         },
                     ],
                 },
@@ -1514,6 +1516,7 @@ mod tests {
                                 Provenance::RecoveredOcr,
                             )],
                         },
+                        lines: Vec::new(),
                     }],
                 },
             ],

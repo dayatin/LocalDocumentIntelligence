@@ -1071,6 +1071,7 @@ mod tests {
                             level: 1,
                             spans: vec![mk_span("Reconstructed Heading", b_h1)?],
                         },
+                        lines: Vec::new(),
                     },
                     BlockIr {
                         reading_order: 1,
@@ -1083,6 +1084,7 @@ mod tests {
                                 b_para,
                             )?],
                         },
+                        lines: Vec::new(),
                     },
                     BlockIr {
                         reading_order: 2,
@@ -1123,6 +1125,7 @@ mod tests {
                                 },
                             ],
                         },
+                        lines: Vec::new(),
                     },
                     BlockIr {
                         reading_order: 3,
@@ -1130,6 +1133,7 @@ mod tests {
                         confidence: Confidence::new(1.0)?,
                         provenance: Provenance::RecoveredDirect,
                         kind: BlockKind::Figure { blob_ref: fig_ref },
+                        lines: Vec::new(),
                     },
                 ],
             }],
@@ -1273,6 +1277,7 @@ mod tests {
                             is_handwritten: false,
                         }],
                     },
+                    lines: Vec::new(),
                 }],
             }],
         };

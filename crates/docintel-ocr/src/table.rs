@@ -257,6 +257,7 @@ impl ExtractedTable {
                 cols: self.cols,
                 cells: ir_cells,
             },
+            lines: Vec::new(),
         }
     }
 }

@@ -504,7 +504,8 @@ fn sort_leaf_lines(lines: &[OcrLine], indices: &mut [usize], rtl: bool) {
     });
 
     // Group Y-sorted lines into visual horizontal bands relative to each band's anchor
-    // and sort each band strictly by horizontal reading direction.
+    // and sort each band strictly by horizontal reading direction, never grouping vertically
+    // stacked lines that overlap horizontally in X (`11.2.1` anti-scramble guard).
     let mut row_start = 0usize;
     let mut anchor_y = line_center_y(&lines[indices[0]]);
     let mut anchor_h = lines[indices[0]].bbox.height();
@@ -513,7 +514,13 @@ fn sort_leaf_lines(lines: &[OcrLine], indices: &mut [usize], rtl: bool) {
         let cur = &lines[indices[i]];
         let cur_y = line_center_y(cur);
         let tol = ((anchor_h + cur.bbox.height()) * 0.25).max(0.008);
-        if (cur_y - anchor_y).abs() > tol {
+        let overlaps_row_in_x = indices[row_start..i].iter().any(|&prev_idx| {
+            let prev = &lines[prev_idx];
+            let x_ov = (prev.bbox.x1.min(cur.bbox.x1) - prev.bbox.x0.max(cur.bbox.x0)).max(0.0);
+            let min_w = prev.bbox.width().min(cur.bbox.width()).max(1e-4);
+            x_ov / min_w >= 0.15
+        });
+        if (cur_y - anchor_y).abs() > tol || overlaps_row_in_x {
             indices[row_start..i].sort_by(|&a, &b| {
                 compare_line_horizontal(&lines[a], &lines[b], rtl)
                     .then_with(|| line_center_y(&lines[a]).total_cmp(&line_center_y(&lines[b])))
@@ -611,10 +618,16 @@ fn group_lines_into_blocks(
                 || prev_width < col_width * 0.78);
 
         // New bullet item whose leading `•` dot was missed by DBNet still starts with a
-        // `"Term (Abbr): "` lead-in right after a sentence-terminated list item.
-        let curr_is_leadin_bullet = prev_ended_sentence
-            && (block_started_as_list || curr.bbox.x0 > col_left + 0.012)
-            && looks_like_bullet_leadin_line(&curr.text);
+        // `"Term (Abbr): "` lead-in right after a list/lead-in item (with sentence end or outdent).
+        let prev_is_leadin = looks_like_bullet_leadin_line(&lines[current[0]].text);
+        let aligned_to_bullet_start = curr.bbox.x0 <= lines[current[0]].bbox.x0 + 0.012;
+        let outdented_from_wrapped = curr.bbox.x0 + 0.010 < prev.bbox.x0;
+        let curr_is_leadin_bullet = looks_like_bullet_leadin_line(&curr.text)
+            && ((prev_ended_sentence
+                && (block_started_as_list || prev_is_leadin || curr.bbox.x0 > col_left + 0.012))
+                || ((block_started_as_list || prev_is_leadin)
+                    && aligned_to_bullet_start
+                    && (outdented_from_wrapped || prev_ended_sentence)));
 
         let should_split = large_vertical_break
             || (prev_is_heading != curr_is_heading)
@@ -1046,6 +1059,54 @@ mod tests {
             .contains("where Y represents\nthe target variable"));
         assert!(!res.full_text.contains("repre-\nsents"));
         assert!(res.full_text.contains("keep -- intact."));
+        Ok(())
+    }
+
+    #[test]
+    fn tilted_stacked_lines_and_adjacent_leadin_bullets_never_scramble_or_merge_11_2_1(
+    ) -> DocIntelResult<()> {
+        // Two closely stacked slightly indented lines whose y-centers are within `tol` (~0.010)
+        // must keep vertical order because they overlap in X, followed by two un-bulleted
+        // hanging-indent lead-in list items that must stay distinct blocks.
+        let lines = vec![
+            make_line("Line two stacked lower on scan", 0.09, 0.159, 0.68, 0.181)?,
+            make_line("Line one stacked higher on scan", 0.11, 0.150, 0.70, 0.172)?,
+            make_line(
+                "Logistic regression: A linear model for classification",
+                0.12,
+                0.24,
+                0.75,
+                0.265,
+            )?,
+            make_line("based on input features.", 0.15, 0.270, 0.45, 0.295)?,
+            make_line(
+                "Support vector machines (SVMs): Find maximum-margin",
+                0.12,
+                0.300,
+                0.75,
+                0.325,
+            )?,
+            make_line("hyperplanes in feature space.", 0.15, 0.330, 0.50, 0.355)?,
+        ];
+
+        let res = analyze_page_layout(lines, &LayoutConfig::default())?;
+        assert_eq!(res.blocks.len(), 3, "got blocks: {:?}", res.blocks);
+        assert_eq!(
+            res.blocks[0].lines[0].text,
+            "Line one stacked higher on scan"
+        );
+        assert_eq!(
+            res.blocks[0].lines[1].text,
+            "Line two stacked lower on scan"
+        );
+        assert!(res.blocks[1].lines[0]
+            .text
+            .starts_with("Logistic regression:"));
+        assert_eq!(res.blocks[1].lines.len(), 2);
+        assert!(res.blocks[2].lines[0]
+            .text
+            .starts_with("Support vector machines (SVMs):"));
+        assert_eq!(res.blocks[2].lines.len(), 2);
         Ok(())
     }
 }

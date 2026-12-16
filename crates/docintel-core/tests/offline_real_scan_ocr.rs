@@ -898,6 +898,7 @@ fn clean_digital_pdf_renders_readable_non_block_glyphs_and_passes_re_ocr_roundtr
                             is_handwritten: false,
                         }],
                     },
+                    lines: Vec::new(),
                 },
                 BlockIr {
                     reading_order: 1,
@@ -913,6 +914,7 @@ fn clean_digital_pdf_renders_readable_non_block_glyphs_and_passes_re_ocr_roundtr
                             is_handwritten: false,
                         }],
                     },
+                    lines: Vec::new(),
                 },
             ],
         }],

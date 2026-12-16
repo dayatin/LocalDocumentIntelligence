@@ -93,6 +93,7 @@ fn blocks_from_fts_text(text: &str) -> Vec<BlockIr> {
             kind: BlockKind::Paragraph { spans: vec![span] },
             confidence: conf,
             provenance: Provenance::RecoveredOcr,
+            lines: Vec::new(),
         });
     }
     blocks

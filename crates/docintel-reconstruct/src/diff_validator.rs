@@ -731,6 +731,7 @@ mod tests {
                                 false,
                             )?],
                         },
+                        lines: Vec::new(),
                     },
                     BlockIr {
                         reading_order: 1,
@@ -746,6 +747,7 @@ mod tests {
                                 false,
                             )?],
                         },
+                        lines: Vec::new(),
                     },
                     BlockIr {
                         reading_order: 2,
@@ -761,6 +763,7 @@ mod tests {
                                 true,
                             )?],
                         },
+                        lines: Vec::new(),
                     },
                     BlockIr {
                         reading_order: 3,
@@ -825,6 +828,7 @@ mod tests {
                                 },
                             ],
                         },
+                        lines: Vec::new(),
                     },
                     BlockIr {
                         reading_order: 4,
@@ -832,6 +836,7 @@ mod tests {
                         confidence: Confidence::new(1.0)?,
                         provenance: Provenance::RecoveredDirect,
                         kind: BlockKind::Figure { blob_ref: fig_ref },
+                        lines: Vec::new(),
                     },
                 ],
             }],
@@ -961,6 +966,7 @@ mod tests {
                             false,
                         )?],
                     },
+                    lines: Vec::new(),
                 }],
             }],
         };
@@ -1102,6 +1108,7 @@ mod tests {
                                 false,
                             )?],
                         },
+                        lines: Vec::new(),
                     },
                     BlockIr {
                         reading_order: 1,
@@ -1117,6 +1124,7 @@ mod tests {
                                 false,
                             )?],
                         },
+                        lines: Vec::new(),
                     },
                     BlockIr {
                         reading_order: 2,
@@ -1181,6 +1189,7 @@ mod tests {
                                 },
                             ],
                         },
+                        lines: Vec::new(),
                     },
                     BlockIr {
                         reading_order: 3,
@@ -1188,6 +1197,7 @@ mod tests {
                         confidence: Confidence::new(0.92)?,
                         provenance: Provenance::RecoveredOcr,
                         kind: BlockKind::Figure { blob_ref: fig_ref },
+                        lines: Vec::new(),
                     },
                 ],
             }],

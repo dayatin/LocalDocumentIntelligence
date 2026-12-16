@@ -48,9 +48,10 @@ pub use table_export::{
     TableExportFormat, TableMergeSpan,
 };
 pub use text_blocks::{
-    extract_block_plain_text, extract_document_outline, is_caption_text, parse_list_marker,
-    reconstruct_semantic_text, HeadingOutlineEntry, ParsedListMarker, ReconstructTextConfig,
-    ReconstructedTextResult, SemanticTextStats,
+    extract_block_ir_plain_text, extract_block_lines, extract_block_plain_text,
+    extract_document_outline, is_caption_text, parse_list_marker, reconstruct_semantic_text,
+    HeadingOutlineEntry, ParsedListMarker, ReconstructTextConfig, ReconstructedTextResult,
+    SemanticTextStats,
 };
 pub use typography::{
     builtin_fallback_font_bytes, embed_sfnt_font_in_pdf, encode_text_as_glyph_ids_be,

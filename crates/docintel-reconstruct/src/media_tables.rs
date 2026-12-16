@@ -347,6 +347,7 @@ pub fn preserve_pdf_images_to_blobs(
                     kind: BlockKind::Figure {
                         blob_ref: canonical_ref.clone(),
                     },
+                    lines: Vec::new(),
                 });
             }
 
@@ -751,6 +752,7 @@ pub fn detect_and_crop_page_diagrams_with_hints(
             kind: BlockKind::Figure {
                 blob_ref: canonical_ref.clone(),
             },
+            lines: Vec::new(),
         });
 
         preserved.push(PreservedFigure {
@@ -1381,6 +1383,7 @@ mod tests {
                     kind: BlockKind::Figure {
                         blob_ref: "pdf:0:img_0".to_string(),
                     },
+                    lines: Vec::new(),
                 }],
             }],
         };
@@ -1483,6 +1486,7 @@ mod tests {
                     kind: BlockKind::Figure {
                         blob_ref: "pdf:0:img_0".to_string(),
                     },
+                    lines: Vec::new(),
                 }],
             }],
         };
@@ -1551,6 +1555,7 @@ mod tests {
                         kind: BlockKind::Figure {
                             blob_ref: "pdf:0:img_0".to_string(),
                         },
+                        lines: Vec::new(),
                     },
                     BlockIr {
                         reading_order: 1,
@@ -1566,6 +1571,7 @@ mod tests {
                                 is_handwritten: false,
                             }],
                         },
+                        lines: Vec::new(),
                     },
                     BlockIr {
                         reading_order: 2,
@@ -1581,6 +1587,7 @@ mod tests {
                                 is_handwritten: false,
                             }],
                         },
+                        lines: Vec::new(),
                     },
                 ],
             }],
@@ -1670,6 +1677,7 @@ mod tests {
                                 is_handwritten: false,
                             }],
                         },
+                        lines: Vec::new(),
                     },
                     BlockIr {
                         reading_order: 1,
@@ -1685,6 +1693,7 @@ mod tests {
                                 is_handwritten: false,
                             }],
                         },
+                        lines: Vec::new(),
                     },
                 ],
             }],
@@ -1784,6 +1793,7 @@ mod tests {
                             },
                         ],
                     },
+                    lines: Vec::new(),
                 }],
             }],
         };
@@ -1905,6 +1915,7 @@ mod tests {
                 } else {
                     BlockKind::Paragraph { spans: vec![span] }
                 },
+                lines: Vec::new(),
             }
         };
 
@@ -2020,6 +2031,7 @@ mod tests {
                             is_handwritten: false,
                         }],
                     },
+                    lines: Vec::new(),
                 }],
             }],
         };

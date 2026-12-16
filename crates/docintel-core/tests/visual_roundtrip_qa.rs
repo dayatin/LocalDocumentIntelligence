@@ -735,6 +735,7 @@ fn repro_real_book_scan_ppocrv4_page1_page2() -> DocIntelResult<()> {
             confidence: direct_conf,
             provenance: Provenance::RecoveredDirect,
             kind,
+            lines: Vec::new(),
         }
     };
 

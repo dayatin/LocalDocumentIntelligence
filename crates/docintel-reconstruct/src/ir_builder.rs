@@ -8,7 +8,7 @@ use docintel_ocr::{
 };
 use docintel_pdf::{ExtractedImageObject, ExtractedPageText, ExtractedTextSpan};
 use docintel_types::ir::{
-    BlockIr, BlockKind, DocumentIr, DocumentMetadata, PageIr, TableCell, TextSpan,
+    BlockIr, BlockKind, DocumentIr, DocumentMetadata, PageIr, TableCell, TextLine, TextSpan,
     CURRENT_IR_SCHEMA_VERSION,
 };
 use docintel_types::{
@@ -291,6 +291,7 @@ fn build_native_pdf_page(
             confidence: Confidence::new(1.0)?,
             provenance: Provenance::RecoveredDirect,
             kind: BlockKind::Figure { blob_ref },
+            lines: Vec::new(),
         });
     }
     sort_and_index_blocks(&mut raw_blocks);
@@ -420,14 +421,17 @@ fn native_spans_to_blocks(spans: &[ExtractedTextSpan]) -> DocIntelResult<Vec<Blo
     };
 
     let mut cur_group: Vec<TextSpan> = Vec::new();
+    let mut cur_lines: Vec<TextLine> = Vec::new();
     let mut prev_box: Option<NormalizedBBox> = None;
     let mut cur_is_heading = false;
 
     let flush = |group: &mut Vec<TextSpan>,
+                 group_lines: &mut Vec<TextLine>,
                  is_heading: bool,
                  out: &mut Vec<BlockIr>|
      -> DocIntelResult<()> {
         if group.is_empty() {
+            group_lines.clear();
             return Ok(());
         }
         let bbox = union_text_span_boxes(group)?;
@@ -441,39 +445,80 @@ fn native_spans_to_blocks(spans: &[ExtractedTextSpan]) -> DocIntelResult<Vec<Blo
                 spans: std::mem::take(group),
             }
         };
+        let mut lines = std::mem::take(group_lines);
+        for (l_idx, tl) in lines.iter_mut().enumerate() {
+            tl.reading_order = u32::try_from(l_idx).unwrap_or(u32::MAX);
+        }
         out.push(BlockIr {
             reading_order: 0,
             bbox,
             confidence: Confidence::new(1.0)?,
             provenance: Provenance::RecoveredDirect,
             kind,
+            lines,
         });
         Ok(())
     };
 
-    for (idx, s) in valid_spans.into_iter().enumerate() {
-        if consumed_span_indices.contains(&idx) {
+    for row in rows {
+        let row_spans: Vec<&ExtractedTextSpan> = row
+            .into_iter()
+            .filter(|idx| !consumed_span_indices.contains(idx))
+            .map(|idx| valid_spans[idx])
+            .collect();
+        if row_spans.is_empty() {
             continue;
         }
-        let is_heading = s.font_size_pt.is_some_and(|pt| pt >= body_font_pt * 1.25) && s.is_bold;
-        let large_y_jump =
-            prev_box.is_some_and(|pb| (s.bbox.y0 - pb.y1) > pb.height().max(0.015) * 1.2);
-        if !cur_group.is_empty() && (large_y_jump || is_heading != cur_is_heading) {
-            flush(&mut cur_group, cur_is_heading, &mut blocks)?;
+        let mut seg_spans: Vec<TextSpan> = Vec::new();
+        let mut seg_is_heading = row_spans[0]
+            .font_size_pt
+            .is_some_and(|pt| pt >= body_font_pt * 1.25)
+            && row_spans[0].is_bold;
+
+        let mut push_segment =
+            |line_spans: Vec<TextSpan>, is_heading: bool| -> DocIntelResult<()> {
+                if line_spans.is_empty() {
+                    return Ok(());
+                }
+                let line_bbox = union_text_span_boxes(&line_spans)?;
+                let large_y_jump = prev_box
+                    .is_some_and(|pb| (line_bbox.y0 - pb.y1) > pb.height().max(0.015) * 1.2);
+                if !cur_group.is_empty() && (large_y_jump || is_heading != cur_is_heading) {
+                    flush(&mut cur_group, &mut cur_lines, cur_is_heading, &mut blocks)?;
+                }
+                if cur_group.is_empty() {
+                    cur_is_heading = is_heading;
+                }
+                let line_ord = u32::try_from(cur_lines.len()).unwrap_or(u32::MAX);
+                cur_lines.push(TextLine::new(
+                    line_bbox,
+                    line_ord,
+                    full_conf,
+                    line_spans.clone(),
+                ));
+                cur_group.extend(line_spans);
+                prev_box = Some(line_bbox);
+                Ok(())
+            };
+
+        for s in row_spans {
+            let is_heading =
+                s.font_size_pt.is_some_and(|pt| pt >= body_font_pt * 1.25) && s.is_bold;
+            if !seg_spans.is_empty() && is_heading != seg_is_heading {
+                push_segment(std::mem::take(&mut seg_spans), seg_is_heading)?;
+                seg_is_heading = is_heading;
+            }
+            seg_spans.push(TextSpan {
+                text: s.text.clone(),
+                bbox: s.bbox,
+                confidence: full_conf,
+                provenance: Provenance::RecoveredDirect,
+                is_handwritten: false,
+            });
         }
-        if cur_group.is_empty() {
-            cur_is_heading = is_heading;
-        }
-        cur_group.push(TextSpan {
-            text: s.text.clone(),
-            bbox: s.bbox,
-            confidence: full_conf,
-            provenance: Provenance::RecoveredDirect,
-            is_handwritten: false,
-        });
-        prev_box = Some(s.bbox);
+        push_segment(seg_spans, seg_is_heading)?;
     }
-    flush(&mut cur_group, cur_is_heading, &mut blocks)?;
+    flush(&mut cur_group, &mut cur_lines, cur_is_heading, &mut blocks)?;
     Ok(blocks)
 }
 
@@ -496,6 +541,40 @@ fn build_ocr_scan_page(
     })
 }
 
+fn ocr_line_to_ir_line(line: &OcrLine, fallback_ord: u32) -> TextLine {
+    let mut line_spans: Vec<TextSpan> = Vec::new();
+    if line.words.is_empty() {
+        let trimmed = line.text.trim();
+        if !trimmed.is_empty() {
+            line_spans.push(TextSpan {
+                text: trimmed.to_string(),
+                bbox: line.bbox,
+                confidence: line.confidence,
+                provenance: Provenance::RecoveredOcr,
+                is_handwritten: false,
+            });
+        }
+    } else {
+        for w in &line.words {
+            if !w.text.trim().is_empty() {
+                line_spans.push(TextSpan {
+                    text: w.text.clone(),
+                    bbox: w.bbox,
+                    confidence: w.confidence,
+                    provenance: Provenance::RecoveredOcr,
+                    is_handwritten: w.handwriting_suspected,
+                });
+            }
+        }
+    }
+    let ord = if line.reading_order == u32::MAX {
+        fallback_ord
+    } else {
+        line.reading_order
+    };
+    TextLine::new(line.bbox, ord, line.confidence, line_spans)
+}
+
 fn ocr_page_to_blocks(ocr: &PageOcrResult, config: IrBuildConfig) -> Vec<BlockIr> {
     let mut out = Vec::new();
 
@@ -503,32 +582,15 @@ fn ocr_page_to_blocks(ocr: &PageOcrResult, config: IrBuildConfig) -> Vec<BlockIr
         if blk.kind == OcrBlockKind::TableCell || blk.kind == OcrBlockKind::Formula {
             continue;
         }
+        let mut lines: Vec<TextLine> = Vec::with_capacity(blk.lines.len());
         let mut spans: Vec<TextSpan> = Vec::new();
-        for line in &blk.lines {
-            if line.words.is_empty() {
-                let trimmed = line.text.trim();
-                if !trimmed.is_empty() {
-                    spans.push(TextSpan {
-                        text: trimmed.to_string(),
-                        bbox: line.bbox,
-                        confidence: line.confidence,
-                        provenance: Provenance::RecoveredOcr,
-                        is_handwritten: false,
-                    });
-                }
-            } else {
-                for w in &line.words {
-                    if !w.text.trim().is_empty() {
-                        spans.push(TextSpan {
-                            text: w.text.clone(),
-                            bbox: w.bbox,
-                            confidence: w.confidence,
-                            provenance: Provenance::RecoveredOcr,
-                            is_handwritten: w.handwriting_suspected,
-                        });
-                    }
-                }
+        for (l_idx, line) in blk.lines.iter().enumerate() {
+            let tl = ocr_line_to_ir_line(line, u32::try_from(l_idx).unwrap_or(u32::MAX));
+            if tl.spans.is_empty() {
+                continue;
             }
+            spans.extend(tl.spans.iter().cloned());
+            lines.push(tl);
         }
         if spans.is_empty() {
             continue;
@@ -578,6 +640,7 @@ fn ocr_page_to_blocks(ocr: &PageOcrResult, config: IrBuildConfig) -> Vec<BlockIr
             confidence: blk.confidence,
             provenance: blk_prov,
             kind,
+            lines,
         });
     }
 
@@ -732,6 +795,18 @@ pub fn validate_document_ir(doc: &DocumentIr, limits: &ResourceLimits) -> DocInt
                 ));
             }
             validate_block_kind(&blk.kind)?;
+            for tl in &blk.lines {
+                if !tl.baseline_y.is_finite()
+                    || !tl.indent_x0.is_finite()
+                    || !(0.0..=1.0).contains(&tl.baseline_y)
+                    || !(0.0..=1.0).contains(&tl.indent_x0)
+                {
+                    return Err(DocIntelError::invalid_input(
+                        "INVALID_IR_TEXT_LINE",
+                        "TextLine baseline_y and indent_x0 must be finite within 0.0..=1.0",
+                    ));
+                }
+            }
         }
     }
     Ok(())
@@ -1340,6 +1415,97 @@ mod tests {
         let canceled = CancelToken::new();
         canceled.cancel();
         assert!(builder.build(&canceled).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn ocr_blocks_preserve_100pct_atomic_text_lines_through_json_11_2_1() -> DocIntelResult<()> {
+        let limits = ResourceLimits::default();
+        let cancel = CancelToken::new();
+        let conf = Confidence::new(0.95)?;
+        let mk_ocr_line =
+            |text: &str, x0: f32, y0: f32, x1: f32, y1: f32, ord: u32| -> DocIntelResult<OcrLine> {
+                let bbox = NormalizedBBox::new(x0, y0, x1, y1)?;
+                Ok(OcrLine {
+                    text: text.to_string(),
+                    words: vec![OcrWord {
+                        text: text.to_string(),
+                        bbox,
+                        confidence: conf,
+                        uncertain: false,
+                        handwriting_suspected: false,
+                        provenance: Provenance::RecoveredOcr,
+                    }],
+                    bbox,
+                    confidence: conf,
+                    reading_order: ord,
+                    uncertain: false,
+                })
+            };
+
+        let mut builder = DocumentIrBuilder::new(
+            DocumentId("doc-lines-roundtrip".to_string()),
+            DocumentMetadata::default(),
+            IrBuildConfig::default(),
+            limits,
+        )?;
+        builder.add_page(PageIrSource::OcrScan {
+            page_index: PageIndex(0),
+            width_pt: 595.0,
+            height_pt: 842.0,
+            rotation_deg: 0,
+            ocr: PageOcrResult {
+                page_index: PageIndex(0),
+                engine_id: "paddle_ort_v1".to_string(),
+                languages_applied: vec!["en".to_string()],
+                full_text: "Line A\nLine B\n• Line C".to_string(),
+                blocks: vec![
+                    OcrBlock {
+                        block_id: "blk_0".to_string(),
+                        kind: OcrBlockKind::Text,
+                        lines: vec![
+                            mk_ocr_line("Line A", 0.10, 0.20, 0.70, 0.22, 0)?,
+                            mk_ocr_line("Line B", 0.14, 0.226, 0.75, 0.246, 1)?,
+                        ],
+                        bbox: NormalizedBBox::new(0.10, 0.20, 0.75, 0.246)?,
+                        confidence: conf,
+                        reading_order: 0,
+                        column_index: 0,
+                    },
+                    OcrBlock {
+                        block_id: "blk_1".to_string(),
+                        kind: OcrBlockKind::ListItem,
+                        lines: vec![mk_ocr_line("• Line C", 0.12, 0.26, 0.65, 0.28, 2)?],
+                        bbox: NormalizedBBox::new(0.12, 0.26, 0.65, 0.28)?,
+                        confidence: conf,
+                        reading_order: 1,
+                        column_index: 0,
+                    },
+                ],
+                tables: Vec::new(),
+                formulas: Vec::new(),
+                mean_confidence: conf,
+                uncertain_word_count: 0,
+                handwritten_word_count: 0,
+                uncertainty_report: UncertaintyReport::default(),
+                elapsed_ms: 2.0,
+                provenance: Provenance::RecoveredOcr,
+            },
+        })?;
+
+        let doc = builder.build(&cancel)?;
+        let json = serialize_document_ir_pretty(&doc, &limits)?;
+        let restored = deserialize_document_ir(&json, &limits)?;
+
+        assert_eq!(restored.pages[0].blocks[0].lines.len(), 2);
+        assert_eq!(restored.pages[0].blocks[1].lines.len(), 1);
+        assert!((restored.pages[0].blocks[0].lines[1].indent_x0 - 0.14).abs() < 1e-6);
+        assert!((restored.pages[0].blocks[0].lines[1].bbox.y0 - 0.226).abs() < 1e-6);
+        assert_eq!(restored.pages[0].blocks[0].lines[0].plain_text(), "Line A");
+        assert_eq!(
+            restored.pages[0].blocks[1].lines[0].plain_text(),
+            "• Line C"
+        );
         Ok(())
     }
 }

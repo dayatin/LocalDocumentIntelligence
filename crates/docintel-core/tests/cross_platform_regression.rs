@@ -585,6 +585,7 @@ fn regression_ten_category_corpus_end_to_end_semantic_validation(
         kind: BlockKind::Figure {
             blob_ref: stored_logo.sha256.clone(),
         },
+        lines: Vec::new(),
     });
     enriched_ir.pages[0].blocks.push(BlockIr {
         reading_order: next_order + 1,
@@ -600,6 +601,7 @@ fn regression_ten_category_corpus_end_to_end_semantic_validation(
                 is_handwritten: false,
             }],
         },
+        lines: Vec::new(),
     });
 
     let kv_extractor = StructuredKeyValueExtractor::default();

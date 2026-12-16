@@ -394,6 +394,7 @@ mod tests {
                                 },
                             ],
                         },
+                        lines: Vec::new(),
                     }],
                 },
                 PageIr {
@@ -415,6 +416,7 @@ mod tests {
                                 is_handwritten: false,
                             }],
                         },
+                        lines: Vec::new(),
                     }],
                 },
             ],
@@ -476,6 +478,7 @@ mod tests {
                             },
                         ],
                     },
+                    lines: Vec::new(),
                 }],
             }],
         };
@@ -536,6 +539,7 @@ mod tests {
                             },
                         ],
                     },
+                    lines: Vec::new(),
                 }],
             }],
         };

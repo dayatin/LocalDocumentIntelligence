@@ -606,6 +606,7 @@ mod tests {
                             },
                         ],
                     },
+                    lines: Vec::new(),
                 }],
             }],
         })

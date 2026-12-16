@@ -2383,6 +2383,7 @@ Payment Terms: Net 30";
                             },
                         ],
                     },
+                    lines: Vec::new(),
                 }],
             }],
         };

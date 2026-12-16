@@ -1174,6 +1174,7 @@ mod tests {
             confidence: conf,
             provenance: Provenance::InferredLayout,
             kind,
+            lines: Vec::new(),
         })
     }
 
@@ -1216,6 +1217,7 @@ mod tests {
                         }],
                     }],
                 },
+                lines: Vec::new(),
             },
             span_blk(7, "Page 1", 0.45, 0.95, 0.55, 0.97, "footer")?,
         ];

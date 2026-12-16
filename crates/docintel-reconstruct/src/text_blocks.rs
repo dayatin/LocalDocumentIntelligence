@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use docintel_types::ir::{BlockIr, BlockKind, DocumentIr, PageIr, TextSpan};
+use docintel_types::ir::{BlockIr, BlockKind, DocumentIr, PageIr, TextLine, TextSpan};
 use docintel_types::{
     CancelToken, Confidence, DocIntelError, DocIntelResult, PageIndex, Provenance, ResourceLimits,
 };
@@ -254,6 +254,73 @@ pub fn parse_list_marker(line: &str) -> Option<ParsedListMarker> {
     None
 }
 
+/// Extracts atomic line span groups for [`BlockIr`], preferring preserved [`BlockIr::lines`]
+/// whenever populated and falling back to [`group_spans_into_lines`] on legacy IR fixtures (`11.2.1`).
+pub fn extract_block_lines(blk: &BlockIr) -> Vec<Vec<TextSpan>> {
+    if !blk.lines.is_empty() {
+        return blk
+            .lines
+            .iter()
+            .filter(|l| !l.spans.is_empty())
+            .map(|l| l.spans.clone())
+            .collect();
+    }
+    match &blk.kind {
+        BlockKind::Heading { spans, .. }
+        | BlockKind::Paragraph { spans }
+        | BlockKind::ListItem { spans, .. }
+        | BlockKind::HeaderFooter { spans, .. } => group_spans_into_lines(spans),
+        BlockKind::Table { .. } | BlockKind::Formula { .. } | BlockKind::Figure { .. } => {
+            Vec::new()
+        }
+    }
+}
+
+/// Joins text inside [`BlockIr`] using preserved atomic [`BlockIr::lines`] when available (`11.2.1`).
+pub fn extract_block_ir_plain_text(blk: &BlockIr) -> String {
+    if !blk.lines.is_empty()
+        && matches!(
+            blk.kind,
+            BlockKind::Heading { .. }
+                | BlockKind::Paragraph { .. }
+                | BlockKind::ListItem { .. }
+                | BlockKind::HeaderFooter { .. }
+        )
+    {
+        return blk
+            .lines
+            .iter()
+            .map(TextLine::plain_text)
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+    }
+    extract_block_plain_text(&blk.kind)
+}
+
+fn block_lines_as_ir(blk: &BlockIr, spans: &[TextSpan]) -> DocIntelResult<Vec<TextLine>> {
+    if !blk.lines.is_empty() {
+        return Ok(blk.lines.clone());
+    }
+    let grouped = group_spans_into_lines(spans);
+    let mut out = Vec::with_capacity(grouped.len());
+    for (idx, line_spans) in grouped.into_iter().enumerate() {
+        let bbox = union_text_span_boxes(&line_spans)?;
+        let conf = mean_span_confidence(&line_spans, blk.confidence)?;
+        out.push(TextLine::new(
+            bbox,
+            u32::try_from(idx).unwrap_or(u32::MAX),
+            conf,
+            line_spans,
+        ));
+    }
+    Ok(out)
+}
+
+fn spans_from_text_lines(lines: &[TextLine]) -> Vec<TextSpan> {
+    lines.iter().flat_map(|l| l.spans.iter().cloned()).collect()
+}
+
 /// Joins normalized [`TextSpan`] tokens inside a block into clean UTF-8 plain text.
 pub fn extract_block_plain_text(kind: &BlockKind) -> String {
     match kind {
@@ -283,7 +350,7 @@ pub fn extract_document_outline(doc: &DocumentIr) -> Vec<HeadingOutlineEntry> {
     for page in &doc.pages {
         for blk in &page.blocks {
             if let BlockKind::Heading { level, .. } = &blk.kind {
-                let title = extract_block_plain_text(&blk.kind);
+                let title = extract_block_ir_plain_text(blk);
                 if !title.is_empty() {
                     outline.push(HeadingOutlineEntry {
                         level: *level,
@@ -425,7 +492,7 @@ fn reconstruct_page_blocks(
             if prev_is_list || next_is_list {
                 return false;
             }
-            let lines = group_spans_into_lines(spans);
+            let lines = extract_block_lines(&after_lists[idx]);
             if lines.len() != 1 {
                 return false;
             }
@@ -488,7 +555,7 @@ fn detect_header_footer_candidate(
         return None;
     }
 
-    let lines = group_spans_into_lines(spans);
+    let lines = extract_block_lines(blk);
     if lines.len() > 2 {
         return None;
     }
@@ -561,7 +628,7 @@ fn collect_margin_text_frequencies(
                     | BlockKind::Heading { .. }
                     | BlockKind::HeaderFooter { .. }
             ) {
-                let text = extract_block_plain_text(&blk.kind);
+                let text = extract_block_ir_plain_text(blk);
                 let key = normalize_margin_key(&text);
                 if !key.is_empty() && text.split_whitespace().count() <= 12 {
                     *counts.entry(key).or_insert(0) += 1;
@@ -621,14 +688,14 @@ fn split_paragraph_lists(
     spans: &[TextSpan],
     config: &ReconstructTextConfig,
 ) -> DocIntelResult<Vec<BlockIr>> {
-    let lines = group_spans_into_lines(spans);
+    let lines = block_lines_as_ir(orig, spans)?;
     if lines.is_empty() {
         return Ok(vec![orig.clone()]);
     }
 
     let marker_flags: Vec<Option<ParsedListMarker>> = lines
         .iter()
-        .map(|ln| parse_list_marker(&join_spans_line_text(ln)))
+        .map(|ln| parse_list_marker(&ln.plain_text()))
         .collect();
 
     if marker_flags.iter().all(Option::is_none) {
@@ -636,19 +703,23 @@ fn split_paragraph_lists(
     }
 
     enum PendingGroup {
-        Paragraph(Vec<Vec<TextSpan>>),
+        Paragraph(Vec<TextLine>),
         List {
             ordered: bool,
             marker_x0: f32,
-            lines: Vec<Vec<TextSpan>>,
+            lines: Vec<TextLine>,
         },
     }
 
     let mut groups: Vec<PendingGroup> = Vec::new();
     for (idx, line) in lines.into_iter().enumerate() {
         let marker = &marker_flags[idx];
-        let line_x0 = line.first().map(|s| s.bbox.x0).unwrap_or(0.0);
-        let line_h = line_height_norm(&line);
+        let line_x0 = line
+            .spans
+            .first()
+            .map(|s| s.bbox.x0)
+            .unwrap_or(line.indent_x0);
+        let line_h = line.bbox.height().max(0.006);
 
         if let Some(m) = marker {
             groups.push(PendingGroup::List {
@@ -668,19 +739,12 @@ fn split_paragraph_lists(
             ..
         }) = groups.last_mut()
         {
-            let prev_y1 = item_lines
-                .last()
-                .and_then(|l| l.iter().map(|s| s.bbox.y1).reduce(f32::max))
-                .unwrap_or(0.0);
-            let cur_y0 = line
-                .iter()
-                .map(|s| s.bbox.y0)
-                .reduce(f32::min)
-                .unwrap_or(0.0);
+            let prev_y1 = item_lines.last().map(|l| l.bbox.y1).unwrap_or(0.0);
+            let cur_y0 = line.bbox.y0;
             let gap = cur_y0 - prev_y1;
             let prev_ended_sentence = item_lines
                 .last()
-                .map(|l| ends_with_sentence_terminal(&join_spans_line_text(l)))
+                .map(|l| ends_with_sentence_terminal(&l.plain_text()))
                 .unwrap_or(false);
             let returned_to_margin = line_x0 <= *marker_x0 + 0.008 && prev_ended_sentence;
             if !returned_to_margin
@@ -703,13 +767,17 @@ fn split_paragraph_lists(
     }
 
     let split_occurred = groups.len() > 1;
+    let keep_atomic_lines = !orig.lines.is_empty();
     let mut out = Vec::with_capacity(groups.len());
     for g in groups {
         match g {
-            PendingGroup::Paragraph(p_lines) => {
-                let flat: Vec<TextSpan> = p_lines.into_iter().flatten().collect();
+            PendingGroup::Paragraph(mut p_lines) => {
+                let flat = spans_from_text_lines(&p_lines);
                 let bbox = union_text_span_boxes(&flat)?;
                 let conf = mean_span_confidence(&flat, orig.confidence)?;
+                for (l_idx, tl) in p_lines.iter_mut().enumerate() {
+                    tl.reading_order = u32::try_from(l_idx).unwrap_or(u32::MAX);
+                }
                 out.push(BlockIr {
                     reading_order: orig.reading_order,
                     bbox,
@@ -720,12 +788,22 @@ fn split_paragraph_lists(
                         orig.provenance
                     },
                     kind: BlockKind::Paragraph { spans: flat },
+                    lines: if keep_atomic_lines {
+                        p_lines
+                    } else {
+                        Vec::new()
+                    },
                 });
             }
-            PendingGroup::List { ordered, lines, .. } => {
-                let flat: Vec<TextSpan> = lines.into_iter().flatten().collect();
+            PendingGroup::List {
+                ordered, mut lines, ..
+            } => {
+                let flat = spans_from_text_lines(&lines);
                 let bbox = union_text_span_boxes(&flat)?;
                 let conf = mean_span_confidence(&flat, orig.confidence)?;
+                for (l_idx, tl) in lines.iter_mut().enumerate() {
+                    tl.reading_order = u32::try_from(l_idx).unwrap_or(u32::MAX);
+                }
                 out.push(BlockIr {
                     reading_order: orig.reading_order,
                     bbox,
@@ -739,6 +817,7 @@ fn split_paragraph_lists(
                         ordered,
                         spans: flat,
                     },
+                    lines: if keep_atomic_lines { lines } else { Vec::new() },
                 });
             }
         }
@@ -782,12 +861,15 @@ fn should_merge_paragraphs(
         return false;
     }
 
-    // Never coalesce distinct captions (`Figure 1.1: ...`, `Table 2: ...`) into prose paragraphs.
-    let prev_lines = group_spans_into_lines(prev_spans);
-    let next_lines = group_spans_into_lines(next_spans);
+    // Never coalesce distinct captions (`Figure 1.1: ...`, `Table 2: ...`) or `"Term: Desc"` items into prose paragraphs.
+    let prev_lines = extract_block_lines(prev);
+    let next_lines = extract_block_lines(next);
     let prev_text = join_lines_plain_text(&prev_lines);
     let next_text = join_lines_plain_text(&next_lines);
-    if is_caption_text(&prev_text) || is_caption_text(&next_text) {
+    if is_caption_text(&prev_text)
+        || is_caption_text(&next_text)
+        || looks_like_leadin_item_text(&next_text)
+    {
         return false;
     }
 
@@ -829,6 +911,22 @@ fn should_merge_paragraphs(
     !(next_indented || ended_short)
 }
 
+fn looks_like_leadin_item_text(text: &str) -> bool {
+    let trimmed = text.trim();
+    let Some(colon_idx) = trimmed.find(": ") else {
+        return false;
+    };
+    let prefix = trimmed[..colon_idx].trim();
+    let words = prefix.split_whitespace().count();
+    (1..=6).contains(&words)
+        && prefix.len() <= 52
+        && prefix
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_uppercase())
+        && !prefix.contains('.')
+}
+
 fn looks_like_standalone_block_heading(text: &str, line_count: usize, block_width: f32) -> bool {
     let t = text.trim();
     if line_count != 1 || t.is_empty() || t.chars().count() > 60 || block_width >= 0.60 {
@@ -846,7 +944,7 @@ fn looks_like_standalone_block_heading(text: &str, line_count: usize, block_widt
 
 fn merge_second_paragraph_into_first(
     first: &mut BlockIr,
-    second: BlockIr,
+    mut second: BlockIr,
     config: &ReconstructTextConfig,
 ) -> DocIntelResult<()> {
     let BlockKind::Paragraph {
@@ -858,6 +956,39 @@ fn merge_second_paragraph_into_first(
     let BlockKind::Paragraph { spans: first_spans } = &mut first.kind else {
         return Ok(());
     };
+    if !first.lines.is_empty() || !second.lines.is_empty() {
+        if first.lines.is_empty() && !first_spans.is_empty() {
+            for (idx, line_spans) in group_spans_into_lines(first_spans).into_iter().enumerate() {
+                let bbox = union_text_span_boxes(&line_spans)?;
+                let conf = mean_span_confidence(&line_spans, first.confidence)?;
+                first.lines.push(TextLine::new(
+                    bbox,
+                    u32::try_from(idx).unwrap_or(u32::MAX),
+                    conf,
+                    line_spans,
+                ));
+            }
+        }
+        if second.lines.is_empty() && !second_spans.is_empty() {
+            for (idx, line_spans) in group_spans_into_lines(&second_spans)
+                .into_iter()
+                .enumerate()
+            {
+                let bbox = union_text_span_boxes(&line_spans)?;
+                let conf = mean_span_confidence(&line_spans, second.confidence)?;
+                second.lines.push(TextLine::new(
+                    bbox,
+                    u32::try_from(idx).unwrap_or(u32::MAX),
+                    conf,
+                    line_spans,
+                ));
+            }
+        }
+        first.lines.append(&mut second.lines);
+        for (idx, tl) in first.lines.iter_mut().enumerate() {
+            tl.reading_order = u32::try_from(idx).unwrap_or(u32::MAX);
+        }
+    }
     first_spans.append(&mut second_spans);
     first.bbox = union_text_span_boxes(first_spans)?;
     first.confidence = mean_span_confidence(first_spans, first.confidence)?;
@@ -868,6 +999,71 @@ fn merge_second_paragraph_into_first(
 }
 
 fn dehyphenate_block_spans(blk: &mut BlockIr, stats: &mut SemanticTextStats) -> DocIntelResult<()> {
+    if !blk.lines.is_empty()
+        && matches!(
+            blk.kind,
+            BlockKind::Paragraph { .. } | BlockKind::ListItem { .. }
+        )
+    {
+        if blk.lines.len() >= 2 {
+            let mut i = 0usize;
+            while i + 1 < blk.lines.len() {
+                let should_join = {
+                    let tail_txt = blk.lines[i]
+                        .spans
+                        .last()
+                        .map(|s| s.text.as_str())
+                        .unwrap_or_default();
+                    let head_txt = blk.lines[i + 1]
+                        .spans
+                        .first()
+                        .map(|s| s.text.as_str())
+                        .unwrap_or_default();
+                    ends_with_breakable_hyphen(tail_txt) && starts_with_lowercase_alpha(head_txt)
+                };
+                if should_join && !blk.lines[i + 1].spans.is_empty() {
+                    let head = blk.lines[i + 1].spans.remove(0);
+                    if let Some(tail) = blk.lines[i].spans.last_mut() {
+                        let trimmed_tail = tail.text.trim_end();
+                        let stripped_len = trimmed_tail
+                            .chars()
+                            .last()
+                            .map(|c| trimmed_tail.len() - c.len_utf8())
+                            .unwrap_or(trimmed_tail.len());
+                        let prefix = &trimmed_tail[..stripped_len];
+                        let suffix = head.text.trim_start();
+                        tail.text = format!("{prefix}{suffix}");
+                        tail.confidence =
+                            Confidence::new(tail.confidence.value().min(head.confidence.value()))?;
+                        tail.is_handwritten = tail.is_handwritten || head.is_handwritten;
+                        stats.words_dehyphenated = stats.words_dehyphenated.saturating_add(1);
+                    }
+                    if blk.lines[i + 1].spans.is_empty() {
+                        blk.lines.remove(i + 1);
+                    } else {
+                        i += 1;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            for (idx, tl) in blk.lines.iter_mut().enumerate() {
+                tl.reading_order = u32::try_from(idx).unwrap_or(u32::MAX);
+            }
+            let updated = spans_from_text_lines(&blk.lines);
+            if !updated.is_empty() {
+                blk.confidence = mean_span_confidence(&updated, blk.confidence)?;
+                match &mut blk.kind {
+                    BlockKind::Paragraph { spans } | BlockKind::ListItem { spans, .. } => {
+                        *spans = updated;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        return Ok(());
+    }
+
     let spans = match &mut blk.kind {
         BlockKind::Paragraph { spans } | BlockKind::ListItem { spans, .. } => spans,
         _ => return Ok(()),
@@ -965,7 +1161,7 @@ fn classify_document_headings(
                 _ => continue,
             };
 
-            let lines = group_spans_into_lines(spans);
+            let lines = extract_block_lines(blk);
             let text = join_lines_plain_text(&lines);
             let h_pt = representative_span_height_pt(spans, page.height_pt);
 
@@ -1019,7 +1215,7 @@ fn classify_document_headings(
                 _ => continue,
             };
 
-            let lines = group_spans_into_lines(&spans_ref);
+            let lines = extract_block_lines(blk);
             let text = join_lines_plain_text(&lines);
             let h_pt = representative_span_height_pt(&spans_ref, page.height_pt);
             let promote = is_existing_heading
@@ -1281,14 +1477,6 @@ fn representative_span_height_pt(spans: &[TextSpan], page_height_pt: f32) -> f32
     heights[(heights.len() - 1) / 2]
 }
 
-fn line_height_norm(line: &[TextSpan]) -> f32 {
-    if line.is_empty() {
-        return 0.012;
-    }
-    let sum: f32 = line.iter().map(|s| s.bbox.height()).sum();
-    (sum / line.len() as f32).max(0.006)
-}
-
 fn group_spans_into_lines(spans: &[TextSpan]) -> Vec<Vec<TextSpan>> {
     let mut remaining: Vec<TextSpan> = spans
         .iter()
@@ -1338,24 +1526,6 @@ fn group_spans_into_lines(spans: &[TextSpan]) -> Vec<Vec<TextSpan>> {
 
     for ln in &mut lines {
         ln.sort_by(|a, b| a.bbox.x0.total_cmp(&b.bbox.x0));
-        // Drop overlapping duplicate OCR words within the same line (`"Discriminative ninative"`).
-        let mut deduped: Vec<TextSpan> = Vec::with_capacity(ln.len());
-        for sp in std::mem::take(ln) {
-            let sp_t = sp.text.trim().to_ascii_lowercase();
-            let dup = deduped.iter().any(|prev| {
-                let x_ov = (prev.bbox.x1.min(sp.bbox.x1) - prev.bbox.x0.max(sp.bbox.x0)).max(0.0);
-                let min_w = prev.bbox.width().min(sp.bbox.width()).max(1e-4);
-                if x_ov / min_w < 0.45 {
-                    return false;
-                }
-                let pt = prev.text.trim().to_ascii_lowercase();
-                pt == sp_t || (sp_t.len() >= 3 && (pt.contains(&sp_t) || sp_t.contains(&pt)))
-            });
-            if !dup {
-                deduped.push(sp);
-            }
-        }
-        *ln = deduped;
         // Drop overlapping duplicate OCR words within the same line (`"Discriminative ninative"`).
         let mut deduped: Vec<TextSpan> = Vec::with_capacity(ln.len());
         for sp in std::mem::take(ln) {
@@ -1479,6 +1649,7 @@ mod tests {
             confidence: Confidence::new(0.95)?,
             provenance: Provenance::RecoveredDirect,
             kind: BlockKind::Paragraph { spans },
+            lines: Vec::new(),
         })
     }
 
@@ -1813,6 +1984,7 @@ mod tests {
                     )?,
                 ],
             },
+            lines: Vec::new(),
         };
 
         let doc = DocumentIr {
@@ -2258,6 +2430,7 @@ mod tests {
             confidence: conf,
             provenance: Provenance::RecoveredOcr,
             kind: BlockKind::Paragraph { spans },
+            lines: Vec::new(),
         };
         let doc = DocumentIr {
             schema_version: CURRENT_IR_SCHEMA_VERSION,
@@ -2302,6 +2475,117 @@ mod tests {
         ));
         assert!(looks_like_running_margin_bar("Appendix B | 14"));
         assert!(!looks_like_running_margin_bar("Left cell | Right cell"));
+        Ok(())
+    }
+
+    #[test]
+    fn reconstruct_semantic_text_preserves_atomic_text_lines_and_splits_bullets_11_2_1(
+    ) -> DocIntelResult<()> {
+        let limits = ResourceLimits::default();
+        let cancel = CancelToken::new();
+        let conf = Confidence::new(0.95)?;
+
+        // Two atomic tilted lines on one paragraph followed by two bullet lines whose
+        // boundary must remain 100% intact through reconstruct_semantic_text.
+        let s1 = make_span(
+            "Top slanted line alpha",
+            0.10,
+            0.200,
+            0.70,
+            0.218,
+            0.95,
+            Provenance::RecoveredOcr,
+        )?;
+        let s2 = make_span(
+            "Bottom slanted line beta.",
+            0.09,
+            0.208,
+            0.68,
+            0.226,
+            0.94,
+            Provenance::RecoveredOcr,
+        )?;
+        let b1 = make_span(
+            "• First bullet item",
+            0.12,
+            0.260,
+            0.55,
+            0.278,
+            0.96,
+            Provenance::RecoveredOcr,
+        )?;
+        let b2 = make_span(
+            "• Second bullet item",
+            0.12,
+            0.285,
+            0.58,
+            0.303,
+            0.96,
+            Provenance::RecoveredOcr,
+        )?;
+
+        let blk0 = BlockIr {
+            reading_order: 0,
+            bbox: NormalizedBBox::new(0.09, 0.200, 0.70, 0.226)?,
+            confidence: conf,
+            provenance: Provenance::RecoveredOcr,
+            kind: BlockKind::Paragraph {
+                spans: vec![s1.clone(), s2.clone()],
+            },
+            lines: vec![
+                TextLine::new(s1.bbox, 0, conf, vec![s1.clone()]),
+                TextLine::new(s2.bbox, 1, conf, vec![s2.clone()]),
+            ],
+        };
+        let blk1 = BlockIr {
+            reading_order: 1,
+            bbox: NormalizedBBox::new(0.12, 0.260, 0.58, 0.303)?,
+            confidence: conf,
+            provenance: Provenance::RecoveredOcr,
+            kind: BlockKind::Paragraph {
+                spans: vec![b1.clone(), b2.clone()],
+            },
+            lines: vec![
+                TextLine::new(b1.bbox, 2, conf, vec![b1.clone()]),
+                TextLine::new(b2.bbox, 3, conf, vec![b2.clone()]),
+            ],
+        };
+
+        let doc = DocumentIr {
+            schema_version: CURRENT_IR_SCHEMA_VERSION,
+            doc_id: DocumentId("doc-atomic-lines-1121".to_string()),
+            metadata: DocumentMetadata::default(),
+            pages: vec![PageIr {
+                index: PageIndex(0),
+                width_pt: 595.0,
+                height_pt: 842.0,
+                rotation_deg: 0,
+                blocks: vec![blk0, blk1],
+            }],
+        };
+
+        let res =
+            reconstruct_semantic_text(&doc, &ReconstructTextConfig::default(), &limits, &cancel)?;
+        let blocks = &res.document.pages[0].blocks;
+        assert_eq!(blocks.len(), 3);
+        // Line order & exact atomic line coords preserved without X-scrambling.
+        assert_eq!(blocks[0].lines.len(), 2);
+        assert_eq!(blocks[0].lines[0].plain_text(), "Top slanted line alpha");
+        assert_eq!(blocks[0].lines[1].plain_text(), "Bottom slanted line beta.");
+        assert!((blocks[0].lines[0].bbox.y0 - 0.200).abs() < 1e-6);
+        // Bullet lines never merge into a single bullet block.
+        assert!(matches!(
+            blocks[1].kind,
+            BlockKind::ListItem { ordered: false, .. }
+        ));
+        assert!(matches!(
+            blocks[2].kind,
+            BlockKind::ListItem { ordered: false, .. }
+        ));
+        assert_eq!(blocks[1].lines.len(), 1);
+        assert_eq!(blocks[2].lines.len(), 1);
+        assert_eq!(blocks[1].lines[0].plain_text(), "• First bullet item");
+        assert_eq!(blocks[2].lines[0].plain_text(), "• Second bullet item");
         Ok(())
     }
 }

@@ -1905,6 +1905,7 @@ mod tests {
                                 is_handwritten: false,
                             }],
                         },
+                        lines: Vec::new(),
                     },
                     BlockIr {
                         reading_order: 1,
@@ -1920,6 +1921,7 @@ mod tests {
                                 is_handwritten: false,
                             }],
                         },
+                        lines: Vec::new(),
                     },
                     BlockIr {
                         reading_order: 2,
@@ -1935,6 +1937,7 @@ mod tests {
                                 is_handwritten: false,
                             }],
                         },
+                        lines: Vec::new(),
                     },
                 ],
             }],

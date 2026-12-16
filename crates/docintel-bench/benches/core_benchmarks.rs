@@ -137,6 +137,7 @@ fn bench_pdf_and_reconstruction(c: &mut Criterion) {
                             is_handwritten: false,
                         }],
                     },
+                    lines: Vec::new(),
                 });
             }
         }

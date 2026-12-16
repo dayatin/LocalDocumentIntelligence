@@ -106,6 +106,65 @@ pub enum BlockKind {
     },
 }
 
+/// Atomic physical text line preserving exact post-deskew normalized coordinates, baseline,
+/// hanging/first-line indent, reading order, and constituent word spans through [`DocumentIr`] (`11.2.1`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TextLine {
+    /// Normalized page bounding box (`0.0..=1.0`, post-deskew unified coordinate space).
+    pub bbox: NormalizedBBox,
+    /// Normalized vertical baseline coordinate (`0.0..=1.0`).
+    #[serde(default)]
+    pub baseline_y: f32,
+    /// Normalized left indent of the line's first text token (`0.0..=1.0`).
+    #[serde(default)]
+    pub indent_x0: f32,
+    /// Zero-based sequential reading-order index within its parent block/page.
+    #[serde(default)]
+    pub reading_order: u32,
+    /// Aggregate confidence score for this line.
+    pub confidence: Confidence,
+    /// Ordered atomic spans belonging strictly to this line.
+    #[serde(default)]
+    pub spans: Vec<TextSpan>,
+}
+
+impl TextLine {
+    /// Constructs a [`TextLine`], deriving `baseline_y` and `indent_x0` from `spans` when present.
+    pub fn new(
+        bbox: NormalizedBBox,
+        reading_order: u32,
+        confidence: Confidence,
+        spans: Vec<TextSpan>,
+    ) -> Self {
+        let non_empty: Vec<&TextSpan> =
+            spans.iter().filter(|s| !s.text.trim().is_empty()).collect();
+        let baseline_y = if non_empty.is_empty() {
+            bbox.y1
+        } else {
+            non_empty.iter().map(|s| s.bbox.y1).sum::<f32>() / (non_empty.len() as f32)
+        };
+        let indent_x0 = non_empty.first().map(|s| s.bbox.x0).unwrap_or(bbox.x0);
+        Self {
+            bbox,
+            baseline_y,
+            indent_x0,
+            reading_order,
+            confidence,
+            spans,
+        }
+    }
+
+    /// Joins non-empty spans belonging to this atomic line in sequence with single spaces.
+    pub fn plain_text(&self) -> String {
+        self.spans
+            .iter()
+            .map(|s| s.text.trim())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
 /// Top-level semantic block positioned on a page.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BlockIr {
@@ -119,6 +178,17 @@ pub struct BlockIr {
     pub provenance: Provenance,
     /// Semantic payload.
     pub kind: BlockKind,
+    /// Atomic physical lines preserving line boundaries, baselines, and indents (`11.2.1`).
+    /// Backward-compatible via `#[serde(default)]` for legacy serialized [`DocumentIr`] fixtures.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lines: Vec<TextLine>,
+}
+
+impl BlockIr {
+    /// Returns the atomic [`TextLine`] entries preserved on this block (empty on legacy/media blocks).
+    pub fn text_lines(&self) -> &[TextLine] {
+        &self.lines
+    }
 }
 
 /// Canonical representation of a single page.
@@ -199,6 +269,18 @@ mod tests {
                             is_handwritten: false,
                         }],
                     },
+                    lines: vec![TextLine::new(
+                        b,
+                        0,
+                        c,
+                        vec![TextSpan {
+                            text: "Local-first document intelligence".to_string(),
+                            bbox: b,
+                            confidence: c,
+                            provenance: Provenance::RecoveredOcr,
+                            is_handwritten: false,
+                        }],
+                    )],
                 }],
             });
 
@@ -206,7 +288,44 @@ mod tests {
             assert!(encoded.is_ok());
             if let Ok(json) = encoded {
                 let decoded: Result<DocumentIr, _> = serde_json::from_str(&json);
-                assert_eq!(decoded.ok(), Some(doc));
+                assert_eq!(decoded.ok(), Some(doc.clone()));
+            }
+
+            // Backward-compatibility check: legacy JSON omitting `"lines"` must deserialize cleanly.
+            let decoded_legacy: Result<DocumentIr, _> = serde_json::from_str(
+                &serde_json::json!({
+                    "schema_version": CURRENT_IR_SCHEMA_VERSION,
+                    "doc_id": "legacy-doc",
+                    "metadata": { "title": null, "author": null, "language": "en" },
+                    "pages": [{
+                        "index": 0,
+                        "width_pt": 595.0,
+                        "height_pt": 842.0,
+                        "rotation_deg": 0,
+                        "blocks": [{
+                            "reading_order": 0,
+                            "bbox": { "x0": 0.1, "y0": 0.1, "x1": 0.9, "y1": 0.2 },
+                            "confidence": 0.94,
+                            "provenance": "RecoveredOcr",
+                            "kind": {
+                                "Paragraph": {
+                                    "spans": [{
+                                        "text": "Legacy fixture",
+                                        "bbox": { "x0": 0.1, "y0": 0.1, "x1": 0.9, "y1": 0.2 },
+                                        "confidence": 0.94,
+                                        "provenance": "RecoveredOcr",
+                                        "is_handwritten": false
+                                    }]
+                                }
+                            }
+                        }]
+                    }]
+                })
+                .to_string(),
+            );
+            assert!(decoded_legacy.is_ok());
+            if let Ok(ldoc) = decoded_legacy {
+                assert!(ldoc.pages[0].blocks[0].lines.is_empty());
             }
         }
     }
