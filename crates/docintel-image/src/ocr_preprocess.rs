@@ -14,8 +14,8 @@ use crate::denoise::{
     denoise_document_image, suppress_bleed_through, BleedSuppressionConfig, DenoiseConfig,
 };
 use crate::enhance::{
-    binarize_sauvola, clean_white_tone_config, restore_document_tone,
-    synthesize_clean_white_background, SauvolaConfig,
+    apply_document_white_balance, binarize_sauvola, clean_white_tone_config, restore_document_tone,
+    synthesize_clean_white_background, SauvolaConfig, WhiteBalanceConfig,
 };
 use crate::geometry::{
     auto_crop_and_flatten_page, compute_deskew_norm_matrices, deskew_image, dewarp_book_spine,
@@ -228,6 +228,69 @@ pub struct ColorRegionMask {
     pub is_color_tile: Vec<bool>,
     /// Fraction of page tiles classified as color/photo (`0.0..=1.0`).
     pub color_region_ratio: f32,
+}
+
+/// Dual-stream geometry-aligned preprocessing output (`10.2.1`):
+///
+/// - **Stream A (`stream_a_visual`):** shadow-flattened RGB image preserving faint 1px gray
+///   diagram arcs, charts, tables, signatures, and embedded color photographs intact.
+/// - **Stream B (`stream_b_ocr`):** bleed-suppressed, deblurred, contrast-restored `#FFFFFF` /
+///   Sauvola text image optimized strictly for OCR recognition (callers should `drop` immediately
+///   after OCR inference to keep RSS minimal).
+#[derive(Debug, Clone)]
+pub struct DualStreamPreprocessResult {
+    /// Stream A: shadow-flattened visual/layout RGB8 image with faint lines & photos intact.
+    pub stream_a_visual: ImageBuffer,
+    /// Stream B: sharpened / `#FFFFFF` or Sauvola OCR text RGB8 image (same aligned dimensions).
+    pub stream_b_ocr: ImageBuffer,
+    /// Complete reversible coordinate mapping shared identically by Stream A and Stream B (`10.1.1`).
+    pub geometry_transform: PageGeometryTransform,
+    /// Coarse `0°`/`90°`/`180°`/`270°` rotation applied.
+    pub applied_coarse_rotation: CoarseOrientation,
+    /// Fine deskew angle applied in degrees.
+    pub applied_deskew_deg: f32,
+    /// Crop/flatten normalized bounds inside the post-rotation canvas (`None` on clean-page fallback).
+    pub applied_crop_bounds: Option<NormalizedBBox>,
+    /// `true` if projective keystone flattening was applied (`2.1.2`).
+    pub applied_perspective_rectification: bool,
+    /// `true` if dark outer margin or book-spine gutter strips were trimmed (`2.1.2`).
+    pub applied_gutter_trim: bool,
+    /// `true` if cylindrical book-spine / page-curl dewarping was applied (`6.2.1`).
+    pub applied_book_dewarp: bool,
+    /// Number of duplex show-through bleed pixels suppressed (`6.2.1`).
+    pub bleed_pixels_suppressed: usize,
+    /// Number of edge-gated pixels sharpened by optical deblurring (`6.2.1`).
+    pub deblurred_pixels: usize,
+    /// Fraction of pixels synthesized to crisp `#FFFFFF` paper (`0.0..=1.0`).
+    pub synthesized_white_bg_ratio: f64,
+    /// Fraction of image tiles preserved as color/photo regions (`0.0..=1.0`).
+    pub preserved_color_region_ratio: f32,
+    /// Stages executed in order.
+    pub stages_executed: Vec<&'static str>,
+}
+
+impl DualStreamPreprocessResult {
+    /// Converts dual-stream output into legacy [`OcrPreprocessResult`], dropping `stream_a_visual`
+    /// to release RAM while keeping Stream B (`image`) and shared geometry transform.
+    #[must_use]
+    pub fn into_ocr_result(self) -> OcrPreprocessResult {
+        drop(self.stream_a_visual);
+        OcrPreprocessResult {
+            image: self.stream_b_ocr,
+            geometry_transform: self.geometry_transform,
+            applied_coarse_rotation: self.applied_coarse_rotation,
+            applied_deskew_deg: self.applied_deskew_deg,
+            applied_crop_bounds: self.applied_crop_bounds,
+            applied_perspective_rectification: self.applied_perspective_rectification,
+            applied_gutter_trim: self.applied_gutter_trim,
+            applied_book_dewarp: self.applied_book_dewarp,
+            bleed_pixels_suppressed: self.bleed_pixels_suppressed,
+            deblurred_pixels: self.deblurred_pixels,
+            synthesized_white_bg_ratio: self.synthesized_white_bg_ratio,
+            preserved_color_region_ratio: self.preserved_color_region_ratio,
+            stages_executed: self.stages_executed,
+        }
+    }
 }
 
 /// Output of [`preprocess_for_ocr`] with applied transforms and telemetry.
@@ -666,13 +729,14 @@ pub(crate) fn apply_color_region_preservation(
     Ok(Some(preserved))
 }
 
-/// Runs configurable, photo-safe OCR preprocessing on `img` (`v1.2-1.2.1`).
-pub fn preprocess_for_ocr(
+/// Runs configurable, photo-safe OCR preprocessing returning both visual **Stream A** and
+/// text-OCR **Stream B** sharing one aligned `PageGeometryTransform` coordinate frame (`10.2.1`).
+pub fn preprocess_dual_stream(
     img: &ImageBuffer,
     config: &OcrPreprocessConfig,
     limits: &ResourceLimits,
     cancel: &CancelToken,
-) -> DocIntelResult<OcrPreprocessResult> {
+) -> DocIntelResult<DualStreamPreprocessResult> {
     cancel.check("ocr_preprocess_start")?;
     let mut stages_executed: Vec<&'static str> = Vec::new();
 
@@ -755,7 +819,7 @@ pub fn preprocess_for_ocr(
         stages_executed.push("denoise");
     }
 
-    // 5. Optional van Herk cast-shadow / uneven background normalization.
+    // 5. Optional van Herk cast-shadow normalization + linear warm-tint white balance (`Stream A`).
     if config.normalize_background || config.remove_shadows {
         cancel.check("ocr_preprocess_illumination")?;
         let illum = correct_uneven_illumination(
@@ -766,7 +830,15 @@ pub fn preprocess_for_ocr(
             },
             cancel,
         )?;
-        current = illum.image;
+        current = apply_document_white_balance(
+            &illum.image,
+            &WhiteBalanceConfig {
+                target_paper_luma: 250,
+                ..WhiteBalanceConfig::default()
+            },
+            cancel,
+        )?
+        .0;
         stages_executed.push("illumination");
     }
 
@@ -782,19 +854,19 @@ pub fn preprocess_for_ocr(
         }
     }
 
-    // Capture illumination-normalized, dewarped color reference BEFORE bleed suppression /
-    // white-balance / `#FFFFFF` Sauvola synthesis so shadowed photos/stamps stay intact.
-    let aligned_color_ref = if config.preserve_color_regions {
-        Some(current.clone())
+    // Fork Stream A (`stream_a_visual`): geometry-aligned, shadow-flattened, dewarped RGB8
+    // preserving faint diagrams, charts, tables, signatures, and color photographs intact (`10.2.1`).
+    // Reuse `stream_a_visual` directly for color-tile protection without an extra buffer copy.
+    let stream_a_visual = current.clone();
+    stages_executed.push("dual_stream_a_visual");
+    let color_mask = if config.preserve_color_regions {
+        Some(detect_color_photo_mask(&stream_a_visual, 24))
     } else {
         None
     };
-    let color_mask = aligned_color_ref
-        .as_ref()
-        .map(|ref_img| detect_color_photo_mask(ref_img, 24));
 
     // 5b. Stronger duplex reverse-side bleed/show-through suppression toward local paper tone
-    // (preserves paper chromatic white-point for downstream WB + `#FFFFFF` synthesis).
+    // (preserves paper chromatic white-point for downstream WB + `#FFFFFF` synthesis in Stream B).
     let mut bleed_pixels_suppressed = 0usize;
     if config.suppress_bleed_through {
         cancel.check("ocr_preprocess_bleed_suppress")?;
@@ -848,15 +920,18 @@ pub fn preprocess_for_ocr(
         }
     }
 
-    // 7. Photo/diagram protection: restore original geometry-aligned RGB pixels in color tiles.
+    // 7. Photo/diagram protection: restore original geometry-aligned RGB pixels from Stream A in color tiles.
     let mut preserved_color_region_ratio = 0.0f32;
-    if let (Some(ref_img), Some(mask)) = (aligned_color_ref, color_mask) {
-        if let Some(merged) = apply_color_region_preservation(&current, &ref_img, &mask, cancel)? {
+    if let Some(mask) = color_mask {
+        if let Some(merged) =
+            apply_color_region_preservation(&current, &stream_a_visual, &mask, cancel)?
+        {
             current = merged;
             preserved_color_region_ratio = mask.color_region_ratio;
             stages_executed.push("preserve_color_regions");
         }
     }
+    stages_executed.push("dual_stream_b_ocr");
 
     if current.format != PixelFormat::Rgb8 {
         current = ImageBuffer::new(
@@ -909,8 +984,9 @@ pub fn preprocess_for_ocr(
         source_to_post_deskew_norm,
     };
 
-    Ok(OcrPreprocessResult {
-        image: current,
+    Ok(DualStreamPreprocessResult {
+        stream_a_visual,
+        stream_b_ocr: current,
         geometry_transform,
         applied_coarse_rotation,
         applied_deskew_deg,
@@ -924,6 +1000,19 @@ pub fn preprocess_for_ocr(
         preserved_color_region_ratio,
         stages_executed,
     })
+}
+
+/// Runs configurable, photo-safe OCR preprocessing on `img` (`v1.2-1.2.1`).
+///
+/// Delegates to [`preprocess_dual_stream`] and returns Stream B (`stream_b_ocr`) while releasing
+/// Stream A (`stream_a_visual`) immediately.
+pub fn preprocess_for_ocr(
+    img: &ImageBuffer,
+    config: &OcrPreprocessConfig,
+    limits: &ResourceLimits,
+    cancel: &CancelToken,
+) -> DocIntelResult<OcrPreprocessResult> {
+    Ok(preprocess_dual_stream(img, config, limits, cancel)?.into_ocr_result())
 }
 
 #[cfg(test)]
@@ -1328,6 +1417,67 @@ mod tests {
         );
         assert_eq!(res.geometry_transform.source_width_px, w);
         assert_eq!(res.geometry_transform.source_height_px, h);
+        Ok(())
+    }
+
+    #[test]
+    fn dual_stream_preserves_faint_gray_venn_arc_in_stream_a_while_whitening_stream_b(
+    ) -> DocIntelResult<()> {
+        let cancel = CancelToken::new();
+        let limits = ResourceLimits::desktop_default();
+        let (w, h) = (260_u32, 260_u32);
+        let mut rgb = vec![0_u8; (w * h * 3) as usize];
+        // Unevenly shaded paper (195..228) containing bold black text + faint 1px gray Venn circle (`luma 168`).
+        for y in 0..h {
+            for x in 0..w {
+                let bg = (196.0 + (x as f32 / w as f32) * 32.0).round() as u8;
+                let mut v = bg;
+                if (195..215).contains(&y) && (40..210).contains(&x) && (x / 6) % 3 != 0 {
+                    v = 22;
+                }
+                let dx = x as f32 - 130.0;
+                let dy = y as f32 - 96.0;
+                let d = (dx * dx + dy * dy).sqrt();
+                if (d - 48.0).abs() <= 0.75 {
+                    v = 166;
+                }
+                let off = ((y * w + x) * 3) as usize;
+                rgb[off] = v;
+                rgb[off + 1] = v;
+                rgb[off + 2] = v;
+            }
+        }
+        let img = ImageBuffer::new(w, h, PixelFormat::Rgb8, rgb, None)?;
+        let dual = preprocess_dual_stream(
+            &img,
+            &OcrPreprocessConfig::restoration_defaults(),
+            &limits,
+            &cancel,
+        )?;
+        assert_eq!(dual.stream_a_visual.width, dual.stream_b_ocr.width);
+        assert_eq!(dual.stream_a_visual.height, dual.stream_b_ocr.height);
+        assert!(dual.geometry_transform.round_trip_max_error_px() < 2.0);
+        assert!(dual.stages_executed.contains(&"dual_stream_a_visual"));
+        assert!(dual.stages_executed.contains(&"dual_stream_b_ocr"));
+
+        // Faint 1px gray circle on `(130, 48)` must retain >= 35 luma contrast against nearby paper in Stream A.
+        let arc_luma_a = dual.stream_a_visual.data[((48 * w + 130) * 3) as usize];
+        let paper_luma_a = dual.stream_a_visual.data[((20 * w + 130) * 3) as usize];
+        assert!(
+            paper_luma_a.saturating_sub(arc_luma_a) >= 35,
+            "faint 1px Venn circle washed out in Stream A: arc={arc_luma_a}, paper={paper_luma_a}"
+        );
+        // Meanwhile Stream B cleans paper to pure #FFFFFF while keeping core dark text deep black.
+        let paper_luma_b = dual.stream_b_ocr.data[((20 * w + 130) * 3) as usize];
+        let ink_luma_b = dual.stream_b_ocr.data[((204 * w + 42) * 3) as usize];
+        assert!(
+            paper_luma_b >= 250,
+            "Stream B paper not whitened: {paper_luma_b}"
+        );
+        assert!(
+            ink_luma_b <= 40,
+            "Stream B ink not sharp dark: {ink_luma_b}"
+        );
         Ok(())
     }
 }

@@ -47,8 +47,9 @@ pub use illumination::{
 pub use ocr_preprocess::{
     detect_color_photo_mask, estimate_coarse_orientation,
     map_normalized_bbox_from_crop_and_rotation, map_normalized_bbox_from_rotated,
-    preprocess_for_ocr, rotate_image_coarse, CoarseOrientation, CoarseOrientationReport,
-    ColorRegionMask, OcrPreprocessConfig, OcrPreprocessResult,
+    preprocess_dual_stream, preprocess_for_ocr, rotate_image_coarse, CoarseOrientation,
+    CoarseOrientationReport, ColorRegionMask, DualStreamPreprocessResult, OcrPreprocessConfig,
+    OcrPreprocessResult,
 };
 pub use pipeline::{
     encode_image_bytes, infer_output_format, persist_image_atomic, restore_document_image,

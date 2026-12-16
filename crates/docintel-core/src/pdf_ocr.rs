@@ -15,7 +15,7 @@ use std::time::Instant;
 
 static PDF_OCR_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
-use docintel_image::{preprocess_for_ocr, ImageBuffer, OcrPreprocessConfig, PixelFormat};
+use docintel_image::{preprocess_dual_stream, ImageBuffer, OcrPreprocessConfig, PixelFormat};
 use docintel_ocr::{
     export_ocr_to_json_pretty, export_ocr_to_markdown, OcrBlock, OcrBlockKind, OcrEngine, OcrLine,
     OcrOptions, OcrWord, PageOcrResult, UncertaintyReport,
@@ -849,15 +849,35 @@ where
                     }
 
                     let res: DocIntelResult<ScannedPdfSlotOutput> = (|| {
-                        let (ocr_img, geometry_transform_opt) = if let Some(pre_cfg) = pre_cfg_opt {
-                            let pre = preprocess_for_ocr(&job.rgb_img, pre_cfg, limits, cancel)?;
-                            (pre.image, Some(pre.geometry_transform))
-                        } else {
-                            (job.rgb_img, None)
-                        };
+                        let (mut stream_a_opt, stream_b_ocr, geometry_transform_opt) =
+                            if let Some(pre_cfg) = pre_cfg_opt {
+                                let dual =
+                                    preprocess_dual_stream(&job.rgb_img, pre_cfg, limits, cancel)?;
+                                drop(job.rgb_img);
+                                (
+                                    if store_ref.is_some() {
+                                        Some(dual.stream_a_visual)
+                                    } else {
+                                        drop(dual.stream_a_visual);
+                                        None
+                                    },
+                                    dual.stream_b_ocr,
+                                    Some(dual.geometry_transform),
+                                )
+                            } else {
+                                (
+                                    if store_ref.is_some() {
+                                        Some(job.rgb_img.clone())
+                                    } else {
+                                        None
+                                    },
+                                    job.rgb_img,
+                                    None,
+                                )
+                            };
 
                         let content_sha = if has_cache_db {
-                            Some(sha256_hex(&ocr_img.data))
+                            Some(sha256_hex(&stream_b_ocr.data))
                         } else {
                             None
                         };
@@ -884,22 +904,27 @@ where
                             Some(hit) => (hit, true, None),
                             None => {
                                 let mut fresh =
-                                    ocr_engine.recognize_page(&ocr_img, ocr_opts, cancel)?;
+                                    ocr_engine.recognize_page(&stream_b_ocr, ocr_opts, cancel)?;
                                 fresh.page_index = job.out_page_idx;
                                 (fresh, false, content_sha)
                             }
                         };
+                        // Drop Stream B immediately after OCR inference to minimize peak RSS (`10.2.1`).
+                        drop(stream_b_ocr);
 
-                        let synth = if let Some(store) = store_ref {
+                        let synth = if let (Some(store), Some(stream_a_visual)) =
+                            (store_ref, stream_a_opt.take())
+                        {
                             let isolated_figures = isolate_single_ocr_page_figures(
                                 job.out_page_idx,
                                 job.dim,
                                 &page_ocr,
-                                &ocr_img,
+                                &stream_a_visual,
                                 store,
                                 limits,
                                 cancel,
                             )?;
+                            drop(stream_a_visual);
                             Some(SynthPageInput::OcrScan {
                                 ocr: page_ocr.clone(),
                                 dim: job.dim,
@@ -908,7 +933,6 @@ where
                         } else {
                             None
                         };
-                        drop(ocr_img);
 
                         let word_count: usize = page_ocr
                             .blocks
@@ -1239,39 +1263,62 @@ where
                 )?;
                 drop(rendered);
 
-                let (ocr_img, geometry_transform_opt) =
+                let (mut stream_a_opt, stream_b_ocr, geometry_transform_opt) =
                     if let Some(ref pre_cfg) = request.preprocess {
-                        let pre = preprocess_for_ocr(&rgb_img, pre_cfg, limits, cancel)?;
-                        (pre.image, Some(pre.geometry_transform))
+                        let dual = preprocess_dual_stream(&rgb_img, pre_cfg, limits, cancel)?;
+                        drop(rgb_img);
+                        (
+                            if synth_store.is_some() {
+                                Some(dual.stream_a_visual)
+                            } else {
+                                drop(dual.stream_a_visual);
+                                None
+                            },
+                            dual.stream_b_ocr,
+                            Some(dual.geometry_transform),
+                        )
                     } else {
-                        (rgb_img, None)
+                        (
+                            if synth_store.is_some() {
+                                Some(rgb_img.clone())
+                            } else {
+                                None
+                            },
+                            rgb_img,
+                            None,
+                        )
                     };
 
                 let (page_ocr, was_hit) = recognize_page_with_optional_cache(
-                    &ocr_img,
+                    &stream_b_ocr,
                     out_page_idx,
                     ocr_engine,
                     &request.ocr_options,
                     cache_db,
                     cancel,
                 )?;
-                if let Some(ref store) = synth_store {
+                // Drop Stream B immediately after OCR inference to minimize peak RSS (`10.2.1`).
+                drop(stream_b_ocr);
+
+                if let (Some(ref store), Some(stream_a_visual)) =
+                    (&synth_store, stream_a_opt.take())
+                {
                     let isolated_figures = isolate_single_ocr_page_figures(
                         out_page_idx,
                         dim,
                         &page_ocr,
-                        &ocr_img,
+                        &stream_a_visual,
                         store,
                         limits,
                         cancel,
                     )?;
+                    drop(stream_a_visual);
                     synth_inputs.push(SynthPageInput::OcrScan {
                         ocr: page_ocr.clone(),
                         dim,
                         isolated_figures,
                     });
                 }
-                drop(ocr_img);
 
                 scanned_pages_ocred += 1;
                 if was_hit {

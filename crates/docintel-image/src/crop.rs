@@ -322,7 +322,41 @@ pub fn detect_page_boundary(
         || (bounds.x1 <= 0.92 && strip_median((bounds.x1 * wf_f) as usize, 0, w, h) >= 120.0)
         || (bounds.y0 >= 0.08 && strip_median(0, 0, w, (bounds.y0 * hf_f) as usize) >= 120.0)
         || (bounds.y1 <= 0.92 && strip_median(0, (bounds.y1 * hf_f) as usize, w, h) >= 120.0);
-    if trims_light_paper {
+    // Zero-clip guard (`10.2.1`): never accept a crop that slices across printed text, captions,
+    // headers/footers, page numbers, or thin line-art diagrams in any trimmed border band.
+    let trims_foreground_ink = (bounds.x0 >= 0.015
+        && strip_contains_foreground_ink(&gray_small, w, h, 0, 0, (bounds.x0 * wf_f) as usize, h))
+        || (bounds.x1 <= 0.985
+            && strip_contains_foreground_ink(
+                &gray_small,
+                w,
+                h,
+                (bounds.x1 * wf_f) as usize,
+                0,
+                w,
+                h,
+            ))
+        || (bounds.y0 >= 0.015
+            && strip_contains_foreground_ink(
+                &gray_small,
+                w,
+                h,
+                0,
+                0,
+                w,
+                (bounds.y0 * hf_f) as usize,
+            ))
+        || (bounds.y1 <= 0.985
+            && strip_contains_foreground_ink(
+                &gray_small,
+                w,
+                h,
+                0,
+                (bounds.y1 * hf_f) as usize,
+                w,
+                h,
+            ));
+    if trims_light_paper || trims_foreground_ink {
         let fallback = PageQuad::full_frame();
         return Ok(PageDetectionResult {
             quad: fallback,
@@ -384,60 +418,89 @@ pub fn detect_dark_margin_bounds(
     let max_lr = (w * 28) / 100;
     let max_tb = (h * 25) / 100;
 
+    let paper_floor = (center_mean - 38.0).clamp(95.0, 210.0) as u8;
+    let is_uniform_dark_col = |x: usize, s: &mut Vec<u8>| -> bool {
+        let (med, q75, transitions, bright_count) =
+            col_margin_stats(&gray_small, w, x, y_lo, y_hi, paper_floor, s);
+        let span = y_hi.saturating_sub(y_lo).max(1);
+        med <= dark_thresh
+            && q75 <= dark_thresh.saturating_add(36)
+            && !(transitions >= 3 && bright_count * 10 >= span)
+    };
+    let is_uniform_dark_row = |y: usize, s: &mut Vec<u8>| -> bool {
+        let (med, q75, transitions, bright_count) =
+            row_margin_stats(&gray_small, w, y, x_lo, x_hi, paper_floor, s);
+        let span = x_hi.saturating_sub(x_lo).max(1);
+        med <= dark_thresh
+            && q75 <= dark_thresh.saturating_add(36)
+            && !(transitions >= 3 && bright_count * 10 >= span)
+    };
+
     let mut scratch = Vec::with_capacity(w.max(h));
     let mut left = 0usize;
-    while left < max_lr
-        && col_median_luma(&gray_small, w, left, y_lo, y_hi, &mut scratch) <= dark_thresh
-    {
+    while left < max_lr && is_uniform_dark_col(left, &mut scratch) {
         left += 1;
     }
 
     let mut right = 0usize;
     while right < max_lr
         && (w - 1 - right) > left
-        && col_median_luma(&gray_small, w, w - 1 - right, y_lo, y_hi, &mut scratch) <= dark_thresh
+        && is_uniform_dark_col(w - 1 - right, &mut scratch)
     {
         right += 1;
     }
 
     cancel.check("dark_margin_detect_tb")?;
     let mut top = 0usize;
-    while top < max_tb
-        && row_median_luma(&gray_small, w, top, x_lo, x_hi, &mut scratch) <= dark_thresh
-    {
+    while top < max_tb && is_uniform_dark_row(top, &mut scratch) {
         top += 1;
     }
 
     let mut bottom = 0usize;
     while bottom < max_tb
         && (h - 1 - bottom) > top
-        && row_median_luma(&gray_small, w, h - 1 - bottom, x_lo, x_hi, &mut scratch) <= dark_thresh
+        && is_uniform_dark_row(h - 1 - bottom, &mut scratch)
     {
         bottom += 1;
     }
 
     let wf = w as f32;
     let hf = h as f32;
-    let x0 = if left >= 3 && (left as f32 / wf) >= 0.015 {
+    let mut x0 = if left >= 3 && (left as f32 / wf) >= 0.015 {
         (left as f32 / wf).clamp(0.0, 0.35)
     } else {
         0.0
     };
-    let x1 = if right >= 3 && (right as f32 / wf) >= 0.015 {
+    let mut x1 = if right >= 3 && (right as f32 / wf) >= 0.015 {
         1.0 - (right as f32 / wf).clamp(0.0, 0.35)
     } else {
         1.0
     };
-    let y0 = if top >= 3 && (top as f32 / hf) >= 0.015 {
+    let mut y0 = if top >= 3 && (top as f32 / hf) >= 0.015 {
         (top as f32 / hf).clamp(0.0, 0.35)
     } else {
         0.0
     };
-    let y1 = if bottom >= 3 && (bottom as f32 / hf) >= 0.015 {
+    let mut y1 = if bottom >= 3 && (bottom as f32 / hf) >= 0.015 {
         1.0 - (bottom as f32 / hf).clamp(0.0, 0.35)
     } else {
         1.0
     };
+
+    // Border-ink guard (`10.2.1`): never trim a strip containing foreground text, captions,
+    // headers/footers, or diagrams (e.g., wide page numbers / thin borders in shaded margins).
+    if x0 > 0.0 && strip_contains_foreground_ink(&gray_small, w, h, 0, 0, left, h) {
+        x0 = 0.0;
+    }
+    if x1 < 1.0 && strip_contains_foreground_ink(&gray_small, w, h, w - right, 0, w, h) {
+        x1 = 1.0;
+    }
+    if y0 > 0.0 && strip_contains_foreground_ink(&gray_small, w, h, 0, 0, w, top) {
+        y0 = 0.0;
+    }
+    if y1 < 1.0 && strip_contains_foreground_ink(&gray_small, w, h, 0, h - bottom, w, h) {
+        y1 = 1.0;
+    }
 
     let trimmed_any = x0 > 0.0 || x1 < 1.0 || y0 > 0.0 || y1 < 1.0;
     if !trimmed_any {
@@ -513,41 +576,133 @@ fn count_contrasting_border_edges(img: &[u8], w: usize, h: usize, center_mean: f
     dark_edges.max(light_edges)
 }
 
-fn col_median_luma(
+/// Returns `true` when an outer strip (`[x0..x1, y0..y1]`) contains crisp bi-modal dark
+/// ink/figure strokes contrasting sharply against light or shaded paper, preventing auto-crop
+/// from clipping margin notes, headers, footers, captions, or diagrams (`10.2.1`).
+pub(crate) fn strip_contains_foreground_ink(
+    gray: &[u8],
+    w: usize,
+    h: usize,
+    x0: usize,
+    y0: usize,
+    x1: usize,
+    y1: usize,
+) -> bool {
+    let sx0 = x0.min(w);
+    let sx1 = x1.min(w);
+    let sy0 = y0.min(h);
+    let sy1 = y1.min(h);
+    if sx1 <= sx0 + 1 || sy1 <= sy0 + 1 {
+        return false;
+    }
+    let y_lo = sy0.max(h / 20);
+    let y_hi = sy1.min((h * 19) / 20);
+    let x_lo = sx0.max(w / 20);
+    let x_hi = sx1.min((w * 19) / 20);
+    if y_hi <= y_lo + 1 || x_hi <= x_lo + 1 {
+        return false;
+    }
+
+    let mut total = 0usize;
+    let mut light_px = 0usize;
+    let mut dark_px = 0usize;
+    let mut sharp_edges = 0usize;
+    for y in y_lo..y_hi {
+        let row = &gray[y * w..];
+        let mut prev = row[x_lo];
+        for &p in &row[x_lo..x_hi] {
+            total += 1;
+            if p >= 135 {
+                light_px += 1;
+            } else if p <= 75 {
+                dark_px += 1;
+            }
+            if p.abs_diff(prev) >= 52 {
+                sharp_edges += 1;
+            }
+            prev = p;
+        }
+    }
+    if total < 24 {
+        return false;
+    }
+    let has_light_paper = light_px * 10 >= total;
+    let has_ink_strokes = dark_px * 100 >= total * 2 || sharp_edges * 200 >= total * 3;
+    has_light_paper && has_ink_strokes && sharp_edges >= 6
+}
+
+fn col_margin_stats(
     img: &[u8],
     w: usize,
     x: usize,
     y_lo: usize,
     y_hi: usize,
+    paper_floor: u8,
     scratch: &mut Vec<u8>,
-) -> u8 {
+) -> (u8, u8, usize, usize) {
     scratch.clear();
+    let mut transitions = 0usize;
+    let mut bright_count = 0usize;
+    let mut prev = img.get(y_lo * w + x).copied().unwrap_or(255);
     for y in y_lo..y_hi {
-        scratch.push(img[y * w + x]);
+        let p = img[y * w + x];
+        scratch.push(p);
+        if p >= paper_floor {
+            bright_count += 1;
+        }
+        if p.abs_diff(prev) >= 55 {
+            transitions += 1;
+        }
+        prev = p;
     }
     if scratch.is_empty() {
-        return 255;
+        return (255, 255, 0, 0);
     }
     scratch.sort_unstable();
-    scratch[scratch.len() / 2]
+    let n = scratch.len();
+    (
+        scratch[n / 2],
+        scratch[(n * 3) / 4],
+        transitions,
+        bright_count,
+    )
 }
 
-fn row_median_luma(
+fn row_margin_stats(
     img: &[u8],
     w: usize,
     y: usize,
     x_lo: usize,
     x_hi: usize,
+    paper_floor: u8,
     scratch: &mut Vec<u8>,
-) -> u8 {
+) -> (u8, u8, usize, usize) {
     scratch.clear();
     let row = &img[y * w..];
     scratch.extend_from_slice(&row[x_lo..x_hi]);
+    let mut transitions = 0usize;
+    let mut bright_count = 0usize;
+    let mut prev = row.get(x_lo).copied().unwrap_or(255);
+    for &p in &row[x_lo..x_hi] {
+        if p >= paper_floor {
+            bright_count += 1;
+        }
+        if p.abs_diff(prev) >= 55 {
+            transitions += 1;
+        }
+        prev = p;
+    }
     if scratch.is_empty() {
-        return 255;
+        return (255, 255, 0, 0);
     }
     scratch.sort_unstable();
-    scratch[scratch.len() / 2]
+    let n = scratch.len();
+    (
+        scratch[n / 2],
+        scratch[(n * 3) / 4],
+        transitions,
+        bright_count,
+    )
 }
 
 /// Crops `image` to a manual or detected [`PageQuad`] bounding region with optional normalized
@@ -1325,6 +1480,53 @@ mod tests {
             "light-padded shaded book scan unexpectedly cropped: {:?}",
             det.bounds
         );
+        Ok(())
+    }
+
+    #[test]
+    fn zero_clip_border_ink_guard_protects_margin_text_and_edge_diagrams() -> DocIntelResult<()> {
+        let cancel = CancelToken::new();
+        let (w, h) = (320_usize, 440_usize);
+        let mut gray = vec![246_u8; w * h];
+        // Outer dark scanner rim (`< 12px` / `0.0375` L/R, `< 14px` / `0.0318` T/B) with
+        // foreground margin header (`y=18..42`) and left margin callout strokes (`x=18..40`).
+        for y in 0..h {
+            for x in 0..w {
+                if x < 12 || x >= w - 12 || y < 14 || y >= h - 14 {
+                    gray[y * w + x] = 28;
+                }
+            }
+        }
+        // Paint crisp foreground header & left-margin callout/figure strokes right inside paper edge.
+        for y in 18..42 {
+            for x in 18..(w - 18) {
+                gray[y * w + x] = if (x / 6) % 2 == 0 { 22 } else { 228 };
+            }
+        }
+        for y in 40..(h - 40) {
+            if y % 12 < 5 {
+                for x in 18..40 {
+                    gray[y * w + x] = if (x + y) % 3 == 0 { 20 } else { 220 };
+                }
+            }
+        }
+        let img = ImageBuffer::new(w as u32, h as u32, PixelFormat::Gray8, gray, None)?;
+        let gutter = detect_dark_margin_bounds(&img, &PageDetectConfig::default(), &cancel)?;
+        if let Some(b) = gutter {
+            assert!(
+                b.x0 <= 18.0 / w as f32 && b.y0 <= 18.0 / h as f32,
+                "gutter guard clipped foreground margin strokes: {b:?}"
+            );
+        }
+
+        let det = detect_page_boundary(&img, &PageDetectConfig::default(), &cancel)?;
+        if !det.is_full_frame_fallback {
+            assert!(
+                det.bounds.x0 <= 18.0 / w as f32 && det.bounds.y0 <= 18.0 / h as f32,
+                "page boundary cropped edge text/diagram strokes: {:?}",
+                det.bounds
+            );
+        }
         Ok(())
     }
 }

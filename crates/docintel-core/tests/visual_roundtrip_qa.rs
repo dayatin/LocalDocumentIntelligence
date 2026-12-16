@@ -1121,3 +1121,104 @@ fn stage_10_1_1_qa_coordinate_roundtrip_and_zero_right_shift_on_shaded_camera_pa
 
     Ok(())
 }
+
+#[test]
+fn stage_10_2_1_qa_dual_stream_zero_clip_and_faint_venn_preservation() -> DocIntelResult<()> {
+    use docintel_core::image::{preprocess_dual_stream, OcrPreprocessConfig};
+
+    let cancel = CancelToken::new();
+    let limits = ResourceLimits::desktop_default();
+    let (w, h) = (360_u32, 480_u32);
+    let mut rgb = vec![248_u8; (w * h * 3) as usize];
+
+    // Shaded camera paper inside narrow 3% outer dark rim + margin header/footer text + faint 1px Venn circle.
+    for y in 0..h {
+        for x in 0..w {
+            let mut luma = if x < 10 || x >= w - 10 || y < 10 || y >= h - 10 {
+                26
+            } else {
+                (176.0 + (x as f32 / w as f32) * 38.0).round() as u8
+            };
+            // Margin header & caption lines near top/left edges (`5%..95%` safe ink that must never be clipped).
+            if ((24..30).contains(&y) && (22..180).contains(&x))
+                || ((h - 32..h - 26).contains(&y) && (22..240).contains(&x))
+            {
+                luma = 20;
+            }
+            // Faint 1px gray Venn circle centered at `(180, 145)`, radius 54, luma 166.
+            let dx = x as f32 - 180.0;
+            let dy = y as f32 - 145.0;
+            let d = (dx * dx + dy * dy).sqrt();
+            if (d - 54.0).abs() <= 0.85 {
+                luma = 166;
+            }
+            let off = ((y * w + x) * 3) as usize;
+            rgb[off] = luma;
+            rgb[off + 1] = luma;
+            rgb[off + 2] = luma;
+        }
+    }
+
+    let img = ImageBuffer::new(w, h, PixelFormat::Rgb8, rgb, None)?;
+    let dual = preprocess_dual_stream(
+        &img,
+        &OcrPreprocessConfig::restoration_defaults(),
+        &limits,
+        &cancel,
+    )?;
+
+    assert_eq!(dual.stream_a_visual.width, dual.stream_b_ocr.width);
+    assert_eq!(dual.stream_a_visual.height, dual.stream_b_ocr.height);
+    assert!(dual.geometry_transform.round_trip_max_error_px() < 2.0);
+    // Margin header/footer lines near 6% edge must NEVER be clipped!
+    if let Some(cb) = dual.applied_crop_bounds {
+        assert!(
+            cb.y0 <= 0.04 && cb.y1 >= 0.94 && cb.x0 <= 0.04,
+            "zero-clip guard failed on margin caption/header: {cb:?}"
+        );
+    }
+
+    // Stream A preserves faint 1px gray Venn arc (`(180, 91)` mapped accurately via
+    // `PageGeometryTransform` into the cropped/post-deskew space), while Stream B whitens paper
+    // cleanly to `#FFFFFF` and sharpens edge header ink.
+    let src_to_crop = dual
+        .geometry_transform
+        .post_deskew_to_crop_norm
+        .multiply(&dual.geometry_transform.source_to_post_deskew_norm);
+    let arc_pt = src_to_crop
+        .transform_point(180.0 / w as f64, 91.0 / h as f64)
+        .unwrap_or((0.5, 91.0 / h as f64));
+    let bg_pt = src_to_crop
+        .transform_point(180.0 / w as f64, 110.0 / h as f64)
+        .unwrap_or((0.5, 110.0 / h as f64));
+    let venn_x = ((arc_pt.0 * f64::from(dual.stream_a_visual.width)).round() as u32)
+        .min(dual.stream_a_visual.width - 1);
+    let venn_y = ((arc_pt.1 * f64::from(dual.stream_a_visual.height)).round() as u32)
+        .min(dual.stream_a_visual.height - 1);
+    let mut min_arc_a = 255u8;
+    for dy in venn_y.saturating_sub(3)..=(venn_y + 3).min(dual.stream_a_visual.height - 1) {
+        let px =
+            dual.stream_a_visual.data[((dy * dual.stream_a_visual.width + venn_x) * 3) as usize];
+        min_arc_a = min_arc_a.min(px);
+    }
+    let bg_y = ((bg_pt.1 * f64::from(dual.stream_a_visual.height)).round() as u32)
+        .min(dual.stream_a_visual.height - 1);
+    let bg_a =
+        dual.stream_a_visual.data[((bg_y * dual.stream_a_visual.width + venn_x) * 3) as usize];
+    assert!(
+        bg_a.saturating_sub(min_arc_a) >= 30,
+        "Stream A washed out faint 1px Venn arc: min_arc={min_arc_a}, bg={bg_a}"
+    );
+    let bg_b = dual.stream_b_ocr.data[((bg_y * dual.stream_b_ocr.width + venn_x) * 3) as usize];
+    assert!(
+        bg_b >= 250,
+        "Stream B paper not whitened to #FFFFFF: {bg_b}"
+    );
+
+    // Drop Stream B explicitly while retaining Stream A (validating decoupled memory drop semantics).
+    let stream_b = dual.stream_b_ocr;
+    drop(stream_b);
+    assert!(!dual.stream_a_visual.data.is_empty());
+
+    Ok(())
+}

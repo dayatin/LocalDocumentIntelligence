@@ -17,7 +17,7 @@ static IMAGE_OCR_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 use docintel_image::{
     count_image_frames_from_bytes, crop_image_to_bounds, decode_image_frame_from_bytes,
-    detect_color_photo_mask, encode_image_bytes, preprocess_for_ocr, ImageBuffer,
+    detect_color_photo_mask, encode_image_bytes, preprocess_dual_stream, ImageBuffer,
     ImageDecodeOptions, ImageFormatKind, OcrPreprocessConfig, PixelFormat,
 };
 use docintel_ocr::{
@@ -325,28 +325,34 @@ where
     let engine = ctx.engine;
     let limits = ctx.limits;
     let cancel = ctx.cancel;
-    let ocr_img = if let Some(ref pre_cfg) = request.preprocess {
-        preprocess_for_ocr(&job.decoded, pre_cfg, limits, cancel)?.image
+    let (stream_a_visual, stream_b_ocr) = if let Some(ref pre_cfg) = request.preprocess {
+        let dual = preprocess_dual_stream(&job.decoded, pre_cfg, limits, cancel)?;
+        drop(job.decoded);
+        (dual.stream_a_visual, dual.stream_b_ocr)
     } else {
-        job.decoded.clone()
+        (job.decoded.clone(), job.decoded)
     };
 
     let page_idx = PageIndex(job.global_page_index);
-    let content_sha = Some(sha256_hex(&ocr_img.data));
+    let content_sha = Some(sha256_hex(&stream_b_ocr.data));
     let (page_ocr, was_hit, new_cache_sha) = if let Some(hit) = content_sha
         .as_deref()
         .and_then(|sha| cache_probe(sha, page_idx))
     {
         (hit, true, None)
     } else {
-        let mut fresh = engine.recognize_page(&ocr_img, &request.ocr_options, cancel)?;
+        let mut fresh = engine.recognize_page(&stream_b_ocr, &request.ocr_options, cancel)?;
         fresh.page_index = page_idx;
         (fresh, false, content_sha)
     };
+    let w_pt = (stream_b_ocr.width as f32 * 72.0 / request.dpi).max(1.0);
+    let h_pt = (stream_b_ocr.height as f32 * 72.0 / request.dpi).max(1.0);
+    // Drop Stream B immediately after OCR inference to minimize peak RSS (`10.2.1`).
+    drop(stream_b_ocr);
 
     let extracted_figure_path = if extract_figures {
         if let Some(fig_path) = maybe_extract_color_figure_png(
-            &job.decoded,
+            &stream_a_visual,
             &request.output_dir,
             primary_stem,
             job.global_page_index,
@@ -367,10 +373,6 @@ where
     } else {
         None
     };
-    drop(job.decoded);
-
-    let w_pt = (ocr_img.width as f32 * 72.0 / request.dpi).max(1.0);
-    let h_pt = (ocr_img.height as f32 * 72.0 / request.dpi).max(1.0);
 
     let mut individual_synth_input = None;
     let mut combined_synth_input = None;
@@ -382,7 +384,7 @@ where
                 PageIndex(job.frame_idx),
                 (w_pt, h_pt),
                 &ind_ocr,
-                &ocr_img,
+                &stream_a_visual,
                 store,
                 limits,
                 cancel,
@@ -398,7 +400,7 @@ where
                 page_idx,
                 (w_pt, h_pt),
                 &page_ocr,
-                &ocr_img,
+                &stream_a_visual,
                 store,
                 limits,
                 cancel,
@@ -412,11 +414,15 @@ where
     }
 
     let overlay_raster = if need_overlay_raster {
-        Some((ocr_img.to_rgb8(), ocr_img.width, ocr_img.height))
+        Some((
+            stream_a_visual.to_rgb8(),
+            stream_a_visual.width,
+            stream_a_visual.height,
+        ))
     } else {
         None
     };
-    drop(ocr_img);
+    drop(stream_a_visual);
 
     Ok(ImageFrameWorkResult {
         file_idx: job.file_idx,

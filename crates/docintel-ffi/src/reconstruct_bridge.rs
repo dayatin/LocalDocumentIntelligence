@@ -8,8 +8,9 @@ use std::path::Path;
 use std::time::Instant;
 
 use docintel_core::image::{
-    correct_uneven_illumination, preprocess_for_ocr, rotate_image_coarse, rotate_image_subpixel,
-    CoarseOrientation, ImageBuffer, OcrPreprocessConfig, ShadowRemovalConfig,
+    apply_document_white_balance, correct_uneven_illumination, preprocess_dual_stream,
+    rotate_image_coarse, rotate_image_subpixel, CoarseOrientation, ImageBuffer,
+    OcrPreprocessConfig, ShadowRemovalConfig, WhiteBalanceConfig,
 };
 use docintel_core::ocr::{
     build_ocr_pipeline_diagnostics, remap_page_result_to_post_deskew, remap_page_result_to_source,
@@ -61,7 +62,7 @@ fn build_post_deskew_pre_crop_diagram_source(
     if transform.deskew_angle_deg.is_finite() && transform.deskew_angle_deg.abs() >= 1e-6 {
         aligned = rotate_image_subpixel(&aligned, -transform.deskew_angle_deg, limits, cancel)?;
     }
-    Ok(correct_uneven_illumination(
+    let flat = correct_uneven_illumination(
         &aligned,
         &ShadowRemovalConfig {
             target_paper_luma: 250,
@@ -70,7 +71,17 @@ fn build_post_deskew_pre_crop_diagram_source(
         cancel,
     )
     .map(|r| r.image)
-    .unwrap_or(aligned))
+    .unwrap_or(aligned);
+    Ok(apply_document_white_balance(
+        &flat,
+        &WhiteBalanceConfig {
+            target_paper_luma: 250,
+            ..WhiteBalanceConfig::default()
+        },
+        cancel,
+    )
+    .map(|(wb, _, _)| wb)
+    .unwrap_or(flat))
 }
 
 /// Options controlling offline reconstruction and diff validation.
@@ -354,42 +365,48 @@ pub(crate) fn run_reconstruction_pipeline(
                     &limits,
                     cancel,
                 )?;
-                let (resolved_ocr, diag_transform) = if let Some(cached) =
+                let (resolved_ocr, diag_transform, cached_stream_a) = if let Some(cached) =
                     get_cached_page_artifacts(src_path, src_pidx, &ocr_opts.languages)
                 {
-                    (Some(cached.post_deskew_ocr), cached.geometry_transform)
+                    (
+                        Some(cached.post_deskew_ocr),
+                        cached.geometry_transform,
+                        None,
+                    )
                 } else {
                     if ocr_engine.is_none() {
                         ocr_engine = try_build_optional_ocr_engine(models_dir, languages, tier);
                     }
                     if let Some(ref ocr) = ocr_engine {
-                        let pre = preprocess_for_ocr(
+                        let dual = preprocess_dual_stream(
                             &buf,
                             &OcrPreprocessConfig::restoration_defaults(),
                             &limits,
                             cancel,
                         )?;
                         let (raw_ocr, raw_regions) =
-                            ocr.recognize_page_with_regions(&pre.image, &ocr_opts, cancel)?;
+                            ocr.recognize_page_with_regions(&dual.stream_b_ocr, &ocr_opts, cancel)?;
+                        // Drop Stream B immediately after OCR inference (`10.2.1`).
+                        drop(dual.stream_b_ocr);
                         let mut post_deskew_res = raw_ocr.clone();
                         remap_page_result_to_post_deskew(
                             &mut post_deskew_res,
-                            &pre.geometry_transform,
+                            &dual.geometry_transform,
                         )?;
                         post_deskew_res.page_index = PageIndex(src_pidx);
                         let mut source_res = raw_ocr;
-                        remap_page_result_to_source(&mut source_res, &pre.geometry_transform)?;
+                        remap_page_result_to_source(&mut source_res, &dual.geometry_transform)?;
                         source_res.page_index = PageIndex(src_pidx);
                         let diag = build_ocr_pipeline_diagnostics(
                             &post_deskew_res,
                             &raw_regions,
-                            Some(&pre.geometry_transform.crop_to_post_deskew_norm),
-                            Some(&pre.geometry_transform),
-                            &pre.stages_executed,
+                            Some(&dual.geometry_transform.crop_to_post_deskew_norm),
+                            Some(&dual.geometry_transform),
+                            &dual.stages_executed,
                             "post_deskew_pre_crop_norm",
                             None,
                         );
-                        let gt = pre.geometry_transform;
+                        let gt = dual.geometry_transform;
                         put_cached_page_artifacts(
                             src_path,
                             src_pidx,
@@ -401,20 +418,36 @@ pub(crate) fn run_reconstruction_pipeline(
                                 diagnostics: diag,
                             },
                         );
-                        (Some(post_deskew_res), gt)
+                        let aligned_a = if dual.applied_crop_bounds.is_none() {
+                            Some(dual.stream_a_visual)
+                        } else {
+                            drop(dual.stream_a_visual);
+                            None
+                        };
+                        (Some(post_deskew_res), gt, aligned_a)
                     } else {
-                        (None, PageGeometryTransform::identity(buf.width, buf.height))
+                        (
+                            None,
+                            PageGeometryTransform::identity(buf.width, buf.height),
+                            None,
+                        )
                     }
                 };
                 // Keep diagram cropping strictly aligned in the unified post-deskew pre-crop `[0..1]`
-                // space paired with shadow-flattening only so faint diagrams stand out clearly on
-                // uniform ~250 paper without drifting out of alignment with `post_deskew_ocr` (`10.1.1`).
-                let diag_src = build_post_deskew_pre_crop_diagram_source(
-                    &buf,
-                    &diag_transform,
-                    &limits,
-                    cancel,
-                )?;
+                // space using shadow-flattened Stream A so faint diagrams stand out clearly on
+                // ~250 paper without drifting out of alignment with `post_deskew_ocr` (`10.1.1` + `10.2.1`).
+                let diag_src = match cached_stream_a {
+                    Some(stream_a) => {
+                        drop(buf);
+                        stream_a
+                    }
+                    None => build_post_deskew_pre_crop_diagram_source(
+                        &buf,
+                        &diag_transform,
+                        &limits,
+                        cancel,
+                    )?,
+                };
                 page_diagram_sources.push((page_idx, diag_src));
                 if let Some(mut ocr_res) = resolved_ocr {
                     let (out_w_pt, out_h_pt) = match diag_transform.coarse_rotation_deg {
@@ -450,15 +483,16 @@ pub(crate) fn run_reconstruction_pipeline(
         raw_ir = builder.build(cancel)?;
     } else {
         let (img, w_pt, h_pt) = decode_image_page_for_ocr(src_path, &limits, cancel)?;
-        let (resolved_single, diag_transform) = if let Some(cached_single) =
+        let (resolved_single, diag_transform, cached_stream_a) = if let Some(cached_single) =
             get_cached_page_artifacts(src_path, 0, &ocr_opts.languages)
         {
             (
                 Some(cached_single.post_deskew_ocr),
                 cached_single.geometry_transform,
+                None,
             )
         } else {
-            let pre = preprocess_for_ocr(
+            let dual = preprocess_dual_stream(
                 &img,
                 &OcrPreprocessConfig::restoration_defaults(),
                 &limits,
@@ -469,23 +503,24 @@ pub(crate) fn run_reconstruction_pipeline(
             }
             if let Some(ref ocr) = ocr_engine {
                 let (raw_ocr, raw_regions) =
-                    ocr.recognize_page_with_regions(&pre.image, &ocr_opts, cancel)?;
+                    ocr.recognize_page_with_regions(&dual.stream_b_ocr, &ocr_opts, cancel)?;
+                drop(dual.stream_b_ocr);
                 let mut post_deskew_res = raw_ocr.clone();
-                remap_page_result_to_post_deskew(&mut post_deskew_res, &pre.geometry_transform)?;
+                remap_page_result_to_post_deskew(&mut post_deskew_res, &dual.geometry_transform)?;
                 post_deskew_res.page_index = PageIndex(0);
                 let mut source_res = raw_ocr;
-                remap_page_result_to_source(&mut source_res, &pre.geometry_transform)?;
+                remap_page_result_to_source(&mut source_res, &dual.geometry_transform)?;
                 source_res.page_index = PageIndex(0);
                 let diag = build_ocr_pipeline_diagnostics(
                     &post_deskew_res,
                     &raw_regions,
-                    Some(&pre.geometry_transform.crop_to_post_deskew_norm),
-                    Some(&pre.geometry_transform),
-                    &pre.stages_executed,
+                    Some(&dual.geometry_transform.crop_to_post_deskew_norm),
+                    Some(&dual.geometry_transform),
+                    &dual.stages_executed,
                     "post_deskew_pre_crop_norm",
                     None,
                 );
-                let gt = pre.geometry_transform;
+                let gt = dual.geometry_transform;
                 put_cached_page_artifacts(
                     src_path,
                     0,
@@ -497,13 +532,30 @@ pub(crate) fn run_reconstruction_pipeline(
                         diagnostics: diag,
                     },
                 );
-                (Some(post_deskew_res), gt)
+                let aligned_a = if dual.applied_crop_bounds.is_none() {
+                    Some(dual.stream_a_visual)
+                } else {
+                    drop(dual.stream_a_visual);
+                    None
+                };
+                (Some(post_deskew_res), gt, aligned_a)
             } else {
-                (None, pre.geometry_transform)
+                drop(dual.stream_b_ocr);
+                let aligned_a = if dual.applied_crop_bounds.is_none() {
+                    Some(dual.stream_a_visual)
+                } else {
+                    drop(dual.stream_a_visual);
+                    None
+                };
+                (None, dual.geometry_transform, aligned_a)
             }
         };
-        let diag_src =
-            build_post_deskew_pre_crop_diagram_source(&img, &diag_transform, &limits, cancel)?;
+        let diag_src = match cached_stream_a {
+            Some(stream_a) => stream_a,
+            None => {
+                build_post_deskew_pre_crop_diagram_source(&img, &diag_transform, &limits, cancel)?
+            }
+        };
         page_diagram_sources.push((PageIndex(0), diag_src.clone()));
         orig_page_images.push((PageIndex(0), diag_src));
         let (out_w_pt, out_h_pt) = match diag_transform.coarse_rotation_deg {

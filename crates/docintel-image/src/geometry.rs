@@ -6,8 +6,8 @@ use docintel_types::{
 };
 
 use crate::crop::{
-    crop_image_by_quad, crop_image_to_bounds, detect_dark_margin_bounds, detect_page_boundary,
-    downsample_luma_area, otsu_threshold, PageDetectConfig, PageQuad,
+    crop_image_to_bounds, detect_dark_margin_bounds, detect_page_boundary, downsample_luma_area,
+    otsu_threshold, strip_contains_foreground_ink, PageDetectConfig, PageQuad,
 };
 use crate::types::ImageBuffer;
 
@@ -333,6 +333,7 @@ pub fn auto_crop_and_flatten_page(
         let area = det.quad.area();
         if det.confidence >= 0.45 && !det.is_full_frame_fallback && area > 0.24 && area < 0.96 {
             let quad_bbox = det.quad.bounding_box()?;
+            let mut accepted_crop_bounds = quad_bbox;
             if config.enable_perspective_flattening
                 && quad_needs_perspective_rectification(
                     &det.quad,
@@ -360,13 +361,73 @@ pub fn auto_crop_and_flatten_page(
                     .multiply(&norm_to_dst_px);
                 current = warped;
                 applied_perspective = true;
+                applied_crop = true;
             } else {
-                crop_to_input_norm =
-                    exact_subcrop_norm_matrix(image.width, image.height, &quad_bbox);
-                current = crop_image_by_quad(image, &det.quad, 0.0, cancel)?;
+                // Zero-clip safety margin (`0.8%` pad on non-perspective crops) protects edge ink.
+                let pad_w = quad_bbox.width() * 0.008;
+                let pad_h = quad_bbox.height() * 0.008;
+                let padded_bbox = NormalizedBBox::new(
+                    (quad_bbox.x0 - pad_w).clamp(0.0, 1.0),
+                    (quad_bbox.y0 - pad_h).clamp(0.0, 1.0),
+                    (quad_bbox.x1 + pad_w).clamp(0.0, 1.0),
+                    (quad_bbox.y1 + pad_h).clamp(0.0, 1.0),
+                )?;
+                let gray_check = image.to_gray8();
+                let (cw, ch, gray_s) =
+                    downsample_luma_area(&gray_check, image.width, image.height, 384);
+                let cwf = cw as f32;
+                let chf = ch as f32;
+                let has_edge_ink = (padded_bbox.x0 >= 0.015
+                    && strip_contains_foreground_ink(
+                        &gray_s,
+                        cw,
+                        ch,
+                        0,
+                        0,
+                        (padded_bbox.x0 * cwf) as usize,
+                        ch,
+                    ))
+                    || (padded_bbox.x1 <= 0.985
+                        && strip_contains_foreground_ink(
+                            &gray_s,
+                            cw,
+                            ch,
+                            (padded_bbox.x1 * cwf) as usize,
+                            0,
+                            cw,
+                            ch,
+                        ))
+                    || (padded_bbox.y0 >= 0.015
+                        && strip_contains_foreground_ink(
+                            &gray_s,
+                            cw,
+                            ch,
+                            0,
+                            0,
+                            cw,
+                            (padded_bbox.y0 * chf) as usize,
+                        ))
+                    || (padded_bbox.y1 <= 0.985
+                        && strip_contains_foreground_ink(
+                            &gray_s,
+                            cw,
+                            ch,
+                            0,
+                            (padded_bbox.y1 * chf) as usize,
+                            cw,
+                            ch,
+                        ));
+                if !has_edge_ink {
+                    crop_to_input_norm =
+                        exact_subcrop_norm_matrix(image.width, image.height, &padded_bbox);
+                    current = crop_image_to_bounds(image, &padded_bbox, cancel)?;
+                    accepted_crop_bounds = padded_bbox;
+                    applied_crop = true;
+                }
             }
-            crop_bounds = Some(quad_bbox);
-            applied_crop = true;
+            if applied_crop {
+                crop_bounds = Some(accepted_crop_bounds);
+            }
         }
     }
 

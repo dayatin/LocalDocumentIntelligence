@@ -7,7 +7,7 @@ use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use docintel_core::image::{
-    decode_image_from_file, infer_output_format, persist_image_atomic, preprocess_for_ocr,
+    decode_image_from_file, infer_output_format, persist_image_atomic, preprocess_dual_stream,
     restore_document_image, run_batch_restoration, scale_document_image, BatchImageItem,
     BatchItemOutcome, BatchRestorationConfig, ComparisonQualityMetrics, ImageBuffer,
     ImageDecodeOptions, ImageFormatKind, OcrPreprocessConfig, PageQuad, PixelFormat, Point2f,
@@ -5289,12 +5289,14 @@ pub fn ocr_pdf_page(
             ocr_bridge::decode_image_page_for_ocr(src_path, &limits, &cancel)?
         };
 
-        let pre = preprocess_for_ocr(
+        let dual = preprocess_dual_stream(
             &img,
             &OcrPreprocessConfig::restoration_defaults(),
             &limits,
             &cancel,
         )?;
+        drop(img);
+        drop(dual.stream_a_visual);
         let opts = OcrOptions {
             languages: langs,
             backend: OcrBackendKind::Auto,
@@ -5302,21 +5304,22 @@ pub fn ocr_pdf_page(
             ..OcrOptions::default()
         };
         let (raw_page_res, raw_regions) =
-            ocr_engine.recognize_page_with_regions(&pre.image, &opts, &cancel)?;
+            ocr_engine.recognize_page_with_regions(&dual.stream_b_ocr, &opts, &cancel)?;
+        drop(dual.stream_b_ocr);
         let mut post_deskew_res = raw_page_res.clone();
-        remap_page_result_to_post_deskew(&mut post_deskew_res, &pre.geometry_transform)?;
+        remap_page_result_to_post_deskew(&mut post_deskew_res, &dual.geometry_transform)?;
         post_deskew_res.page_index = PageIndex(page_index);
 
         let mut page_res = raw_page_res;
-        remap_page_result_to_source(&mut page_res, &pre.geometry_transform)?;
+        remap_page_result_to_source(&mut page_res, &dual.geometry_transform)?;
         page_res.page_index = PageIndex(page_index);
 
         let diag = build_ocr_pipeline_diagnostics(
             &post_deskew_res,
             &raw_regions,
-            Some(&pre.geometry_transform.crop_to_post_deskew_norm),
-            Some(&pre.geometry_transform),
-            &pre.stages_executed,
+            Some(&dual.geometry_transform.crop_to_post_deskew_norm),
+            Some(&dual.geometry_transform),
+            &dual.stages_executed,
             "post_deskew_pre_crop_norm",
             None,
         );
@@ -5327,7 +5330,7 @@ pub fn ocr_pdf_page(
             ocr_bridge::CachedOcrArtifacts {
                 source_ocr: page_res.clone(),
                 post_deskew_ocr: post_deskew_res,
-                geometry_transform: pre.geometry_transform,
+                geometry_transform: dual.geometry_transform,
                 diagnostics: diag,
             },
         );
@@ -5489,12 +5492,14 @@ pub fn inspect_ocr_pipeline_diagnostics(
             ocr_bridge::decode_image_page_for_ocr(src_path, &limits, &cancel)?
         };
 
-        let pre = preprocess_for_ocr(
+        let dual = preprocess_dual_stream(
             &img,
             &OcrPreprocessConfig::restoration_defaults(),
             &limits,
             &cancel,
         )?;
+        drop(img);
+        drop(dual.stream_a_visual);
         let opts = OcrOptions {
             languages: langs.clone(),
             backend: OcrBackendKind::Auto,
@@ -5502,16 +5507,17 @@ pub fn inspect_ocr_pipeline_diagnostics(
             ..OcrOptions::default()
         };
         let (raw_page_res, raw_regions) =
-            ocr_engine.recognize_page_with_regions(&pre.image, &opts, &cancel)?;
+            ocr_engine.recognize_page_with_regions(&dual.stream_b_ocr, &opts, &cancel)?;
+        drop(dual.stream_b_ocr);
         let mut post_deskew_res = raw_page_res.clone();
-        remap_page_result_to_post_deskew(&mut post_deskew_res, &pre.geometry_transform)?;
+        remap_page_result_to_post_deskew(&mut post_deskew_res, &dual.geometry_transform)?;
         post_deskew_res.page_index = PageIndex(page_index);
 
         let mut source_res = raw_page_res;
-        remap_page_result_to_source(&mut source_res, &pre.geometry_transform)?;
+        remap_page_result_to_source(&mut source_res, &dual.geometry_transform)?;
         source_res.page_index = PageIndex(page_index);
 
-        let (out_w, out_h) = match pre.geometry_transform.coarse_rotation_deg {
+        let (out_w, out_h) = match dual.geometry_transform.coarse_rotation_deg {
             90 | 270 => (h_pt, w_pt),
             _ => (w_pt, h_pt),
         };
@@ -5528,9 +5534,9 @@ pub fn inspect_ocr_pipeline_diagnostics(
         let diag = build_ocr_pipeline_diagnostics(
             &post_deskew_res,
             &raw_regions,
-            Some(&pre.geometry_transform.crop_to_post_deskew_norm),
-            Some(&pre.geometry_transform),
-            &pre.stages_executed,
+            Some(&dual.geometry_transform.crop_to_post_deskew_norm),
+            Some(&dual.geometry_transform),
+            &dual.stages_executed,
             "post_deskew_pre_crop_norm",
             ir_json,
         );
@@ -5542,7 +5548,7 @@ pub fn inspect_ocr_pipeline_diagnostics(
             ocr_bridge::CachedOcrArtifacts {
                 source_ocr: source_res,
                 post_deskew_ocr: post_deskew_res,
-                geometry_transform: pre.geometry_transform,
+                geometry_transform: dual.geometry_transform,
                 diagnostics: diag,
             },
         );
@@ -5689,26 +5695,29 @@ fn run_streaming_ocr_core(
                 )?,
                 None => ocr_bridge::decode_image_page_for_ocr(&blob_abs, &limits, cancel)?,
             };
-            let pre = preprocess_for_ocr(
+            let dual = preprocess_dual_stream(
                 &img,
                 &OcrPreprocessConfig::restoration_defaults(),
                 &limits,
                 cancel,
             )?;
+            drop(img);
+            drop(dual.stream_a_visual);
             let (raw_res, raw_regions) =
-                ocr_engine.recognize_page_with_regions(&pre.image, &ocr_opts, cancel)?;
+                ocr_engine.recognize_page_with_regions(&dual.stream_b_ocr, &ocr_opts, cancel)?;
+            drop(dual.stream_b_ocr);
             let mut post_deskew_res = raw_res.clone();
-            remap_page_result_to_post_deskew(&mut post_deskew_res, &pre.geometry_transform)?;
+            remap_page_result_to_post_deskew(&mut post_deskew_res, &dual.geometry_transform)?;
             post_deskew_res.page_index = PageIndex(pidx);
             let mut res = raw_res;
-            remap_page_result_to_source(&mut res, &pre.geometry_transform)?;
+            remap_page_result_to_source(&mut res, &dual.geometry_transform)?;
             res.page_index = PageIndex(pidx);
             let diag = build_ocr_pipeline_diagnostics(
                 &post_deskew_res,
                 &raw_regions,
-                Some(&pre.geometry_transform.crop_to_post_deskew_norm),
-                Some(&pre.geometry_transform),
-                &pre.stages_executed,
+                Some(&dual.geometry_transform.crop_to_post_deskew_norm),
+                Some(&dual.geometry_transform),
+                &dual.stages_executed,
                 "post_deskew_pre_crop_norm",
                 None,
             );
@@ -5719,7 +5728,7 @@ fn run_streaming_ocr_core(
                 ocr_bridge::CachedOcrArtifacts {
                     source_ocr: res.clone(),
                     post_deskew_ocr: post_deskew_res,
-                    geometry_transform: pre.geometry_transform,
+                    geometry_transform: dual.geometry_transform,
                     diagnostics: diag,
                 },
             );
@@ -11784,7 +11793,7 @@ mod tests {
             .unwrap_or_default();
         assert!(std::fs::write(&img_p, png).is_ok());
 
-        let pre_res = preprocess_for_ocr(
+        let pre_res = docintel_core::image::preprocess_for_ocr(
             &img_buf,
             &OcrPreprocessConfig::restoration_defaults(),
             &ResourceLimits::desktop_default(),
