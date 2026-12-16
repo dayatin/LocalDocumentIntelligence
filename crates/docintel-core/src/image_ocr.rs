@@ -9,8 +9,9 @@
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{mpsc, Mutex};
+use std::time::Instant;
 
 static IMAGE_OCR_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -23,15 +24,17 @@ use docintel_ocr::{
     export_ocr_to_json_pretty, export_ocr_to_markdown, OcrEngine, OcrOptions, PageOcrResult,
 };
 use docintel_pdf::{RasterImageCompression, SearchablePdfWriter, SearchableRasterPage};
-use docintel_storage::{
-    sha256_file, sha256_hex, BlobStore, LocalDatabase, OcrPageCacheEntry, TempWorkspaceManager,
-};
+use docintel_storage::{sha256_file, sha256_hex, BlobStore, LocalDatabase, TempWorkspaceManager};
 use docintel_types::{
-    CancelToken, DocIntelError, DocIntelResult, NormalizedBBox, PageIndex, ResourceLimits,
+    CancelToken, DeviceTier, DocIntelError, DocIntelResult, NormalizedBBox, PageIndex,
+    ResourceLimits,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::ocr_pipeline::ocr_page_to_searchable_layer;
+use crate::ocr_pipeline::{
+    canonical_ocr_language_key, lookup_cached_ocr_page, ocr_page_to_searchable_layer,
+    resolve_ocr_worker_budget, store_cached_ocr_page, unix_now_secs, SingleFlightOcrCache,
+};
 use crate::output_validator::{
     validate_companion_export_file, validate_searchable_pdf_output, OcrExportFormat,
     OutputValidationReport,
@@ -76,6 +79,10 @@ pub struct ImageOcrRequest {
     pub additional_exports: Vec<OcrExportFormat>,
     /// When `true` (default), runs [`validate_searchable_pdf_output`] & companion checks before returning.
     pub validate_outputs: bool,
+    /// Optional explicit worker thread count (`0` = adaptive multi-core pool bounded by Tier A/B/C RSS & thermal limits).
+    pub worker_threads: u8,
+    /// Optional hardware [`DeviceTier`] hint overriding resource-limit inference (`None` = infer).
+    pub device_tier_hint: Option<DeviceTier>,
 }
 
 impl ImageOcrRequest {
@@ -93,6 +100,8 @@ impl ImageOcrRequest {
             ocr_options: OcrOptions::default(),
             additional_exports: Vec::new(),
             validate_outputs: true,
+            worker_threads: 0,
+            device_tier_hint: None,
         }
     }
 }
@@ -126,27 +135,6 @@ pub struct ImageOcrOutputArtifact {
     pub validations: Vec<OutputValidationReport>,
     /// End-to-end wall time in milliseconds.
     pub elapsed_ms: f64,
-}
-
-fn unix_now_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| i64::try_from(d.as_secs()).unwrap_or(0))
-        .unwrap_or(0)
-}
-
-fn canonical_language_key(languages: &[String]) -> String {
-    let mut norm: Vec<String> = languages
-        .iter()
-        .map(|l| l.trim().to_ascii_lowercase())
-        .filter(|l| !l.is_empty())
-        .collect();
-    if norm.is_empty() {
-        return "en".to_string();
-    }
-    norm.sort();
-    norm.dedup();
-    norm.join("+")
 }
 
 fn sanitize_stem(raw: &str) -> String {
@@ -283,51 +271,160 @@ fn maybe_extract_color_figure_png(
     Ok(Some(fig_path))
 }
 
-fn recognize_with_optional_cache(
-    img: &ImageBuffer,
-    page_index: PageIndex,
-    engine: &dyn OcrEngine,
-    opts: &OcrOptions,
-    cache_db: Option<&LocalDatabase>,
-    cancel: &CancelToken,
-) -> DocIntelResult<(PageOcrResult, bool)> {
-    let lang_key = canonical_language_key(&opts.languages);
-    let engine_ver = engine.engine_id();
-    let content_sha = if cache_db.is_some() {
-        Some(sha256_hex(&img.data))
+struct ImageFrameWorkJob {
+    file_idx: usize,
+    frame_idx: u32,
+    global_page_index: u32,
+    decoded: ImageBuffer,
+}
+
+struct ImageFrameWorkResult {
+    file_idx: usize,
+    global_page_index: u32,
+    page_ocr: PageOcrResult,
+    was_hit: bool,
+    new_cache_sha: Option<String>,
+    extracted_figure_path: Option<PathBuf>,
+    individual_synth_input: Option<SynthPageInput>,
+    combined_synth_input: Option<SynthPageInput>,
+    overlay_raster: Option<(Vec<u8>, u32, u32)>,
+}
+
+struct ImageFrameRunCtx<'a> {
+    request: &'a ImageOcrRequest,
+    primary_stem: &'a str,
+    extract_figures: bool,
+    wants_clean_digital_pdf: bool,
+    wants_docx: bool,
+    need_overlay_raster: bool,
+    synth_store: Option<&'a BlobStore>,
+    engine: &'a dyn OcrEngine,
+    limits: &'a ResourceLimits,
+    cancel: &'a CancelToken,
+}
+
+fn process_decoded_image_frame<F>(
+    job: ImageFrameWorkJob,
+    ctx: &ImageFrameRunCtx<'_>,
+    mut cache_probe: F,
+) -> DocIntelResult<ImageFrameWorkResult>
+where
+    F: FnMut(&str, PageIndex) -> Option<PageOcrResult>,
+{
+    let request = ctx.request;
+    let primary_stem = ctx.primary_stem;
+    let extract_figures = ctx.extract_figures;
+    let wants_clean_digital_pdf = ctx.wants_clean_digital_pdf;
+    let wants_docx = ctx.wants_docx;
+    let need_overlay_raster = ctx.need_overlay_raster;
+    let synth_store = ctx.synth_store;
+    let engine = ctx.engine;
+    let limits = ctx.limits;
+    let cancel = ctx.cancel;
+    let ocr_img = if let Some(ref pre_cfg) = request.preprocess {
+        preprocess_for_ocr(&job.decoded, pre_cfg, limits, cancel)?.image
+    } else {
+        job.decoded.clone()
+    };
+
+    let page_idx = PageIndex(job.global_page_index);
+    let content_sha = Some(sha256_hex(&ocr_img.data));
+    let (page_ocr, was_hit, new_cache_sha) = if let Some(hit) = content_sha
+        .as_deref()
+        .and_then(|sha| cache_probe(sha, page_idx))
+    {
+        (hit, true, None)
+    } else {
+        let mut fresh = engine.recognize_page(&ocr_img, &request.ocr_options, cancel)?;
+        fresh.page_index = page_idx;
+        (fresh, false, content_sha)
+    };
+
+    let extracted_figure_path = if extract_figures {
+        if let Some(fig_path) = maybe_extract_color_figure_png(
+            &job.decoded,
+            &request.output_dir,
+            primary_stem,
+            job.global_page_index,
+            cancel,
+        )? {
+            if request.validate_outputs {
+                validate_companion_export_file(
+                    &fig_path,
+                    OcrExportFormat::ExtractedFigures,
+                    limits,
+                    cancel,
+                )?;
+            }
+            Some(fig_path)
+        } else {
+            None
+        }
     } else {
         None
     };
+    drop(job.decoded);
 
-    if let (Some(db), Some(sha)) = (cache_db, content_sha.as_deref()) {
-        if let Ok(Some(entry)) = db.get_ocr_page_cache(sha, engine_ver, &lang_key, unix_now_secs())
-        {
-            if let Ok(mut cached_page) = serde_json::from_str::<PageOcrResult>(&entry.ocr_json) {
-                cached_page.page_index = page_index;
-                return Ok((cached_page, true));
-            }
+    let w_pt = (ocr_img.width as f32 * 72.0 / request.dpi).max(1.0);
+    let h_pt = (ocr_img.height as f32 * 72.0 / request.dpi).max(1.0);
+
+    let mut individual_synth_input = None;
+    let mut combined_synth_input = None;
+    if let Some(store) = synth_store {
+        if request.output_mode == ImageOutputMode::IndividualPdfs && wants_clean_digital_pdf {
+            let mut ind_ocr = page_ocr.clone();
+            ind_ocr.page_index = PageIndex(job.frame_idx);
+            let ind_figs = isolate_single_ocr_page_figures(
+                PageIndex(job.frame_idx),
+                (w_pt, h_pt),
+                &ind_ocr,
+                &ocr_img,
+                store,
+                limits,
+                cancel,
+            )?;
+            individual_synth_input = Some(SynthPageInput::OcrScan {
+                ocr: ind_ocr,
+                dim: (w_pt, h_pt),
+                isolated_figures: ind_figs,
+            });
         }
-    }
-
-    let mut result = engine.recognize_page(img, opts, cancel)?;
-    result.page_index = page_index;
-
-    if let (Some(db), Some(sha)) = (cache_db, content_sha) {
-        if let Ok(json) = serde_json::to_string(&result) {
-            let now = unix_now_secs();
-            let _ = db.put_ocr_page_cache(&OcrPageCacheEntry {
-                content_sha256: sha,
-                engine_version: engine_ver.to_string(),
-                language_key: lang_key,
-                ocr_json: json,
-                mean_confidence: f64::from(result.mean_confidence.value()),
-                created_at: now,
-                last_accessed_at: now,
+        if request.output_mode == ImageOutputMode::CombinedPdf || wants_docx {
+            let comb_figs = isolate_single_ocr_page_figures(
+                page_idx,
+                (w_pt, h_pt),
+                &page_ocr,
+                &ocr_img,
+                store,
+                limits,
+                cancel,
+            )?;
+            combined_synth_input = Some(SynthPageInput::OcrScan {
+                ocr: page_ocr.clone(),
+                dim: (w_pt, h_pt),
+                isolated_figures: comb_figs,
             });
         }
     }
 
-    Ok((result, false))
+    let overlay_raster = if need_overlay_raster {
+        Some((ocr_img.to_rgb8(), ocr_img.width, ocr_img.height))
+    } else {
+        None
+    };
+    drop(ocr_img);
+
+    Ok(ImageFrameWorkResult {
+        file_idx: job.file_idx,
+        global_page_index: job.global_page_index,
+        page_ocr,
+        was_hit,
+        new_cache_sha,
+        extracted_figure_path,
+        individual_synth_input,
+        combined_synth_input,
+        overlay_raster,
+    })
 }
 
 /// Executes end-to-end local OCR on one or more image files (including multi-page TIFFs),
@@ -429,8 +526,11 @@ pub fn run_image_ocr_service(
             None
         };
 
-    for (file_idx, inp_path) in request.input_paths.iter().enumerate() {
-        cancel.check("image_ocr_file")?;
+    // Inspect bounded file sizes & frame counts up front so worker budget scales to multi-frame TIFFs/multi-images.
+    let mut file_frame_counts: Vec<u32> = Vec::with_capacity(request.input_paths.len());
+    let mut total_frames: u32 = 0;
+    for inp_path in &request.input_paths {
+        cancel.check("image_ocr_stat")?;
         let file_len = fs::metadata(inp_path)
             .map_err(|err| DocIntelError::IoFailure {
                 code: format!("IMAGE_OCR_STAT_{:?}", err.kind()),
@@ -447,138 +547,336 @@ pub fn run_image_ocr_service(
             code: format!("IMAGE_OCR_READ_{:?}", err.kind()),
         })?;
         let frame_count = count_image_frames_from_bytes(&raw_bytes, limits)?;
+        total_frames = total_frames.saturating_add(frame_count);
+        file_frame_counts.push(frame_count);
+    }
 
-        let mut individual_writer =
+    let total_frames_usize = usize::try_from(total_frames).unwrap_or(0);
+    let (worker_budget, policy) = resolve_ocr_worker_budget(
+        request.worker_threads,
+        request.device_tier_hint,
+        total_frames_usize,
+        limits,
+    );
+    let lang_key = canonical_ocr_language_key(&request.ocr_options.languages);
+    let engine_ver = engine.engine_id();
+    let need_overlay_raster = !wants_clean_digital_pdf;
+
+    let mut frame_results: Vec<Option<ImageFrameWorkResult>> =
+        (0..total_frames_usize).map(|_| None).collect();
+
+    let frame_ctx = ImageFrameRunCtx {
+        request,
+        primary_stem: &primary_stem,
+        extract_figures,
+        wants_clean_digital_pdf,
+        wants_docx,
+        need_overlay_raster,
+        synth_store: synth_store.as_ref(),
+        engine,
+        limits,
+        cancel,
+    };
+
+    if worker_budget > 1 && total_frames_usize > 1 {
+        engine.prewarm_for_workers(worker_budget);
+
+        enum ImgCoordEvent {
+            CacheProbe {
+                sha: String,
+                page_idx: PageIndex,
+                reply_tx: mpsc::SyncSender<Option<PageOcrResult>>,
+            },
+            Done(Box<ImageFrameWorkResult>),
+            Failed {
+                err: DocIntelError,
+            },
+        }
+
+        let has_cache_db = cache_db.is_some();
+        let mut single_flight = SingleFlightOcrCache::new(cache_db, engine_ver, lang_key.clone());
+        let max_in_flight = worker_budget.saturating_mul(2).max(2);
+        let worker_abort = AtomicBool::new(false);
+        let (work_tx, work_rx) = mpsc::channel::<ImageFrameWorkJob>();
+        let work_rx = Mutex::new(work_rx);
+        let (event_tx, event_rx) = mpsc::channel::<ImgCoordEvent>();
+
+        let mut cur_file_idx = 0usize;
+        let mut cur_frame_idx = 0u32;
+        let mut cur_file_bytes: Option<Vec<u8>> = None;
+        let mut in_flight = 0usize;
+        let mut first_err: Option<DocIntelError> = None;
+
+        std::thread::scope(|scope| {
+            for _ in 0..worker_budget {
+                let rx_ref = &work_rx;
+                let tx_ref = event_tx.clone();
+                let abort_ref = &worker_abort;
+                let ctx_ref = &frame_ctx;
+                scope.spawn(move || loop {
+                    if abort_ref.load(Ordering::Acquire) || cancel.is_cancelled() {
+                        break;
+                    }
+                    let job = match rx_ref.lock() {
+                        Ok(g) => match g.recv() {
+                            Ok(j) => j,
+                            Err(_) => break,
+                        },
+                        Err(_) => break,
+                    };
+                    if abort_ref.load(Ordering::Acquire) || cancel.is_cancelled() {
+                        let _ = tx_ref.send(ImgCoordEvent::Failed {
+                            err: DocIntelError::Cancelled {
+                                job_id: "image_ocr_worker".to_string(),
+                            },
+                        });
+                        continue;
+                    }
+                    let res = process_decoded_image_frame(job, ctx_ref, |sha, pidx| {
+                        if !has_cache_db {
+                            return None;
+                        }
+                        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+                        if tx_ref
+                            .send(ImgCoordEvent::CacheProbe {
+                                sha: sha.to_string(),
+                                page_idx: pidx,
+                                reply_tx,
+                            })
+                            .is_ok()
+                        {
+                            reply_rx.recv().ok().flatten()
+                        } else {
+                            None
+                        }
+                    });
+                    match res {
+                        Ok(done) => {
+                            let _ = tx_ref.send(ImgCoordEvent::Done(Box::new(done)));
+                        }
+                        Err(err) => {
+                            let _ = tx_ref.send(ImgCoordEvent::Failed { err });
+                        }
+                    }
+                });
+            }
+            drop(event_tx);
+
+            while (cur_file_idx < request.input_paths.len() && first_err.is_none()) || in_flight > 0
+            {
+                while in_flight < max_in_flight
+                    && cur_file_idx < request.input_paths.len()
+                    && first_err.is_none()
+                {
+                    if let Err(err) = cancel.check("image_ocr_frame") {
+                        first_err = Some(err);
+                        worker_abort.store(true, Ordering::Release);
+                        break;
+                    }
+                    if cur_frame_idx >= file_frame_counts[cur_file_idx] {
+                        cur_file_idx += 1;
+                        cur_frame_idx = 0;
+                        cur_file_bytes = None;
+                        continue;
+                    }
+                    if cur_file_bytes.is_none() {
+                        match fs::read(&request.input_paths[cur_file_idx]) {
+                            Ok(bytes) => cur_file_bytes = Some(bytes),
+                            Err(err) => {
+                                first_err = Some(DocIntelError::IoFailure {
+                                    code: format!("IMAGE_OCR_READ_{:?}", err.kind()),
+                                });
+                                worker_abort.store(true, Ordering::Release);
+                                break;
+                            }
+                        }
+                    }
+                    if !policy.inter_page_cooldown.is_zero() {
+                        std::thread::sleep(policy.inter_page_cooldown);
+                    }
+                    let decoded = match cur_file_bytes.as_deref() {
+                        Some(raw) => match decode_image_frame_from_bytes(
+                            raw,
+                            cur_frame_idx,
+                            &decode_opts,
+                            limits,
+                            cancel,
+                        ) {
+                            Ok(d) => d,
+                            Err(err) => {
+                                first_err = Some(err);
+                                worker_abort.store(true, Ordering::Release);
+                                break;
+                            }
+                        },
+                        None => continue,
+                    };
+                    let job = ImageFrameWorkJob {
+                        file_idx: cur_file_idx,
+                        frame_idx: cur_frame_idx,
+                        global_page_index,
+                        decoded,
+                    };
+                    global_page_index += 1;
+                    cur_frame_idx += 1;
+                    if cur_frame_idx >= file_frame_counts[cur_file_idx] {
+                        cur_file_idx += 1;
+                        cur_frame_idx = 0;
+                        cur_file_bytes = None;
+                    }
+                    if work_tx.send(job).is_err() {
+                        break;
+                    }
+                    in_flight += 1;
+                }
+
+                if first_err.is_some() {
+                    break;
+                }
+                if in_flight == 0 {
+                    continue;
+                }
+
+                match event_rx.recv() {
+                    Ok(ImgCoordEvent::CacheProbe {
+                        sha,
+                        page_idx,
+                        reply_tx,
+                    }) => {
+                        single_flight.handle_probe(sha, page_idx, reply_tx);
+                    }
+                    Ok(ImgCoordEvent::Done(done)) => {
+                        in_flight = in_flight.saturating_sub(1);
+                        single_flight.finish_leader(done.new_cache_sha.as_deref(), &done.page_ocr);
+                        let slot = done.global_page_index as usize;
+                        if slot < frame_results.len() {
+                            frame_results[slot] = Some(*done);
+                        }
+                    }
+                    Ok(ImgCoordEvent::Failed { err }) => {
+                        in_flight = in_flight.saturating_sub(1);
+                        single_flight.abort_all();
+                        if first_err.is_none() {
+                            first_err = Some(err);
+                            worker_abort.store(true, Ordering::Release);
+                        }
+                        break;
+                    }
+                    Err(_) => break,
+                }
+            }
+            single_flight.abort_all();
+            drop(work_tx);
+        });
+
+        if let Some(err) = first_err {
+            return Err(err);
+        }
+    } else {
+        for (file_idx, inp_path) in request.input_paths.iter().enumerate() {
+            cancel.check("image_ocr_file")?;
+            let raw_bytes = fs::read(inp_path).map_err(|err| DocIntelError::IoFailure {
+                code: format!("IMAGE_OCR_READ_{:?}", err.kind()),
+            })?;
+            let frame_count = file_frame_counts[file_idx];
+            for frame_idx in 0..frame_count {
+                cancel.check("image_ocr_frame")?;
+                let decoded = decode_image_frame_from_bytes(
+                    &raw_bytes,
+                    frame_idx,
+                    &decode_opts,
+                    limits,
+                    cancel,
+                )?;
+                let done = process_decoded_image_frame(
+                    ImageFrameWorkJob {
+                        file_idx,
+                        frame_idx,
+                        global_page_index,
+                        decoded,
+                    },
+                    &frame_ctx,
+                    |sha, pidx| {
+                        cache_db.and_then(|db| {
+                            lookup_cached_ocr_page(db, sha, engine_ver, &lang_key, pidx)
+                        })
+                    },
+                )?;
+                if let (Some(db), Some(sha)) = (cache_db, done.new_cache_sha.as_ref()) {
+                    store_cached_ocr_page(db, sha.clone(), engine_ver, &lang_key, &done.page_ocr);
+                }
+                let slot = global_page_index as usize;
+                if slot < frame_results.len() {
+                    frame_results[slot] = Some(done);
+                }
+                global_page_index += 1;
+            }
+        }
+    }
+
+    // Reassemble ordered PDFs, companion synth inputs, and extracted figures strictly in 0..total_frames order.
+    let mut individual_writers: Vec<Option<SearchablePdfWriter>> = (0..request.input_paths.len())
+        .map(|_| {
             if !wants_clean_digital_pdf && request.output_mode == ImageOutputMode::IndividualPdfs {
                 Some(SearchablePdfWriter::new(request.compression))
             } else {
                 None
-            };
-        let mut individual_synth_inputs: Vec<SynthPageInput> = Vec::new();
-        let mut file_has_text = false;
-
-        for frame_idx in 0..frame_count {
-            cancel.check("image_ocr_frame")?;
-            let decoded =
-                decode_image_frame_from_bytes(&raw_bytes, frame_idx, &decode_opts, limits, cancel)?;
-
-            let ocr_img = if let Some(ref pre_cfg) = request.preprocess {
-                preprocess_for_ocr(&decoded, pre_cfg, limits, cancel)?.image
-            } else {
-                decoded.clone()
-            };
-
-            let (page_ocr, was_hit) = recognize_with_optional_cache(
-                &ocr_img,
-                PageIndex(global_page_index),
-                engine,
-                &request.ocr_options,
-                cache_db,
-                cancel,
-            )?;
-            if was_hit {
-                cache_hits += 1;
             }
-            if !page_ocr.full_text.trim().is_empty() {
-                file_has_text = true;
-            }
+        })
+        .collect();
+    let mut individual_synth_lists: Vec<Vec<SynthPageInput>> =
+        (0..request.input_paths.len()).map(|_| Vec::new()).collect();
+    let mut file_has_text_flags: Vec<bool> = vec![false; request.input_paths.len()];
 
-            if extract_figures {
-                if let Some(fig_path) = maybe_extract_color_figure_png(
-                    &decoded,
-                    &request.output_dir,
-                    &primary_stem,
-                    global_page_index,
-                    cancel,
-                )? {
-                    if request.validate_outputs {
-                        validate_companion_export_file(
-                            &fig_path,
-                            OcrExportFormat::ExtractedFigures,
-                            limits,
-                            cancel,
-                        )?;
-                    }
-                    extracted_figure_paths.push(fig_path);
-                }
-            }
-
-            let w_pt = (ocr_img.width as f32 * 72.0 / request.dpi).max(1.0);
-            let h_pt = (ocr_img.height as f32 * 72.0 / request.dpi).max(1.0);
-
-            if let Some(ref store) = synth_store {
-                // Prepare clean isolated sub-page diagrams into BlobStore for Combined / Individual PDF + DOCX.
-                if request.output_mode == ImageOutputMode::IndividualPdfs && wants_clean_digital_pdf
-                {
-                    let mut ind_ocr = page_ocr.clone();
-                    ind_ocr.page_index = PageIndex(frame_idx);
-                    let ind_figs = isolate_single_ocr_page_figures(
-                        PageIndex(frame_idx),
-                        (w_pt, h_pt),
-                        &ind_ocr,
-                        &ocr_img,
-                        store,
-                        limits,
-                        cancel,
-                    )?;
-                    individual_synth_inputs.push(SynthPageInput::OcrScan {
-                        ocr: ind_ocr,
-                        dim: (w_pt, h_pt),
-                        isolated_figures: ind_figs,
-                    });
-                }
-                if request.output_mode == ImageOutputMode::CombinedPdf || wants_docx {
-                    let comb_figs = isolate_single_ocr_page_figures(
-                        PageIndex(global_page_index),
-                        (w_pt, h_pt),
-                        &page_ocr,
-                        &ocr_img,
-                        store,
-                        limits,
-                        cancel,
-                    )?;
-                    combined_synth_inputs.push(SynthPageInput::OcrScan {
-                        ocr: page_ocr.clone(),
-                        dim: (w_pt, h_pt),
-                        isolated_figures: comb_figs,
-                    });
-                }
-            }
-
-            if combined_writer.is_some() || individual_writer.is_some() {
-                let rgb_bytes = ocr_img.to_rgb8();
-                let layer = ocr_page_to_searchable_layer(&page_ocr);
-                if let Some(ref mut writer) = combined_writer {
-                    writer.push_rgb_page(
-                        SearchableRasterPage {
-                            rgb_bytes: &rgb_bytes,
-                            width_px: ocr_img.width,
-                            height_px: ocr_img.height,
-                            dpi: request.dpi,
-                            words: &layer.words,
-                        },
-                        cancel,
-                    )?;
-                }
-                if let Some(ref mut writer) = individual_writer {
-                    writer.push_rgb_page(
-                        SearchableRasterPage {
-                            rgb_bytes: &rgb_bytes,
-                            width_px: ocr_img.width,
-                            height_px: ocr_img.height,
-                            dpi: request.dpi,
-                            words: &layer.words,
-                        },
-                        cancel,
-                    )?;
-                }
-            }
-
-            all_pages.push(page_ocr);
-            global_page_index += 1;
+    for done in frame_results.into_iter().flatten() {
+        if done.was_hit {
+            cache_hits += 1;
         }
+        if !done.page_ocr.full_text.trim().is_empty() {
+            file_has_text_flags[done.file_idx] = true;
+        }
+        if let Some(fig) = done.extracted_figure_path {
+            extracted_figure_paths.push(fig);
+        }
+        if let Some(ind_synth) = done.individual_synth_input {
+            individual_synth_lists[done.file_idx].push(ind_synth);
+        }
+        if let Some(comb_synth) = done.combined_synth_input {
+            combined_synth_inputs.push(comb_synth);
+        }
+        if let Some((rgb_bytes, width_px, height_px)) = done.overlay_raster {
+            let layer = ocr_page_to_searchable_layer(&done.page_ocr);
+            if let Some(ref mut writer) = combined_writer {
+                writer.push_rgb_page(
+                    SearchableRasterPage {
+                        rgb_bytes: &rgb_bytes,
+                        width_px,
+                        height_px,
+                        dpi: request.dpi,
+                        words: &layer.words,
+                    },
+                    cancel,
+                )?;
+            }
+            if let Some(ref mut writer) = individual_writers[done.file_idx] {
+                writer.push_rgb_page(
+                    SearchableRasterPage {
+                        rgb_bytes: &rgb_bytes,
+                        width_px,
+                        height_px,
+                        dpi: request.dpi,
+                        words: &layer.words,
+                    },
+                    cancel,
+                )?;
+            }
+        }
+        all_pages.push(done.page_ocr);
+    }
 
-        if request.output_mode == ImageOutputMode::IndividualPdfs {
+    if request.output_mode == ImageOutputMode::IndividualPdfs {
+        for (file_idx, inp_path) in request.input_paths.iter().enumerate() {
+            let frame_count = file_frame_counts[file_idx];
             let file_stem = inp_path
                 .file_stem()
                 .and_then(|s| s.to_str())
@@ -592,15 +890,16 @@ pub fn run_image_ocr_service(
                 request.output_dir.join(format!("{file_stem}_{suffix}.pdf")),
                 &request.input_paths,
             );
-            if let Some(writer) = individual_writer {
+            if let Some(writer) = individual_writers[file_idx].take() {
                 writer.finish_to_file_atomic(&pdf_path, limits, cancel)?;
             } else {
+                let ind_inputs = std::mem::take(&mut individual_synth_lists[file_idx]);
                 let SynthesizedArtifacts {
                     pdf_bytes: pdf_opt, ..
                 } = synthesize_reconstructed_pdf_and_docx(
                     &format!("img-ocr-{file_stem}"),
                     &file_stem,
-                    individual_synth_inputs,
+                    ind_inputs,
                     synth_store.as_ref(),
                     SynthesisTargets {
                         emit_pdf: true,
@@ -619,7 +918,7 @@ pub fn run_image_ocr_service(
                 let report = validate_searchable_pdf_output(
                     &pdf_path,
                     frame_count,
-                    file_has_text,
+                    file_has_text_flags[file_idx],
                     Some((orig_p.as_path(), orig_sha.as_str())),
                     limits,
                     cancel,
@@ -1266,11 +1565,15 @@ mod tests {
         let dims = engine.0.lock().map(|g| g.clone()).unwrap_or_default();
         assert_eq!(dims.len(), 2);
         assert!(
-            dims[0].0 < gw,
-            "expected left dark gutter trimmed: {:?}",
-            dims[0]
+            dims.iter().any(|&(w, h)| w < gw && (w, h) != (cw, ch)),
+            "expected one image cropped narrower than left dark gutter ({gw}): {:?}",
+            dims
         );
-        assert_eq!(dims[1], (cw, ch));
+        assert!(
+            dims.contains(&(cw, ch)),
+            "expected clean-page fallback dimensions ({cw}x{ch}) in {:?}",
+            dims
+        );
         Ok(())
     }
 
@@ -1387,6 +1690,102 @@ mod tests {
             &cancel,
         )?;
         assert_ne!(pres_rendered.pixels_rgba, clean_rendered.pixels_rgba);
+        Ok(())
+    }
+
+    #[test]
+    fn parallel_multi_image_pool_preserves_page_order_hits_cache_and_bounds_tier_a(
+    ) -> DocIntelResult<()> {
+        let dir = tempdir().map_err(|_| DocIntelError::IoFailure {
+            code: "TEMPDIR".into(),
+        })?;
+        let mut inputs = Vec::new();
+        for idx in 0..4u32 {
+            let p = dir.path().join(format!("page_{idx}.png"));
+            let mut img = make_scan_with_color_figure(180, 180, [200, 60, 60])?;
+            // Inject unique grayscale dot per index so each image hashes uniquely unless repeated.
+            img.data[(idx as usize + 5) * 3] = (idx as u8).saturating_mul(40);
+            let bytes = encode_image_bytes(&img, ImageFormatKind::Png, 90)?;
+            fs::write(&p, bytes).map_err(|_| DocIntelError::IoFailure {
+                code: "WRITE_PNG".into(),
+            })?;
+            inputs.push(p);
+        }
+
+        struct OrderedEchoOcrEngine {
+            concurrent_peak: std::sync::atomic::AtomicUsize,
+            in_flight: std::sync::atomic::AtomicUsize,
+            calls: AtomicUsize,
+        }
+        impl OrderedEchoOcrEngine {
+            fn new() -> Self {
+                Self {
+                    concurrent_peak: std::sync::atomic::AtomicUsize::new(0),
+                    in_flight: std::sync::atomic::AtomicUsize::new(0),
+                    calls: AtomicUsize::new(0),
+                }
+            }
+        }
+        impl OcrEngine for OrderedEchoOcrEngine {
+            fn engine_id(&self) -> &'static str {
+                "ordered_echo_ocr_v1"
+            }
+
+            fn recognize_page(
+                &self,
+                img: &ImageBuffer,
+                opts: &OcrOptions,
+                cancel: &CancelToken,
+            ) -> DocIntelResult<PageOcrResult> {
+                let cur = self.in_flight.fetch_add(1, Ordering::AcqRel) + 1;
+                let mut peak = self.concurrent_peak.load(Ordering::Acquire);
+                while cur > peak {
+                    match self.concurrent_peak.compare_exchange_weak(
+                        peak,
+                        cur,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    ) {
+                        Ok(_) => break,
+                        Err(actual) => peak = actual,
+                    }
+                }
+                self.calls.fetch_add(1, Ordering::Relaxed);
+                std::thread::sleep(std::time::Duration::from_millis(12));
+                let res = DeterministicTestOcrEngine::new().recognize_page(img, opts, cancel);
+                self.in_flight.fetch_sub(1, Ordering::AcqRel);
+                res
+            }
+        }
+
+        let engine = OrderedEchoOcrEngine::new();
+        let db = LocalDatabase::open_in_memory()?;
+        let limits = ResourceLimits::desktop_default();
+        let cancel = CancelToken::new();
+
+        let mut req = ImageOcrRequest::new(inputs.clone(), dir.path().join("out_parallel"));
+        req.worker_threads = 3;
+        req.preprocess = None;
+        let art = run_image_ocr_service(&req, &engine, Some(&db), &limits, &cancel)?;
+        assert_eq!(art.total_pages_processed, 4);
+        assert_eq!(art.cache_hits, 0);
+        for (idx, page) in art.pages.iter().enumerate() {
+            assert_eq!(page.page_index.0 as usize, idx);
+        }
+        assert!(engine.calls.load(Ordering::Relaxed) == 4);
+
+        // Second parallel run hits SQLite SHA-256 cache for all 4 frames with zero OCR calls.
+        let mut req2 = ImageOcrRequest::new(inputs, dir.path().join("out_cached"));
+        req2.worker_threads = 3;
+        req2.preprocess = None;
+        let art2 = run_image_ocr_service(&req2, &engine, Some(&db), &limits, &cancel)?;
+        assert_eq!(art2.cache_hits, 4);
+        assert_eq!(engine.calls.load(Ordering::Relaxed), 4);
+
+        // Tier A hint constrains worker budget cleanly to 1.
+        let (tier_a_workers, _) =
+            resolve_ocr_worker_budget(4, Some(DeviceTier::LowResourceMobile), 8, &limits);
+        assert_eq!(tier_a_workers, 1);
         Ok(())
     }
 }

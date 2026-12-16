@@ -3,10 +3,13 @@
 use std::fs::{self, File};
 use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use docintel_types::{DocIntelError, DocIntelResult, ResourceLimits};
 use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
+
+static BLOB_PERSIST_MUTEX: Mutex<()> = Mutex::new(());
 
 /// Metadata returned when storing or inspecting a content-addressed blob.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,9 +82,26 @@ impl BlobStore {
                 .map_err(|err| DocIntelError::IoFailure {
                     code: format!("BLOB_TEMP_SYNC_{:?}", err.kind()),
                 })?;
-            temp.persist(&abs).map_err(|err| DocIntelError::IoFailure {
-                code: format!("BLOB_PERSIST_{:?}", err.error.kind()),
-            })?;
+            let _persist_guard = BLOB_PERSIST_MUTEX.lock();
+            if abs.exists() && sha256_file(&abs).is_ok_and(|existing| existing == digest) {
+                return Ok(BlobRef {
+                    sha256: digest,
+                    relative_path: rel,
+                    size_bytes,
+                });
+            }
+            if let Err(err) = temp.persist(&abs) {
+                if abs.exists() && sha256_file(&abs).is_ok_and(|existing| existing == digest) {
+                    return Ok(BlobRef {
+                        sha256: digest,
+                        relative_path: rel,
+                        size_bytes,
+                    });
+                }
+                return Err(DocIntelError::IoFailure {
+                    code: format!("BLOB_PERSIST_{:?}", err.error.kind()),
+                });
+            }
         }
 
         Ok(BlobRef {

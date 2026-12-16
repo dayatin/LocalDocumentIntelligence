@@ -9,8 +9,9 @@ use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{mpsc, Mutex};
+use std::time::Instant;
 
 static PDF_OCR_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -35,17 +36,18 @@ use docintel_reconstruct::{
     HtmlEmitConfig, IrBuildConfig, OflFallbackCatalog, PageIrSource, PageLayoutConfig,
     PdfEmitConfig, PreserveMediaConfig, ReconstructTextConfig,
 };
-use docintel_storage::{
-    sha256_file, sha256_hex, BlobStore, LocalDatabase, OcrPageCacheEntry, TempWorkspaceManager,
-};
+use docintel_storage::{sha256_file, sha256_hex, BlobStore, LocalDatabase, TempWorkspaceManager};
 use docintel_types::ir::BlockIr;
 use docintel_types::{
-    CancelToken, Confidence, DocIntelError, DocIntelResult, DocumentId, DocumentMetadata,
-    NormalizedBBox, PageIndex, Provenance, ResourceLimits,
+    CancelToken, Confidence, DeviceTier, DocIntelError, DocIntelResult, DocumentId,
+    DocumentMetadata, NormalizedBBox, PageIndex, Provenance, ResourceLimits,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::ocr_pipeline::ocr_page_to_searchable_layer;
+use crate::ocr_pipeline::{
+    canonical_ocr_language_key, ocr_page_to_searchable_layer, recognize_page_with_optional_cache,
+    resolve_ocr_worker_budget, unix_now_secs, SingleFlightOcrCache,
+};
 use crate::output_validator::{
     validate_companion_export_file, validate_searchable_pdf_output, OcrExportFormat,
     OutputValidationReport,
@@ -149,6 +151,10 @@ pub struct PdfOcrRequest {
     pub additional_exports: Vec<OcrExportFormat>,
     /// When `true` (default), verifies generated outputs via [`validate_searchable_pdf_output`].
     pub validate_outputs: bool,
+    /// Optional explicit worker thread count (`0` = adaptive multi-core pool bounded by Tier A/B/C RSS & thermal limits).
+    pub worker_threads: u8,
+    /// Optional hardware [`DeviceTier`] hint overriding resource-limit inference (`None` = infer).
+    pub device_tier_hint: Option<DeviceTier>,
 }
 
 impl PdfOcrRequest {
@@ -168,6 +174,8 @@ impl PdfOcrRequest {
             ocr_options: OcrOptions::default(),
             additional_exports: Vec::new(),
             validate_outputs: true,
+            worker_threads: 0,
+            device_tier_hint: None,
         }
     }
 }
@@ -207,27 +215,6 @@ pub struct PdfOcrOutputArtifact {
     pub validation: Option<OutputValidationReport>,
     /// Total wall-clock elapsed time in milliseconds.
     pub elapsed_ms: f64,
-}
-
-fn unix_now_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| i64::try_from(d.as_secs()).unwrap_or(0))
-        .unwrap_or(0)
-}
-
-fn canonical_language_key(languages: &[String]) -> String {
-    let mut norm: Vec<String> = languages
-        .iter()
-        .map(|l| l.trim().to_ascii_lowercase())
-        .filter(|l| !l.is_empty())
-        .collect();
-    if norm.is_empty() {
-        return "en".to_string();
-    }
-    norm.sort();
-    norm.dedup();
-    norm.join("+")
 }
 
 fn sanitize_stem(raw: &str) -> String {
@@ -428,53 +415,6 @@ fn digital_text_to_page_ocr_result(
         elapsed_ms: 0.0,
         provenance: Provenance::RecoveredDirect,
     })
-}
-
-fn recognize_page_with_optional_cache(
-    img: &ImageBuffer,
-    output_page_index: PageIndex,
-    engine: &dyn OcrEngine,
-    opts: &OcrOptions,
-    cache_db: Option<&LocalDatabase>,
-    cancel: &CancelToken,
-) -> DocIntelResult<(PageOcrResult, bool)> {
-    let lang_key = canonical_language_key(&opts.languages);
-    let engine_ver = engine.engine_id();
-    let content_sha = if cache_db.is_some() {
-        Some(sha256_hex(&img.data))
-    } else {
-        None
-    };
-
-    if let (Some(db), Some(sha)) = (cache_db, content_sha.as_deref()) {
-        if let Ok(Some(entry)) = db.get_ocr_page_cache(sha, engine_ver, &lang_key, unix_now_secs())
-        {
-            if let Ok(mut cached_page) = serde_json::from_str::<PageOcrResult>(&entry.ocr_json) {
-                cached_page.page_index = output_page_index;
-                return Ok((cached_page, true));
-            }
-        }
-    }
-
-    let mut result = engine.recognize_page(img, opts, cancel)?;
-    result.page_index = output_page_index;
-
-    if let (Some(db), Some(sha)) = (cache_db, content_sha) {
-        if let Ok(json) = serde_json::to_string(&result) {
-            let now = unix_now_secs();
-            let _ = db.put_ocr_page_cache(&OcrPageCacheEntry {
-                content_sha256: sha,
-                engine_version: engine_ver.to_string(),
-                language_key: lang_key,
-                ocr_json: json,
-                mean_confidence: f64::from(result.mean_confidence.value()),
-                created_at: now,
-                last_accessed_at: now,
-            });
-        }
-    }
-
-    Ok((result, false))
 }
 
 pub(crate) enum SynthPageInput {
@@ -780,148 +720,589 @@ where
     let mut scanned_pages_ocred = 0u32;
     let mut cache_hits = 0u32;
 
-    for (out_idx_usize, &src_page_idx) in target_pages.iter().enumerate() {
-        cancel.check("pdf_ocr_page_loop")?;
-        let out_page_idx = PageIndex(u32::try_from(out_idx_usize).unwrap_or(u32::MAX));
-        let dim = handle
-            .page_sizes_pt()
-            .get(src_page_idx.0 as usize)
-            .map(|s| (s.width_pt, s.height_pt))
-            .unwrap_or((595.0, 842.0));
+    let (worker_budget, policy) = resolve_ocr_worker_budget(
+        request.worker_threads,
+        request.device_tier_hint,
+        target_pages.len(),
+        limits,
+    );
 
-        let existing = extract_page_text(&pdf_engine, &handle, src_page_idx, cancel)?;
-        let non_ws_chars = existing
-            .full_text
-            .chars()
-            .filter(|c| !c.is_whitespace())
-            .count();
+    if worker_budget > 1 && target_pages.len() > 1 {
+        ocr_engine.prewarm_for_workers(worker_budget);
 
-        if !request.force_ocr_all_pages && non_ws_chars >= request.min_existing_text_chars {
-            digital_pages_skipped += 1;
-            if need_synthesis {
-                let imgs: Vec<ExtractedImageObject> =
-                    extract_page_images(&pdf_engine, &handle, src_page_idx, cancel)?
-                        .into_iter()
-                        .filter(|img| !is_full_page_scan_bbox(&img.bbox))
-                        .collect();
-                synth_inputs.push(SynthPageInput::NativePdf {
-                    text: existing.clone(),
-                    images: imgs,
-                    dim,
-                });
-            }
-            let digital_page = digital_text_to_page_ocr_result(
-                out_page_idx,
-                existing.full_text,
-                &request.ocr_options.languages,
-            )?;
-            page_summaries.push(PdfPageOcrSummary {
-                source_page_index: src_page_idx,
-                output_page_index: out_page_idx,
-                action: PdfPageAction::ExtractedExistingText {
-                    char_count: non_ws_chars,
-                },
-            });
-            pages_out.push(digital_page);
-        } else {
-            // Stream-render ONE page bitmap, OCR it, crop sub-page diagrams if reconstructing, then drop!
-            let mut render_req = RenderRequest::at_dpi(src_page_idx, request.render_dpi);
-            render_req.max_width_px = request.max_render_side_px;
-            render_req.max_height_px = request.max_render_side_px;
-            let rendered = pdf_engine.render_page(&handle, &render_req, cancel)?;
-            let rgb_img =
-                rgba_to_rgb_image_buffer(rendered.width, rendered.height, &rendered.pixels_rgba)?;
-            drop(rendered);
-
-            let (ocr_img, applied_coarse_rotation, applied_crop_bounds) =
-                if let Some(ref pre_cfg) = request.preprocess {
-                    let pre = preprocess_for_ocr(&rgb_img, pre_cfg, limits, cancel)?;
-                    (
-                        pre.image,
-                        pre.applied_coarse_rotation,
-                        pre.applied_crop_bounds,
-                    )
-                } else {
-                    (rgb_img, CoarseOrientation::Deg0, None)
-                };
-
-            let (page_ocr, was_hit) = recognize_page_with_optional_cache(
-                &ocr_img,
-                out_page_idx,
-                ocr_engine,
-                &request.ocr_options,
-                cache_db,
-                cancel,
-            )?;
-            if let Some(ref store) = synth_store {
-                let isolated_figures = isolate_single_ocr_page_figures(
-                    out_page_idx,
-                    dim,
-                    &page_ocr,
-                    &ocr_img,
-                    store,
-                    limits,
-                    cancel,
-                )?;
-                synth_inputs.push(SynthPageInput::OcrScan {
-                    ocr: page_ocr.clone(),
-                    dim,
-                    isolated_figures,
-                });
-            }
-            drop(ocr_img);
-
-            scanned_pages_ocred += 1;
-            if was_hit {
-                cache_hits += 1;
-            }
-            let word_count: usize = page_ocr
-                .blocks
-                .iter()
-                .flat_map(|b| b.lines.iter())
-                .map(|l| l.words.len())
-                .sum();
-            let mean_conf = page_ocr.mean_confidence.value();
-
-            if !wants_clean_digital_pdf {
-                let mut layer = ocr_page_to_searchable_layer(&page_ocr);
-                if applied_coarse_rotation != CoarseOrientation::Deg0
-                    || applied_crop_bounds.is_some()
-                {
-                    for w in &mut layer.words {
-                        if let Ok(mapped) = map_normalized_bbox_from_crop_and_rotation(
-                            w.bbox,
-                            applied_crop_bounds,
-                            applied_coarse_rotation,
-                        ) {
-                            w.bbox = mapped;
-                        }
-                    }
-                }
-                if !layer.words.is_empty() {
-                    layers_to_overlay.push(layer);
-                }
-            }
-            page_summaries.push(PdfPageOcrSummary {
-                source_page_index: src_page_idx,
-                output_page_index: out_page_idx,
-                action: PdfPageAction::OcrApplied {
-                    cache_hit: was_hit,
-                    word_count,
-                    mean_confidence: mean_conf,
-                },
-            });
-            pages_out.push(page_ocr);
+        enum PdfSlotEntry {
+            Digital {
+                summary: PdfPageOcrSummary,
+                page: PageOcrResult,
+                synth: Option<SynthPageInput>,
+            },
+            Scanned(ScannedPdfSlotOutput),
         }
 
-        let completed = u32::try_from(out_idx_usize + 1).unwrap_or(u32::MAX);
-        let secs = started.elapsed().as_secs_f64().max(1e-6);
-        on_progress(PdfOcrProgress {
-            completed_pages: completed,
-            total_pages: output_page_count,
-            current_page_index: src_page_idx,
-            pages_per_sec: f64::from(completed) / secs,
+        struct ScannedPdfWorkJob {
+            out_idx_usize: usize,
+            out_page_idx: PageIndex,
+            src_page_idx: PageIndex,
+            dim: (f32, f32),
+            rgb_img: ImageBuffer,
+        }
+
+        struct ScannedPdfSlotOutput {
+            out_idx_usize: usize,
+            summary: PdfPageOcrSummary,
+            page: PageOcrResult,
+            was_hit: bool,
+            new_cache_sha: Option<String>,
+            synth: Option<SynthPageInput>,
+            overlay_layer: Option<SearchablePageTextLayer>,
+        }
+
+        enum PdfCoordEvent {
+            CacheProbe {
+                sha: String,
+                out_page_idx: PageIndex,
+                reply_tx: mpsc::SyncSender<Option<PageOcrResult>>,
+            },
+            Done(Box<ScannedPdfSlotOutput>),
+            Failed {
+                err: DocIntelError,
+            },
+        }
+
+        let lang_key = canonical_ocr_language_key(&request.ocr_options.languages);
+        let engine_ver = ocr_engine.engine_id();
+        let has_cache_db = cache_db.is_some();
+        let mut single_flight = SingleFlightOcrCache::new(cache_db, engine_ver, lang_key);
+        let max_in_flight = worker_budget.saturating_mul(2).max(2);
+        let worker_abort = AtomicBool::new(false);
+        let mut slots: Vec<Option<PdfSlotEntry>> = (0..target_pages.len()).map(|_| None).collect();
+
+        let (work_tx, work_rx) = mpsc::channel::<ScannedPdfWorkJob>();
+        let work_rx = Mutex::new(work_rx);
+        let (event_tx, event_rx) = mpsc::channel::<PdfCoordEvent>();
+
+        let mut next_cursor = 0usize;
+        let mut in_flight = 0usize;
+        let mut completed_count = 0u32;
+        let mut first_err: Option<DocIntelError> = None;
+
+        std::thread::scope(|scope| {
+            for _ in 0..worker_budget {
+                let rx_ref = &work_rx;
+                let tx_ref = event_tx.clone();
+                let abort_ref = &worker_abort;
+                let pre_cfg_opt = &request.preprocess;
+                let ocr_opts = &request.ocr_options;
+                let store_ref = synth_store.as_ref();
+                scope.spawn(move || loop {
+                    if abort_ref.load(Ordering::Acquire) || cancel.is_cancelled() {
+                        break;
+                    }
+                    let job = match rx_ref.lock() {
+                        Ok(g) => match g.recv() {
+                            Ok(j) => j,
+                            Err(_) => break,
+                        },
+                        Err(_) => break,
+                    };
+                    if abort_ref.load(Ordering::Acquire) || cancel.is_cancelled() {
+                        let _ = tx_ref.send(PdfCoordEvent::Failed {
+                            err: DocIntelError::Cancelled {
+                                job_id: "pdf_ocr_worker".to_string(),
+                            },
+                        });
+                        continue;
+                    }
+
+                    let res: DocIntelResult<ScannedPdfSlotOutput> = (|| {
+                        let (ocr_img, applied_coarse_rotation, applied_crop_bounds) =
+                            if let Some(pre_cfg) = pre_cfg_opt {
+                                let pre =
+                                    preprocess_for_ocr(&job.rgb_img, pre_cfg, limits, cancel)?;
+                                (
+                                    pre.image,
+                                    pre.applied_coarse_rotation,
+                                    pre.applied_crop_bounds,
+                                )
+                            } else {
+                                (job.rgb_img, CoarseOrientation::Deg0, None)
+                            };
+
+                        let content_sha = if has_cache_db {
+                            Some(sha256_hex(&ocr_img.data))
+                        } else {
+                            None
+                        };
+
+                        let cached_opt = if let Some(ref sha) = content_sha {
+                            let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+                            if tx_ref
+                                .send(PdfCoordEvent::CacheProbe {
+                                    sha: sha.clone(),
+                                    out_page_idx: job.out_page_idx,
+                                    reply_tx,
+                                })
+                                .is_ok()
+                            {
+                                reply_rx.recv().ok().flatten()
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        };
+
+                        let (page_ocr, was_hit, new_cache_sha) = match cached_opt {
+                            Some(hit) => (hit, true, None),
+                            None => {
+                                let mut fresh =
+                                    ocr_engine.recognize_page(&ocr_img, ocr_opts, cancel)?;
+                                fresh.page_index = job.out_page_idx;
+                                (fresh, false, content_sha)
+                            }
+                        };
+
+                        let synth = if let Some(store) = store_ref {
+                            let isolated_figures = isolate_single_ocr_page_figures(
+                                job.out_page_idx,
+                                job.dim,
+                                &page_ocr,
+                                &ocr_img,
+                                store,
+                                limits,
+                                cancel,
+                            )?;
+                            Some(SynthPageInput::OcrScan {
+                                ocr: page_ocr.clone(),
+                                dim: job.dim,
+                                isolated_figures,
+                            })
+                        } else {
+                            None
+                        };
+                        drop(ocr_img);
+
+                        let word_count: usize = page_ocr
+                            .blocks
+                            .iter()
+                            .flat_map(|b| b.lines.iter())
+                            .map(|l| l.words.len())
+                            .sum();
+                        let mean_conf = page_ocr.mean_confidence.value();
+
+                        let overlay_layer = if !wants_clean_digital_pdf {
+                            let mut layer = ocr_page_to_searchable_layer(&page_ocr);
+                            if applied_coarse_rotation != CoarseOrientation::Deg0
+                                || applied_crop_bounds.is_some()
+                            {
+                                for w in &mut layer.words {
+                                    if let Ok(mapped) = map_normalized_bbox_from_crop_and_rotation(
+                                        w.bbox,
+                                        applied_crop_bounds,
+                                        applied_coarse_rotation,
+                                    ) {
+                                        w.bbox = mapped;
+                                    }
+                                }
+                            }
+                            if layer.words.is_empty() {
+                                None
+                            } else {
+                                Some(layer)
+                            }
+                        } else {
+                            None
+                        };
+
+                        Ok(ScannedPdfSlotOutput {
+                            out_idx_usize: job.out_idx_usize,
+                            summary: PdfPageOcrSummary {
+                                source_page_index: job.src_page_idx,
+                                output_page_index: job.out_page_idx,
+                                action: PdfPageAction::OcrApplied {
+                                    cache_hit: was_hit,
+                                    word_count,
+                                    mean_confidence: mean_conf,
+                                },
+                            },
+                            page: page_ocr,
+                            was_hit,
+                            new_cache_sha,
+                            synth,
+                            overlay_layer,
+                        })
+                    })();
+
+                    match res {
+                        Ok(payload) => {
+                            let _ = tx_ref.send(PdfCoordEvent::Done(Box::new(payload)));
+                        }
+                        Err(err) => {
+                            let _ = tx_ref.send(PdfCoordEvent::Failed { err });
+                        }
+                    }
+                });
+            }
+            drop(event_tx);
+
+            while (next_cursor < target_pages.len() && first_err.is_none()) || in_flight > 0 {
+                while in_flight < max_in_flight
+                    && next_cursor < target_pages.len()
+                    && first_err.is_none()
+                {
+                    if let Err(err) = cancel.check("pdf_ocr_page_loop") {
+                        first_err = Some(err);
+                        worker_abort.store(true, Ordering::Release);
+                        break;
+                    }
+                    if !policy.inter_page_cooldown.is_zero() {
+                        std::thread::sleep(policy.inter_page_cooldown);
+                    }
+                    let out_idx_usize = next_cursor;
+                    next_cursor += 1;
+                    let src_page_idx = target_pages[out_idx_usize];
+                    let out_page_idx = PageIndex(u32::try_from(out_idx_usize).unwrap_or(u32::MAX));
+                    let dim = handle
+                        .page_sizes_pt()
+                        .get(src_page_idx.0 as usize)
+                        .map(|s| (s.width_pt, s.height_pt))
+                        .unwrap_or((595.0, 842.0));
+
+                    let existing =
+                        match extract_page_text(&pdf_engine, &handle, src_page_idx, cancel) {
+                            Ok(t) => t,
+                            Err(err) => {
+                                first_err = Some(err);
+                                worker_abort.store(true, Ordering::Release);
+                                break;
+                            }
+                        };
+                    let non_ws_chars = existing
+                        .full_text
+                        .chars()
+                        .filter(|c| !c.is_whitespace())
+                        .count();
+
+                    if !request.force_ocr_all_pages
+                        && non_ws_chars >= request.min_existing_text_chars
+                    {
+                        let synth = if need_synthesis {
+                            match extract_page_images(&pdf_engine, &handle, src_page_idx, cancel) {
+                                Ok(raw_imgs) => {
+                                    let imgs: Vec<ExtractedImageObject> = raw_imgs
+                                        .into_iter()
+                                        .filter(|img| !is_full_page_scan_bbox(&img.bbox))
+                                        .collect();
+                                    Some(SynthPageInput::NativePdf {
+                                        text: existing.clone(),
+                                        images: imgs,
+                                        dim,
+                                    })
+                                }
+                                Err(err) => {
+                                    first_err = Some(err);
+                                    worker_abort.store(true, Ordering::Release);
+                                    break;
+                                }
+                            }
+                        } else {
+                            None
+                        };
+                        let digital_page = match digital_text_to_page_ocr_result(
+                            out_page_idx,
+                            existing.full_text,
+                            &request.ocr_options.languages,
+                        ) {
+                            Ok(dp) => dp,
+                            Err(err) => {
+                                first_err = Some(err);
+                                worker_abort.store(true, Ordering::Release);
+                                break;
+                            }
+                        };
+                        slots[out_idx_usize] = Some(PdfSlotEntry::Digital {
+                            summary: PdfPageOcrSummary {
+                                source_page_index: src_page_idx,
+                                output_page_index: out_page_idx,
+                                action: PdfPageAction::ExtractedExistingText {
+                                    char_count: non_ws_chars,
+                                },
+                            },
+                            page: digital_page,
+                            synth,
+                        });
+                        completed_count = completed_count.saturating_add(1);
+                        let secs = started.elapsed().as_secs_f64().max(1e-6);
+                        on_progress(PdfOcrProgress {
+                            completed_pages: completed_count,
+                            total_pages: output_page_count,
+                            current_page_index: src_page_idx,
+                            pages_per_sec: f64::from(completed_count) / secs,
+                        });
+                    } else {
+                        let mut render_req =
+                            RenderRequest::at_dpi(src_page_idx, request.render_dpi);
+                        render_req.max_width_px = request.max_render_side_px;
+                        render_req.max_height_px = request.max_render_side_px;
+                        let rgb_img = match pdf_engine
+                            .render_page(&handle, &render_req, cancel)
+                            .and_then(|rendered| {
+                                rgba_to_rgb_image_buffer(
+                                    rendered.width,
+                                    rendered.height,
+                                    &rendered.pixels_rgba,
+                                )
+                            }) {
+                            Ok(img) => img,
+                            Err(err) => {
+                                first_err = Some(err);
+                                worker_abort.store(true, Ordering::Release);
+                                break;
+                            }
+                        };
+                        if work_tx
+                            .send(ScannedPdfWorkJob {
+                                out_idx_usize,
+                                out_page_idx,
+                                src_page_idx,
+                                dim,
+                                rgb_img,
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                        in_flight += 1;
+                    }
+                }
+
+                if first_err.is_some() {
+                    break;
+                }
+                if in_flight == 0 {
+                    continue;
+                }
+
+                match event_rx.recv() {
+                    Ok(PdfCoordEvent::CacheProbe {
+                        sha,
+                        out_page_idx,
+                        reply_tx,
+                    }) => {
+                        single_flight.handle_probe(sha, out_page_idx, reply_tx);
+                    }
+                    Ok(PdfCoordEvent::Done(out)) => {
+                        in_flight = in_flight.saturating_sub(1);
+                        single_flight.finish_leader(out.new_cache_sha.as_deref(), &out.page);
+                        let src_idx = out.summary.source_page_index;
+                        let slot_pos = out.out_idx_usize;
+                        slots[slot_pos] = Some(PdfSlotEntry::Scanned(*out));
+                        completed_count = completed_count.saturating_add(1);
+                        let secs = started.elapsed().as_secs_f64().max(1e-6);
+                        on_progress(PdfOcrProgress {
+                            completed_pages: completed_count,
+                            total_pages: output_page_count,
+                            current_page_index: src_idx,
+                            pages_per_sec: f64::from(completed_count) / secs,
+                        });
+                    }
+                    Ok(PdfCoordEvent::Failed { err }) => {
+                        in_flight = in_flight.saturating_sub(1);
+                        single_flight.abort_all();
+                        if first_err.is_none() {
+                            first_err = Some(err);
+                            worker_abort.store(true, Ordering::Release);
+                        }
+                        break;
+                    }
+                    Err(_) => break,
+                }
+            }
+            single_flight.abort_all();
+            drop(work_tx);
         });
+
+        if let Some(err) = first_err {
+            return Err(err);
+        }
+
+        for slot in slots.into_iter().flatten() {
+            match slot {
+                PdfSlotEntry::Digital {
+                    summary,
+                    page,
+                    synth,
+                } => {
+                    digital_pages_skipped += 1;
+                    if let Some(s) = synth {
+                        synth_inputs.push(s);
+                    }
+                    page_summaries.push(summary);
+                    pages_out.push(page);
+                }
+                PdfSlotEntry::Scanned(out) => {
+                    scanned_pages_ocred += 1;
+                    if out.was_hit {
+                        cache_hits += 1;
+                    }
+                    if let Some(s) = out.synth {
+                        synth_inputs.push(s);
+                    }
+                    if let Some(layer) = out.overlay_layer {
+                        layers_to_overlay.push(layer);
+                    }
+                    page_summaries.push(out.summary);
+                    pages_out.push(out.page);
+                }
+            }
+        }
+    } else {
+        for (out_idx_usize, &src_page_idx) in target_pages.iter().enumerate() {
+            cancel.check("pdf_ocr_page_loop")?;
+            let out_page_idx = PageIndex(u32::try_from(out_idx_usize).unwrap_or(u32::MAX));
+            let dim = handle
+                .page_sizes_pt()
+                .get(src_page_idx.0 as usize)
+                .map(|s| (s.width_pt, s.height_pt))
+                .unwrap_or((595.0, 842.0));
+
+            let existing = extract_page_text(&pdf_engine, &handle, src_page_idx, cancel)?;
+            let non_ws_chars = existing
+                .full_text
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .count();
+
+            if !request.force_ocr_all_pages && non_ws_chars >= request.min_existing_text_chars {
+                digital_pages_skipped += 1;
+                if need_synthesis {
+                    let imgs: Vec<ExtractedImageObject> =
+                        extract_page_images(&pdf_engine, &handle, src_page_idx, cancel)?
+                            .into_iter()
+                            .filter(|img| !is_full_page_scan_bbox(&img.bbox))
+                            .collect();
+                    synth_inputs.push(SynthPageInput::NativePdf {
+                        text: existing.clone(),
+                        images: imgs,
+                        dim,
+                    });
+                }
+                let digital_page = digital_text_to_page_ocr_result(
+                    out_page_idx,
+                    existing.full_text,
+                    &request.ocr_options.languages,
+                )?;
+                page_summaries.push(PdfPageOcrSummary {
+                    source_page_index: src_page_idx,
+                    output_page_index: out_page_idx,
+                    action: PdfPageAction::ExtractedExistingText {
+                        char_count: non_ws_chars,
+                    },
+                });
+                pages_out.push(digital_page);
+            } else {
+                // Stream-render ONE page bitmap, OCR it, crop sub-page diagrams if reconstructing, then drop!
+                let mut render_req = RenderRequest::at_dpi(src_page_idx, request.render_dpi);
+                render_req.max_width_px = request.max_render_side_px;
+                render_req.max_height_px = request.max_render_side_px;
+                let rendered = pdf_engine.render_page(&handle, &render_req, cancel)?;
+                let rgb_img = rgba_to_rgb_image_buffer(
+                    rendered.width,
+                    rendered.height,
+                    &rendered.pixels_rgba,
+                )?;
+                drop(rendered);
+
+                let (ocr_img, applied_coarse_rotation, applied_crop_bounds) =
+                    if let Some(ref pre_cfg) = request.preprocess {
+                        let pre = preprocess_for_ocr(&rgb_img, pre_cfg, limits, cancel)?;
+                        (
+                            pre.image,
+                            pre.applied_coarse_rotation,
+                            pre.applied_crop_bounds,
+                        )
+                    } else {
+                        (rgb_img, CoarseOrientation::Deg0, None)
+                    };
+
+                let (page_ocr, was_hit) = recognize_page_with_optional_cache(
+                    &ocr_img,
+                    out_page_idx,
+                    ocr_engine,
+                    &request.ocr_options,
+                    cache_db,
+                    cancel,
+                )?;
+                if let Some(ref store) = synth_store {
+                    let isolated_figures = isolate_single_ocr_page_figures(
+                        out_page_idx,
+                        dim,
+                        &page_ocr,
+                        &ocr_img,
+                        store,
+                        limits,
+                        cancel,
+                    )?;
+                    synth_inputs.push(SynthPageInput::OcrScan {
+                        ocr: page_ocr.clone(),
+                        dim,
+                        isolated_figures,
+                    });
+                }
+                drop(ocr_img);
+
+                scanned_pages_ocred += 1;
+                if was_hit {
+                    cache_hits += 1;
+                }
+                let word_count: usize = page_ocr
+                    .blocks
+                    .iter()
+                    .flat_map(|b| b.lines.iter())
+                    .map(|l| l.words.len())
+                    .sum();
+                let mean_conf = page_ocr.mean_confidence.value();
+
+                if !wants_clean_digital_pdf {
+                    let mut layer = ocr_page_to_searchable_layer(&page_ocr);
+                    if applied_coarse_rotation != CoarseOrientation::Deg0
+                        || applied_crop_bounds.is_some()
+                    {
+                        for w in &mut layer.words {
+                            if let Ok(mapped) = map_normalized_bbox_from_crop_and_rotation(
+                                w.bbox,
+                                applied_crop_bounds,
+                                applied_coarse_rotation,
+                            ) {
+                                w.bbox = mapped;
+                            }
+                        }
+                    }
+                    if !layer.words.is_empty() {
+                        layers_to_overlay.push(layer);
+                    }
+                }
+                page_summaries.push(PdfPageOcrSummary {
+                    source_page_index: src_page_idx,
+                    output_page_index: out_page_idx,
+                    action: PdfPageAction::OcrApplied {
+                        cache_hit: was_hit,
+                        word_count,
+                        mean_confidence: mean_conf,
+                    },
+                });
+                pages_out.push(page_ocr);
+            }
+
+            let completed = u32::try_from(out_idx_usize + 1).unwrap_or(u32::MAX);
+            let secs = started.elapsed().as_secs_f64().max(1e-6);
+            on_progress(PdfOcrProgress {
+                completed_pages: completed,
+                total_pages: output_page_count,
+                current_page_index: src_page_idx,
+                pages_per_sec: f64::from(completed) / secs,
+            });
+        }
     }
 
     let primary_stem = request
@@ -1603,14 +1984,18 @@ mod tests {
 
         let dims = engine.0.lock().map(|g| g.clone()).unwrap_or_default();
         assert_eq!(dims.len(), 2);
-        // Page 0 was auto-cropped & flattened smaller than full `360x440`.
+        // Keystone page was auto-cropped & flattened smaller than full `360x440`; clean page retained exact `240x300`.
         assert!(
-            dims[0].0 < kw && dims[0].1 < kh,
-            "expected cropped page 0, got {:?}",
-            dims[0]
+            dims.iter()
+                .any(|&(w, h)| w < kw && h < kh && (w, h) != (cw, ch)),
+            "expected cropped keystone page (< {kw}x{kh}) in {:?}",
+            dims
         );
-        // Page 1 clean-page fallback retained exact `240x300` dimensions.
-        assert_eq!(dims[1], (cw, ch));
+        assert!(
+            dims.contains(&(cw, ch)),
+            "expected clean-page fallback dimensions ({cw}x{ch}) in {:?}",
+            dims
+        );
         Ok(())
     }
 
@@ -1747,6 +2132,131 @@ mod tests {
             pres_white * 10 < pres_rendered.pixels_rgba.len() / 4,
             "PreserveOriginalScan must preserve warm shadowed scan raster, got {pres_white} white px"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn parallel_multi_page_pdf_ocr_executes_concurrently_preserves_order_and_hits_cache(
+    ) -> DocIntelResult<()> {
+        let dir = tempdir().map_err(|_| DocIntelError::IoFailure {
+            code: "TEMPDIR".into(),
+        })?;
+        let limits = ResourceLimits::desktop_default();
+        let cancel = CancelToken::new();
+
+        // Build a 4-page pure scanned PDF with slightly distinct ink marks per page.
+        let mut raster_storage = Vec::with_capacity(4);
+        for idx in 0..4u8 {
+            let (w, h) = (180usize, 220usize);
+            let mut rgb = vec![248u8; w * h * 3];
+            for y in 40..60 {
+                for x in 20..(60 + usize::from(idx) * 15) {
+                    let off = (y * w + x) * 3;
+                    rgb[off] = 20;
+                    rgb[off + 1] = 22;
+                    rgb[off + 2] = 26;
+                }
+            }
+            raster_storage.push((rgb, w as u32, h as u32));
+        }
+        let page_refs: Vec<SearchableRasterPage<'_>> = raster_storage
+            .iter()
+            .map(|(rgb, w, h)| SearchableRasterPage {
+                rgb_bytes: rgb,
+                width_px: *w,
+                height_px: *h,
+                dpi: 96.0,
+                words: &[],
+            })
+            .collect();
+        let pdf_bytes = build_searchable_pdf_from_rgb_pages(&page_refs, &cancel)?;
+        let pdf_path = dir.path().join("four_scanned_pages.pdf");
+        fs::write(&pdf_path, pdf_bytes).map_err(|_| DocIntelError::IoFailure {
+            code: "WRITE_PDF".into(),
+        })?;
+
+        struct ParallelCountingOcr {
+            in_flight: std::sync::atomic::AtomicUsize,
+            peak_in_flight: std::sync::atomic::AtomicUsize,
+            calls: AtomicUsize,
+        }
+        impl ParallelCountingOcr {
+            fn new() -> Self {
+                Self {
+                    in_flight: std::sync::atomic::AtomicUsize::new(0),
+                    peak_in_flight: std::sync::atomic::AtomicUsize::new(0),
+                    calls: AtomicUsize::new(0),
+                }
+            }
+        }
+        impl OcrEngine for ParallelCountingOcr {
+            fn engine_id(&self) -> &'static str {
+                "parallel_pdf_probe_ocr_v1"
+            }
+
+            fn recognize_page(
+                &self,
+                img: &ImageBuffer,
+                opts: &OcrOptions,
+                cancel: &CancelToken,
+            ) -> DocIntelResult<PageOcrResult> {
+                let cur = self.in_flight.fetch_add(1, Ordering::AcqRel) + 1;
+                let mut peak = self.peak_in_flight.load(Ordering::Acquire);
+                while cur > peak {
+                    match self.peak_in_flight.compare_exchange_weak(
+                        peak,
+                        cur,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    ) {
+                        Ok(_) => break,
+                        Err(actual) => peak = actual,
+                    }
+                }
+                self.calls.fetch_add(1, Ordering::Relaxed);
+                std::thread::sleep(std::time::Duration::from_millis(18));
+                let res = DeterministicPdfTestOcr::new().recognize_page(img, opts, cancel);
+                self.in_flight.fetch_sub(1, Ordering::AcqRel);
+                res
+            }
+        }
+
+        let db = LocalDatabase::open_in_memory()?;
+        let engine = ParallelCountingOcr::new();
+        let mut req = PdfOcrRequest::new(pdf_path.clone(), dir.path().join("out_par"));
+        req.render_dpi = 96;
+        req.preprocess = None;
+        req.worker_threads = 3;
+        req.device_tier_hint = Some(DeviceTier::HighSpecDesktop);
+
+        let art = run_pdf_ocr_service(&req, &engine, Some(&db), &limits, &cancel, |_| {})?;
+        assert_eq!(art.output_page_count, 4);
+        assert_eq!(art.scanned_pages_ocred, 4);
+        assert_eq!(art.cache_hits, 0);
+        for (idx, p) in art.pages.iter().enumerate() {
+            assert_eq!(p.page_index.0 as usize, idx);
+            assert_eq!(art.page_summaries[idx].source_page_index.0 as usize, idx);
+        }
+        let cores = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1);
+        if cores >= 4 {
+            assert!(
+                engine.peak_in_flight.load(Ordering::Acquire) >= 2,
+                "expected >=2 concurrent PDF OCR workers on {cores}-core host, got {}",
+                engine.peak_in_flight.load(Ordering::Acquire)
+            );
+        }
+
+        // Second run hits SQLite SHA-256 cache for all 4 pages with zero fresh OCR calls.
+        let mut req2 = PdfOcrRequest::new(pdf_path, dir.path().join("out_cached"));
+        req2.render_dpi = 96;
+        req2.preprocess = None;
+        req2.worker_threads = 3;
+        req2.device_tier_hint = Some(DeviceTier::HighSpecDesktop);
+        let art2 = run_pdf_ocr_service(&req2, &engine, Some(&db), &limits, &cancel, |_| {})?;
+        assert_eq!(art2.cache_hits, 4);
+        assert_eq!(engine.calls.load(Ordering::Relaxed), 4);
         Ok(())
     }
 }

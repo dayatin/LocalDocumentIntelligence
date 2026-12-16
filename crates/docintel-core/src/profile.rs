@@ -199,6 +199,7 @@ impl PdfOcrRequest {
         self.synthesis_mode = profile_to_synthesis_mode(profile.output_mode);
         self.render_dpi = profile.render_dpi.clamp(72, 600);
         self.force_ocr_all_pages = profile.force_ocr_all_pages;
+        self.worker_threads = u8::try_from(profile.worker_threads.min(16)).unwrap_or(16);
         self.preprocess = profile_to_ocr_preprocess_config(profile);
         self.ocr_options = profile_to_ocr_options(profile);
         self.additional_exports = profile_to_companion_exports(profile);
@@ -219,6 +220,7 @@ impl ImageOcrRequest {
         self.synthesis_mode = profile_to_synthesis_mode(profile.output_mode);
         self.compression = profile_to_raster_compression(profile.compression);
         self.dpi = f32::from(profile.render_dpi.clamp(72, 600));
+        self.worker_threads = u8::try_from(profile.worker_threads.min(16)).unwrap_or(16);
         self.preprocess = profile_to_ocr_preprocess_config(profile);
         self.ocr_options = profile_to_ocr_options(profile);
         self.additional_exports = profile_to_companion_exports(profile);

@@ -53,6 +53,10 @@ pub trait OcrEngine: Send + Sync {
         opts: &OcrOptions,
         cancel: &CancelToken,
     ) -> DocIntelResult<PageOcrResult>;
+
+    /// Optional hint to pre-warm up to `workers` pooled inference sessions prior to
+    /// multi-threaded page OCR (`8.1.1`).
+    fn prewarm_for_workers(&self, _workers: usize) {}
 }
 
 /// Manages live `docintel-ai` ONNX detector, recognizer, and optional orientation classifier sessions
@@ -142,6 +146,20 @@ impl PaddleOrtRuntimeLink {
     /// Returns ONNX Runtime session ID for the loaded recognizer model.
     pub const fn rec_session_id(&self) -> SessionId {
         self.rec_session
+    }
+
+    /// Pre-warms pooled detector and recognizer ORT session replicas for `workers` threads (`8.1.1`).
+    pub fn prewarm_workers(&self, workers: usize) {
+        if workers <= 1 {
+            return;
+        }
+        let cancel = CancelToken::new();
+        let _ = self
+            .runtime
+            .prewarm_session_replicas(self.det_session, workers, &cancel);
+        let _ = self
+            .runtime
+            .prewarm_session_replicas(self.rec_session, workers, &cancel);
     }
 
     /// Returns optional ONNX Runtime session ID for the angle classifier model.
@@ -364,6 +382,10 @@ impl OcrEngine for PaddleOcrEngine {
         cancel: &CancelToken,
     ) -> DocIntelResult<PageOcrResult> {
         self.recognize_page_internal(img, opts, cancel, true)
+    }
+
+    fn prewarm_for_workers(&self, workers: usize) {
+        self.link.prewarm_workers(workers);
     }
 }
 
@@ -866,6 +888,17 @@ impl MultiScriptOcrRouter {
 impl OcrEngine for MultiScriptOcrRouter {
     fn engine_id(&self) -> &'static str {
         "paddle_multilang_ort_v1"
+    }
+
+    fn prewarm_for_workers(&self, workers: usize) {
+        if workers <= 1 {
+            return;
+        }
+        if let Ok(guard) = self.engines.lock() {
+            for engine in guard.values() {
+                engine.prewarm_for_workers(workers);
+            }
+        }
     }
 
     fn recognize_page(

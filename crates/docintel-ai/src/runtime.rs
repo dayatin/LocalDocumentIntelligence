@@ -7,11 +7,11 @@ use std::collections::HashMap;
 use std::fs;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use docintel_types::{CancelToken, DocIntelError, DocIntelResult};
+use docintel_types::{CancelToken, DeviceTier, DocIntelError, DocIntelResult};
 use ort::environment::Environment;
 use ort::session::Session;
 use ort::value::{Outlet, TensorElementType, ValueType};
@@ -62,19 +62,145 @@ pub trait InferenceRuntime: Send + Sync {
 
     /// Unloads a loaded session and releases its native ONNX Runtime memory.
     fn unload_session(&self, session: SessionId) -> DocIntelResult<()>;
+
+    /// Optional pool warmup hint allowing runtimes that support session replication to
+    /// prepare `desired_replicas` concurrent session handles (`8.1.1`).
+    fn prewarm_session_replicas(
+        &self,
+        _session: SessionId,
+        _desired_replicas: usize,
+        _cancel: &CancelToken,
+    ) -> DocIntelResult<usize> {
+        Ok(1)
+    }
 }
 
-struct ActiveSession {
+/// Per-session pool telemetry reporting active replicas, concurrency high-water mark,
+/// and reuse hits (`8.1.1`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrtSessionPoolStats {
+    /// Logical session handle inside [`OrtRuntime`].
+    pub session_id: SessionId,
+    /// Logical model identifier.
+    pub model_id: String,
+    /// Active execution provider serving this pool.
+    pub active_provider: ExecutionProviderKind,
+    /// Total compiled ORT `Session` replicas currently instantiated in this pool.
+    pub active_replicas: usize,
+    /// Configured upper bound on replicas for this pool.
+    pub max_replicas: usize,
+    /// Replicas currently checked out by worker threads.
+    pub in_flight: usize,
+    /// High-water mark of simultaneous in-flight inference calls observed on this pool.
+    pub peak_concurrent_in_flight: usize,
+    /// Checkouts served immediately from an idle pooled replica without creating a new session.
+    pub pool_hits: u64,
+    /// Total ONNX `Session` replicas constructed for this pool (including the initial session).
+    pub replicas_created: u64,
+    /// Estimated total resident RAM (`MiB`) across all active replicas in this pool.
+    pub estimated_total_rss_mb: u32,
+}
+
+struct SessionPoolState {
+    idle: Vec<Session>,
+    total_created: usize,
+    in_flight: usize,
+    peak_concurrent_in_flight: usize,
+    pool_hits: u64,
+    replicas_created: u64,
+}
+
+struct ActiveSessionPool {
     model_id: String,
+    model_path: PathBuf,
     active_provider: ExecutionProviderKind,
     input_specs: Vec<TensorSpec>,
     output_specs: Vec<TensorSpec>,
-    session: Session,
+    estimated_per_replica_rss_mb: u32,
+    max_replicas: usize,
+    rss_budget_mb: u32,
+    intra_threads: usize,
+    profile: HardwareProfile,
+    session_options: OrtSessionOptions,
+    runtime_rss_total_mb: Arc<AtomicU32>,
+    state: Mutex<SessionPoolState>,
+    cv: Condvar,
 }
 
-struct ResidentSessionEntry {
-    estimated_rss_mb: u32,
-    handle: Arc<Mutex<ActiveSession>>,
+struct PooledSessionLease<'a> {
+    pool: &'a ActiveSessionPool,
+    session: Option<Session>,
+}
+
+impl Drop for PooledSessionLease<'_> {
+    fn drop(&mut self) {
+        let returned = self.session.take();
+        if let Ok(mut st) = self.pool.state.lock() {
+            if let Some(s) = returned {
+                st.idle.push(s);
+            }
+            st.in_flight = st.in_flight.saturating_sub(1);
+            self.pool.cv.notify_one();
+        }
+    }
+}
+
+struct ReplicaSlotReservation<'a> {
+    pool: &'a ActiveSessionPool,
+    committed: bool,
+}
+
+impl Drop for ReplicaSlotReservation<'_> {
+    fn drop(&mut self) {
+        if !self.committed {
+            let mut prev = self.pool.runtime_rss_total_mb.load(Ordering::Acquire);
+            while prev > 0 {
+                let next = prev.saturating_sub(self.pool.estimated_per_replica_rss_mb);
+                if self
+                    .pool
+                    .runtime_rss_total_mb
+                    .compare_exchange_weak(prev, next, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+                {
+                    break;
+                }
+                prev = self.pool.runtime_rss_total_mb.load(Ordering::Acquire);
+            }
+            if let Ok(mut st) = self.pool.state.lock() {
+                st.total_created = st.total_created.saturating_sub(1);
+                st.in_flight = st.in_flight.saturating_sub(1);
+                self.pool.cv.notify_one();
+            }
+        }
+    }
+}
+
+fn resolve_session_pool_cap(
+    provider: ExecutionProviderKind,
+    requested_max_replicas: usize,
+    tier: DeviceTier,
+    logical_cores: u32,
+    per_replica_rss_mb: u32,
+    rss_budget_mb: u32,
+) -> usize {
+    let tier_cap = match provider {
+        // GPU accelerators handle command queueing on one context without duplicating VRAM weights.
+        ExecutionProviderKind::DirectML | ExecutionProviderKind::CoreML => 1,
+        ExecutionProviderKind::Cpu | ExecutionProviderKind::Xnnpack => {
+            usize::try_from(tier.max_page_workers(logical_cores))
+                .unwrap_or(1)
+                .clamp(1, 6)
+        }
+    };
+    let desired = if requested_max_replicas > 0 {
+        requested_max_replicas.clamp(1, 8)
+    } else {
+        tier_cap
+    };
+    let max_by_rss = rss_budget_mb
+        .checked_div(per_replica_rss_mb)
+        .map_or(desired, |n| usize::try_from(n).unwrap_or(1).max(1));
+    desired.min(max_by_rss).max(1)
 }
 
 /// Panic-isolated, zero-network ONNX Runtime session manager backed by dynamically loaded `ort`.
@@ -85,7 +211,8 @@ pub struct OrtRuntime {
     disabled_providers: Mutex<HashMap<ExecutionProviderKind, EpFallbackReason>>,
     benchmarked_best_ep: Mutex<Option<ExecutionProviderKind>>,
     default_options: OrtSessionOptions,
-    sessions: Mutex<HashMap<SessionId, ResidentSessionEntry>>,
+    sessions: Mutex<HashMap<SessionId, Arc<ActiveSessionPool>>>,
+    total_estimated_rss_mb: Arc<AtomicU32>,
     next_id: AtomicU64,
     library_path: PathBuf,
 }
@@ -298,6 +425,7 @@ impl OrtRuntime {
             benchmarked_best_ep: Mutex::new(None),
             default_options,
             sessions: Mutex::new(HashMap::new()),
+            total_estimated_rss_mb: Arc::new(AtomicU32::new(0)),
             next_id: AtomicU64::new(1),
             library_path: library_path.to_path_buf(),
         })
@@ -421,13 +549,20 @@ impl OrtRuntime {
         (ep, tier, self.recommended_intra_threads(throttled))
     }
 
-    /// Returns total estimated runtime RAM (`MiB`) attributed to currently loaded ONNX sessions.
+    /// Returns total estimated runtime RAM (`MiB`) attributed to currently loaded ONNX sessions & pooled replicas.
     pub fn estimated_resident_model_rss_mb(&self) -> u32 {
         self.sessions
             .lock()
             .map(|g| {
                 g.values()
-                    .map(|e| e.estimated_rss_mb)
+                    .map(|pool| {
+                        let replicas = pool
+                            .state
+                            .lock()
+                            .map(|st| u32::try_from(st.total_created).unwrap_or(1))
+                            .unwrap_or(1);
+                        pool.estimated_per_replica_rss_mb.saturating_mul(replicas)
+                    })
                     .fold(0u32, u32::saturating_add)
             })
             .unwrap_or(0)
@@ -561,7 +696,14 @@ impl OrtRuntime {
             }
             let current_rss_mb = guard
                 .values()
-                .map(|e| e.estimated_rss_mb)
+                .map(|pool| {
+                    let replicas = pool
+                        .state
+                        .lock()
+                        .map(|st| u32::try_from(st.total_created).unwrap_or(1))
+                        .unwrap_or(1);
+                    pool.estimated_per_replica_rss_mb.saturating_mul(replicas)
+                })
                 .fold(0u32, u32::saturating_add);
             let projected_rss_mb = current_rss_mb.saturating_add(estimated_session_rss_mb);
             if projected_rss_mb > rss_budget_mb {
@@ -824,25 +966,45 @@ impl OrtRuntime {
         let output_specs: Vec<TensorSpec> = session.outputs().iter().map(outlet_to_spec).collect();
 
         let session_id = SessionId(self.next_id.fetch_add(1, Ordering::AcqRel));
-        let active = Arc::new(Mutex::new(ActiveSession {
+        let max_replicas = resolve_session_pool_cap(
+            active_provider,
+            options.max_pool_replicas,
+            self.profile.device_tier,
+            self.profile.logical_cores,
+            estimated_session_rss_mb,
+            rss_budget_mb,
+        );
+        let pool = Arc::new(ActiveSessionPool {
             model_id: model.model_id.clone(),
+            model_path: model.model_path.clone(),
             active_provider,
             input_specs,
             output_specs,
-            session,
-        }));
+            estimated_per_replica_rss_mb: estimated_session_rss_mb,
+            max_replicas,
+            rss_budget_mb,
+            intra_threads,
+            profile: self.profile.clone(),
+            session_options: *options,
+            runtime_rss_total_mb: Arc::clone(&self.total_estimated_rss_mb),
+            state: Mutex::new(SessionPoolState {
+                idle: vec![session],
+                total_created: 1,
+                in_flight: 0,
+                peak_concurrent_in_flight: 0,
+                pool_hits: 0,
+                replicas_created: 1,
+            }),
+            cv: Condvar::new(),
+        });
 
         let mut guard = self
             .sessions
             .lock()
             .map_err(|_| ai_err("SESSION_LOCK_POISONED", "AI session registry lock poisoned"))?;
-        guard.insert(
-            session_id,
-            ResidentSessionEntry {
-                estimated_rss_mb: estimated_session_rss_mb,
-                handle: active,
-            },
-        );
+        guard.insert(session_id, pool);
+        self.total_estimated_rss_mb
+            .fetch_add(estimated_session_rss_mb, Ordering::AcqRel);
 
         let fell_back_to_cpu =
             plan.accelerator_desired && active_provider == ExecutionProviderKind::Cpu;
@@ -873,15 +1035,17 @@ impl OrtRuntime {
             });
         }
 
-        let session_arc = self.get_session_arc(session_id)?;
+        let pool = self.get_session_pool(session_id)?;
         let (candidate_provider, cand_outputs, cand_ns, cand_in, cand_out) = {
-            let mut active = session_arc
-                .lock()
-                .map_err(|_| ai_err("SESSION_LOCK_POISONED", "session mutex poisoned"))?;
-            let cand_in = active.input_specs.clone();
-            let cand_out = active.output_specs.clone();
+            let mut lease = self.checkout_pooled_session(&pool, cancel)?;
+            let cand_in = pool.input_specs.clone();
+            let cand_out = pool.output_specs.clone();
+            let sess = lease
+                .session
+                .as_mut()
+                .ok_or_else(|| ai_err("SESSION_LEASE_EMPTY", "checked out ORT session empty"))?;
             let (out, ns) = benchmark_session_median_ns(
-                &mut active.session,
+                sess,
                 &cand_in,
                 &cand_out,
                 &warmup.reference_inputs,
@@ -889,7 +1053,7 @@ impl OrtRuntime {
                 warmup.bench_runs,
                 cancel,
             )?;
-            (active.active_provider, out, ns, cand_in, cand_out)
+            (pool.active_provider, out, ns, cand_in, cand_out)
         };
 
         let intra_threads = self
@@ -927,20 +1091,108 @@ impl OrtRuntime {
 
     /// Returns metadata descriptors (inputs, outputs, active EP) for a loaded session.
     pub fn session_descriptor(&self, session_id: SessionId) -> DocIntelResult<SessionDescriptor> {
-        let session_arc = self.get_session_arc(session_id)?;
-        let active = session_arc
-            .lock()
-            .map_err(|_| ai_err("SESSION_LOCK_POISONED", "session mutex poisoned"))?;
+        let pool = self.get_session_pool(session_id)?;
         Ok(SessionDescriptor {
             session_id,
-            model_id: active.model_id.clone(),
-            active_provider: active.active_provider,
-            inputs: active.input_specs.clone(),
-            outputs: active.output_specs.clone(),
+            model_id: pool.model_id.clone(),
+            active_provider: pool.active_provider,
+            inputs: pool.input_specs.clone(),
+            outputs: pool.output_specs.clone(),
         })
     }
 
-    /// Returns count of currently resident ONNX sessions.
+    /// Returns pool concurrency/hit telemetry for `session_id` (`8.1.1`).
+    pub fn session_pool_stats(&self, session_id: SessionId) -> DocIntelResult<OrtSessionPoolStats> {
+        let pool = self.get_session_pool(session_id)?;
+        let st = pool
+            .state
+            .lock()
+            .map_err(|_| ai_err("SESSION_LOCK_POISONED", "session pool mutex poisoned"))?;
+        Ok(OrtSessionPoolStats {
+            session_id,
+            model_id: pool.model_id.clone(),
+            active_provider: pool.active_provider,
+            active_replicas: st.total_created,
+            max_replicas: pool.max_replicas,
+            in_flight: st.in_flight,
+            peak_concurrent_in_flight: st.peak_concurrent_in_flight,
+            pool_hits: st.pool_hits,
+            replicas_created: st.replicas_created,
+            estimated_total_rss_mb: pool
+                .estimated_per_replica_rss_mb
+                .saturating_mul(u32::try_from(st.total_created).unwrap_or(1)),
+        })
+    }
+
+    /// Pre-warms additional idle session replicas for `session_id` up to `desired_replicas`
+    /// while obeying pool cap and RSS budget (`8.1.1`). Returns total active replicas in the pool.
+    pub fn prewarm_session_replicas(
+        &self,
+        session_id: SessionId,
+        desired_replicas: usize,
+        cancel: &CancelToken,
+    ) -> DocIntelResult<usize> {
+        cancel.check("ort_prewarm_pool")?;
+        let pool = self.get_session_pool(session_id)?;
+        let target = desired_replicas.max(1).min(pool.max_replicas);
+        loop {
+            cancel.check("ort_prewarm_loop")?;
+            let can_reserve = {
+                let mut st = pool
+                    .state
+                    .lock()
+                    .map_err(|_| ai_err("SESSION_LOCK_POISONED", "session pool mutex poisoned"))?;
+                if st.total_created >= target {
+                    return Ok(st.total_created);
+                }
+                if !self.try_reserve_replica_rss(&pool) {
+                    return Ok(st.total_created);
+                }
+                st.total_created += 1;
+                st.in_flight += 1;
+                true
+            };
+            if !can_reserve {
+                break;
+            }
+            let mut reservation = ReplicaSlotReservation {
+                pool: &pool,
+                committed: false,
+            };
+            let new_sess = commit_session_for_ep(
+                &self.env,
+                &pool.model_path,
+                pool.active_provider,
+                &pool.profile,
+                pool.intra_threads,
+                &pool.session_options,
+            )?;
+            reservation.committed = true;
+            let mut st = pool
+                .state
+                .lock()
+                .map_err(|_| ai_err("SESSION_LOCK_POISONED", "session pool mutex poisoned"))?;
+            st.replicas_created = st.replicas_created.saturating_add(1);
+            st.in_flight = st.in_flight.saturating_sub(1);
+            st.idle.push(new_sess);
+            pool.cv.notify_one();
+        }
+        Ok(1)
+    }
+
+    /// Returns total instantiated ORT session replicas across all active pools.
+    pub fn total_active_pool_replicas(&self) -> usize {
+        self.sessions
+            .lock()
+            .map(|g| {
+                g.values()
+                    .map(|p| p.state.lock().map(|s| s.total_created).unwrap_or(1))
+                    .sum()
+            })
+            .unwrap_or(0)
+    }
+
+    /// Returns count of currently resident ONNX logical sessions.
     pub fn active_session_count(&self) -> usize {
         self.sessions.lock().map(|g| g.len()).unwrap_or(0)
     }
@@ -1240,20 +1492,96 @@ impl OrtRuntime {
         })
     }
 
-    fn get_session_arc(&self, session_id: SessionId) -> DocIntelResult<Arc<Mutex<ActiveSession>>> {
+    fn get_session_pool(&self, session_id: SessionId) -> DocIntelResult<Arc<ActiveSessionPool>> {
         let guard = self
             .sessions
             .lock()
             .map_err(|_| ai_err("SESSION_LOCK_POISONED", "AI session registry lock poisoned"))?;
-        guard
-            .get(&session_id)
-            .map(|e| Arc::clone(&e.handle))
-            .ok_or_else(|| {
-                ai_err(
-                    "SESSION_NOT_FOUND",
-                    format!("unknown session id {}", session_id.0),
-                )
-            })
+        guard.get(&session_id).map(Arc::clone).ok_or_else(|| {
+            ai_err(
+                "SESSION_NOT_FOUND",
+                format!("unknown session id {}", session_id.0),
+            )
+        })
+    }
+
+    fn try_reserve_replica_rss(&self, pool: &ActiveSessionPool) -> bool {
+        let cost = pool.estimated_per_replica_rss_mb;
+        if cost == 0 {
+            return true;
+        }
+        let mut cur = self.total_estimated_rss_mb.load(Ordering::Acquire);
+        loop {
+            let next = cur.saturating_add(cost);
+            if next > pool.rss_budget_mb {
+                return false;
+            }
+            match self.total_estimated_rss_mb.compare_exchange_weak(
+                cur,
+                next,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return true,
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+
+    fn checkout_pooled_session<'a>(
+        &self,
+        pool: &'a ActiveSessionPool,
+        cancel: &CancelToken,
+    ) -> DocIntelResult<PooledSessionLease<'a>> {
+        {
+            let mut st = pool
+                .state
+                .lock()
+                .map_err(|_| ai_err("SESSION_LOCK_POISONED", "session pool mutex poisoned"))?;
+            loop {
+                cancel.check("ort_pool_checkout")?;
+                if let Some(sess) = st.idle.pop() {
+                    st.in_flight = st.in_flight.saturating_add(1);
+                    st.peak_concurrent_in_flight = st.peak_concurrent_in_flight.max(st.in_flight);
+                    st.pool_hits = st.pool_hits.saturating_add(1);
+                    return Ok(PooledSessionLease {
+                        pool,
+                        session: Some(sess),
+                    });
+                }
+                if st.total_created < pool.max_replicas && self.try_reserve_replica_rss(pool) {
+                    st.total_created = st.total_created.saturating_add(1);
+                    st.in_flight = st.in_flight.saturating_add(1);
+                    st.peak_concurrent_in_flight = st.peak_concurrent_in_flight.max(st.in_flight);
+                    break;
+                }
+                st = pool
+                    .cv
+                    .wait(st)
+                    .map_err(|_| ai_err("SESSION_LOCK_POISONED", "session pool mutex poisoned"))?;
+            }
+        }
+
+        let mut reservation = ReplicaSlotReservation {
+            pool,
+            committed: false,
+        };
+        let new_sess = commit_session_for_ep(
+            &self.env,
+            &pool.model_path,
+            pool.active_provider,
+            &pool.profile,
+            pool.intra_threads,
+            &pool.session_options,
+        )?;
+        reservation.committed = true;
+        if let Ok(mut st) = pool.state.lock() {
+            st.replicas_created = st.replicas_created.saturating_add(1);
+        }
+        Ok(PooledSessionLease {
+            pool,
+            session: Some(new_sess),
+        })
     }
 }
 
@@ -1288,33 +1616,64 @@ impl InferenceRuntime for OrtRuntime {
             ));
         }
 
-        let session_arc = self.get_session_arc(session_id)?;
-        let mut active = session_arc
-            .lock()
-            .map_err(|_| ai_err("SESSION_LOCK_POISONED", "session mutex poisoned"))?;
-
-        validate_inputs_against_specs(&inputs, &active.input_specs)?;
+        let pool = self.get_session_pool(session_id)?;
+        validate_inputs_against_specs(&inputs, &pool.input_specs)?;
 
         cancel.check("ort_before_session_run")?;
-        let output_specs = active.output_specs.clone();
-        let outputs_map = run_session_once(&mut active.session, &output_specs, &inputs)?;
+        let mut lease = self.checkout_pooled_session(&pool, cancel)?;
+        let sess = lease
+            .session
+            .as_mut()
+            .ok_or_else(|| ai_err("SESSION_LEASE_EMPTY", "checked out ORT session empty"))?;
+        let outputs_map = run_session_once(sess, &pool.output_specs, &inputs)?;
 
         cancel.check("ort_run_complete")?;
         Ok(outputs_map)
     }
 
     fn unload_session(&self, session_id: SessionId) -> DocIntelResult<()> {
-        let mut guard = self
-            .sessions
+        let removed = {
+            let mut guard = self.sessions.lock().map_err(|_| {
+                ai_err("SESSION_LOCK_POISONED", "AI session registry lock poisoned")
+            })?;
+            guard.remove(&session_id).ok_or_else(|| {
+                ai_err(
+                    "SESSION_NOT_FOUND",
+                    format!("unknown session id {}", session_id.0),
+                )
+            })?
+        };
+        let released_mb = removed
+            .state
             .lock()
-            .map_err(|_| ai_err("SESSION_LOCK_POISONED", "AI session registry lock poisoned"))?;
-        if guard.remove(&session_id).is_none() {
-            return Err(ai_err(
-                "SESSION_NOT_FOUND",
-                format!("unknown session id {}", session_id.0),
-            ));
+            .map(|st| {
+                removed
+                    .estimated_per_replica_rss_mb
+                    .saturating_mul(u32::try_from(st.total_created).unwrap_or(1))
+            })
+            .unwrap_or(removed.estimated_per_replica_rss_mb);
+        let mut cur = self.total_estimated_rss_mb.load(Ordering::Acquire);
+        while cur > 0 {
+            let next = cur.saturating_sub(released_mb);
+            if self
+                .total_estimated_rss_mb
+                .compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                break;
+            }
+            cur = self.total_estimated_rss_mb.load(Ordering::Acquire);
         }
         Ok(())
+    }
+
+    fn prewarm_session_replicas(
+        &self,
+        session: SessionId,
+        desired_replicas: usize,
+        cancel: &CancelToken,
+    ) -> DocIntelResult<usize> {
+        OrtRuntime::prewarm_session_replicas(self, session, desired_replicas, cancel)
     }
 }
 
@@ -2332,6 +2691,95 @@ mod tests {
                 | ExecutionProviderPref::CoreML
                 | ExecutionProviderPref::Xnnpack
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn ort_session_pool_runs_concurrently_with_bounded_replicas_and_rss_cap() -> DocIntelResult<()>
+    {
+        let runtime = Arc::new(OrtRuntime::discover()?);
+        let cancel = CancelToken::new();
+        let onnx_bytes = build_ep_micro_probe_onnx(64, 128, 128);
+        let probe_file = TempProbeOnnxFile::write_unique(&onnx_bytes)?;
+        let model = VerifiedModelRef {
+            model_id: "pool-probe-811".to_string(),
+            version: "1.0.0".to_string(),
+            model_path: probe_file.path().to_path_buf(),
+            expected_sha256: None,
+            model_tier: Some(ModelTierPref::Tiny),
+        };
+
+        let opts = OrtSessionOptions {
+            max_pool_replicas: 3,
+            max_resident_model_rss_mb: 256,
+            ..OrtSessionOptions::default()
+        };
+        let sid =
+            runtime.load_session_with_options(&model, ExecutionProviderPref::CpuOnly, &opts)?;
+        let prewarmed = runtime.prewarm_session_replicas(sid, 3, &cancel)?;
+        assert_eq!(prewarmed, 3);
+
+        let x_vals: Vec<f32> = (0..(64 * 128))
+            .map(|idx| ((idx % 19) as f32) * 0.05)
+            .collect();
+        let template_input = TensorValue::from_f32(&[64, 128], x_vals)?;
+
+        std::thread::scope(|s| -> DocIntelResult<()> {
+            let mut handles = Vec::new();
+            for _ in 0..3 {
+                let rt = Arc::clone(&runtime);
+                let c = &cancel;
+                let inp = template_input.clone();
+                handles.push(s.spawn(move || -> DocIntelResult<()> {
+                    for _ in 0..4 {
+                        let mut map = TensorMap::new();
+                        map.insert("X".to_string(), inp.clone());
+                        let out = rt.run(sid, map, c)?;
+                        assert!(!out.is_empty());
+                    }
+                    Ok(())
+                }));
+            }
+            for h in handles {
+                h.join()
+                    .map_err(|_| ai_err("POOL_TEST_JOIN", "concurrent pool worker panicked"))??;
+            }
+            Ok(())
+        })?;
+
+        let stats = runtime.session_pool_stats(sid)?;
+        assert_eq!(stats.max_replicas, 3);
+        assert_eq!(stats.active_replicas, 3);
+        assert!(stats.pool_hits >= 12);
+        assert_eq!(stats.in_flight, 0);
+        assert!(stats.estimated_total_rss_mb <= 256);
+
+        // GPU EPs default to 1 pooled replica unless explicitly requested to avoid VRAM duplication.
+        assert_eq!(
+            resolve_session_pool_cap(
+                ExecutionProviderKind::DirectML,
+                0,
+                DeviceTier::HighSpecDesktop,
+                16,
+                16,
+                1024
+            ),
+            1
+        );
+        assert_eq!(
+            resolve_session_pool_cap(
+                ExecutionProviderKind::Cpu,
+                6,
+                DeviceTier::LowResourceMobile,
+                4,
+                32,
+                64
+            ),
+            2
+        );
+
+        runtime.unload_session(sid)?;
+        assert_eq!(runtime.estimated_resident_model_rss_mb(), 0);
         Ok(())
     }
 }

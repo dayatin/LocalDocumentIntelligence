@@ -241,6 +241,9 @@ pub struct OrtSessionOptions {
     pub max_resident_model_rss_mb: u32,
     /// Automatically fall back to deterministic CPU execution when an accelerated EP fails or is disabled (`true` default).
     pub auto_fallback_to_cpu: bool,
+    /// Maximum ONNX session replicas kept in a per-model pool for concurrent page workers
+    /// (`0` = auto: scales to `DeviceTier::max_page_workers` on CPU/XNNPACK and `1` on GPU EPs).
+    pub max_pool_replicas: usize,
 }
 
 impl Default for OrtSessionOptions {
@@ -256,6 +259,7 @@ impl Default for OrtSessionOptions {
             max_loaded_sessions: 0,
             max_resident_model_rss_mb: 0,
             auto_fallback_to_cpu: true,
+            max_pool_replicas: 0,
         }
     }
 }

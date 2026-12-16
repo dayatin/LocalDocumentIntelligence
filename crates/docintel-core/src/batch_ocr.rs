@@ -504,6 +504,8 @@ fn execute_single_batch_task(
         req.output_stem = output_stem;
         req.mode = PdfOcrMode::FullDocument;
         req.render_dpi = config.render_dpi;
+        // Avoid nested thread oversubscription when the outer batch worker pool is active.
+        req.worker_threads = 1;
         req.preprocess = config.preprocess.clone();
         req.ocr_options = config.ocr_options.clone();
         req.additional_exports = config.additional_exports.clone();
@@ -525,6 +527,7 @@ fn execute_single_batch_task(
         let mut req = ImageOcrRequest::new(vec![inp_path], config.output_dir.clone());
         req.output_stem = output_stem;
         req.output_mode = ImageOutputMode::CombinedPdf;
+        req.worker_threads = 1;
         req.preprocess = config.preprocess.clone();
         req.ocr_options = config.ocr_options.clone();
         req.additional_exports = config.additional_exports.clone();

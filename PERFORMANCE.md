@@ -93,3 +93,14 @@
 | **PSNR / SSIM vs. Clean Reference** | `5.29 dB` / `0.7187` | **`33.37 dB` / `0.9895`** (`+28.08 dB`) | Positive gain, `SSIM >= 0.85` | **PASS** |
 | **A4 150 DPI Full Pipeline Latency (`preprocess_ms`)** | N/A | **`206.13 ms`** | Tier C `<= 250 ms` | **PASS** |
 | **Process Peak RSS (`stage2_preprocess_bench`)** | N/A | **`34.72 MB`** | Tier A `<= 450 MB` (`7.7%`) | **PASS** |
+
+## Stage 8 Multi-Threaded Page OCR & ORT Session Pool Benchmarks (`8.1.1` — 2026-12-16)
+
+> Measured via `cargo run --release --locked -p docintel-bench --example stage8_ocr_pool_bench` (`24` A4-proportioned `1240x1754` @ 150 DPI scanned PDF pages, full `PdfOcrService` + Stage 2 `restoration_defaults()` + live pooled opset-17 CNN+MLP ONNX inference + Clean Digital reconstruction, Windows 11 x64 `14` logical cores).
+
+| Benchmark / Metric | Sequential (`1` worker, `1` replica) | Parallel (`Auto` pool, `6/6` ORT replicas) | Budget / Gate | Status |
+|---|---|---|---|---|
+| **24-Page Scanned PDF OCR + Clean Digital Synthesis** | `5121.65 ms` (`4.69 pages/s`) | **`1312.09 ms` (`18.29 pages/s`)** -> **`3.90x` speedup** | `>= 2.00x` speedup | **PASS** |
+| **SQLite `SHA-256` `ocr_page_cache` Warm Pass** | `5121.65 ms` | **`1120.69 ms` (`24/24` cache hits)** | Zero duplicate OCR | **PASS** |
+| **ORT Session Pool Concurrency Telemetry** | `1` static session | **`6/6` replicas**, `24` pool hits, `peak_in_flight = 2` | Bounded lock-free inference | **PASS** |
+| **Process Peak RSS (`stage8_ocr_pool_bench`)** | N/A | **`51.16 MB`** | Tier A `<= 450 MB` (`11.4%`) | **PASS** |

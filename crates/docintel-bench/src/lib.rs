@@ -10,7 +10,8 @@ use docintel_ai::{
     TensorValue, VerifiedModelRef,
 };
 use docintel_core::{
-    evaluate_power_thermal_policy, DevicePowerSnapshot, MemoryPressureLevel, ThermalState,
+    evaluate_power_thermal_policy, ocr, pdf_ocr, storage, DevicePowerSnapshot, MemoryPressureLevel,
+    ThermalState,
 };
 use docintel_image::{
     compute_quality_metrics, correct_uneven_illumination, encode_image_bytes, estimate_skew_angle,
@@ -21,7 +22,10 @@ use docintel_image::{
     ToneRestorationMode,
 };
 use docintel_pdf::tile_cache::TileKey;
-use docintel_pdf::{PdfEngine, PdfiumEngine, RgbaImageBuffer, TileCache, TiledPdfRenderer};
+use docintel_pdf::{
+    build_searchable_pdf_from_rgb_pages, PdfEngine, PdfiumEngine, RgbaImageBuffer,
+    SearchableRasterPage, TileCache, TiledPdfRenderer,
+};
 use docintel_reconstruct::{
     emit_reconstructed_docx, emit_reconstructed_pdf, solve_document_layout, DocxEmitConfig,
     OflFallbackCatalog, PageLayoutConfig, PdfEmitConfig,
@@ -1211,6 +1215,295 @@ pub fn run_stage4_2_1_efficiency_benchmark() -> DocIntelResult<Stage4EfficiencyR
     })
 }
 
+/// Measured Stage `8.1.1` multi-threaded page OCR + ORT session pool + cache benchmark report.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stage8OcrPoolBenchReport {
+    /// Number of scanned PDF pages processed.
+    pub pages_count: usize,
+    /// Width of each benchmark page in pixels.
+    pub width: u32,
+    /// Height of each benchmark page in pixels.
+    pub height: u32,
+    /// Logical CPU core count detected on host.
+    pub logical_cores: u32,
+    /// Elapsed wall time (`ms`) using single-threaded execution (`worker_threads=1`, `max_pool_replicas=1`).
+    pub seq_elapsed_ms: f64,
+    /// Sequential throughput (`pages/s`).
+    pub seq_pages_per_sec: f64,
+    /// Elapsed wall time (`ms`) using adaptive worker pool + pooled ORT sessions.
+    pub par_elapsed_ms: f64,
+    /// Parallel throughput (`pages/s`).
+    pub par_pages_per_sec: f64,
+    /// Multi-threaded wall-clock speedup factor (`seq_elapsed_ms / par_elapsed_ms`).
+    pub speedup: f64,
+    /// Elapsed wall time (`ms`) on warm SQLite `SHA-256` `ocr_page_cache` re-run.
+    pub cached_elapsed_ms: f64,
+    /// SQLite `SHA-256` cache hits observed on warm re-run.
+    pub cache_hits: u32,
+    /// Active pooled ORT session replicas created during parallel execution.
+    pub ort_active_replicas: usize,
+    /// Maximum pool replicas permitted for this ORT session pool.
+    pub ort_max_replicas: usize,
+    /// Peak simultaneous in-flight ORT inference calls observed.
+    pub ort_peak_in_flight: usize,
+    /// Total ORT checkouts served from warm pooled replicas.
+    pub ort_pool_hits: u64,
+    /// Total ORT replicas instantiated.
+    pub ort_replicas_created: u64,
+    /// OS process peak resident working set (`MiB`) sampled across the benchmark.
+    pub rss_peak_mb: f64,
+}
+
+/// Runs the Stage `8.1.1` sequential vs. multi-threaded PDF OCR + ONNX Runtime session pool +
+/// SQLite `ocr_page_cache` benchmark under Tier A RSS monitoring.
+pub fn run_stage8_1_1_ocr_pool_benchmark(
+    pages_count: usize,
+    width: u32,
+    height: u32,
+) -> DocIntelResult<Stage8OcrPoolBenchReport> {
+    let pages_count = pages_count.max(2);
+    let rss_start = sample_process_rss_bytes().unwrap_or(0);
+    let mut rss_peak = rss_start;
+    let limits = ResourceLimits::desktop_default();
+    let cancel = CancelToken::new();
+
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let temp_root = ScopedBenchDir(std::env::temp_dir().join(format!(
+        "docintel_stage8_ocr_pool_{}_{}",
+        std::process::id(),
+        stamp
+    )));
+    std::fs::create_dir_all(&temp_root.0).map_err(|e| {
+        docintel_types::DocIntelError::invalid_input("POOL_BENCH_MKDIR", format!("{e}"))
+    })?;
+
+    let runtime = std::sync::Arc::new(OrtRuntime::discover()?);
+    let opt_path = temp_root.0.join("pool_conv_mlp.onnx");
+    let raw_path = temp_root.0.join("pool_conv_mlp_raw.onnx");
+    let onnx_bytes = build_stage8_conv_mlp_benchmark_onnx(64, 64);
+    std::fs::write(&raw_path, &onnx_bytes).map_err(|e| {
+        docintel_types::DocIntelError::invalid_input("POOL_BENCH_WRITE_ONNX", format!("{e}"))
+    })?;
+    let _ = runtime.optimize_model_graph(&raw_path, &opt_path, &OrtSessionOptions::default())?;
+    let opt_ref = VerifiedModelRef {
+        model_id: "stage8-ocr-pool-probe".to_owned(),
+        version: "1.0.0".to_owned(),
+        model_path: opt_path,
+        expected_sha256: None,
+        model_tier: None,
+    };
+
+    // Synthesize `pages_count` unique degraded warm-paper A4-proportion scanned PDF pages.
+    let mut page_rasters: Vec<Vec<u8>> = Vec::with_capacity(pages_count);
+    let template = synth_textured_scan_rgb(width, height)?;
+    for idx in 0..pages_count {
+        let mut rgb = template.data.clone();
+        // Vary top-corner index strip per page cleanly so every page hashes distinctly when cached.
+        let stride = (width as usize) * 3;
+        for row in 0..4usize {
+            let off = row * stride + (idx + 1) * 6;
+            if off + 2 < rgb.len() {
+                rgb[off] = 28;
+                rgb[off + 1] = 28;
+                rgb[off + 2] = 32;
+            }
+        }
+        page_rasters.push(rgb);
+    }
+    drop(template);
+    let raster_refs: Vec<SearchableRasterPage<'_>> = page_rasters
+        .iter()
+        .map(|rgb| SearchableRasterPage {
+            rgb_bytes: rgb,
+            width_px: width,
+            height_px: height,
+            dpi: 150.0,
+            words: &[],
+        })
+        .collect();
+    let src_pdf_bytes = build_searchable_pdf_from_rgb_pages(&raster_refs, &cancel)?;
+    drop(page_rasters);
+    let src_pdf_path = temp_root.0.join("scanned_book.pdf");
+    std::fs::write(&src_pdf_path, &src_pdf_bytes).map_err(|e| {
+        docintel_types::DocIntelError::invalid_input("POOL_BENCH_WRITE_PDF", format!("{e}"))
+    })?;
+    drop(src_pdf_bytes);
+
+    let probe_tensor = TensorValue::from_f32(
+        &[1, 16, 64, 64],
+        (0..(16 * 64 * 64))
+            .map(|i| ((i % 251) as f32) / 251.0 - 0.5)
+            .collect(),
+    )?;
+
+    struct PooledOrtBenchEngine {
+        runtime: std::sync::Arc<OrtRuntime>,
+        session_id: docintel_ai::SessionId,
+        probe_tensor: TensorValue,
+    }
+    impl ocr::OcrEngine for PooledOrtBenchEngine {
+        fn engine_id(&self) -> &'static str {
+            "stage8_pooled_ort_bench_v1"
+        }
+
+        fn prewarm_for_workers(&self, workers: usize) {
+            let c = CancelToken::new();
+            let _ = self
+                .runtime
+                .prewarm_session_replicas(self.session_id, workers, &c);
+        }
+
+        fn recognize_page(
+            &self,
+            _img: &ImageBuffer,
+            opts: &ocr::OcrOptions,
+            cancel: &CancelToken,
+        ) -> DocIntelResult<ocr::PageOcrResult> {
+            let mut inputs = TensorMap::new();
+            inputs.insert("X".to_owned(), self.probe_tensor.clone());
+            let _out = self.runtime.run(self.session_id, inputs, cancel)?;
+            let bbox = NormalizedBBox::new(0.08, 0.12, 0.88, 0.18)?;
+            let conf = Confidence::new(0.95)?;
+            let words = vec![ocr::OcrWord {
+                text: "DocumentIntelligence".to_owned(),
+                bbox,
+                confidence: conf,
+                provenance: Provenance::RecoveredOcr,
+                uncertain: false,
+                handwriting_suspected: false,
+            }];
+            let line = ocr::OcrLine {
+                text: "DocumentIntelligence".to_owned(),
+                words,
+                bbox,
+                confidence: conf,
+                reading_order: 0,
+                uncertain: false,
+            };
+            let block = ocr::OcrBlock {
+                block_id: "b0".to_owned(),
+                kind: ocr::OcrBlockKind::Text,
+                lines: vec![line],
+                bbox,
+                confidence: conf,
+                reading_order: 0,
+                column_index: 0,
+            };
+            Ok(ocr::PageOcrResult {
+                page_index: PageIndex(0),
+                engine_id: self.engine_id().to_owned(),
+                languages_applied: opts.languages.clone(),
+                full_text: "DocumentIntelligence".to_owned(),
+                blocks: vec![block],
+                tables: Vec::new(),
+                formulas: Vec::new(),
+                mean_confidence: conf,
+                uncertain_word_count: 0,
+                handwritten_word_count: 0,
+                uncertainty_report: ocr::UncertaintyReport::default(),
+                elapsed_ms: 0.0,
+                provenance: Provenance::RecoveredOcr,
+            })
+        }
+    }
+
+    // 1. Sequential baseline: 1 page worker + 1 ORT session replica.
+    let seq_opts = OrtSessionOptions {
+        max_pool_replicas: 1,
+        ..OrtSessionOptions::default()
+    };
+    let seq_sid =
+        runtime.load_session_with_options(&opt_ref, ExecutionProviderPref::CpuOnly, &seq_opts)?;
+    let seq_engine = PooledOrtBenchEngine {
+        runtime: std::sync::Arc::clone(&runtime),
+        session_id: seq_sid,
+        probe_tensor: probe_tensor.clone(),
+    };
+    let mut seq_req =
+        pdf_ocr::PdfOcrRequest::new(src_pdf_path.clone(), temp_root.0.join("out_seq"));
+    seq_req.render_dpi = 150;
+    seq_req.worker_threads = 1;
+    seq_req.device_tier_hint = Some(DeviceTier::HighSpecDesktop);
+    seq_req.validate_outputs = false;
+
+    let t_seq = Instant::now();
+    let _seq_art =
+        pdf_ocr::run_pdf_ocr_service(&seq_req, &seq_engine, None, &limits, &cancel, |_| {})?;
+    let seq_elapsed_ms = t_seq.elapsed().as_secs_f64() * 1000.0;
+    let seq_pages_per_sec = pages_count as f64 / (seq_elapsed_ms / 1000.0).max(1e-6);
+    if let Some(cur) = sample_process_rss_bytes() {
+        rss_peak = rss_peak.max(cur);
+    }
+    runtime.unload_session(seq_sid)?;
+
+    // 2. Pooled Parallel Run: adaptive CPU worker pool + pooled ORT session replicas.
+    let par_opts = OrtSessionOptions {
+        max_pool_replicas: 0,
+        ..OrtSessionOptions::default()
+    };
+    let par_sid =
+        runtime.load_session_with_options(&opt_ref, ExecutionProviderPref::CpuOnly, &par_opts)?;
+    let par_engine = PooledOrtBenchEngine {
+        runtime: std::sync::Arc::clone(&runtime),
+        session_id: par_sid,
+        probe_tensor,
+    };
+    let db = storage::LocalDatabase::open_in_memory()?;
+    let mut par_req = pdf_ocr::PdfOcrRequest::new(src_pdf_path, temp_root.0.join("out_par"));
+    par_req.render_dpi = 150;
+    par_req.worker_threads = 0;
+    par_req.device_tier_hint = Some(DeviceTier::HighSpecDesktop);
+    par_req.validate_outputs = false;
+
+    let t_par = Instant::now();
+    let _par_art =
+        pdf_ocr::run_pdf_ocr_service(&par_req, &par_engine, Some(&db), &limits, &cancel, |_| {})?;
+    let par_elapsed_ms = t_par.elapsed().as_secs_f64() * 1000.0;
+    let par_pages_per_sec = pages_count as f64 / (par_elapsed_ms / 1000.0).max(1e-6);
+    if let Some(cur) = sample_process_rss_bytes() {
+        rss_peak = rss_peak.max(cur);
+    }
+    let pool_stats = runtime.session_pool_stats(par_sid)?;
+
+    // 3. Warm SQLite SHA-256 cached re-run.
+    par_req.output_dir = temp_root.0.join("out_cached");
+    let t_cached = Instant::now();
+    let cached_art =
+        pdf_ocr::run_pdf_ocr_service(&par_req, &par_engine, Some(&db), &limits, &cancel, |_| {})?;
+    let cached_elapsed_ms = t_cached.elapsed().as_secs_f64() * 1000.0;
+    if let Some(cur) = sample_process_rss_bytes() {
+        rss_peak = rss_peak.max(cur);
+    }
+    runtime.unload_session(par_sid)?;
+
+    let logical_cores = std::thread::available_parallelism()
+        .map(|n| u32::try_from(n.get()).unwrap_or(1))
+        .unwrap_or(1);
+
+    Ok(Stage8OcrPoolBenchReport {
+        pages_count,
+        width,
+        height,
+        logical_cores,
+        seq_elapsed_ms,
+        seq_pages_per_sec,
+        par_elapsed_ms,
+        par_pages_per_sec,
+        speedup: seq_elapsed_ms / par_elapsed_ms.max(1e-6),
+        cached_elapsed_ms,
+        cache_hits: cached_art.cache_hits,
+        ort_active_replicas: pool_stats.active_replicas,
+        ort_max_replicas: pool_stats.max_replicas,
+        ort_peak_in_flight: pool_stats.peak_concurrent_in_flight,
+        ort_pool_hits: pool_stats.pool_hits,
+        ort_replicas_created: pool_stats.replicas_created,
+        rss_peak_mb: bytes_to_mb(rss_peak),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1339,6 +1632,36 @@ mod tests {
         assert!(
             rep.rss_peak_mb > 0.0 && rep.rss_peak_mb < 450.0,
             "Stage 4.2.1 benchmark RSS {:.2} MB exceeded Tier A cap",
+            rep.rss_peak_mb
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn stage8_1_1_ocr_pool_benchmark_achieves_parallel_speedup_within_tier_a_rss(
+    ) -> DocIntelResult<()> {
+        let rep = run_stage8_1_1_ocr_pool_benchmark(8, 360, 480)?;
+        assert_eq!(rep.pages_count, 8);
+        assert_eq!(rep.cache_hits, 8);
+        if rep.logical_cores >= 4 {
+            assert!(
+                rep.ort_active_replicas >= 2,
+                "expected >=2 ORT pool replicas on {}-core host, got {}",
+                rep.logical_cores,
+                rep.ort_active_replicas
+            );
+            assert!(
+                rep.speedup >= 1.35,
+                "expected parallel OCR pool speedup >=1.35x on 8p debug fixture, got {:.2}x ({:.1} ms vs {:.1} ms)",
+                rep.speedup,
+                rep.seq_elapsed_ms,
+                rep.par_elapsed_ms
+            );
+        }
+        #[cfg(any(target_os = "windows", target_os = "linux", target_os = "android"))]
+        assert!(
+            rep.rss_peak_mb > 0.0 && rep.rss_peak_mb < 450.0,
+            "Stage 8.1.1 benchmark RSS {:.2} MB exceeded Tier A cap",
             rep.rss_peak_mb
         );
         Ok(())

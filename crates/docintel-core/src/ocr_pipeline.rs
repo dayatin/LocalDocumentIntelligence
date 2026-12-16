@@ -1,13 +1,22 @@
 //! End-to-end local OCR indexing, searchable PDF generation (`3 Tr`), and structured
 //! JSON/Markdown export orchestration (`REQ-OCR-008`).
 
-use docintel_ocr::PageOcrResult;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use docintel_ocr::{OcrEngine, OcrOptions, PageOcrResult};
 use docintel_pdf::{
     build_searchable_pdf_from_rgb_pages, overlay_invisible_text_layer_on_pdf, InvisibleTextSpan,
     SearchablePageTextLayer, SearchableRasterPage,
 };
-use docintel_storage::{LocalDatabase, PageRecord};
-use docintel_types::{CancelToken, DocIntelResult, DocumentId, PageIndex, ResourceLimits};
+use docintel_storage::{sha256_hex, LocalDatabase, OcrPageCacheEntry, PageRecord};
+use docintel_types::{
+    CancelToken, DeviceTier, DocIntelResult, DocumentId, PageIndex, ResourceLimits,
+};
+
+use crate::power::{
+    evaluate_memory_pressure, evaluate_power_thermal_policy, probe_device_power_snapshot,
+    sample_process_rss_bytes, DevicePowerSnapshot, MemoryPressureLevel, ThrottlePolicyDecision,
+};
 
 /// Converts recognized words (and non-empty fallback lines) inside a [`PageOcrResult`] into a
 /// positioned [`SearchablePageTextLayer`] for invisible PDF embedding (`3 Tr`).
@@ -114,6 +123,242 @@ pub fn index_ocr_pages_into_fts5(
         indexed += 1;
     }
     Ok(indexed)
+}
+
+/// Returns current UNIX epoch seconds (`0` if system clock precedes epoch).
+pub(crate) fn unix_now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_secs()).unwrap_or(0))
+        .unwrap_or(0)
+}
+
+/// Normalizes OCR language lists into deterministic cache keys (e.g. `"en+fr"`).
+pub(crate) fn canonical_ocr_language_key(languages: &[String]) -> String {
+    let mut norm: Vec<String> = languages
+        .iter()
+        .map(|l| l.trim().to_ascii_lowercase())
+        .filter(|l| !l.is_empty())
+        .collect();
+    if norm.is_empty() {
+        return "en".to_string();
+    }
+    norm.sort();
+    norm.dedup();
+    norm.join("+")
+}
+
+/// Looks up a previously recognized [`PageOcrResult`] in SQLite `ocr_page_cache` (`v1.2-1.3.1`).
+pub(crate) fn lookup_cached_ocr_page(
+    db: &LocalDatabase,
+    content_sha: &str,
+    engine_ver: &str,
+    lang_key: &str,
+    output_page_index: PageIndex,
+) -> Option<PageOcrResult> {
+    if let Ok(Some(entry)) =
+        db.get_ocr_page_cache(content_sha, engine_ver, lang_key, unix_now_secs())
+    {
+        if let Ok(mut cached_page) = serde_json::from_str::<PageOcrResult>(&entry.ocr_json) {
+            cached_page.page_index = output_page_index;
+            return Some(cached_page);
+        }
+    }
+    None
+}
+
+/// Persists a freshly recognized [`PageOcrResult`] into SQLite `ocr_page_cache`.
+pub(crate) fn store_cached_ocr_page(
+    db: &LocalDatabase,
+    content_sha: String,
+    engine_ver: &str,
+    lang_key: &str,
+    result: &PageOcrResult,
+) {
+    if let Ok(json) = serde_json::to_string(result) {
+        let now = unix_now_secs();
+        let _ = db.put_ocr_page_cache(&OcrPageCacheEntry {
+            content_sha256: content_sha,
+            engine_version: engine_ver.to_string(),
+            language_key: lang_key.to_string(),
+            ocr_json: json,
+            mean_confidence: f64::from(result.mean_confidence.value()),
+            created_at: now,
+            last_accessed_at: now,
+        });
+    }
+}
+
+/// Recognizes a preprocessed raster page while checking/populating optional SQLite `ocr_page_cache`.
+pub(crate) fn recognize_page_with_optional_cache(
+    img: &docintel_image::ImageBuffer,
+    output_page_index: PageIndex,
+    engine: &dyn OcrEngine,
+    opts: &OcrOptions,
+    cache_db: Option<&LocalDatabase>,
+    cancel: &CancelToken,
+) -> DocIntelResult<(PageOcrResult, bool)> {
+    let lang_key = canonical_ocr_language_key(&opts.languages);
+    let engine_ver = engine.engine_id();
+    let content_sha = if cache_db.is_some() {
+        Some(sha256_hex(&img.data))
+    } else {
+        None
+    };
+
+    if let (Some(db), Some(sha)) = (cache_db, content_sha.as_deref()) {
+        if let Some(hit) = lookup_cached_ocr_page(db, sha, engine_ver, &lang_key, output_page_index)
+        {
+            return Ok((hit, true));
+        }
+    }
+
+    let mut result = engine.recognize_page(img, opts, cancel)?;
+    result.page_index = output_page_index;
+
+    if let (Some(db), Some(sha)) = (cache_db, content_sha) {
+        store_cached_ocr_page(db, sha, engine_ver, &lang_key, &result);
+    }
+
+    Ok((result, false))
+}
+
+type CacheWaiter = (
+    PageIndex,
+    std::sync::mpsc::SyncSender<Option<PageOcrResult>>,
+);
+
+/// Coordinator-side single-flight deduplicator over SQLite `ocr_page_cache` (`8.1.1`).
+///
+/// Ensures identical page image hashes discovered simultaneously across multiple worker threads
+/// only invoke OCR once while concurrent followers coalesce cleanly as cache hits.
+pub(crate) struct SingleFlightOcrCache<'a> {
+    db: Option<&'a LocalDatabase>,
+    engine_ver: &'a str,
+    lang_key: String,
+    in_flight: std::collections::HashMap<String, Vec<CacheWaiter>>,
+}
+
+impl<'a> SingleFlightOcrCache<'a> {
+    pub(crate) fn new(
+        db: Option<&'a LocalDatabase>,
+        engine_ver: &'a str,
+        lang_key: String,
+    ) -> Self {
+        Self {
+            db,
+            engine_ver,
+            lang_key,
+            in_flight: std::collections::HashMap::new(),
+        }
+    }
+
+    pub(crate) fn handle_probe(
+        &mut self,
+        sha: String,
+        page_idx: PageIndex,
+        reply_tx: std::sync::mpsc::SyncSender<Option<PageOcrResult>>,
+    ) {
+        if let Some(hit) = self.db.and_then(|d| {
+            lookup_cached_ocr_page(d, &sha, self.engine_ver, &self.lang_key, page_idx)
+        }) {
+            let _ = reply_tx.send(Some(hit));
+            return;
+        }
+        if self.db.is_none() {
+            let _ = reply_tx.send(None);
+            return;
+        }
+        if let Some(waiters) = self.in_flight.get_mut(&sha) {
+            waiters.push((page_idx, reply_tx));
+            return;
+        }
+        self.in_flight.insert(sha, Vec::new());
+        let _ = reply_tx.send(None);
+    }
+
+    pub(crate) fn finish_leader(&mut self, sha: Option<&str>, result: &PageOcrResult) {
+        if let (Some(d), Some(hash)) = (self.db, sha) {
+            store_cached_ocr_page(d, hash.to_string(), self.engine_ver, &self.lang_key, result);
+            if let Some(waiters) = self.in_flight.remove(hash) {
+                for (pidx, tx) in waiters {
+                    let mut copy = result.clone();
+                    copy.page_index = pidx;
+                    let _ = tx.send(Some(copy));
+                }
+            }
+        }
+    }
+
+    pub(crate) fn abort_all(&mut self) {
+        for (_, waiters) in self.in_flight.drain() {
+            for (_, tx) in waiters {
+                let _ = tx.send(None);
+            }
+        }
+    }
+}
+
+impl Drop for SingleFlightOcrCache<'_> {
+    fn drop(&mut self) {
+        self.abort_all();
+    }
+}
+
+/// Infers conservative [`DeviceTier`] from configured [`ResourceLimits`] when no explicit tier was passed.
+pub(crate) fn infer_device_tier_from_limits(limits: &ResourceLimits) -> DeviceTier {
+    if limits.max_pdf_pages_per_batch >= 2_000 || limits.max_image_total_pixels >= 100_000_000 {
+        DeviceTier::HighSpecDesktop
+    } else if limits.max_image_total_pixels <= 35_000_000 || limits.max_pdf_pages_per_batch <= 100 {
+        DeviceTier::LowResourceMobile
+    } else {
+        DeviceTier::StandardMobileOrLaptop
+    }
+}
+
+/// Computes bounded page worker concurrency honoring [`DeviceTier`], thermal throttling, and
+/// Tier A/B/C RSS pressure (`8.1.1`).
+pub(crate) fn resolve_ocr_worker_budget(
+    requested_workers: u8,
+    tier_hint: Option<DeviceTier>,
+    item_count: usize,
+    limits: &ResourceLimits,
+) -> (usize, ThrottlePolicyDecision) {
+    let tier = tier_hint.unwrap_or_else(|| infer_device_tier_from_limits(limits));
+    let cores = std::thread::available_parallelism()
+        .map(|n| u32::try_from(n.get()).unwrap_or(1))
+        .unwrap_or(1);
+    let live_rss = sample_process_rss_bytes();
+    let base_snap = probe_device_power_snapshot();
+    let snapshot = DevicePowerSnapshot {
+        process_rss_bytes: live_rss.or(base_snap.process_rss_bytes),
+        ..base_snap
+    };
+    let decision = evaluate_power_thermal_policy(&snapshot, tier, cores, None);
+    let tier_a_pressure = evaluate_memory_pressure(live_rss, DeviceTier::LowResourceMobile, None);
+
+    if item_count <= 1 || decision.should_pause_for_critical_thermal {
+        return (1, decision);
+    }
+
+    let mut cap = decision.max_workers.clamp(1, 6);
+    if tier == DeviceTier::LowResourceMobile
+        && matches!(
+            tier_a_pressure.level,
+            MemoryPressureLevel::Elevated | MemoryPressureLevel::Critical
+        )
+    {
+        cap = 1;
+    }
+
+    let workers = if requested_workers > 0 {
+        usize::from(requested_workers).min(cap)
+    } else {
+        cap
+    }
+    .clamp(1, item_count);
+
+    (workers, decision)
 }
 
 #[cfg(test)]
