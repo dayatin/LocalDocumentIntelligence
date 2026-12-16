@@ -81,3 +81,15 @@
 | **Clean `#FFFFFF` Visual Audit (Pages `0`, `175`, `350`)** | **`out_luma >= 245.0`**, **`out_white >= 0.85`**, `+15.0` gain vs raw warm paper (`orig_white < 0.5`) | `#FFFFFF` digital synthesis parity | **PASS** |
 | **Live ONNX Book Scan + Diagram Isolation (`stage4_live_onnx...`)** | **`CER < 0.015`** on `"206"`, isolated flowchart crop, **`0` full-page `#1 Figure` leaks**, clean PDF `luma >= 235` / `white >= 0.78` | Accurate OCR + isolated figures | **PASS** |
 | **Combined `4.2.2` Test Suite Runtime** | **`2/2` passed in `22.77s`** (debug test binary), full QA gate (`offline` + `deny` + `fmt` + `clippy` + `273/273` Rust + `analyze` + `117/117` Flutter) in **`1m56s`** | Full clean zero-warning sign-off | **PASS** |
+
+## Stage 6 Scan Enhancement Upgrade Benchmarks (`6.2.1` — 2026-12-16)
+
+> Measured via `cargo run --release --locked -p docintel-bench --example stage2_preprocess_bench` (`1240x1754` A4 @ 150 DPI = `2.17 MP` RGB, Windows 11 x64 `--release` build) with variance/shock-guarded `deblur_document_image`, cylindrical `dewarp_book_spine`, and stroke/diagram-guarded `suppress_bleed_through` active in `OcrPreprocessConfig::restoration_defaults()`.
+
+| Benchmark / Metric | Degraded Input | After `6.2.1` Pipeline | Budget / Gate | Status |
+|---|---|---|---|---|
+| **Deskew Accuracy (`-6.40°` tilted A4 scan)** | `6.400°` tilt | **`0.000°`** residual | `< 0.50°` | **PASS** |
+| **Background `#FFFFFF` Luminance & Ratio (`bg_luma`)** | `118.09 / 255` | **`254.68 / 255` (`98.9%` `#FFFFFF`)** | `>= 245.0` / `>= 85%` | **PASS** |
+| **PSNR / SSIM vs. Clean Reference** | `5.29 dB` / `0.7187` | **`33.37 dB` / `0.9895`** (`+28.08 dB`) | Positive gain, `SSIM >= 0.85` | **PASS** |
+| **A4 150 DPI Full Pipeline Latency (`preprocess_ms`)** | N/A | **`206.13 ms`** | Tier C `<= 250 ms` | **PASS** |
+| **Process Peak RSS (`stage2_preprocess_bench`)** | N/A | **`34.72 MB`** | Tier A `<= 450 MB` (`7.7%`) | **PASS** |

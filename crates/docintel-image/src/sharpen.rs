@@ -133,6 +133,284 @@ pub struct ResolutionEnhanceResult {
     pub sharpen_report: SharpenReport,
 }
 
+/// Configuration for non-hallucinatory edge-variance-gated optical deblurring (`6.2.1`).
+///
+/// Uses a local `3x3` luminance variance gate so flat noisy paper stays untouched (preventing
+/// background ringing) while defocused glyph and diagram edges recover crisp stroke acutance.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DeblurConfig {
+    /// Multi-scale deconvolution gain applied to edge-gated pixels (`0.0..=2.5`, default `1.10`).
+    pub strength: f32,
+    /// Minimum local `3x3` luminance variance required before deblurring activates (`0.0..=2500.0`,
+    /// default `140.0`, corresponding to `stddev >= ~11.8` luma levels).
+    pub edge_variance_threshold: f32,
+    /// Maximum single-pixel luminance shift (`0..=96`, default `32`) preventing edge overshoot halos.
+    pub max_overshoot: u8,
+}
+
+impl Default for DeblurConfig {
+    fn default() -> Self {
+        Self {
+            strength: 1.10,
+            edge_variance_threshold: 140.0,
+            max_overshoot: 32,
+        }
+    }
+}
+
+/// Quantitative sharpness and noise-protection telemetry returned by [`deblur_document_image`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DeblurReport {
+    /// Number of edge pixels modified by variance-gated deblurring.
+    pub pixels_deblurred: usize,
+    /// Number of flat/noisy paper pixels protected cleanly inside the variance gate.
+    pub flat_pixels_protected: usize,
+    /// Mean active finite-difference edge gradient before deblurring.
+    pub sharpness_before: f64,
+    /// Mean active finite-difference edge gradient after deblurring.
+    pub sharpness_after: f64,
+    /// Maximum absolute single-pixel luminance adjustment applied.
+    pub max_abs_delta: u8,
+}
+
+/// Output of [`deblur_document_image`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct DeblurResult {
+    /// Deblurred document buffer preserving dimensions, alpha channel, and [`PixelFormat`].
+    pub image: ImageBuffer,
+    /// Edge acutance and flat-paper protection telemetry.
+    pub report: DeblurReport,
+}
+
+/// Applies symmetric luminance `deltas` onto `image`, preserving RGB chroma balance and alpha.
+fn apply_luma_deltas_to_buffer(image: &ImageBuffer, deltas: &[i16], sharp_luma: &[u8]) -> Vec<u8> {
+    match image.format {
+        PixelFormat::Gray8 => sharp_luma.to_vec(),
+        PixelFormat::Rgb8 => {
+            let mut buf = Vec::with_capacity(image.data.len());
+            for (idx, px) in image.data.chunks_exact(3).enumerate() {
+                let d = deltas[idx];
+                if d == 0 {
+                    buf.extend_from_slice(px);
+                } else {
+                    buf.push((i16::from(px[0]) + d).clamp(0, 255) as u8);
+                    buf.push((i16::from(px[1]) + d).clamp(0, 255) as u8);
+                    buf.push((i16::from(px[2]) + d).clamp(0, 255) as u8);
+                }
+            }
+            buf
+        }
+        PixelFormat::Rgba8 => {
+            let mut buf = Vec::with_capacity(image.data.len());
+            for (idx, px) in image.data.chunks_exact(4).enumerate() {
+                let d = deltas[idx];
+                if d == 0 {
+                    buf.extend_from_slice(px);
+                } else {
+                    buf.push((i16::from(px[0]) + d).clamp(0, 255) as u8);
+                    buf.push((i16::from(px[1]) + d).clamp(0, 255) as u8);
+                    buf.push((i16::from(px[2]) + d).clamp(0, 255) as u8);
+                    buf.push(px[3]);
+                }
+            }
+            buf
+        }
+    }
+}
+
+/// Applies non-hallucinatory, edge-variance-gated optical deblurring (`6.2.1`).
+///
+/// Flat noisy background patches below `edge_variance_threshold` remain completely unmodified,
+/// while soft defocused glyph strokes receive bounded two-scale edge restoration clamped safely
+/// inside local neighborhood extrema to prevent bright/dark ringing halos.
+pub fn deblur_document_image(
+    image: &ImageBuffer,
+    config: &DeblurConfig,
+    cancel: &CancelToken,
+) -> DocIntelResult<DeblurResult> {
+    cancel.check("deblur_start")?;
+    validate_deblur_config(config)?;
+
+    let w = image.width as usize;
+    let h = image.height as usize;
+    if w < 3 || h < 3 {
+        return Err(DocIntelError::invalid_input(
+            "IMAGE_TOO_SMALL",
+            "deblurring requires images at least 3x3 pixels",
+        ));
+    }
+
+    let gray = image.to_gray8();
+    let total = w * h;
+    if config.strength <= 1e-6 || config.max_overshoot == 0 {
+        let mean_grad = measure_active_edge_gradient(&gray, &gray, w, h);
+        return Ok(DeblurResult {
+            image: image.clone(),
+            report: DeblurReport {
+                pixels_deblurred: 0,
+                flat_pixels_protected: total,
+                sharpness_before: mean_grad.0,
+                sharpness_after: mean_grad.0,
+                max_abs_delta: 0,
+            },
+        });
+    }
+
+    let k = build_gaussian_1d(2);
+    let blurred = separable_blur_luma(&gray, w, h, &k, 2, cancel)?;
+
+    let mut deltas = vec![0i16; total];
+    let mut deblurred_luma = gray.clone();
+    let mut pixels_deblurred = 0usize;
+    let mut max_abs_delta = 0u8;
+
+    let var_thr = config.edge_variance_threshold.max(1.0);
+    let max_over = f32::from(config.max_overshoot);
+
+    for y in 1..(h - 1) {
+        if y % 128 == 0 {
+            cancel.check("deblur_rows")?;
+        }
+        let r0 = (y - 1) * w;
+        let r1 = y * w;
+        let r2 = (y + 1) * w;
+        for x in 1..(w - 1) {
+            let idx = r1 + x;
+            let center_u8 = gray[idx];
+            let orig = f32::from(center_u8);
+            let diff = orig - blurred[idx];
+            // Fast early exit on smooth paper interiors (`<= 4.5` high-pass delta) skips 3x3 scan.
+            if diff.abs() < 4.5 {
+                continue;
+            }
+
+            let p00 = gray[r0 + x - 1];
+            let p01 = gray[r0 + x];
+            let p02 = gray[r0 + x + 1];
+            let p10 = gray[r1 + x - 1];
+            let p12 = gray[r1 + x + 1];
+            let p20 = gray[r2 + x - 1];
+            let p21 = gray[r2 + x];
+            let p22 = gray[r2 + x + 1];
+
+            let min3 = p00
+                .min(p01)
+                .min(p02)
+                .min(p10)
+                .min(center_u8)
+                .min(p12)
+                .min(p20)
+                .min(p21)
+                .min(p22);
+            let max3 = p00
+                .max(p01)
+                .max(p02)
+                .max(p10)
+                .max(center_u8)
+                .max(p12)
+                .max(p20)
+                .max(p21)
+                .max(p22);
+
+            let sum = u32::from(p00)
+                + u32::from(p01)
+                + u32::from(p02)
+                + u32::from(p10)
+                + u32::from(center_u8)
+                + u32::from(p12)
+                + u32::from(p20)
+                + u32::from(p21)
+                + u32::from(p22);
+            let sum_sq = u32::from(p00) * u32::from(p00)
+                + u32::from(p01) * u32::from(p01)
+                + u32::from(p02) * u32::from(p02)
+                + u32::from(p10) * u32::from(p10)
+                + u32::from(center_u8) * u32::from(center_u8)
+                + u32::from(p12) * u32::from(p12)
+                + u32::from(p20) * u32::from(p20)
+                + u32::from(p21) * u32::from(p21)
+                + u32::from(p22) * u32::from(p22);
+
+            let var9 = ((9 * sum_sq).saturating_sub(sum * sum) as f32) / 81.0;
+            if var9 <= var_thr {
+                continue;
+            }
+
+            // Osher-Rudin shock-sign polarity guard: pixels on the bright side of the local
+            // midpoint never darken (prevents outer ink-halo thickening and preserves `#FFFFFF`
+            // paper), while dark-side pixels never wash out toward paper.
+            let local_mid = 0.5 * (f32::from(min3) + f32::from(max3));
+            if (orig >= local_mid && diff < 0.0) || (orig <= local_mid && diff > 0.0) {
+                continue;
+            }
+
+            let weight = ((var9 - var_thr) / var_thr).clamp(0.0, 1.0);
+            let bounded_delta = (weight * config.strength * 1.45 * diff).clamp(-max_over, max_over);
+            // Extrema clamp keeps restored edges crisp inside `[min3, max3]` without ringing halos.
+            let target = (orig + bounded_delta)
+                .clamp(f32::from(min3), f32::from(max3))
+                .round();
+            let applied = (target - orig).round() as i16;
+            if applied != 0 {
+                pixels_deblurred += 1;
+                let abs_app = applied.unsigned_abs() as u8;
+                if abs_app > max_abs_delta {
+                    max_abs_delta = abs_app;
+                }
+                deltas[idx] = applied;
+                deblurred_luma[idx] = target as u8;
+            }
+        }
+    }
+
+    let out = apply_luma_deltas_to_buffer(image, &deltas, &deblurred_luma);
+    let (sharpness_before, sharpness_after) =
+        measure_active_edge_gradient(&gray, &deblurred_luma, w, h);
+    let restored = ImageBuffer::new(
+        image.width,
+        image.height,
+        image.format,
+        out,
+        image.header.clone(),
+    )?;
+
+    Ok(DeblurResult {
+        image: restored,
+        report: DeblurReport {
+            pixels_deblurred,
+            flat_pixels_protected: total.saturating_sub(pixels_deblurred),
+            sharpness_before,
+            sharpness_after,
+            max_abs_delta,
+        },
+    })
+}
+
+fn validate_deblur_config(config: &DeblurConfig) -> DocIntelResult<()> {
+    if !config.strength.is_finite() || config.strength < 0.0 || config.strength > 2.5 {
+        return Err(DocIntelError::invalid_input(
+            "INVALID_DEBLUR_STRENGTH",
+            "deblur strength must be finite within 0.0..=2.5",
+        ));
+    }
+    if !config.edge_variance_threshold.is_finite()
+        || config.edge_variance_threshold < 0.0
+        || config.edge_variance_threshold > 2500.0
+    {
+        return Err(DocIntelError::invalid_input(
+            "INVALID_DEBLUR_VARIANCE_THRESHOLD",
+            "edge_variance_threshold must be finite within 0.0..=2500.0",
+        ));
+    }
+    if config.max_overshoot > 96 {
+        return Err(DocIntelError::invalid_input(
+            "INVALID_DEBLUR_OVERSHOOT",
+            "deblur max_overshoot must be <= 96",
+        ));
+    }
+    Ok(())
+}
+
 /// Applies edge-thresholded, halo-bounded luminance unsharp masking while leaving flat paper
 /// background grain untouched and preserving RGB/RGBA ink hue differences cleanly.
 pub fn sharpen_document_image(
@@ -207,38 +485,7 @@ pub fn sharpen_document_image(
         }
     }
 
-    let out = match image.format {
-        PixelFormat::Gray8 => sharp_luma.clone(),
-        PixelFormat::Rgb8 => {
-            let mut buf = Vec::with_capacity(image.data.len());
-            for (idx, px) in image.data.chunks_exact(3).enumerate() {
-                let d = deltas[idx];
-                if d == 0 {
-                    buf.extend_from_slice(px);
-                } else {
-                    buf.push((i16::from(px[0]) + d).clamp(0, 255) as u8);
-                    buf.push((i16::from(px[1]) + d).clamp(0, 255) as u8);
-                    buf.push((i16::from(px[2]) + d).clamp(0, 255) as u8);
-                }
-            }
-            buf
-        }
-        PixelFormat::Rgba8 => {
-            let mut buf = Vec::with_capacity(image.data.len());
-            for (idx, px) in image.data.chunks_exact(4).enumerate() {
-                let d = deltas[idx];
-                if d == 0 {
-                    buf.extend_from_slice(px);
-                } else {
-                    buf.push((i16::from(px[0]) + d).clamp(0, 255) as u8);
-                    buf.push((i16::from(px[1]) + d).clamp(0, 255) as u8);
-                    buf.push((i16::from(px[2]) + d).clamp(0, 255) as u8);
-                    buf.push(px[3]);
-                }
-            }
-            buf
-        }
-    };
+    let out = apply_luma_deltas_to_buffer(image, &deltas, &sharp_luma);
 
     let (grad_before, grad_after) = measure_active_edge_gradient(&gray, &sharp_luma, w, h);
     let sharpened = ImageBuffer::new(
@@ -872,6 +1119,75 @@ mod tests {
             &cancel,
         );
         assert!(canceled.is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn variance_gated_deblur_sharpens_defocused_strokes_without_ringing_noisy_paper(
+    ) -> DocIntelResult<()> {
+        let cancel = CancelToken::new();
+        let w = 160u32;
+        let h = 120u32;
+        let mut clean_rgb = vec![248u8; (w * h * 3) as usize];
+        for y in 36..46u32 {
+            for x in 24..136u32 {
+                if (x / 10) % 4 != 0 {
+                    let off = ((y * w + x) * 3) as usize;
+                    clean_rgb[off] = 22;
+                    clean_rgb[off + 1] = 22;
+                    clean_rgb[off + 2] = 22;
+                }
+            }
+        }
+        let clean = ImageBuffer::new(w, h, PixelFormat::Rgb8, clean_rgb, None)?;
+        let gray = clean.to_gray8();
+        let blur_kernel = build_gaussian_1d(2);
+        let blurred = separable_blur_luma(&gray, w as usize, h as usize, &blur_kernel, 2, &cancel)?;
+
+        // Add subtle +/-4 grain on paper background (`x, y` everywhere).
+        let mut blurry_noisy = vec![0u8; (w * h * 3) as usize];
+        for y in 0..h as usize {
+            for x in 0..w as usize {
+                let idx = y * w as usize + x;
+                let grain = if (x * 7 + y * 13) % 5 == 0 {
+                    4.0
+                } else if (x * 11 + y * 3) % 5 == 0 {
+                    -4.0
+                } else {
+                    0.0
+                };
+                let val = (blurred[idx] + grain).round().clamp(0.0, 255.0) as u8;
+                let off = idx * 3;
+                blurry_noisy[off] = val;
+                blurry_noisy[off + 1] = val;
+                blurry_noisy[off + 2] = val;
+            }
+        }
+        let blurry_img = ImageBuffer::new(w, h, PixelFormat::Rgb8, blurry_noisy, None)?;
+        let psnr_before = crate::denoise::compute_quality_metrics(&clean, &blurry_img)?.psnr_db;
+        let res = deblur_document_image(&blurry_img, &DeblurConfig::default(), &cancel)?;
+        let psnr_after = crate::denoise::compute_quality_metrics(&clean, &res.image)?.psnr_db;
+
+        assert!(res.report.pixels_deblurred > 150);
+        assert!(res.report.flat_pixels_protected > (w * h) as usize / 2);
+        assert!(
+            res.report.sharpness_after > res.report.sharpness_before,
+            "expected deblur acutance gain: before={:.2}, after={:.2}",
+            res.report.sharpness_before,
+            res.report.sharpness_after
+        );
+        assert!(
+            psnr_after > psnr_before,
+            "expected deblur PSNR gain vs ground truth: before={psnr_before:.2}, after={psnr_after:.2}"
+        );
+
+        // Verify flat noisy top paper corner (`y = 8, x = 8`) stayed noise-free & un-rung.
+        let before_corner = blurry_img.data[(8 * w as usize + 8) * 3];
+        let after_corner = res.image.data[(8 * w as usize + 8) * 3];
+        assert_eq!(
+            before_corner, after_corner,
+            "variance gate must leave flat noisy paper untouched"
+        );
         Ok(())
     }
 }

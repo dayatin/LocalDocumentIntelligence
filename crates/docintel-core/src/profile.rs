@@ -13,8 +13,8 @@ use docintel_reconstruct::{
     ReconstructTextConfig,
 };
 use docintel_types::{
-    ProcessingAccuracyTier, ProcessingProfile, ProfileCompanionFormat, ProfileCompressionKind,
-    ProfileEpPreference, ProfileOutputMode,
+    ProcessingAccuracyTier, ProcessingPresetKind, ProcessingProfile, ProfileCompanionFormat,
+    ProfileCompressionKind, ProfileEpPreference, ProfileOutputMode,
 };
 
 use crate::batch_ocr::BatchOcrConfig;
@@ -83,9 +83,14 @@ pub fn profile_to_ocr_preprocess_config(
     cfg.auto_crop_page = profile.auto_crop_page;
     cfg.remove_dark_margins = profile.remove_dark_margins;
     cfg.rectify_perspective = profile.rectify_perspective;
+    cfg.dewarp_book_spine = profile.rectify_perspective || profile.remove_dark_margins;
     cfg.denoise = profile.denoise;
+    cfg.suppress_bleed_through =
+        profile.whiten_background || profile.remove_shadows || profile.denoise;
     cfg.normalize_background = profile.remove_shadows || profile.whiten_background;
     cfg.remove_shadows = profile.remove_shadows;
+    cfg.deblur =
+        !profile.adaptive_threshold && !matches!(profile.preset, ProcessingPresetKind::FastScan);
     cfg.enhance_contrast = profile.whiten_background || profile.remove_shadows;
     cfg.whiten_background = profile.whiten_background;
     cfg.adaptive_threshold = profile.adaptive_threshold;
@@ -253,7 +258,14 @@ mod tests {
         assert!(pdf_fast
             .preprocess
             .as_ref()
-            .is_some_and(|p| !p.auto_crop_page));
+            .is_some_and(|p| !p.auto_crop_page && !p.deblur && p.suppress_bleed_through));
+
+        let book_default = ProcessingProfile::clean_digital_book();
+        let pdf_book = PdfOcrRequest::new(PathBuf::from("book.pdf"), PathBuf::from("out"))
+            .with_processing_profile(&book_default);
+        assert!(pdf_book.preprocess.as_ref().is_some_and(|p| {
+            p.dewarp_book_spine && p.deblur && p.suppress_bleed_through && p.whiten_background
+        }));
 
         let archival = ProcessingProfile::archival_high_accuracy();
         let img_arch = ImageOcrRequest::new(vec![PathBuf::from("scan.png")], PathBuf::from("out"))

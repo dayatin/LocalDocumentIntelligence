@@ -23,8 +23,9 @@ pub use decode::{
     inspect_image_header, ImageDecodeOptions, PureRustImageDecoder,
 };
 pub use denoise::{
-    compute_quality_metrics, denoise_document_image, DenoiseConfig, DenoiseReport, DenoiseResult,
-    ImageQualityMetrics,
+    compute_quality_metrics, denoise_document_image, suppress_bleed_through,
+    BleedSuppressionConfig, BleedSuppressionReport, BleedSuppressionResult, DenoiseConfig,
+    DenoiseReport, DenoiseResult, ImageQualityMetrics,
 };
 pub use enhance::{
     apply_document_white_balance, binarize_sauvola, clean_white_tone_config, convert_to_grayscale,
@@ -33,10 +34,10 @@ pub use enhance::{
     ToneRestorationResult, ToneRestorationStats, WhiteBalanceConfig,
 };
 pub use geometry::{
-    auto_crop_and_flatten_page, compute_homography, deskew_image, estimate_skew_angle,
-    quad_needs_perspective_rectification, rectify_perspective, rotate_image_subpixel,
-    AutoPageGeometryConfig, AutoPageGeometryResult, DeskewConfig, DeskewResult, HomographyMatrix,
-    SkewEstimate,
+    auto_crop_and_flatten_page, compute_homography, deskew_image, dewarp_book_spine,
+    estimate_skew_angle, quad_needs_perspective_rectification, rectify_perspective,
+    rotate_image_subpixel, AutoPageGeometryConfig, AutoPageGeometryResult, BookDewarpConfig,
+    BookDewarpResult, DeskewConfig, DeskewResult, HomographyMatrix, SkewEstimate,
 };
 pub use illumination::{
     correct_uneven_illumination, BackgroundUniformityReport, IlluminationResult,
@@ -56,9 +57,10 @@ pub use pipeline::{
     StageTimingsReport,
 };
 pub use sharpen::{
-    enhance_document_sharpness_and_scale, scale_document_image, sharpen_document_image,
-    ResolutionEnhanceConfig, ResolutionEnhanceResult, ScalingConfig, ScalingKernel, ScalingReport,
-    ScalingResult, SharpenConfig, SharpenReport, SharpenResult,
+    deblur_document_image, enhance_document_sharpness_and_scale, scale_document_image,
+    sharpen_document_image, DeblurConfig, DeblurReport, DeblurResult, ResolutionEnhanceConfig,
+    ResolutionEnhanceResult, ScalingConfig, ScalingKernel, ScalingReport, ScalingResult,
+    SharpenConfig, SharpenReport, SharpenResult,
 };
 pub use types::{ExifOrientationTag, ImageBuffer, ImageFormatKind, ImageHeaderInfo, PixelFormat};
 

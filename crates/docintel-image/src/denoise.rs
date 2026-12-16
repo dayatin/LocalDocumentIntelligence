@@ -59,6 +59,53 @@ pub struct DenoiseResult {
     pub report: DenoiseReport,
 }
 
+/// Configuration for dedicated duplex show-through / bleed-through suppression (`6.2.1`).
+///
+/// Lifts faint reverse-page ink blotches toward clean paper tone while strictly protecting
+/// primary dark glyphs, sharp thin diagram/chart strokes, and chromatic ink/stamps.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BleedSuppressionConfig {
+    /// Blending strength (`0.0..=1.0`, default `0.92`) lifting show-through toward paper white.
+    pub strength: f32,
+    /// Minimum RGB channel spread (`max - min`, default `24`) preserved untouched as color/signature ink.
+    pub chromatic_guard: u8,
+    /// Minimum local contrast drop below `paper_luma` + edge step required to guard thin diagram strokes (`default 30`).
+    pub crisp_edge_guard: u8,
+    /// Optional target paper luminance (`Some(252)` for clean white lift, `None` uses measured `paper_luma`).
+    pub target_paper_luma: Option<u8>,
+}
+
+impl Default for BleedSuppressionConfig {
+    fn default() -> Self {
+        Self {
+            strength: 0.92,
+            chromatic_guard: 24,
+            crisp_edge_guard: 30,
+            target_paper_luma: Some(252),
+        }
+    }
+}
+
+/// Quantitative report returned by [`suppress_bleed_through`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BleedSuppressionReport {
+    /// Estimated raw paper luminance (`0..=255`).
+    pub estimated_paper_luma: u8,
+    /// Target luminance toward which faint bleed-through was lifted.
+    pub target_luma: u8,
+    /// Number of faint show-through pixels lifted cleanly toward paper tone.
+    pub bleed_pixels_suppressed: usize,
+}
+
+/// Output produced by [`suppress_bleed_through`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct BleedSuppressionResult {
+    /// Image with faint duplex show-through suppressed cleanly.
+    pub image: ImageBuffer,
+    /// Bleed suppression statistics.
+    pub report: BleedSuppressionReport,
+}
+
 /// Objective full-reference image quality comparison metrics (`0.2.3`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ImageQualityMetrics {
@@ -244,15 +291,21 @@ pub fn denoise_document_image(
     // Stage 4: Faint reverse-side duplex bleed-through attenuation (never erodes primary strokes).
     if config.bleed_through_strength > 0.01 {
         cancel.check("denoise_bleed")?;
-        let attenuated = attenuate_bleed_through(
+        let bleed_cfg = BleedSuppressionConfig {
+            strength: config.bleed_through_strength,
+            target_paper_luma: None,
+            ..BleedSuppressionConfig::default()
+        };
+        let bleed_rep = suppress_bleed_through_in_place(
             &mut working,
             w,
             h,
             ch,
             image.format,
-            config.bleed_through_strength,
-        );
-        report.bleed_pixels_attenuated = attenuated;
+            &bleed_cfg,
+            cancel,
+        )?;
+        report.bleed_pixels_attenuated = bleed_rep.bleed_pixels_suppressed;
     }
 
     let out_img = ImageBuffer::new(
@@ -549,65 +602,230 @@ fn remove_isolated_speckles(
     removed_count
 }
 
-fn attenuate_bleed_through(
+/// Suppresses faint duplex reverse-page show-through while protecting primary glyphs,
+/// crisp thin diagram arcs, and chromatic signatures/photos (`6.2.1`).
+pub fn suppress_bleed_through(
+    image: &ImageBuffer,
+    config: &BleedSuppressionConfig,
+    cancel: &CancelToken,
+) -> DocIntelResult<BleedSuppressionResult> {
+    cancel.check("bleed_suppress_start")?;
+    if !config.strength.is_finite() || !(0.0..=1.0).contains(&config.strength) {
+        return Err(DocIntelError::invalid_input(
+            "INVALID_BLEED_STRENGTH",
+            "bleed suppression strength must be within 0.0..=1.0",
+        ));
+    }
+    if image.width < 3 || image.height < 3 {
+        return Err(DocIntelError::invalid_input(
+            "IMAGE_TOO_SMALL",
+            "bleed suppression requires images at least 3x3 pixels",
+        ));
+    }
+
+    let w = image.width as usize;
+    let h = image.height as usize;
+    let ch = image.format.channels();
+    let mut working = image.data.clone();
+    let report = if config.strength <= 0.01 {
+        BleedSuppressionReport::default()
+    } else {
+        suppress_bleed_through_in_place(&mut working, w, h, ch, image.format, config, cancel)?
+    };
+    let out_img = ImageBuffer::new(
+        image.width,
+        image.height,
+        image.format,
+        working,
+        image.header.clone(),
+    )?;
+    Ok(BleedSuppressionResult {
+        image: out_img,
+        report,
+    })
+}
+
+fn suppress_bleed_through_in_place(
     buf: &mut [u8],
     w: usize,
     h: usize,
     ch: usize,
     fmt: PixelFormat,
-    strength: f32,
-) -> usize {
+    config: &BleedSuppressionConfig,
+    cancel: &CancelToken,
+) -> DocIntelResult<BleedSuppressionReport> {
     let luma = compute_luma_plane(buf, w, h, ch, fmt);
-    let paper_luma = paper_percentile_luma(&luma, 80, 100);
-    let otsu = otsu_threshold(&luma);
+    // Fast threshold estimation directly via a single-pass histogram on `luma`.
+    let mut hist = [0usize; 256];
+    for &p in &luma {
+        hist[usize::from(p)] += 1;
+    }
+    let paper_luma = {
+        let target = (luma.len() * 80) / 100;
+        let mut acc = 0usize;
+        let mut val_out = 240u8;
+        for (val, &cnt) in hist.iter().enumerate() {
+            acc += cnt;
+            if acc >= target {
+                val_out = val as u8;
+                break;
+            }
+        }
+        val_out
+    };
+    let otsu = {
+        let total_f = luma.len().max(1) as f64;
+        let mut sum_all = 0.0f64;
+        for (i, &c) in hist.iter().enumerate() {
+            sum_all += (i as f64) * (c as f64);
+        }
+        let mut sum_bg = 0.0f64;
+        let mut wt_bg = 0.0f64;
+        let mut best_thresh = 128u8;
+        let mut max_var = -1.0f64;
+        for (t, &c) in hist.iter().enumerate() {
+            wt_bg += c as f64;
+            if wt_bg <= 0.0 {
+                continue;
+            }
+            let wt_fg = total_f - wt_bg;
+            if wt_fg <= 0.0 {
+                break;
+            }
+            sum_bg += (t as f64) * (c as f64);
+            let m_bg = sum_bg / wt_bg;
+            let m_fg = (sum_all - sum_bg) / wt_fg;
+            let var_between = wt_bg * wt_fg * (m_bg - m_fg) * (m_bg - m_fg);
+            if var_between > max_var {
+                max_var = var_between;
+                best_thresh = t as u8;
+            }
+        }
+        best_thresh
+    };
+    let target_luma = config
+        .target_paper_luma
+        .map(|t| t.max(paper_luma))
+        .unwrap_or(paper_luma);
     if paper_luma < 140 || paper_luma.saturating_sub(otsu) < 28 {
-        return 0;
+        return Ok(BleedSuppressionReport {
+            estimated_paper_luma: paper_luma,
+            target_luma,
+            bleed_pixels_suppressed: 0,
+        });
     }
 
-    // True primary ink sits safely dark below `ink_guard`; faint reverse-side bleed sits in between.
+    // Core dark ink sits safely below `ink_guard`; faint reverse-side bleed sits above it.
     let ink_guard = otsu.min(paper_luma.saturating_sub(52));
-    let bleed_low = ink_guard.saturating_add(16);
-    let bleed_high = paper_luma.saturating_sub(10);
+    let thin_stroke_guard = paper_luma.saturating_sub(56);
+    let bleed_low = ink_guard.saturating_add(12);
+    let bleed_high = paper_luma.saturating_sub(16);
     if bleed_low >= bleed_high {
-        return 0;
+        return Ok(BleedSuppressionReport {
+            estimated_paper_luma: paper_luma,
+            target_luma,
+            bleed_pixels_suppressed: 0,
+        });
     }
 
     let color_ch = if fmt == PixelFormat::Rgba8 { 3 } else { ch };
-    let paper_f = f32::from(paper_luma);
-    let mut attenuated = 0_usize;
+    let chroma_guard = config.chromatic_guard;
+    let edge_guard = config.crisp_edge_guard;
+
+    // Identify protected foreground strokes, skipping bright paper (`> bleed_high`) immediately.
+    let mut protected_core = vec![false; w * h];
+    let max_chroma_luma = paper_luma.saturating_sub(14);
+    for y in 1..(h - 1) {
+        if y % 256 == 0 {
+            cancel.check("bleed_mark_foreground")?;
+        }
+        let r0 = (y - 1) * w;
+        let r1 = y * w;
+        let r2 = (y + 1) * w;
+        for x in 1..(w - 1) {
+            let idx = r1 + x;
+            let cl = luma[idx];
+            if cl > bleed_high {
+                continue;
+            }
+            if cl <= ink_guard {
+                protected_core[idx] = true;
+                continue;
+            }
+            if color_ch >= 3 && cl <= max_chroma_luma {
+                let off = idx * ch;
+                let r = buf[off];
+                let g = buf[off + 1];
+                let b = buf[off + 2];
+                if r.max(g).max(b).saturating_sub(r.min(g).min(b)) >= chroma_guard {
+                    protected_core[idx] = true;
+                    continue;
+                }
+            }
+            // Protect crisp high-gradient darker lines (e.g. thin gray Venn diagram ovals).
+            if cl <= thin_stroke_guard {
+                let local_max = luma[r0 + x - 1]
+                    .max(luma[r0 + x])
+                    .max(luma[r0 + x + 1])
+                    .max(luma[r1 + x - 1])
+                    .max(cl)
+                    .max(luma[r1 + x + 1])
+                    .max(luma[r2 + x - 1])
+                    .max(luma[r2 + x])
+                    .max(luma[r2 + x + 1]);
+                if local_max.saturating_sub(cl) >= edge_guard {
+                    protected_core[idx] = true;
+                }
+            }
+        }
+    }
+
+    let target_f = f32::from(target_luma);
+    let strength = config.strength.clamp(0.0, 1.0);
+    let mut suppressed = 0_usize;
 
     for y in 1..(h - 1) {
+        if y % 256 == 0 {
+            cancel.check("bleed_lift_rows")?;
+        }
+        let r0 = (y - 1) * w;
+        let r1 = y * w;
+        let r2 = (y + 1) * w;
         for x in 1..(w - 1) {
-            let idx = y * w + x;
+            let idx = r1 + x;
             let center_l = luma[idx];
-            if center_l < bleed_low || center_l > bleed_high {
+            if protected_core[idx] || center_l < bleed_low || center_l > bleed_high {
                 continue;
             }
 
-            // Never attenuate anti-aliased transition halos directly touching primary dark strokes.
-            let mut min_nbr_l = 255_u8;
-            for dy in -1_isize..=1 {
-                for dx in -1_isize..=1 {
-                    let nl = luma[(y as isize + dy) as usize * w + (x as isize + dx) as usize];
-                    if nl < min_nbr_l {
-                        min_nbr_l = nl;
+            // Protect 1px anti-aliased halo directly touching primary strokes/diagrams.
+            let mut near_protected = false;
+            'nbr: for &ro in &[r0, r1, r2] {
+                for dx in [x - 1, x, x + 1] {
+                    if protected_core[ro + dx] {
+                        near_protected = true;
+                        break 'nbr;
                     }
                 }
             }
-            if min_nbr_l <= ink_guard.saturating_add(12) {
+            if near_protected {
                 continue;
             }
 
             let off = idx * ch;
             for c in 0..color_ch {
                 let v = f32::from(buf[off + c]);
-                buf[off + c] = (v + (paper_f - v) * strength).round().clamp(0.0, 255.0) as u8;
+                buf[off + c] = (v + (target_f - v) * strength).round().clamp(0.0, 255.0) as u8;
             }
-            attenuated += 1;
+            suppressed += 1;
         }
     }
 
-    attenuated
+    Ok(BleedSuppressionReport {
+        estimated_paper_luma: paper_luma,
+        target_luma,
+        bleed_pixels_suppressed: suppressed,
+    })
 }
 
 #[cfg(test)]
@@ -759,6 +977,65 @@ mod tests {
         assert!(res.image.data[98 * w + 50] > 220);
         assert!(res.image.data[70 * w + 40] < 70);
 
+        Ok(())
+    }
+
+    #[test]
+    fn standalone_bleed_suppression_lifts_show_through_to_clean_white_preserving_thin_diagrams_and_ink(
+    ) -> DocIntelResult<()> {
+        let cancel = CancelToken::new();
+        let (w, h) = (180usize, 140usize);
+        let mut rgb = vec![244u8; w * h * 3];
+        // Primary bold text stroke
+        for y in 20..32 {
+            for x in 20..120 {
+                let off = (y * w + x) * 3;
+                rgb[off] = 24;
+                rgb[off + 1] = 24;
+                rgb[off + 2] = 24;
+            }
+        }
+        // Thin crisp gray diagram curve (`luma = 158`, high local edge step against `244` paper)
+        for x in 30..140 {
+            let off = (60 * w + x) * 3;
+            rgb[off] = 158;
+            rgb[off + 1] = 158;
+            rgb[off + 2] = 158;
+        }
+        // Blue ink signature stroke (`R=30, G=85, B=210`, high chroma spread)
+        for x in 30..90 {
+            let off = (80 * w + x) * 3;
+            rgb[off] = 30;
+            rgb[off + 1] = 85;
+            rgb[off + 2] = 210;
+        }
+        // Soft diffuse reverse-side duplex bleed-through block (`luma = 188`, low interior edge gradient)
+        for y in 98..122 {
+            for x in 30..145 {
+                let off = (y * w + x) * 3;
+                rgb[off] = 190;
+                rgb[off + 1] = 188;
+                rgb[off + 2] = 182;
+            }
+        }
+        let img = ImageBuffer::new(w as u32, h as u32, PixelFormat::Rgb8, rgb, None)?;
+        let out = suppress_bleed_through(&img, &BleedSuppressionConfig::default(), &cancel)?;
+        assert!(out.report.bleed_pixels_suppressed > 1_500);
+        // Bleed interior lifted cleanly near pure white (`>= 245`)
+        let bleed_px = out.image.data[(110 * w + 80) * 3];
+        assert!(bleed_px >= 245, "bleed should lift >= 245, got {bleed_px}");
+        // Thin gray diagram arc stays intact (`<= 170`)
+        let diag_px = out.image.data[(60 * w + 80) * 3];
+        assert!(diag_px <= 170, "thin diagram stroke erased: {diag_px}");
+        // Blue signature stays vibrant blue
+        let sig_off = (80 * w + 60) * 3;
+        assert!(
+            out.image.data[sig_off + 2] > out.image.data[sig_off] + 120,
+            "blue signature faded: {:?}",
+            &out.image.data[sig_off..sig_off + 3]
+        );
+        // Primary text dark
+        assert!(out.image.data[(25 * w + 50) * 3] < 40);
         Ok(())
     }
 

@@ -6,11 +6,11 @@
 
 ## Current State
 
-- **Active Stage:** Stage `6` (`v2.0` Visual Fidelity & Scan Restoration) — Phase `6.1` Complete (`DEFECT-002` Resolved; Stages `0`–`5` + `6.1.1` Complete)
-- **Active Phase:** Phase `6.1` (`6.1.1` Verified) → Next: Phase `6.2` (Scan Enhancement Upgrade)
-- **Latest Completed Subphase:** `6.1.1` (`[x] Completed` — Intact Diagram, Figure, Chart & Signature Isolation)
-- **Next Approved Subphase Candidate:** `6.2.1` (`[ ] Not Started` — Scan Enhancement Upgrade: Deblur, Book-Gutter Dewarp & Bleed Suppression)
-- **Repository Baseline:** Local & remote Git on `main` (`v1.3.2` + `5.0.1`..`6.1.1`); `6.1.1` verified (`run_qa_perf_gate.py --suite full` exit `0` in `3m01s` incl. build + stub audit: `offline_network_isolation` `2/2`, `cargo deny --offline` ok, `cargo fmt` ok, `clippy -D warnings` `0`, `cargo test --workspace --locked` `287/287` across `32` test outputs, `flutter analyze` `0`, `flutter test` `119/119`, `audit_drift.py --scan-stubs` `0` hits; real Page 2 `Figure 1.1` isolated as `1277x983 px` PNG with PDF + DOCX embedded figure count `1`).
+- **Active Stage:** Stage `6` (`v2.0` Visual Fidelity & Scan Restoration) — Complete (`DEFECT-002` & `DEFECT-006` Resolved; Stages `0`–`6` Complete)
+- **Active Phase:** Phase `6.2` (`6.2.1` Verified) → Next: Stage `7` / Phase `7.1` (Rich Typography Hierarchy, Alignment, Lists, Captions & Tables in Editable PDF & DOCX)
+- **Latest Completed Subphase:** `6.2.1` (`[x] Completed` — Scan Enhancement Upgrade: Deblur, Book-Gutter Dewarp & Bleed Suppression)
+- **Next Approved Subphase Candidate:** `7.1.1` (`[ ] Not Started` — Rich Typography Hierarchy, Alignment, Lists, Captions & Tables in Editable PDF & DOCX)
+- **Repository Baseline:** Local Git on `main` (`v1.3.2` + `5.0.1`..`6.2.1`); `6.2.1` verified (`run_qa_perf_gate.py --suite full` exit `0` incl. debug/release `docintel-ffi` build + stub audit: `offline_network_isolation` `2/2`, `cargo deny --offline` ok, `cargo fmt` ok, `clippy -D warnings` `0`, `cargo test --workspace --locked` `291/291` across `32` test outputs, `flutter analyze` `0`, `flutter test` `119/119`, `audit_drift.py --scan-stubs` `0` hits; `--release` A4 150 DPI `stage2_preprocess_bench` `206.13 ms <= 250 ms`, `bg_luma 254.68/255`, `98.9%` `#FFFFFF`, PSNR `5.29 -> 33.37 dB`, SSIM `0.9895`, RSS `34.72 MB`).
 
 ---
 

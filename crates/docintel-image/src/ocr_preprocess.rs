@@ -7,15 +7,19 @@
 use docintel_types::{CancelToken, DocIntelError, DocIntelResult, NormalizedBBox, ResourceLimits};
 
 use crate::crop::PageDetectConfig;
-use crate::denoise::{denoise_document_image, DenoiseConfig};
+use crate::denoise::{
+    denoise_document_image, suppress_bleed_through, BleedSuppressionConfig, DenoiseConfig,
+};
 use crate::enhance::{
     binarize_sauvola, clean_white_tone_config, restore_document_tone,
     synthesize_clean_white_background, SauvolaConfig,
 };
 use crate::geometry::{
-    auto_crop_and_flatten_page, deskew_image, AutoPageGeometryConfig, DeskewConfig,
+    auto_crop_and_flatten_page, deskew_image, dewarp_book_spine, AutoPageGeometryConfig,
+    BookDewarpConfig, DeskewConfig,
 };
 use crate::illumination::{correct_uneven_illumination, ShadowRemovalConfig};
+use crate::sharpen::{deblur_document_image, DeblurConfig};
 use crate::types::{ImageBuffer, PixelFormat};
 
 /// Clockwise 90-degree-multiple rotation applied to normalize sideways or inverted scans.
@@ -71,12 +75,18 @@ pub struct OcrPreprocessConfig {
     pub remove_dark_margins: bool,
     /// Flatten keystone camera perspective when outer page quad is trapezoidal (`2.1.2`).
     pub rectify_perspective: bool,
+    /// Gently dewarp cylindrical book-spine / page-curl baseline curvature (`6.2.1`).
+    pub dewarp_book_spine: bool,
     /// Apply edge-preserving noise removal.
     pub denoise: bool,
+    /// Suppress faint reverse-side duplex show-through toward paper white (`6.2.1`).
+    pub suppress_bleed_through: bool,
     /// Normalize uneven paper background / illumination.
     pub normalize_background: bool,
     /// Remove directional shadows (uses morphological illumination normalization).
     pub remove_shadows: bool,
+    /// Apply non-hallucinatory edge-variance-gated optical deblurring (`6.2.1`).
+    pub deblur: bool,
     /// Stretch document contrast & white-balance text regions.
     pub enhance_contrast: bool,
     /// Synthesize clean `#FFFFFF` paper background via Sauvola gating while keeping ink anti-aliased (`2.2.1`).
@@ -95,9 +105,12 @@ impl Default for OcrPreprocessConfig {
             auto_crop_page: true,
             remove_dark_margins: true,
             rectify_perspective: true,
+            dewarp_book_spine: true,
             denoise: true,
+            suppress_bleed_through: true,
             normalize_background: true,
             remove_shadows: true,
+            deblur: true,
             enhance_contrast: true,
             whiten_background: true,
             adaptive_threshold: false,
@@ -108,9 +121,9 @@ impl Default for OcrPreprocessConfig {
 
 impl OcrPreprocessConfig {
     /// Geometry-and-orientation default stage (`2.1.1`–`2.1.2`): auto `0°/90°/180°/270°` coarse
-    /// orientation, fine projection deskew, and auto page-border crop / dark-gutter removal /
-    /// perspective flattening (with clean-page fallback), while deferring illumination and
-    /// clean-white `#FFFFFF` synthesis.
+    /// orientation, fine projection deskew, book-spine dewarp, and auto page-border crop /
+    /// dark-gutter removal / perspective flattening (with clean-page fallback), while deferring
+    /// illumination and clean-white `#FFFFFF` synthesis.
     #[must_use]
     pub const fn geometry_and_orientation_defaults() -> Self {
         Self {
@@ -119,9 +132,12 @@ impl OcrPreprocessConfig {
             auto_crop_page: true,
             remove_dark_margins: true,
             rectify_perspective: true,
+            dewarp_book_spine: true,
             denoise: false,
+            suppress_bleed_through: false,
             normalize_background: false,
             remove_shadows: false,
+            deblur: false,
             enhance_contrast: false,
             whiten_background: false,
             adaptive_threshold: false,
@@ -129,10 +145,10 @@ impl OcrPreprocessConfig {
         }
     }
 
-    /// Full geometry + illumination + clean-white `#FFFFFF` OCR restoration defaults (`2.2.1`):
-    /// orientation + deskew + border/gutter/perspective crop + van Herk shadow removal +
-    /// white-balance/Sauvola `#FFFFFF` synthesis with color-photo protection (`denoise`/`Sauvola`
-    /// binary off so typography remains smoothly anti-aliased for neural OCR).
+    /// Full geometry + book-spine dewarp + illumination + bleed suppression + deblur +
+    /// clean-white `#FFFFFF` OCR restoration defaults (`2.2.1` + `6.2.1`):
+    /// preserves sharp typography and faint thin diagram arcs while lifting warm cast,
+    /// cast shadows, and reverse-page show-through toward `#FFFFFF`.
     #[must_use]
     pub const fn restoration_defaults() -> Self {
         Self {
@@ -141,9 +157,12 @@ impl OcrPreprocessConfig {
             auto_crop_page: true,
             remove_dark_margins: true,
             rectify_perspective: true,
+            dewarp_book_spine: true,
             denoise: false,
+            suppress_bleed_through: true,
             normalize_background: true,
             remove_shadows: true,
+            deblur: true,
             enhance_contrast: true,
             whiten_background: true,
             adaptive_threshold: false,
@@ -223,6 +242,12 @@ pub struct OcrPreprocessResult {
     pub applied_perspective_rectification: bool,
     /// `true` if dark outer margin or book-spine gutter strips were trimmed (`2.1.2`).
     pub applied_gutter_trim: bool,
+    /// `true` if cylindrical book-spine / page-curl dewarping was applied (`6.2.1`).
+    pub applied_book_dewarp: bool,
+    /// Number of duplex show-through bleed pixels suppressed (`6.2.1`).
+    pub bleed_pixels_suppressed: usize,
+    /// Number of edge-gated pixels sharpened by optical deblurring (`6.2.1`).
+    pub deblurred_pixels: usize,
     /// Fraction of pixels synthesized to crisp `#FFFFFF` paper (`0.0..=1.0`).
     pub synthesized_white_bg_ratio: f64,
     /// Fraction of image tiles preserved as color/photo regions (`0.0..=1.0`).
@@ -718,9 +743,20 @@ pub fn preprocess_for_ocr(
         stages_executed.push("illumination");
     }
 
-    // Capture illumination-normalized, geometry-aligned color reference BEFORE white-balance /
-    // contrast / `#FFFFFF` Sauvola synthesis so shadowed photos/stamps are shadow-free AND keep
-    // vibrant full RGB color untouched across text whitening/binarization.
+    // 5a. Gentle cylindrical book-spine / page-curl dewarp after shadow flattening (clean fallback on flat scans).
+    let mut applied_book_dewarp = false;
+    if config.dewarp_book_spine {
+        cancel.check("ocr_preprocess_book_dewarp")?;
+        let dewarp = dewarp_book_spine(&current, &BookDewarpConfig::default(), limits, cancel)?;
+        current = dewarp.image;
+        applied_book_dewarp = dewarp.applied_dewarp;
+        if applied_book_dewarp {
+            stages_executed.push("book_spine_dewarp");
+        }
+    }
+
+    // Capture illumination-normalized, dewarped color reference BEFORE bleed suppression /
+    // white-balance / `#FFFFFF` Sauvola synthesis so shadowed photos/stamps stay intact.
     let aligned_color_ref = if config.preserve_color_regions {
         Some(current.clone())
     } else {
@@ -729,6 +765,31 @@ pub fn preprocess_for_ocr(
     let color_mask = aligned_color_ref
         .as_ref()
         .map(|ref_img| detect_color_photo_mask(ref_img, 24));
+
+    // 5b. Stronger duplex reverse-side bleed/show-through suppression toward local paper tone
+    // (preserves paper chromatic white-point for downstream WB + `#FFFFFF` synthesis).
+    let mut bleed_pixels_suppressed = 0usize;
+    if config.suppress_bleed_through {
+        cancel.check("ocr_preprocess_bleed_suppress")?;
+        let bleed_cfg = BleedSuppressionConfig {
+            target_paper_luma: None,
+            ..BleedSuppressionConfig::default()
+        };
+        let bleed_res = suppress_bleed_through(&current, &bleed_cfg, cancel)?;
+        current = bleed_res.image;
+        bleed_pixels_suppressed = bleed_res.report.bleed_pixels_suppressed;
+        stages_executed.push("suppress_bleed_through");
+    }
+
+    // 5c. Non-hallucinatory edge-variance-gated deblurring before Sauvola whitening.
+    let mut deblurred_pixels = 0usize;
+    if config.deblur && !config.adaptive_threshold {
+        cancel.check("ocr_preprocess_deblur")?;
+        let deb = deblur_document_image(&current, &DeblurConfig::default(), cancel)?;
+        current = deb.image;
+        deblurred_pixels = deb.report.pixels_deblurred;
+        stages_executed.push("deblur");
+    }
 
     // 6. Optional contrast/white-balance + Sauvola `#FFFFFF` synthesis or hard adaptive thresholding.
     let mut synthesized_white_bg_ratio = 0.0f64;
@@ -792,6 +853,9 @@ pub fn preprocess_for_ocr(
         applied_crop_bounds,
         applied_perspective_rectification,
         applied_gutter_trim,
+        applied_book_dewarp,
+        bleed_pixels_suppressed,
+        deblurred_pixels,
         synthesized_white_bg_ratio,
         preserved_color_region_ratio,
         stages_executed,
@@ -890,9 +954,12 @@ mod tests {
             auto_crop_page: false,
             remove_dark_margins: false,
             rectify_perspective: false,
+            dewarp_book_spine: false,
             denoise: true,
+            suppress_bleed_through: true,
             normalize_background: true,
             remove_shadows: true,
+            deblur: false,
             enhance_contrast: false,
             whiten_background: false,
             adaptive_threshold: true,
@@ -1092,6 +1159,66 @@ mod tests {
             "blue diagram washed out: {:?}",
             &out.image.data[diag_off..diag_off + 3]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn restoration_defaults_suppresses_bleed_deblurs_and_preserves_crisp_diagram_strokes(
+    ) -> DocIntelResult<()> {
+        let cancel = CancelToken::new();
+        let limits = ResourceLimits::desktop_default();
+        let w = 240u32;
+        let h = 200u32;
+        let mut rgb = vec![238u8; (w * h * 3) as usize];
+        // Diffuse mirrored reverse-page show-through blotches across paper (`luma = 186`).
+        for y in 20..180u32 {
+            for x in 20..220u32 {
+                if ((x / 18) + (y / 22)) % 2 == 0 {
+                    let off = ((y * w + x) * 3) as usize;
+                    rgb[off] = 188;
+                    rgb[off + 1] = 186;
+                    rgb[off + 2] = 180;
+                }
+            }
+        }
+        // Dark headline text block
+        for y in 36..48u32 {
+            for x in 32..200u32 {
+                if (x / 8) % 4 != 0 {
+                    let off = ((y * w + x) * 3) as usize;
+                    rgb[off] = 28;
+                    rgb[off + 1] = 28;
+                    rgb[off + 2] = 28;
+                }
+            }
+        }
+        // Thin crisp gray diagram ellipse boundary line (luma = 152) in middle
+        for x in 60..180u32 {
+            let off = ((110 * w + x) * 3) as usize;
+            rgb[off] = 152;
+            rgb[off + 1] = 152;
+            rgb[off + 2] = 152;
+        }
+        let img = ImageBuffer::new(w, h, PixelFormat::Rgb8, rgb, None)?;
+        let out = preprocess_for_ocr(
+            &img,
+            &OcrPreprocessConfig::restoration_defaults(),
+            &limits,
+            &cancel,
+        )?;
+        assert!(out.stages_executed.contains(&"suppress_bleed_through"));
+        assert!(out.stages_executed.contains(&"deblur"));
+        assert!(out.bleed_pixels_suppressed > 1_000);
+        // Bleed blotch background lifts to clean #FFFFFF
+        let bleed_spot = ((150 * w + 100) * 3) as usize;
+        assert!(
+            out.image.data[bleed_spot] >= 250,
+            "expected bleed lifted to white, got {}",
+            out.image.data[bleed_spot]
+        );
+        // Thin diagram line stays visibly darker than paper
+        let diag_px = out.image.data[((110 * w + 120) * 3) as usize];
+        assert!(diag_px <= 175, "diagram stroke erased: {diag_px}");
         Ok(())
     }
 }

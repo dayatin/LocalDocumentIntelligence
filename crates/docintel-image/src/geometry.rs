@@ -77,6 +77,49 @@ pub struct DeskewResult {
     pub applied_rotation: bool,
 }
 
+/// Configuration for gentle cylindrical book-spine / page-curl dewarping (`6.2.1`).
+///
+/// Tracks smooth non-linear vertical baseline curvature across vertical page strips and
+/// leaves flat or cleanly deskewed scans strictly untouched via fallback gates.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BookDewarpConfig {
+    /// Number of vertical strips sampled across page width (`8..=24`, default `16`).
+    pub num_strips: usize,
+    /// Minimum peak non-linear vertical curl (in pixels) required to trigger warp (default `2.2`).
+    pub min_apply_curl_px: f32,
+    /// Maximum allowed vertical warp as a fraction of image height (`0.005..=0.06`, default `0.035`).
+    pub max_curl_height_ratio: f32,
+    /// Minimum adjacent strip normalized cross-correlation confidence (`0.2..=0.9`, default `0.52`).
+    pub min_strip_correlation: f32,
+    /// Minimum cubic-polynomial fit `R^2` required to avoid warping irregular diagrams/drawings (`0.3..=0.95`, default `0.68`).
+    pub min_curve_r2: f32,
+}
+
+impl Default for BookDewarpConfig {
+    fn default() -> Self {
+        Self {
+            num_strips: 16,
+            min_apply_curl_px: 2.2,
+            max_curl_height_ratio: 0.035,
+            min_strip_correlation: 0.52,
+            min_curve_r2: 0.68,
+        }
+    }
+}
+
+/// Result and telemetry returned by [`dewarp_book_spine`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct BookDewarpResult {
+    /// Dewarped output buffer (exact clone of input when page is flat or curve confidence is low).
+    pub image: ImageBuffer,
+    /// Peak non-linear vertical baseline displacement estimated across width (pixels).
+    pub estimated_max_curl_px: f32,
+    /// Polynomial fit `R^2` score (`0.0..=1.0`).
+    pub curve_fit_r2: f32,
+    /// `true` if vertical cylindrical dewarp resampling was applied.
+    pub applied_dewarp: bool,
+}
+
 /// Configuration for automatic page-border cropping, dark-margin/book-gutter removal, and
 /// perspective flattening (`2.1.2`).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -673,6 +716,347 @@ pub fn rotate_image_subpixel(
     )
 }
 
+/// Estimates and gently corrects cylindrical book-spine / page-curl baseline curvature (`6.2.1`).
+///
+/// Flat pages, pure affine tilts, diagrams, or low-confidence scans fall back safely with
+/// `applied_dewarp = false` and exact original pixels preserved.
+pub fn dewarp_book_spine(
+    image: &ImageBuffer,
+    config: &BookDewarpConfig,
+    limits: &ResourceLimits,
+    cancel: &CancelToken,
+) -> DocIntelResult<BookDewarpResult> {
+    cancel.check("book_dewarp_start")?;
+    limits.validate_image_dimensions(image.width, image.height)?;
+    let num_strips = config.num_strips.clamp(8, 24);
+    let w = image.width as usize;
+    let h = image.height as usize;
+
+    let clean_fallback = |max_curl: f32, r2: f32| BookDewarpResult {
+        image: image.clone(),
+        estimated_max_curl_px: max_curl,
+        curve_fit_r2: r2,
+        applied_dewarp: false,
+    };
+
+    if w < 96 || h < 64 {
+        return Ok(clean_fallback(0.0, 0.0));
+    }
+
+    // Downsample luma up to ~560px longest edge so curl estimation finishes in ~2 ms
+    // while keeping subpixel strip-correlation accuracy cleanly within +/-0.2 px.
+    let full_gray = image.to_gray8();
+    let (ds_w, ds_h, ds_gray, scale_y) = if w.max(h) > 560 {
+        let (dw, dh, buf) = downsample_luma_area(&full_gray, image.width, image.height, 560);
+        (dw, dh, buf, (h as f64) / (dh.max(1) as f64))
+    } else {
+        (w, h, full_gray, 1.0)
+    };
+    let otsu = otsu_threshold(&ds_gray);
+    let ink_thresh = otsu.min(205);
+
+    // Ignore narrow outer edge strips so borders/binding edges do not skew strip correlations.
+    let x_start = ds_w / 24;
+    let x_end = ds_w.saturating_sub(ds_w / 24);
+    let span_w = x_end.saturating_sub(x_start);
+    if span_w < num_strips * 3 || ds_h < 32 {
+        return Ok(clean_fallback(0.0, 0.0));
+    }
+
+    let mut strip_profiles: Vec<Vec<f32>> = Vec::with_capacity(num_strips);
+    let mut strip_centers_u: Vec<f64> = Vec::with_capacity(num_strips);
+    let mut strip_active: Vec<bool> = Vec::with_capacity(num_strips);
+    let mut strip_means: Vec<f64> = Vec::with_capacity(num_strips);
+
+    for s in 0..num_strips {
+        let sx0 = x_start + (s * span_w) / num_strips;
+        let sx1 = x_start + ((s + 1) * span_w) / num_strips;
+        let sw = sx1.saturating_sub(sx0).max(1) as f32;
+        let cx = 0.5 * ((sx0 + sx1) as f64);
+        strip_centers_u.push(2.0 * (cx / (ds_w as f64)) - 1.0);
+
+        let mut prof = vec![0.0f32; ds_h];
+        let mut total_ink = 0.0f64;
+        for (y, row_acc) in prof.iter_mut().enumerate() {
+            let row = &ds_gray[y * ds_w + sx0..y * ds_w + sx1];
+            let count = row.iter().filter(|&&v| v <= ink_thresh).count() as f32;
+            let density = count / sw;
+            *row_acc = density;
+            total_ink += f64::from(density);
+        }
+        let mean = total_ink / (ds_h as f64);
+        // Require non-trivial but non-solid text density in active strips.
+        let active = (0.003..=0.45).contains(&mean);
+        strip_means.push(mean);
+        strip_active.push(active);
+        strip_profiles.push(prof);
+    }
+
+    let max_step = ((ds_h as f32) * config.max_curl_height_ratio / 4.0)
+        .round()
+        .clamp(2.0, 10.0) as isize;
+    let mut rel_y = vec![0.0f64; num_strips];
+    let mut strip_conf = vec![0.0f64; num_strips];
+    strip_conf[0] = if strip_active[0] { 1.0 } else { 0.0 };
+
+    let y_margin = (ds_h / 12).max(max_step as usize + 1);
+    if y_margin * 2 >= ds_h {
+        return Ok(clean_fallback(0.0, 0.0));
+    }
+
+    let mut valid_links = 0usize;
+    for s in 0..(num_strips - 1) {
+        if s % 4 == 0 {
+            cancel.check("book_dewarp_correlate")?;
+        }
+        if !strip_active[s] || !strip_active[s + 1] {
+            rel_y[s + 1] = rel_y[s];
+            continue;
+        }
+        let a = &strip_profiles[s];
+        let b = &strip_profiles[s + 1];
+        let ma = strip_means[s] as f32;
+        let mb = strip_means[s + 1] as f32;
+
+        let mut best_dy = 0isize;
+        let mut best_corr = -1.0f64;
+        let mut zero_corr = 0.0f64;
+        let mut corr_scores = Vec::with_capacity((2 * max_step + 1) as usize);
+
+        for dy in -max_step..=max_step {
+            let b_start = (y_margin as isize + dy) as usize;
+            let b_end = (ds_h as isize - y_margin as isize + dy) as usize;
+            let mut num = 0.0f64;
+            let mut da2 = 0.0f64;
+            let mut db2 = 0.0f64;
+            for (&av, &bv) in a[y_margin..(ds_h - y_margin)]
+                .iter()
+                .zip(b[b_start..b_end].iter())
+            {
+                let va = f64::from(av - ma);
+                let vb = f64::from(bv - mb);
+                num += va * vb;
+                da2 += va * va;
+                db2 += vb * vb;
+            }
+            let denom = (da2 * db2).sqrt();
+            let corr = if denom > 1e-6 { num / denom } else { 0.0 };
+            if dy == 0 {
+                zero_corr = corr;
+            }
+            corr_scores.push((dy, corr));
+            if corr > best_corr {
+                best_corr = corr;
+                best_dy = dy;
+            }
+        }
+
+        // Refine peak via 3-point quadratic subpixel interpolation.
+        let mut refined_dy = best_dy as f64;
+        if let Some(pos) = corr_scores.iter().position(|&(d, _)| d == best_dy) {
+            if pos > 0 && pos + 1 < corr_scores.len() {
+                let c0 = corr_scores[pos - 1].1;
+                let c1 = corr_scores[pos].1;
+                let c2 = corr_scores[pos + 1].1;
+                let den = c0 - 2.0 * c1 + c2;
+                if den.abs() > 1e-9 {
+                    refined_dy += (0.5 * (c0 - c2) / den).clamp(-0.5, 0.5);
+                }
+            }
+        }
+        // Keep exact zero step if off-zero offers negligible gain (avoids jitter on flat scans).
+        if best_corr <= zero_corr + 0.008 {
+            refined_dy = 0.0;
+        }
+
+        if best_corr >= f64::from(config.min_strip_correlation) {
+            rel_y[s + 1] = rel_y[s] + refined_dy * scale_y;
+            strip_conf[s + 1] = best_corr;
+            valid_links += 1;
+        } else {
+            rel_y[s + 1] = rel_y[s];
+            strip_conf[s + 1] = 0.0;
+        }
+    }
+
+    if valid_links < (num_strips / 2).max(5) {
+        return Ok(clean_fallback(0.0, 0.0));
+    }
+
+    // Orthogonalize against global linear slope + offset so affine tilt is untouched.
+    let mut sw = 0.0f64;
+    let mut su = 0.0f64;
+    let mut sy = 0.0f64;
+    let mut suu = 0.0f64;
+    let mut suy = 0.0f64;
+    for s in 0..num_strips {
+        let wt = strip_conf[s];
+        if wt <= 0.0 {
+            continue;
+        }
+        let u = strip_centers_u[s];
+        let y = rel_y[s];
+        sw += wt;
+        su += wt * u;
+        sy += wt * y;
+        suu += wt * u * u;
+        suy += wt * u * y;
+    }
+    if sw <= 1.0 {
+        return Ok(clean_fallback(0.0, 0.0));
+    }
+    let denom = sw * suu - su * su;
+    let (slope, intercept) = if denom.abs() > 1e-9 {
+        let m = (sw * suy - su * sy) / denom;
+        let b = (sy - m * su) / sw;
+        (m, b)
+    } else {
+        (0.0, sy / sw)
+    };
+
+    let pure_curl: Vec<f64> = (0..num_strips)
+        .map(|s| rel_y[s] - (slope * strip_centers_u[s] + intercept))
+        .collect();
+
+    // Fit smooth cubic polynomial `c0 + c1*u + c2*u^2 + c3*u^3` to pure_curl.
+    let Some(coeffs) = fit_weighted_cubic_polynomial(&strip_centers_u, &pure_curl, &strip_conf)
+    else {
+        return Ok(clean_fallback(0.0, 0.0));
+    };
+
+    // Measure R^2 goodness of fit over active strips.
+    let mut ss_res = 0.0f64;
+    let mut ss_tot = 0.0f64;
+    let mean_curl = {
+        let mut s_num = 0.0f64;
+        for (i, &c) in pure_curl.iter().enumerate() {
+            s_num += strip_conf[i] * c;
+        }
+        s_num / sw
+    };
+    for (i, &c) in pure_curl.iter().enumerate() {
+        let wt = strip_conf[i];
+        if wt <= 0.0 {
+            continue;
+        }
+        let u = strip_centers_u[i];
+        let pred = coeffs[0] + u * (coeffs[1] + u * (coeffs[2] + u * coeffs[3]));
+        ss_res += wt * (c - pred).powi(2);
+        ss_tot += wt * (c - mean_curl).powi(2);
+    }
+    let r2 = if ss_tot > 1e-9 {
+        (1.0 - ss_res / ss_tot).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+
+    let max_allowed = (h as f64) * f64::from(config.max_curl_height_ratio.clamp(0.005, 0.06));
+    let mut col_shifts = Vec::with_capacity(w);
+    let mut max_abs_curl = 0.0f64;
+    for dx in 0..w {
+        let u = 2.0 * ((dx as f64 + 0.5) / (w as f64)) - 1.0;
+        let shift = (coeffs[0] + u * (coeffs[1] + u * (coeffs[2] + u * coeffs[3])))
+            .clamp(-max_allowed, max_allowed);
+        let mag = shift.abs();
+        if mag > max_abs_curl {
+            max_abs_curl = mag;
+        }
+        col_shifts.push(shift);
+    }
+
+    if (max_abs_curl as f32) < config.min_apply_curl_px || (r2 as f32) < config.min_curve_r2 {
+        return Ok(clean_fallback(max_abs_curl as f32, r2 as f32));
+    }
+
+    // Apply vertical columnar resampling preserving clean margins via border fill.
+    let ch = image.format.channels();
+    let bg = estimate_border_fill(image);
+    let max_y_f = f64::from(image.height.saturating_sub(1));
+    let mut out = vec![0u8; w * h * ch];
+
+    for dy in 0..h {
+        if dy % 128 == 0 {
+            cancel.check("book_dewarp_resample")?;
+        }
+        let row_off = dy * w * ch;
+        let dy_f = dy as f64;
+        for (dx, &shift_y) in col_shifts.iter().enumerate() {
+            let sy = dy_f + shift_y;
+            let px_off = row_off + dx * ch;
+            if sy >= 0.0 && sy <= max_y_f {
+                sample_bilinear_into(image, dx as f64, sy, &mut out[px_off..px_off + ch]);
+            } else {
+                out[px_off..px_off + ch].copy_from_slice(&bg[..ch]);
+            }
+        }
+    }
+
+    let dewarped = ImageBuffer::new(
+        image.width,
+        image.height,
+        image.format,
+        out,
+        image.header.clone(),
+    )?;
+    Ok(BookDewarpResult {
+        image: dewarped,
+        estimated_max_curl_px: max_abs_curl as f32,
+        curve_fit_r2: r2 as f32,
+        applied_dewarp: true,
+    })
+}
+
+fn fit_weighted_cubic_polynomial(u: &[f64], y: &[f64], w: &[f64]) -> Option<[f64; 4]> {
+    let mut mat = [[0.0f64; 5]; 4];
+    for ((&ui, &yi), &wi) in u.iter().zip(y.iter()).zip(w.iter()) {
+        if wi <= 0.0 {
+            continue;
+        }
+        let basis = [1.0, ui, ui * ui, ui * ui * ui];
+        for r in 0..4 {
+            for c in 0..4 {
+                mat[r][c] += wi * basis[r] * basis[c];
+            }
+            mat[r][4] += wi * basis[r] * yi;
+        }
+    }
+
+    for col in 0..4 {
+        let mut pivot_row = col;
+        let mut max_val = mat[col][col].abs();
+        for (r, row) in mat.iter().enumerate().skip(col + 1) {
+            if row[col].abs() > max_val {
+                max_val = row[col].abs();
+                pivot_row = r;
+            }
+        }
+        if max_val <= 1e-9 || !max_val.is_finite() {
+            return None;
+        }
+        if pivot_row != col {
+            mat.swap(col, pivot_row);
+        }
+        let pivot = mat[col][col];
+        for val in &mut mat[col][col..5] {
+            *val /= pivot;
+        }
+        for r in 0..4 {
+            if r == col {
+                continue;
+            }
+            let factor = mat[r][col];
+            if factor.abs() <= 1e-12 {
+                continue;
+            }
+            for c in col..5 {
+                mat[r][c] -= factor * mat[col][c];
+            }
+        }
+    }
+
+    Some([mat[0][4], mat[1][4], mat[2][4], mat[3][4]])
+}
+
 /// Evaluates horizontal projection profile variance for candidate clockwise skew `deg`.
 ///
 /// Testing candidate skew `deg`: applies counter-clockwise deskew rotation by `-deg` (`rad = -deg`),
@@ -1039,6 +1423,67 @@ mod tests {
         assert!(
             center_left_px > 180,
             "expected light paper edge after crop/flatten, got {center_left_px}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn book_spine_dewarp_flattens_curved_baselines_and_skips_flat_scans() -> DocIntelResult<()> {
+        let limits = ResourceLimits::desktop_default();
+        let cancel = CancelToken::new();
+        let cfg = BookDewarpConfig::default();
+
+        // 1. Clean flat document triggers exact no-op fallback.
+        let clean = build_synthetic_text_page(360, 440)?;
+        let flat_out = dewarp_book_spine(&clean, &cfg, &limits, &cancel)?;
+        assert!(!flat_out.applied_dewarp);
+        assert_eq!(flat_out.image.data, clean.data);
+
+        // 2. Curved book-spine page where lines bow downward near the center/spine gutter.
+        let (w, h) = (360usize, 440usize);
+        let mut curved_rgb = vec![248u8; w * h * 3];
+        for line in 0..10usize {
+            let base_y = 48.0 + (line as f64) * 34.0;
+            for x in 24..(w - 24) {
+                let u = 2.0 * ((x as f64) / (w as f64)) - 1.0;
+                // Spine dips smoothly downward in the center by 10 px (`10 * (1 - u^2)`).
+                let bow = 10.0 * (1.0 - u * u);
+                let cy = (base_y + bow).round() as usize;
+                for dy in 0..6usize {
+                    let yy = cy + dy;
+                    if yy < h && (x / 8) % 5 != 0 {
+                        let off = (yy * w + x) * 3;
+                        curved_rgb[off] = 22;
+                        curved_rgb[off + 1] = 22;
+                        curved_rgb[off + 2] = 22;
+                    }
+                }
+            }
+        }
+        let curved_img = ImageBuffer::new(w as u32, h as u32, PixelFormat::Rgb8, curved_rgb, None)?;
+        let row_energy = |img: &ImageBuffer| -> f64 {
+            let g = img.to_gray8();
+            let mut sum2 = 0.0f64;
+            for y in 0..h {
+                let cnt = g[y * w..(y + 1) * w].iter().filter(|&&v| v < 140).count() as f64;
+                sum2 += cnt * cnt;
+            }
+            sum2
+        };
+        let energy_before = row_energy(&curved_img);
+        let dewarped = dewarp_book_spine(&curved_img, &cfg, &limits, &cancel)?;
+        let energy_after = row_energy(&dewarped.image);
+
+        assert!(
+            dewarped.applied_dewarp,
+            "expected curved book baselines to trigger dewarp (curl={:.2}, r2={:.3})",
+            dewarped.estimated_max_curl_px, dewarped.curve_fit_r2
+        );
+        assert!(dewarped.estimated_max_curl_px >= 6.0);
+        assert!(dewarped.curve_fit_r2 >= 0.75);
+        assert!(
+            energy_after > energy_before * 1.15,
+            "dewarped baselines must sharpen horizontal projection variance: before={energy_before:.1}, after={energy_after:.1}"
         );
         Ok(())
     }
