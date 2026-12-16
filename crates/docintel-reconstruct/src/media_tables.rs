@@ -19,7 +19,10 @@ use docintel_types::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::ir_builder::{is_full_page_scan_bbox, validate_document_ir};
+use crate::ir_builder::{
+    is_figure_caption_text, is_full_page_scan_bbox, sort_and_index_blocks,
+    suppress_text_blocks_inside_figures, validate_document_ir,
+};
 
 /// Configuration governing embedded figure preservation, scanned diagram cropping, and table layout (`REQ-REC-004`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -277,7 +280,7 @@ pub fn preserve_pdf_images_to_blobs(
             });
         }
 
-        reindex_page_blocks(&mut page.blocks);
+        absorb_internal_figure_labels(&mut page.blocks);
     }
 
     Ok(preserved)
@@ -802,47 +805,16 @@ pub fn detect_and_crop_page_diagrams_aligned(
     Ok(preserved)
 }
 
-/// Removes short isolated label blocks (`"Artificial Intelligence"`, `"Discriminative"`, node names,
-/// axis ticks) already captured verbatim inside an overlapping [`BlockKind::Figure`] image so clean
-/// reconstructed pages do not duplicate internal diagram labels outside the graphic, then sorts and
-/// re-indexes `blocks` in top-to-bottom reading order (`6.1.1`).
+/// Removes standalone OCR/inferred label blocks (e.g., `"Artificial Intelligence"`,
+/// `"Discriminative"`, node names, axis ticks) whose centers or majority area sit inside an
+/// emitted [`BlockKind::Figure`] image so clean reconstructed pages do not duplicate internal
+/// diagram labels outside the graphic, then sorts and re-indexes `blocks` in top-to-bottom
+/// reading order (`6.1.1`, `15.2.2`).
 pub fn absorb_internal_figure_labels(blocks: &mut Vec<BlockIr>) {
-    let figure_boxes: Vec<NormalizedBBox> = blocks
-        .iter()
-        .filter_map(|b| match b.kind {
-            BlockKind::Figure { .. } if !is_full_page_scan_bbox(&b.bbox) => Some(b.bbox),
-            _ => None,
-        })
-        .collect();
-    if !figure_boxes.is_empty() {
-        blocks.retain(|blk| {
-            if matches!(blk.kind, BlockKind::Figure { .. })
-                || !is_short_candidate_diagram_label(blk)
-            {
-                return true;
-            }
-            let blk_area = (blk.bbox.width() * blk.bbox.height()).max(1e-6);
-            let inside_figure = figure_boxes.iter().any(|fig| {
-                let ix0 = blk.bbox.x0.max(fig.x0);
-                let iy0 = blk.bbox.y0.max(fig.y0);
-                let ix1 = blk.bbox.x1.min(fig.x1);
-                let iy1 = blk.bbox.y1.min(fig.y1);
-                if ix1 <= ix0 || iy1 <= iy0 {
-                    return false;
-                }
-                let inter_area = (ix1 - ix0) * (iy1 - iy0);
-                (inter_area / blk_area) >= 0.55
-            });
-            !inside_figure
-        });
+    let removed = suppress_text_blocks_inside_figures(blocks);
+    if removed == 0 {
+        sort_and_index_blocks(blocks);
     }
-    blocks.sort_by(|a, b| {
-        a.bbox
-            .y0
-            .total_cmp(&b.bbox.y0)
-            .then_with(|| a.bbox.x0.total_cmp(&b.bbox.x0))
-    });
-    reindex_page_blocks(blocks);
 }
 
 /// Normalizes every `BlockKind::Table` in `doc` so cell spans (`row_span`/`col_span`) fit cleanly
@@ -1079,24 +1051,6 @@ fn extract_block_text(blk: &BlockIr) -> String {
             String::new()
         }
     }
-}
-
-fn is_figure_caption_text(raw: &str) -> bool {
-    let lower = raw.trim().to_ascii_lowercase();
-    for prefix in [
-        "figure ", "fig. ", "fig ", "diagram ", "chart ", "exhibit ", "graph ",
-    ] {
-        if let Some(rest) = lower.strip_prefix(prefix) {
-            let r = rest.trim_start();
-            if r.chars()
-                .next()
-                .is_some_and(|c| c.is_ascii_digit() || c == ':' || c == '(')
-            {
-                return true;
-            }
-        }
-    }
-    false
 }
 
 fn is_short_candidate_diagram_label(blk: &BlockIr) -> bool {
@@ -1367,12 +1321,6 @@ fn normalize_weights_with_floor(raw: &[f32], floor: f32) -> Vec<f32> {
         w.fill(uniform);
     }
     w
-}
-
-fn reindex_page_blocks(blocks: &mut [BlockIr]) {
-    for (idx, blk) in blocks.iter_mut().enumerate() {
-        blk.reading_order = u32::try_from(idx).unwrap_or(u32::MAX);
-    }
 }
 
 #[cfg(test)]

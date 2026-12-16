@@ -25,8 +25,9 @@ pub use docx_emitter::{
 };
 pub use html_emitter::{emit_reconstructed_html, EmittedHtmlArtifact, HtmlEmitConfig};
 pub use ir_builder::{
-    deserialize_document_ir, is_full_page_scan_bbox, serialize_document_ir_pretty,
-    summarize_document_provenance, validate_document_ir, DocumentIrBuilder, IrBuildConfig,
+    deserialize_document_ir, is_figure_caption_text, is_full_page_scan_bbox,
+    serialize_document_ir_pretty, summarize_document_provenance,
+    suppress_text_blocks_inside_figures, validate_document_ir, DocumentIrBuilder, IrBuildConfig,
     IrProvenanceSummary, PageIrSource,
 };
 pub use media_tables::{

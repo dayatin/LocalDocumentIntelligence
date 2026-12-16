@@ -701,6 +701,7 @@ fn build_hybrid_page(
     }
 
     sort_and_index_blocks(&mut direct_blocks);
+    let _ = suppress_text_blocks_inside_figures(&mut direct_blocks);
     Ok(PageIr {
         index: page_index,
         width_pt,
@@ -708,6 +709,113 @@ fn build_hybrid_page(
         rotation_deg,
         blocks: direct_blocks,
     })
+}
+
+/// Returns `true` when `raw` matches a figure/diagram/chart/table caption prefix (e.g.
+/// `"Figure 1.1: ..."`, `"Fig. 2 ..."`, `"Table 1: ..."`), preventing accidental suppression even
+/// if an emitted `Figure` boundary expands close to the caption line (`15.2.2`).
+#[must_use]
+pub fn is_figure_caption_text(raw: &str) -> bool {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower.is_empty() || lower.chars().count() > 240 {
+        return false;
+    }
+    for prefix in [
+        "figure ", "fig. ", "fig ", "table ", "diagram ", "chart ", "exhibit ", "graph ", "plate ",
+    ] {
+        if let Some(rest) = lower.strip_prefix(prefix) {
+            let r = rest.trim_start();
+            if r.chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_digit() || c == ':' || c == '(')
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Suppresses standalone OCR/inferred `Paragraph` (and isolated diagram `Heading`) blocks whose
+/// center or majority area falls inside an emitted sub-page `BlockKind::Figure` bounding box
+/// (such as internal Venn labels `"Artificial Intelligence"`, `"Machine Learning"`, `"Discriminative"`,
+/// `"Generative"`), while strictly preserving external captions and surrounding body prose (`15.2.2`).
+pub fn suppress_text_blocks_inside_figures(blocks: &mut Vec<BlockIr>) -> usize {
+    let figure_boxes: Vec<NormalizedBBox> = blocks
+        .iter()
+        .filter_map(|b| match b.kind {
+            BlockKind::Figure { .. } if !is_full_page_scan_bbox(&b.bbox) => Some(b.bbox),
+            _ => None,
+        })
+        .collect();
+    if figure_boxes.is_empty() {
+        return 0;
+    }
+
+    let before_len = blocks.len();
+    blocks.retain(|blk| {
+        if !matches!(
+            blk.kind,
+            BlockKind::Paragraph { .. } | BlockKind::Heading { .. }
+        ) {
+            return true;
+        }
+        // Native digital vector annotations overlaid on a PDF graphic stay intact.
+        if blk.provenance == Provenance::RecoveredDirect {
+            return true;
+        }
+        let text = match &blk.kind {
+            BlockKind::Heading { spans, .. } | BlockKind::Paragraph { spans } => spans
+                .iter()
+                .map(|s| s.text.trim())
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" "),
+            _ => String::new(),
+        };
+        let trimmed = text.trim();
+        if trimmed.is_empty()
+            || is_figure_caption_text(trimmed)
+            || trimmed.starts_with("- ")
+            || trimmed.starts_with("• ")
+            || trimmed.starts_with("* ")
+        {
+            return true;
+        }
+
+        let blk_w = blk.bbox.width();
+        let blk_h = blk.bbox.height();
+        let blk_area = (blk_w * blk_h).max(1e-6);
+        let cx = (blk.bbox.x0 + blk.bbox.x1) * 0.5;
+        let cy = (blk.bbox.y0 + blk.bbox.y1) * 0.5;
+
+        let inside_figure = figure_boxes.iter().any(|fig| {
+            // Protect multi-column / wide body paragraphs or prose extending below a figure.
+            if blk_w > fig.width() + 0.08 || blk.bbox.y1 > fig.y1 + 0.020 {
+                return false;
+            }
+            let center_inside = cx >= fig.x0 && cx <= fig.x1 && cy >= fig.y0 && cy <= fig.y1;
+            if center_inside {
+                return true;
+            }
+            let ix0 = blk.bbox.x0.max(fig.x0);
+            let iy0 = blk.bbox.y0.max(fig.y0);
+            let ix1 = blk.bbox.x1.min(fig.x1);
+            let iy1 = blk.bbox.y1.min(fig.y1);
+            if ix1 <= ix0 || iy1 <= iy0 {
+                return false;
+            }
+            let inter_area = (ix1 - ix0) * (iy1 - iy0);
+            (inter_area / blk_area) >= 0.55
+        });
+        !inside_figure
+    });
+
+    let removed = before_len.saturating_sub(blocks.len());
+    if removed > 0 {
+        sort_and_index_blocks(blocks);
+    }
+    removed
 }
 
 pub(crate) fn sort_and_index_blocks(blocks: &mut [BlockIr]) {
@@ -1505,6 +1613,215 @@ mod tests {
         assert_eq!(
             restored.pages[0].blocks[1].lines[0].plain_text(),
             "• Line C"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn stage_15_2_2_suppresses_ocr_labels_inside_figures_while_preserving_captions_and_prose(
+    ) -> DocIntelResult<()> {
+        let cancel = CancelToken::new();
+        let limits = ResourceLimits::default();
+        let mut builder = DocumentIrBuilder::new(
+            DocumentId("doc-1522-fig-dedup".to_string()),
+            DocumentMetadata::default(),
+            IrBuildConfig::default(),
+            limits,
+        )?;
+
+        // Emitted Venn figure at top half [0.22..0.78, 0.06..0.348] slightly grazing caption top (0.345).
+        let embedded_venn = ExtractedImageObject {
+            page_index: PageIndex(0),
+            object_index: 0,
+            width_px: 360,
+            height_px: 220,
+            bbox: NormalizedBBox::new(0.22, 0.06, 0.78, 0.348)?,
+            bounds_pt: docintel_pdf::PdfRectPt {
+                left: 95.0,
+                bottom: 399.0,
+                right: 337.0,
+                top: 575.0,
+            },
+            pixels_rgba: vec![240u8; 32 * 32 * 4],
+        };
+
+        let conf = Confidence::new(0.95)?;
+        let mk_ocr_blk = |id: &str,
+                          kind: OcrBlockKind,
+                          text: &str,
+                          x0: f32,
+                          y0: f32,
+                          x1: f32,
+                          y1: f32,
+                          ord: u32| {
+            let bbox = NormalizedBBox::new(x0, y0, x1, y1).unwrap_or_else(|_| unreachable!());
+            let line = OcrLine {
+                text: text.to_string(),
+                words: vec![OcrWord {
+                    text: text.to_string(),
+                    bbox,
+                    confidence: conf,
+                    uncertain: false,
+                    handwriting_suspected: false,
+                    provenance: Provenance::RecoveredOcr,
+                }],
+                bbox,
+                confidence: conf,
+                reading_order: ord,
+                uncertain: false,
+            };
+            OcrBlock {
+                block_id: id.to_string(),
+                kind,
+                lines: vec![line],
+                bbox,
+                confidence: conf,
+                reading_order: ord,
+                column_index: 0,
+            }
+        };
+
+        let ocr = PageOcrResult {
+            page_index: PageIndex(0),
+            engine_id: "paddle_ort_v1".to_string(),
+            languages_applied: vec!["en".to_string()],
+            full_text: "Artificial Intelligence Machine Learning Discriminative Generative Figure 1.1: The relationship between AI and ML Discriminative models classify data.".to_string(),
+            blocks: vec![
+                mk_ocr_blk("ai", OcrBlockKind::Text, "Artificial Intelligence", 0.40, 0.09, 0.60, 0.115, 0),
+                mk_ocr_blk("ml", OcrBlockKind::Text, "Machine Learning", 0.41, 0.15, 0.59, 0.175, 1),
+                mk_ocr_blk(
+                    "pair",
+                    OcrBlockKind::Text,
+                    "Discriminative   Generative — combined multi-word internal Venn labels",
+                    0.31,
+                    0.22,
+                    0.69,
+                    0.248,
+                    2,
+                ),
+                mk_ocr_blk(
+                    "cap",
+                    OcrBlockKind::Caption,
+                    "Figure 1.1: The relationship between AI and ML",
+                    0.29,
+                    0.345,
+                    0.73,
+                    0.372,
+                    3,
+                ),
+                mk_ocr_blk(
+                    "prose",
+                    OcrBlockKind::Text,
+                    "Discriminative models classify data by learning decision boundaries.",
+                    0.08,
+                    0.41,
+                    0.92,
+                    0.48,
+                    4,
+                ),
+            ],
+            tables: Vec::new(),
+            formulas: Vec::new(),
+            mean_confidence: conf,
+            uncertain_word_count: 0,
+            handwritten_word_count: 0,
+            uncertainty_report: UncertaintyReport::default(),
+            elapsed_ms: 3.0,
+            provenance: Provenance::RecoveredOcr,
+        };
+
+        let mut blob_refs = HashMap::new();
+        blob_refs.insert(0usize, "sha256:venn1522".to_string());
+
+        builder.add_page(PageIrSource::HybridPdfAndOcr {
+            page_index: PageIndex(0),
+            width_pt: 432.0,
+            height_pt: 612.0,
+            rotation_deg: 0,
+            native_text: ExtractedPageText {
+                page_index: PageIndex(0),
+                spans: Vec::new(),
+                total_chars: 0,
+                full_text: String::new(),
+            },
+            images: vec![embedded_venn],
+            figure_blob_refs: blob_refs,
+            ocr,
+        })?;
+
+        let doc = builder.build(&cancel)?;
+        let blocks = &doc.pages[0].blocks;
+        // Must contain exactly 3 blocks: Figure + Caption + Body Prose (0 internal Venn labels).
+        assert_eq!(blocks.len(), 3, "unexpected stray blocks: {blocks:?}");
+        assert!(matches!(blocks[0].kind, BlockKind::Figure { .. }));
+        assert!(
+            matches!(&blocks[1].kind, BlockKind::Paragraph { spans } if spans.iter().any(|s| s.text.contains("Figure 1.1: The relationship between AI and ML"))),
+            "caption missing or displaced: {:?}",
+            blocks[1]
+        );
+        assert!(
+            matches!(&blocks[2].kind, BlockKind::Paragraph { spans } if spans.iter().any(|s| s.text.contains("Discriminative models classify data"))),
+            "prose missing: {:?}",
+            blocks[2]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn stage_15_2_2_direct_suppress_protects_caption_even_if_figure_overlaps_caption_center(
+    ) -> DocIntelResult<()> {
+        let conf = Confidence::new(0.95)?;
+        let mk_p =
+            |text: &str, x0: f32, y0: f32, x1: f32, y1: f32, ord: u32| -> DocIntelResult<BlockIr> {
+                let bbox = NormalizedBBox::new(x0, y0, x1, y1)?;
+                Ok(BlockIr {
+                    reading_order: ord,
+                    bbox,
+                    confidence: conf,
+                    provenance: Provenance::RecoveredOcr,
+                    kind: BlockKind::Paragraph {
+                        spans: vec![TextSpan {
+                            text: text.to_string(),
+                            bbox,
+                            confidence: conf,
+                            provenance: Provenance::RecoveredOcr,
+                            is_handwritten: false,
+                        }],
+                    },
+                    lines: Vec::new(),
+                })
+            };
+
+        let mut blocks = vec![
+            BlockIr {
+                reading_order: 0,
+                bbox: NormalizedBBox::new(0.20, 0.08, 0.80, 0.365)?,
+                confidence: conf,
+                provenance: Provenance::InferredLayout,
+                kind: BlockKind::Figure {
+                    blob_ref: "sha256:fig_overlap".to_string(),
+                },
+                lines: Vec::new(),
+            },
+            mk_p("Internal Node Alpha", 0.38, 0.16, 0.60, 0.19, 1)?,
+            mk_p("Internal Node Beta", 0.40, 0.24, 0.58, 0.27, 2)?,
+            // Caption center cy=0.358 sits slightly inside expanded figure y1=0.365!
+            mk_p(
+                "Fig. 2: System overview caption",
+                0.28,
+                0.345,
+                0.72,
+                0.371,
+                3,
+            )?,
+        ];
+
+        let removed = suppress_text_blocks_inside_figures(&mut blocks);
+        assert_eq!(removed, 2);
+        assert_eq!(blocks.len(), 2);
+        assert!(matches!(blocks[0].kind, BlockKind::Figure { .. }));
+        assert!(
+            matches!(&blocks[1].kind, BlockKind::Paragraph { spans } if spans[0].text.contains("Fig. 2: System overview caption"))
         );
         Ok(())
     }
