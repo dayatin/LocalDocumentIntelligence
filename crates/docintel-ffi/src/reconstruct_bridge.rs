@@ -7,20 +7,22 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::time::Instant;
 
+use docintel_core::ai::{InferenceRuntime, OrtRuntime, OrtSessionOptions};
 use docintel_core::image::{
     apply_document_white_balance, correct_uneven_illumination, preprocess_dual_stream,
     rotate_image_coarse, rotate_image_subpixel, CoarseOrientation, ImageBuffer,
     OcrPreprocessConfig, ShadowRemovalConfig, WhiteBalanceConfig,
 };
 use docintel_core::ocr::{
-    build_ocr_pipeline_diagnostics, remap_page_result_to_post_deskew, remap_page_result_to_source,
-    OcrEngine, OcrOptions,
+    build_class_map_from_labels, build_ocr_pipeline_diagnostics, remap_page_result_to_post_deskew,
+    remap_page_result_to_source, DetectedLayoutRegion, LayoutDetectorConfig, OcrEngine, OcrOptions,
+    OnnxLayoutDetector,
 };
 use docintel_core::pdf::{
     extract_page_images, extract_page_text, read_pdf_file_bounded, ExtractedImageObject, PdfEngine,
 };
 use docintel_core::reconstruct::{
-    detect_and_crop_page_diagrams, emit_reconstructed_docx, emit_reconstructed_html,
+    detect_and_crop_page_diagrams_with_hints, emit_reconstructed_docx, emit_reconstructed_html,
     emit_reconstructed_pdf, estimate_document_typography, export_diff_report_json_pretty,
     extract_block_plain_text, extract_document_table_sheets, is_full_page_scan_bbox,
     normalize_document_tables, preserve_pdf_images_to_blobs, reconstruct_semantic_text,
@@ -30,6 +32,7 @@ use docintel_core::reconstruct::{
     PreserveMediaConfig, ReconstructTextConfig, ReconstructionDiffReport,
 };
 use docintel_core::storage::{BlobStore, TempWorkspaceManager};
+use docintel_models::{discover_installed_layout_model_spec, LocalModelCatalog};
 use docintel_types::ir::{BlockKind, DocumentIr, DocumentMetadata, PageIr};
 use docintel_types::{
     CancelToken, DeviceTier, DocIntelError, DocIntelResult, DocumentId, PageGeometryTransform,
@@ -139,6 +142,58 @@ pub(crate) fn try_build_optional_ocr_engine(
         return None;
     }
     build_local_ocr_engine(dir, languages, tier).ok()
+}
+
+/// Runs optional offline `PP-DocLayout` / `DocLayout-YOLO` ONNX layout inference over Stream A
+/// page images when an installed `LayoutOrTable` bundle exists in `models_dir`, falling back
+/// transparently to empty hints in air-gapped setups (`12.1.1`).
+pub(crate) fn try_detect_layout_hints_for_pages(
+    models_dir: Option<&str>,
+    page_sources: &[(PageIndex, ImageBuffer)],
+    limits: &ResourceLimits,
+    cancel: &CancelToken,
+) -> HashMap<PageIndex, Vec<DetectedLayoutRegion>> {
+    let mut hints_by_page = HashMap::new();
+    let Some(dir) = models_dir.map(str::trim).filter(|s| !s.is_empty()) else {
+        return hints_by_page;
+    };
+    if page_sources.is_empty() {
+        return hints_by_page;
+    }
+    let Ok(catalog) = LocalModelCatalog::open(Path::new(dir)) else {
+        return hints_by_page;
+    };
+    let Some(spec) = discover_installed_layout_model_spec(&catalog) else {
+        return hints_by_page;
+    };
+    let Some(ort_path) = OrtRuntime::locate_library(None) else {
+        return hints_by_page;
+    };
+    let Ok(runtime) = OrtRuntime::from_library_path(&ort_path, OrtSessionOptions::default()) else {
+        return hints_by_page;
+    };
+    let rt_arc: std::sync::Arc<dyn InferenceRuntime> = std::sync::Arc::new(runtime);
+    let cfg = LayoutDetectorConfig {
+        input_width: spec.input_width,
+        input_height: spec.input_height,
+        ..LayoutDetectorConfig::default()
+    };
+    let Ok(mut detector) =
+        OnnxLayoutDetector::from_file(rt_arc, &spec.onnx_path, spec.input_name, cfg, *limits)
+    else {
+        return hints_by_page;
+    };
+    if !spec.class_labels.is_empty() {
+        detector = detector.with_class_map(build_class_map_from_labels(&spec.class_labels));
+    }
+    for (pidx, img) in page_sources {
+        if let Ok(dets) = detector.detect_layout(img, cancel) {
+            if !dets.is_empty() {
+                hints_by_page.insert(*pidx, dets);
+            }
+        }
+    }
+    hints_by_page
 }
 
 /// Formats semantic reconstructed [`DocumentIr`] blocks as structured GitHub-Flavored Markdown.
@@ -620,6 +675,8 @@ pub(crate) fn run_reconstruction_pipeline(
         )?;
     }
     if !page_diagram_sources.is_empty() && run_cfg.embed_figures {
+        let layout_hints_by_page =
+            try_detect_layout_hints_for_pages(models_dir, &page_diagram_sources, &limits, cancel);
         for (diag_pidx, diag_img) in &page_diagram_sources {
             let has_subpage_figure = sem_doc
                 .pages
@@ -631,11 +688,16 @@ pub(crate) fn run_reconstruction_pipeline(
                         .any(|b| matches!(b.kind, BlockKind::Figure { .. }))
                 });
             if !has_subpage_figure {
-                let _ = detect_and_crop_page_diagrams(
+                let page_hints = layout_hints_by_page
+                    .get(diag_pidx)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                let _ = detect_and_crop_page_diagrams_with_hints(
                     &mut sem_doc,
                     *diag_pidx,
                     diag_img,
                     &store,
+                    page_hints,
                     &media_cfg,
                     &limits,
                     cancel,
@@ -750,4 +812,30 @@ pub(crate) fn run_reconstruction_pipeline(
         json_diff_report,
         elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use docintel_core::image::PixelFormat;
+
+    #[test]
+    fn layout_hints_bridge_falls_back_gracefully_when_layout_onnx_absent_12_1_1(
+    ) -> DocIntelResult<()> {
+        let cancel = CancelToken::new();
+        let limits = ResourceLimits::default();
+        let img = ImageBuffer::new(64, 64, PixelFormat::Rgb8, vec![250u8; 64 * 64 * 3], None)?;
+        let pages = vec![(PageIndex(0), img)];
+        let empty = try_detect_layout_hints_for_pages(None, &pages, &limits, &cancel);
+        assert!(empty.is_empty());
+
+        let missing = try_detect_layout_hints_for_pages(
+            Some("H:\\nonexistent_layout_models_dir_1211"),
+            &pages,
+            &limits,
+            &cancel,
+        );
+        assert!(missing.is_empty());
+        Ok(())
+    }
 }

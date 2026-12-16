@@ -50,8 +50,9 @@ pub use layout::{
     analyze_page_layout, dehyphenate_paragraph_lines, LayoutAnalysisResult, LayoutConfig,
 };
 pub use layout_model::{
-    nms_layout_regions, parse_layout_detections_tensor, DetectedLayoutRegion, LayoutDetectorConfig,
-    LayoutRegionClass, OnnxLayoutDetector,
+    build_class_map_from_labels, fuse_neural_and_structural_layout, nms_layout_regions,
+    parse_layout_detections_tensor, DetectedLayoutRegion, FusedLayoutRegion, LayoutDetectorConfig,
+    LayoutRegionClass, OnnxLayoutDetector, StructuralFusionConfig,
 };
 pub use math::{
     extract_formulas_from_lines, line_words_to_latex, looks_like_math_line, unicode_math_to_latex,

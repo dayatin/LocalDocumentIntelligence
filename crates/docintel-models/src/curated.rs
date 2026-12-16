@@ -6,7 +6,48 @@
 //! sizes compiled into the binary so opt-in downloads cannot suffer unhosted manifest 404s or
 //! unverified file substitution.
 
-use crate::types::{ModelFileEntry, ModelPackageKind, ModelPackageManifest, ModelPackageTier};
+use std::path::PathBuf;
+
+use crate::types::{
+    validate_permissive_license, ModelFileEntry, ModelPackageKind, ModelPackageManifest,
+    ModelPackageTier,
+};
+
+/// Checkpoint architecture hint inferred for offline-installed `LayoutOrTable` ONNX bundles (`12.1.1`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayoutModelArchitectureHint {
+    /// PaddleOCR `PP-DocLayout` / `PP-PicoDet` model expecting `"image"` `[1, 3, 800, 800]` and `[N, 6]` output.
+    PpDocLayout,
+    /// `DocLayout-YOLO` / YOLOv10 anchor-free layout detector expecting `"images"` `[1, 3, 1024, 1024]`.
+    DocLayoutYolo,
+    /// Custom user-imported Apache-2.0 / MIT layout ONNX checkpoint.
+    Custom,
+}
+
+/// Resolved local layout ONNX artifact descriptor returned by [`discover_installed_layout_model_spec`] (`12.1.1`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstalledLayoutModelSpec {
+    /// Registered package identifier in [`crate::LocalModelCatalog`].
+    pub package_id: String,
+    /// Installed package semantic version.
+    pub version: String,
+    /// Verified permissive SPDX license identifier (`Apache-2.0`, `MIT`, etc.).
+    pub license: String,
+    /// Verified local path to the ONNX model graph.
+    pub onnx_path: PathBuf,
+    /// Optional path to `labels.txt` / `layout_labels.txt` inside the package directory.
+    pub labels_path: Option<PathBuf>,
+    /// Ordered class label names parsed from `labels.txt` when present.
+    pub class_labels: Vec<String>,
+    /// Detected layout model architecture hint.
+    pub architecture: LayoutModelArchitectureHint,
+    /// Expected network input width.
+    pub input_width: u32,
+    /// Expected network input height.
+    pub input_height: u32,
+    /// Expected primary ONNX input tensor name.
+    pub input_name: String,
+}
 
 /// Static metadata and binary-pinned manifest descriptor for a curated starter model pack.
 #[derive(Debug, Clone)]
@@ -252,41 +293,131 @@ pub fn resolve_curated_pack_manifest(url_or_id: &str) -> Option<ModelPackageMani
     None
 }
 
-/// Discovers an installed Apache-2.0 / permissive `LayoutOrTable` ONNX model artifact (e.g.,
-/// `PP-DocLayout` / `PP-PicoDet` imported offline into `LocalModelCatalog`) returning its path (`6.1.1`).
+/// Discovers a verified permissive `LayoutOrTable` ONNX bundle (`PP-DocLayout`, `DocLayout-YOLO`,
+/// or `PP-PicoDet`) installed in `catalog` along with input geometry and optional `labels.txt` (`12.1.1`).
 #[must_use]
-pub fn discover_installed_layout_model_onnx(
+pub fn discover_installed_layout_model_spec(
     catalog: &crate::LocalModelCatalog,
-) -> Option<std::path::PathBuf> {
+) -> Option<InstalledLayoutModelSpec> {
     let packages = catalog.list_installed().ok()?;
     for pkg in packages {
         if pkg.kind != ModelPackageKind::LayoutOrTable {
+            continue;
+        }
+        if validate_permissive_license(&pkg.package_id, &pkg.license).is_err() {
             continue;
         }
         let pkg_dir = &pkg.install_dir;
         if !pkg_dir.is_dir() {
             continue;
         }
-        for name in ["layout.onnx", "pp_doclayout.onnx", "model.onnx"] {
+        let mut found_onnx: Option<PathBuf> = None;
+        for name in [
+            "pp_doclayout.onnx",
+            "pp_doclayout_l.onnx",
+            "doclayout_yolo.onnx",
+            "pp_picodet_layout.onnx",
+            "layout.onnx",
+            "model.onnx",
+        ] {
             let cand = pkg_dir.join(name);
             if cand.is_file() {
-                return Some(cand);
+                found_onnx = Some(cand);
+                break;
             }
         }
-        if let Ok(entries) = std::fs::read_dir(pkg_dir) {
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if p.is_file()
-                    && p.extension()
-                        .and_then(|e| e.to_str())
-                        .is_some_and(|e| e.eq_ignore_ascii_case("onnx"))
-                {
-                    return Some(p);
+        if found_onnx.is_none() {
+            if let Ok(entries) = std::fs::read_dir(pkg_dir) {
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    if p.is_file()
+                        && p.extension()
+                            .and_then(|e| e.to_str())
+                            .is_some_and(|e| e.eq_ignore_ascii_case("onnx"))
+                    {
+                        found_onnx = Some(p);
+                        break;
+                    }
                 }
             }
         }
+        let Some(onnx_path) = found_onnx else {
+            continue;
+        };
+
+        let mut labels_path = None;
+        let mut class_labels = Vec::new();
+        for lname in ["labels.txt", "layout_labels.txt", "classes.txt"] {
+            let lp = pkg_dir.join(lname);
+            if lp.is_file() {
+                if let Ok(raw) = std::fs::read_to_string(&lp) {
+                    class_labels = raw
+                        .lines()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                        .collect();
+                    labels_path = Some(lp);
+                    break;
+                }
+            }
+        }
+
+        let lower_id = pkg.package_id.to_ascii_lowercase();
+        let lower_file = onnx_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let (architecture, input_width, input_height, input_name) =
+            if lower_id.contains("yolo") || lower_file.contains("yolo") {
+                (
+                    LayoutModelArchitectureHint::DocLayoutYolo,
+                    1024,
+                    1024,
+                    "images".to_string(),
+                )
+            } else if lower_id.contains("doclayout")
+                || lower_id.contains("picodet")
+                || lower_file.contains("doclayout")
+                || lower_file.contains("picodet")
+            {
+                (
+                    LayoutModelArchitectureHint::PpDocLayout,
+                    800,
+                    800,
+                    "image".to_string(),
+                )
+            } else {
+                (
+                    LayoutModelArchitectureHint::Custom,
+                    800,
+                    800,
+                    "image".to_string(),
+                )
+            };
+
+        return Some(InstalledLayoutModelSpec {
+            package_id: pkg.package_id,
+            version: pkg.version,
+            license: pkg.license,
+            onnx_path,
+            labels_path,
+            class_labels,
+            architecture,
+            input_width,
+            input_height,
+            input_name,
+        });
     }
     None
+}
+
+/// Discovers an installed Apache-2.0 / permissive `LayoutOrTable` ONNX model artifact (e.g.,
+/// `PP-DocLayout` / `DocLayout-YOLO` imported offline into `LocalModelCatalog`) returning its path (`6.1.1`).
+#[must_use]
+pub fn discover_installed_layout_model_onnx(catalog: &crate::LocalModelCatalog) -> Option<PathBuf> {
+    discover_installed_layout_model_spec(catalog).map(|s| s.onnx_path)
 }
 
 #[cfg(test)]
@@ -309,5 +440,91 @@ mod tests {
                 Some(&manifest)
             );
         }
+    }
+
+    #[test]
+    fn discovers_offline_installed_layout_model_spec_with_labels_12_1_1(
+    ) -> docintel_types::DocIntelResult<()> {
+        let dir =
+            tempfile::TempDir::new().map_err(|_| docintel_types::DocIntelError::IoFailure {
+                code: "TEMP_DIR".to_string(),
+            })?;
+        let catalog = crate::LocalModelCatalog::open(dir.path())?;
+        assert!(discover_installed_layout_model_spec(&catalog).is_none());
+
+        let src_dir = dir.path().join("src_yolo");
+        std::fs::create_dir_all(&src_dir).map_err(|_| {
+            docintel_types::DocIntelError::IoFailure {
+                code: "MK_SRC".to_string(),
+            }
+        })?;
+        let onnx_bytes = b"fake-offline-onnx-bytes-for-catalog-discovery-test";
+        std::fs::write(src_dir.join("doclayout_yolo.onnx"), onnx_bytes).map_err(|_| {
+            docintel_types::DocIntelError::IoFailure {
+                code: "WR_ONNX".to_string(),
+            }
+        })?;
+        let labels_bytes = b"plain_text\ndoc_title\ndiagram\nchart\nsignature\n";
+        std::fs::write(src_dir.join("labels.txt"), labels_bytes).map_err(|_| {
+            docintel_types::DocIntelError::IoFailure {
+                code: "WR_LBL".to_string(),
+            }
+        })?;
+
+        let manifest = crate::ModelPackageManifest {
+            schema_version: 1,
+            package_id: "doclayout-yolo-docstructbench".to_string(),
+            version: "1.0.0".to_string(),
+            kind: crate::ModelPackageKind::LayoutOrTable,
+            tier: crate::ModelPackageTier::Standard,
+            license: "MIT".to_string(),
+            languages: vec!["en".to_string()],
+            files: vec![
+                crate::ModelFileEntry {
+                    relative_path: "doclayout_yolo.onnx".to_string(),
+                    sha256: crate::sha256_bytes(onnx_bytes),
+                    size_bytes: onnx_bytes.len() as u64,
+                    download_url: None,
+                },
+                crate::ModelFileEntry {
+                    relative_path: "labels.txt".to_string(),
+                    sha256: crate::sha256_bytes(labels_bytes),
+                    size_bytes: labels_bytes.len() as u64,
+                    download_url: None,
+                },
+            ],
+            signer_key_id: None,
+            signature_hex: None,
+        };
+        let manifest_path = src_dir.join("manifest.json");
+        let mjson = serde_json::to_string_pretty(&manifest).map_err(|_| {
+            docintel_types::DocIntelError::EngineFailure {
+                subsystem: "models".to_string(),
+                code: "SER".to_string(),
+                detail: "failed manifest serialization".to_string(),
+            }
+        })?;
+        std::fs::write(&manifest_path, mjson).map_err(|_| {
+            docintel_types::DocIntelError::IoFailure {
+                code: "WR_MAN".to_string(),
+            }
+        })?;
+
+        catalog.set_signature_enforcement(crate::SignatureEnforcement::OptionalUnsignedLocal)?;
+        catalog.import_offline_bundle_dir(&src_dir, &docintel_types::CancelToken::new())?;
+        let spec = discover_installed_layout_model_spec(&catalog)
+            .ok_or_else(|| docintel_types::DocIntelError::invalid_input("TEST", "expected spec"))?;
+        assert_eq!(
+            spec.architecture,
+            LayoutModelArchitectureHint::DocLayoutYolo
+        );
+        assert_eq!(spec.input_width, 1024);
+        assert_eq!(spec.input_name, "images");
+        assert_eq!(spec.class_labels.len(), 5);
+        assert_eq!(
+            discover_installed_layout_model_onnx(&catalog),
+            Some(spec.onnx_path)
+        );
+        Ok(())
     }
 }

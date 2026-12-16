@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
+use crate::types::{OcrBlock, OcrBlockKind};
 use docintel_ai::{
     ExecutionProviderPref, InferenceRuntime, SessionId, TensorMap, TensorValue, VerifiedModelRef,
 };
@@ -17,26 +18,38 @@ use serde::{Deserialize, Serialize};
 pub enum LayoutRegionClass {
     /// Body paragraph or text block.
     Text,
-    /// Document or section heading/title.
+    /// Document or top-level section title/heading.
     Title,
+    /// Subsection heading / paragraph title.
+    Subheading,
     /// Bulleted or numbered list block.
     List,
     /// Structured table region.
     Table,
-    /// Visual figure, diagram, chart, or photo.
+    /// Embedded photograph or general visual figure.
     Figure,
+    /// Technical diagram, flowchart, schematic, or Venn diagram.
+    Diagram,
+    /// Data chart, bar/line plot, or graph.
+    Chart,
     /// Figure or table caption.
     Caption,
     /// Display mathematical equation/formula.
     Formula,
-    /// Running page header or footer.
+    /// Running page header or footer (combined class).
     HeaderFooter,
+    /// Running top page header.
+    Header,
+    /// Running bottom page footer.
+    Footer,
+    /// Marginal sidebar / aside / callout box.
+    Sidebar,
     /// Handwritten signature or stamp.
     Signature,
 }
 
 impl LayoutRegionClass {
-    /// Maps standard `PubLayNet` (`0..=4`), `CDLA`, or `PP-DocLayout` integer class IDs.
+    /// Maps standard `PubLayNet`, `CDLA`, `PP-DocLayout`, or `DocLayout-YOLO` integer class IDs.
     #[must_use]
     pub const fn from_class_id(class_id: i64) -> Option<Self> {
         match class_id {
@@ -49,9 +62,78 @@ impl LayoutRegionClass {
             6 => Some(Self::HeaderFooter),
             7 => Some(Self::Formula),
             8 => Some(Self::Signature),
+            9 => Some(Self::Subheading),
+            10 => Some(Self::Diagram),
+            11 => Some(Self::Chart),
+            12 => Some(Self::Header),
+            13 => Some(Self::Footer),
+            14 => Some(Self::Sidebar),
             _ => None,
         }
     }
+
+    /// Maps label names from `PP-DocLayout`, `DocLayout-YOLO` (`DocStructBench`), and `PubLayNet`.
+    #[must_use]
+    pub fn from_label_name(label: &str) -> Option<Self> {
+        let norm = label.trim().to_ascii_lowercase().replace(['-', ' '], "_");
+        match norm.as_str() {
+            "text" | "plain_text" | "paragraph" | "body" | "abstract" => Some(Self::Text),
+            "title" | "doc_title" | "heading" => Some(Self::Title),
+            "paragraph_title" | "sub_title" | "subtitle" | "subheading" | "section_title" => {
+                Some(Self::Subheading)
+            }
+            "list" | "list_item" | "reference" | "bibliography" => Some(Self::List),
+            "table" => Some(Self::Table),
+            "figure" | "image" | "photo" | "illustration" => Some(Self::Figure),
+            "diagram" | "flowchart" | "schematic" => Some(Self::Diagram),
+            "chart" | "plot" | "graph" => Some(Self::Chart),
+            "caption" | "figure_caption" | "table_caption" | "table_footnote" => {
+                Some(Self::Caption)
+            }
+            "header_footer" | "page_number" => Some(Self::HeaderFooter),
+            "header" | "running_header" => Some(Self::Header),
+            "footer" | "running_footer" | "footnote" => Some(Self::Footer),
+            "sidebar" | "aside" | "aside_text" | "margin_note" | "callout" => Some(Self::Sidebar),
+            "formula" | "equation" | "isolate_formula" | "display_formula" => Some(Self::Formula),
+            "signature" | "seal" | "stamp" => Some(Self::Signature),
+            _ => None,
+        }
+    }
+
+    /// Returns `true` when this class represents a raster visual asset (`Figure`, `Diagram`, `Chart`, `Signature`).
+    #[must_use]
+    pub const fn is_visual_asset(self) -> bool {
+        matches!(
+            self,
+            Self::Figure | Self::Diagram | Self::Chart | Self::Signature
+        )
+    }
+
+    /// Returns `true` for heading levels (`Title` or `Subheading`).
+    #[must_use]
+    pub const fn is_heading(self) -> bool {
+        matches!(self, Self::Title | Self::Subheading)
+    }
+
+    /// Returns `true` for page header/footer chrome classes.
+    #[must_use]
+    pub const fn is_header_footer(self) -> bool {
+        matches!(self, Self::HeaderFooter | Self::Header | Self::Footer)
+    }
+}
+
+/// Builds a checkpoint-specific class ID lookup table from ordered label file lines.
+#[must_use]
+pub fn build_class_map_from_labels(labels: &[String]) -> HashMap<i64, LayoutRegionClass> {
+    let mut map = HashMap::new();
+    for (idx, label) in labels.iter().enumerate() {
+        if let Some(cls) = LayoutRegionClass::from_label_name(label) {
+            if let Ok(key) = i64::try_from(idx) {
+                map.insert(key, cls);
+            }
+        }
+    }
+    map
 }
 
 /// One detected document layout region with normalized coordinates and score (`6.1.1`).
@@ -254,8 +336,9 @@ impl OnnxLayoutDetector {
     }
 }
 
-/// Parses `[N, 6]` or `[1, N, 6]` layout detection tensors `[class_id, score, x0, y0, x1, y1]`
-/// (in either normalized `0..=1` or pixel coordinates) and runs per-class NMS.
+/// Parses either `PP-DocLayout`/`PP-PicoDet` `[N, 6]` / `[1, N, 6]` detections (`[class_id, score, x0, y0, x1, y1]`)
+/// OR transposed `DocLayout-YOLO` `[1, 4+C, N]` / `[4+C, N]` anchor outputs (`[cx, cy, w, h, cls0, ...]`)
+/// and runs per-class NMS (`12.1.1`).
 pub fn parse_layout_detections_tensor(
     tensor: &TensorValue,
     input_w: u32,
@@ -271,6 +354,86 @@ pub fn parse_layout_detections_tensor(
         ));
     };
     let shape = tensor.shape();
+    let flat_owned: Vec<f32>;
+    let slice: &[f32] = if let Some(s) = data.as_slice() {
+        s
+    } else {
+        flat_owned = data.iter().copied().collect();
+        &flat_owned
+    };
+
+    let wf = f32::from(u16::try_from(input_w).unwrap_or(800)).max(1.0);
+    let hf = f32::from(u16::try_from(input_h).unwrap_or(800)).max(1.0);
+    let mut candidates = Vec::new();
+
+    let transposed_yolo: Option<(usize, usize)> = match shape {
+        [channels, n] if *channels >= 6 && *n > *channels && *n >= 16 => Some((*channels, *n)),
+        [1, channels, n] if *channels >= 6 && *n > *channels && *n >= 16 => Some((*channels, *n)),
+        _ => None,
+    };
+
+    if let Some((channels, num_anchors)) = transposed_yolo {
+        let num_classes = channels.saturating_sub(4);
+        if slice.len() >= channels * num_anchors {
+            for a_idx in 0..num_anchors {
+                let mut best_cls = 0usize;
+                let mut best_score = f32::NEG_INFINITY;
+                for c_idx in 0..num_classes {
+                    let s = slice[(4 + c_idx) * num_anchors + a_idx];
+                    if s.is_finite() && s > best_score {
+                        best_score = s;
+                        best_cls = c_idx;
+                    }
+                }
+                if !best_score.is_finite() || best_score < config.score_threshold {
+                    continue;
+                }
+                let cls_id = i64::try_from(best_cls).unwrap_or(0);
+                let Some(class_kind) = class_map
+                    .get(&cls_id)
+                    .copied()
+                    .or_else(|| LayoutRegionClass::from_class_id(cls_id))
+                else {
+                    continue;
+                };
+                let cx = slice[a_idx];
+                let cy = slice[num_anchors + a_idx];
+                let bw = slice[2 * num_anchors + a_idx];
+                let bh = slice[3 * num_anchors + a_idx];
+                let is_norm =
+                    cx.abs() <= 1.05 && cy.abs() <= 1.05 && bw.abs() <= 1.05 && bh.abs() <= 1.05;
+                let (nx0, ny0, nx1, ny1) = if is_norm {
+                    (
+                        (cx - bw * 0.5).clamp(0.0, 1.0),
+                        (cy - bh * 0.5).clamp(0.0, 1.0),
+                        (cx + bw * 0.5).clamp(0.0, 1.0),
+                        (cy + bh * 0.5).clamp(0.0, 1.0),
+                    )
+                } else {
+                    (
+                        ((cx - bw * 0.5) / wf).clamp(0.0, 1.0),
+                        ((cy - bh * 0.5) / hf).clamp(0.0, 1.0),
+                        ((cx + bw * 0.5) / wf).clamp(0.0, 1.0),
+                        ((cy + bh * 0.5) / hf).clamp(0.0, 1.0),
+                    )
+                };
+                if (nx1 - nx0) < 0.01 || (ny1 - ny0) < 0.01 {
+                    continue;
+                }
+                candidates.push(DetectedLayoutRegion {
+                    class_kind,
+                    bbox: NormalizedBBox::new(nx0, ny0, nx1, ny1)?,
+                    confidence: best_score.clamp(0.0, 1.0),
+                });
+            }
+            return Ok(nms_layout_regions(
+                candidates,
+                config.nms_iou_threshold,
+                config.max_regions,
+            ));
+        }
+    }
+
     let cols = match shape {
         [_, c] if *c >= 6 => *c,
         [1, _, c] if *c >= 6 => *c,
@@ -279,17 +442,6 @@ pub fn parse_layout_detections_tensor(
     if cols == 0 {
         return Ok(Vec::new());
     }
-
-    let wf = f32::from(u16::try_from(input_w).unwrap_or(800)).max(1.0);
-    let hf = f32::from(u16::try_from(input_h).unwrap_or(800)).max(1.0);
-    let mut candidates = Vec::new();
-    let flat_owned: Vec<f32>;
-    let slice: &[f32] = if let Some(s) = data.as_slice() {
-        s
-    } else {
-        flat_owned = data.iter().copied().collect();
-        &flat_owned
-    };
 
     for row in slice.chunks_exact(cols) {
         let cls_id = row[0].round() as i64;
@@ -356,6 +508,136 @@ pub fn nms_layout_regions(
         }
     }
     kept
+}
+
+/// Parameters controlling hybrid fusion between optional ONNX neural layout detections and
+/// heuristic OCR block structure (`12.1.1`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StructuralFusionConfig {
+    /// Minimum IoU at which a neural prediction supersedes a co-located structural region (`default 0.35`).
+    pub neural_override_iou: f32,
+    /// Minimum neural confidence to retain an ONNX region (`default 0.45`).
+    pub min_neural_confidence: f32,
+    /// Upper normalized `y1` threshold below which short margin text becomes `Header` (`default 0.08`).
+    pub header_max_y1: f32,
+    /// Lower normalized `y0` threshold above which short margin text becomes `Footer` (`default 0.91`).
+    pub footer_min_y0: f32,
+}
+
+impl Default for StructuralFusionConfig {
+    fn default() -> Self {
+        Self {
+            neural_override_iou: 0.35,
+            min_neural_confidence: 0.45,
+            header_max_y1: 0.08,
+            footer_min_y0: 0.91,
+        }
+    }
+}
+
+/// Fused semantic layout region combining neural ONNX predictions with heuristic OCR structure (`12.1.1`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FusedLayoutRegion {
+    /// Unified semantic class (Title, Subheading, Text, List, Table, Figure, Diagram, Chart, Caption, Formula, Header, Footer, Sidebar, Signature).
+    pub class_kind: LayoutRegionClass,
+    /// Normalized `[0..1]` region box in unified post-deskew page coordinates.
+    pub bbox: NormalizedBBox,
+    /// Confidence score (`0.0..=1.0`).
+    pub confidence: f32,
+    /// `true` when produced/upgraded by ONNX layout inference; `false` when inferred structurally.
+    pub from_neural: bool,
+    /// Sequential reading-order index assigned after fusion.
+    pub reading_order: u32,
+}
+
+/// Fuses optional ONNX neural layout predictions (`PP-DocLayout` / `DocLayout-YOLO`) with
+/// heuristic [`OcrBlock`] segmentation, falling back cleanly when no ONNX layout weights are present (`12.1.1`).
+pub fn fuse_neural_and_structural_layout(
+    neural: &[DetectedLayoutRegion],
+    structural_blocks: &[OcrBlock],
+    config: &StructuralFusionConfig,
+) -> DocIntelResult<Vec<FusedLayoutRegion>> {
+    let mut fused: Vec<FusedLayoutRegion> = Vec::new();
+    let max_heading_h = structural_blocks
+        .iter()
+        .filter(|b| b.kind == OcrBlockKind::Heading)
+        .map(|b| b.bbox.height())
+        .fold(0.0f32, f32::max);
+
+    for det in neural {
+        if !det.confidence.is_finite() || det.confidence < config.min_neural_confidence {
+            continue;
+        }
+        let is_full_page = det.bbox.width() >= 0.88 && det.bbox.height() >= 0.88;
+        if det.class_kind.is_visual_asset() && is_full_page {
+            continue;
+        }
+        fused.push(FusedLayoutRegion {
+            class_kind: det.class_kind,
+            bbox: det.bbox,
+            confidence: det.confidence.clamp(0.0, 1.0),
+            from_neural: true,
+            reading_order: 0,
+        });
+    }
+
+    for blk in structural_blocks {
+        let covered_by_neural = fused
+            .iter()
+            .any(|nr| nr.from_neural && nr.bbox.iou(&blk.bbox) >= config.neural_override_iou);
+        if covered_by_neural {
+            continue;
+        }
+
+        let is_narrow_margin_aside = blk.bbox.width() <= 0.26
+            && (blk.bbox.x0 >= 0.72 || blk.bbox.x1 <= 0.28)
+            && blk.bbox.y0 > config.header_max_y1
+            && blk.bbox.y1 < config.footer_min_y0
+            && matches!(blk.kind, OcrBlockKind::Text | OcrBlockKind::ListItem)
+            && blk.lines.len() >= 2;
+
+        let class_kind = if blk.bbox.y1 <= config.header_max_y1 && blk.lines.len() <= 2 {
+            LayoutRegionClass::Header
+        } else if blk.bbox.y0 >= config.footer_min_y0 && blk.lines.len() <= 2 {
+            LayoutRegionClass::Footer
+        } else if is_narrow_margin_aside {
+            LayoutRegionClass::Sidebar
+        } else {
+            match blk.kind {
+                OcrBlockKind::Heading => {
+                    if max_heading_h > 0.0 && blk.bbox.height() < max_heading_h * 0.80 {
+                        LayoutRegionClass::Subheading
+                    } else {
+                        LayoutRegionClass::Title
+                    }
+                }
+                OcrBlockKind::ListItem => LayoutRegionClass::List,
+                OcrBlockKind::Caption => LayoutRegionClass::Caption,
+                OcrBlockKind::TableCell => LayoutRegionClass::Table,
+                OcrBlockKind::Formula => LayoutRegionClass::Formula,
+                OcrBlockKind::Text => LayoutRegionClass::Text,
+            }
+        };
+
+        fused.push(FusedLayoutRegion {
+            class_kind,
+            bbox: blk.bbox,
+            confidence: blk.confidence.value(),
+            from_neural: false,
+            reading_order: 0,
+        });
+    }
+
+    fused.sort_by(|a, b| {
+        a.bbox
+            .y0
+            .total_cmp(&b.bbox.y0)
+            .then_with(|| a.bbox.x0.total_cmp(&b.bbox.x0))
+    });
+    for (idx, item) in fused.iter_mut().enumerate() {
+        item.reading_order = u32::try_from(idx).unwrap_or(u32::MAX);
+    }
+    Ok(fused)
 }
 
 #[cfg(test)]
@@ -480,6 +762,103 @@ mod tests {
         assert_eq!(dets.len(), 2); // Duplicate overlapping Figure suppressed via NMS!
         assert_eq!(dets[0].class_kind, LayoutRegionClass::Figure);
         assert_eq!(dets[1].class_kind, LayoutRegionClass::Caption);
+        Ok(())
+    }
+
+    #[test]
+    fn yolo_transposed_tensor_and_extended_layout_classes_decode_cleanly_12_1_1(
+    ) -> DocIntelResult<()> {
+        assert_eq!(
+            LayoutRegionClass::from_label_name("paragraph_title"),
+            Some(LayoutRegionClass::Subheading)
+        );
+        assert_eq!(
+            LayoutRegionClass::from_label_name("aside_text"),
+            Some(LayoutRegionClass::Sidebar)
+        );
+        assert_eq!(
+            LayoutRegionClass::from_label_name("chart"),
+            Some(LayoutRegionClass::Chart)
+        );
+        assert!(LayoutRegionClass::Diagram.is_visual_asset());
+        assert!(LayoutRegionClass::Chart.is_visual_asset());
+        assert!(LayoutRegionClass::Signature.is_visual_asset());
+
+        let labels = vec![
+            "plain_text".to_string(),
+            "doc_title".to_string(),
+            "diagram".to_string(),
+            "chart".to_string(),
+            "signature".to_string(),
+            "sidebar".to_string(),
+        ];
+        let cmap = build_class_map_from_labels(&labels);
+
+        // Transposed DocLayout-YOLO shape [1, 4 + 6, 16]: anchor 0 = Diagram, anchor 1 = Sidebar.
+        let n_anchors = 16usize;
+        let channels = 10usize;
+        let mut yolo_data = vec![0.0f32; channels * n_anchors];
+        // Anchor 0: Diagram centered at (0.5, 0.25), size (0.4, 0.2), score 0.91 on class 2.
+        yolo_data[0] = 0.5;
+        yolo_data[n_anchors] = 0.25;
+        yolo_data[2 * n_anchors] = 0.4;
+        yolo_data[3 * n_anchors] = 0.2;
+        yolo_data[(4 + 2) * n_anchors] = 0.91;
+        // Anchor 1: Sidebar centered at (0.86, 0.55), size (0.18, 0.24), score 0.83 on class 5.
+        yolo_data[1] = 0.86;
+        yolo_data[n_anchors + 1] = 0.55;
+        yolo_data[2 * n_anchors + 1] = 0.18;
+        yolo_data[3 * n_anchors + 1] = 0.24;
+        yolo_data[(4 + 5) * n_anchors + 1] = 0.83;
+
+        let tensor = TensorValue::from_f32(&[1, channels, n_anchors], yolo_data)?;
+        let dets = parse_layout_detections_tensor(
+            &tensor,
+            800,
+            800,
+            &LayoutDetectorConfig::default(),
+            &cmap,
+        )?;
+        assert_eq!(dets.len(), 2);
+        assert_eq!(dets[0].class_kind, LayoutRegionClass::Diagram);
+        assert_eq!(dets[1].class_kind, LayoutRegionClass::Sidebar);
+
+        // Hybrid fusion: fallback works cleanly when neural = &[], and merges Diagram/Sidebar when present.
+        let blocks = vec![
+            OcrBlock {
+                block_id: "h1".to_string(),
+                kind: OcrBlockKind::Heading,
+                lines: Vec::new(),
+                bbox: NormalizedBBox::new(0.10, 0.08, 0.70, 0.14)?,
+                confidence: docintel_types::Confidence::new(0.95)?,
+                reading_order: 0,
+                column_index: 0,
+            },
+            OcrBlock {
+                block_id: "h2".to_string(),
+                kind: OcrBlockKind::Heading,
+                lines: Vec::new(),
+                bbox: NormalizedBBox::new(0.10, 0.40, 0.40, 0.43)?,
+                confidence: docintel_types::Confidence::new(0.94)?,
+                reading_order: 1,
+                column_index: 0,
+            },
+        ];
+        let fallback_only =
+            fuse_neural_and_structural_layout(&[], &blocks, &StructuralFusionConfig::default())?;
+        assert_eq!(fallback_only[0].class_kind, LayoutRegionClass::Title);
+        assert_eq!(fallback_only[1].class_kind, LayoutRegionClass::Subheading);
+        assert!(!fallback_only[0].from_neural);
+
+        let fused =
+            fuse_neural_and_structural_layout(&dets, &blocks, &StructuralFusionConfig::default())?;
+        assert_eq!(fused.len(), 4);
+        assert!(fused
+            .iter()
+            .any(|r| r.class_kind == LayoutRegionClass::Diagram && r.from_neural));
+        assert!(fused
+            .iter()
+            .any(|r| r.class_kind == LayoutRegionClass::Sidebar && r.from_neural));
         Ok(())
     }
 }

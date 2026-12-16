@@ -10,7 +10,7 @@ use docintel_image::{
     decode_image_from_bytes, detect_color_photo_mask, encode_image_bytes, restore_document_tone,
     ImageBuffer, ImageDecodeOptions, ImageFormatKind, PixelFormat, ShadowRemovalConfig,
 };
-use docintel_ocr::{DetectedLayoutRegion, LayoutRegionClass};
+use docintel_ocr::DetectedLayoutRegion;
 use docintel_pdf::ExtractedImageObject;
 use docintel_storage::BlobStore;
 use docintel_types::ir::{BlockIr, BlockKind, DocumentIr, TableCell};
@@ -463,6 +463,18 @@ pub fn detect_and_crop_page_diagrams_with_hints(
         }
     }
 
+    let neural_visual_hints: Vec<&DetectedLayoutRegion> = layout_hints
+        .iter()
+        .filter(|hint| {
+            hint.class_kind.is_visual_asset()
+                && hint.confidence >= 0.45
+                && !is_full_page_scan_bbox(&hint.bbox)
+                && !confirmed_excluded_boxes
+                    .iter()
+                    .any(|eb| eb.iou(&hint.bbox) >= config.max_figure_text_overlap_iou)
+        })
+        .collect();
+
     let mut grid = vec![false; gw * gh];
     let mut all_text_mask = vec![false; gw * gh];
     let img_w = page_image.width as usize;
@@ -471,6 +483,11 @@ pub fn detect_and_crop_page_diagrams_with_hints(
     // form a perimeter loop connecting top-to-bottom across prose corridors (`6.1.1`).
     let border_gx = (gw * 3 / 100).max(2);
     let border_gy = (gh * 3 / 100).max(2);
+
+    // High-sensitivity ink margin inside caption corridors & neural visual hints so faint 1px
+    // gray Venn/diagram contours on Stream A ~250 white paper are never dropped (`12.1.1`).
+    let faint_corridor_thresh =
+        paper_luma.saturating_sub((config.diagram_ink_margin_luma / 3).clamp(8, 14));
 
     for gy in 0..gh {
         if gy % 64 == 0 {
@@ -499,8 +516,16 @@ pub fn detect_and_crop_page_diagrams_with_hints(
             let in_caption_corridor = caption_boxes
                 .iter()
                 .any(|cap| cy_norm < cap.y0 && cy_norm >= (cap.y0 - 0.45).max(0.03));
-            let local_ink_thresh = if in_caption_corridor {
-                corridor_ink_thresh
+            let in_neural_visual = neural_visual_hints.iter().any(|hint| {
+                cx_norm >= hint.bbox.x0
+                    && cx_norm <= hint.bbox.x1
+                    && cy_norm >= hint.bbox.y0
+                    && cy_norm <= hint.bbox.y1
+            });
+            let local_ink_thresh = if in_neural_visual {
+                faint_corridor_thresh
+            } else if in_caption_corridor {
+                corridor_ink_thresh.max(faint_corridor_thresh)
             } else {
                 ink_thresh
             };
@@ -510,6 +535,12 @@ pub fn detect_and_crop_page_diagrams_with_hints(
                     total_samples += 1;
                     let idx = row_off + px;
                     let is_dark = gray[idx] < local_ink_thresh;
+                    let (chroma_diff_thresh, chroma_max_cmin) =
+                        if in_neural_visual || in_caption_corridor {
+                            (24u8, 244u8)
+                        } else {
+                            (30u8, 240u8)
+                        };
                     let is_chromatic = if has_color {
                         let c = idx * ch;
                         let r = page_image.data[c];
@@ -517,7 +548,7 @@ pub fn detect_and_crop_page_diagrams_with_hints(
                         let b = page_image.data[c + 2];
                         let cmax = r.max(g).max(b);
                         let cmin = r.min(g).min(b);
-                        cmax.saturating_sub(cmin) >= 30 && cmin < 240
+                        cmax.saturating_sub(cmin) >= chroma_diff_thresh && cmin < chroma_max_cmin
                     } else {
                         false
                     };
@@ -526,8 +557,12 @@ pub fn detect_and_crop_page_diagrams_with_hints(
                     }
                 }
             }
-            // Require >= 8.3% dark/chromatic ink pixels per cell to ignore salt-and-pepper paper grain.
-            if total_samples > 0 && dark_hits * 12 >= total_samples {
+            let min_cell_hit_passed = if in_caption_corridor || in_neural_visual {
+                dark_hits * 16 >= total_samples
+            } else {
+                dark_hits * 12 >= total_samples
+            };
+            if total_samples > 0 && min_cell_hit_passed {
                 grid[cell_idx] = true;
             }
         }
@@ -605,19 +640,12 @@ pub fn detect_and_crop_page_diagrams_with_hints(
         }
     }
 
-    // Incorporate optional neural ONNX Figure/Signature detections that overlap genuine ink without
-    // swallowing confirmed body prose.
-    for hint in layout_hints {
-        if matches!(
-            hint.class_kind,
-            LayoutRegionClass::Figure | LayoutRegionClass::Signature
-        ) && hint.confidence >= 0.45
-            && !is_full_page_scan_bbox(&hint.bbox)
-            && !confirmed_excluded_boxes
-                .iter()
-                .any(|eb| eb.iou(&hint.bbox) >= config.max_figure_text_overlap_iou)
-            && count_non_text_ink_in_box(&grid, &all_text_mask, gw, gh, &hint.bbox) >= 10
-        {
+    // Incorporate optional neural ONNX Figure/Diagram/Chart/Signature detections that overlap
+    // genuine Stream-A ink without swallowing confirmed body prose (`12.1.1`).
+    let mut neural_hint_boxes: Vec<NormalizedBBox> = Vec::new();
+    for hint in neural_visual_hints {
+        if count_non_text_ink_in_box(&grid, &all_text_mask, gw, gh, &hint.bbox) >= 4 {
+            neural_hint_boxes.push(hint.bbox);
             raw_boxes.push(hint.bbox);
         }
     }
@@ -717,23 +745,41 @@ pub fn detect_and_crop_page_diagrams_with_hints(
                 let y_ov = (raw_bbox.y1.min(eb.y1) - raw_bbox.y0.max(eb.y0)).max(0.0);
                 eb.width() >= 0.45 && y_ov >= raw_bbox.height() * 0.45
             });
+        let is_neural_hint = neural_hint_boxes.iter().any(|hb| hb.iou(&raw_bbox) >= 0.35);
+        let min_ink_cells = if is_neural_hint { 4 } else { 10 };
+        let overlapping_prose_blocks = confirmed_excluded_boxes
+            .iter()
+            .filter(|eb| {
+                let ix0 = raw_bbox.x0.max(eb.x0);
+                let iy0 = raw_bbox.y0.max(eb.y0);
+                let ix1 = raw_bbox.x1.min(eb.x1);
+                let iy1 = raw_bbox.y1.min(eb.y1);
+                ix1 > ix0 && iy1 > iy0 && (((ix1 - ix0) * (iy1 - iy0)) / raw_area) >= 0.08
+            })
+            .count();
         if is_full_page_scan_bbox(&raw_bbox)
             || max_text_coverage >= 0.25
+            || (!is_caption_fallback
+                && !is_neural_hint
+                && overlapping_prose_blocks >= 2
+                && max_text_coverage >= 0.14)
             || in_prose_band_sliver
             || confirmed_excluded_boxes
                 .iter()
                 .any(|eb| eb.iou(&raw_bbox) >= config.max_figure_text_overlap_iou)
             || (!is_caption_fallback
-                && count_non_text_ink_in_box(&grid, &all_text_mask, gw, gh, &raw_bbox) < 10)
+                && count_non_text_ink_in_box(&grid, &all_text_mask, gw, gh, &raw_bbox)
+                    < min_ink_cells)
         {
             continue;
         }
 
-        let padded = pad_without_clipping(
-            &raw_bbox,
-            config.crop_padding_frac,
-            &confirmed_excluded_boxes,
-        )?;
+        let pad_frac = if is_neural_hint {
+            (config.crop_padding_frac * 0.25).min(0.003)
+        } else {
+            config.crop_padding_frac
+        };
+        let padded = pad_without_clipping(&raw_bbox, pad_frac, &confirmed_excluded_boxes)?;
         if is_full_page_scan_bbox(&padded) {
             continue;
         }
@@ -1308,6 +1354,7 @@ fn reindex_page_blocks(blocks: &mut [BlockIr]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use docintel_ocr::LayoutRegionClass;
     use docintel_pdf::PdfRectPt;
     use docintel_types::ir::{DocumentMetadata, PageIr, TextSpan, CURRENT_IR_SCHEMA_VERSION};
     use docintel_types::DocumentId;
@@ -2048,6 +2095,139 @@ mod tests {
         assert_eq!(figs.len(), 1);
         assert!(figs[0].bbox.y0 >= 0.74 && figs[0].bbox.y1 <= 0.85);
         assert_eq!(doc.pages[0].blocks.len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn stream_a_faint_venn_diagram_chart_and_signature_extract_with_high_iou_and_zero_prose_crops_12_1_1(
+    ) -> DocIntelResult<()> {
+        let dir = TempDir::new().map_err(|_| DocIntelError::IoFailure {
+            code: "TEMP_DIR".to_string(),
+        })?;
+        let store = BlobStore::open(dir.path())?;
+        let limits = ResourceLimits::default();
+        let cancel = CancelToken::new();
+
+        // Stream A neutral white paper (luma=250):
+        // - Top: faint 1px gray Venn diagram (luma=236) at [0.22..0.78, 0.08..0.32]
+        // - Middle: confirmed multi-word prose paragraph [0.10..0.90, 0.40..0.52] (0 prose crops!)
+        // - Bottom-left: color bar chart [0.10..0.46, 0.62..0.82]
+        // - Bottom-right: signature [0.58..0.88, 0.70..0.78]
+        let w = 400u32;
+        let h = 500u32;
+        let mut rgb = vec![250u8; (w as usize) * (h as usize) * 3];
+
+        // Faint gray circles (1px border, luma 236 on 250 paper) inside neural Diagram hint.
+        for cy_px in [96i32, 108] {
+            for (cx_px, rad) in [(165i32, 42i32), (235i32, 42i32)] {
+                for y in (cy_px - rad - 1).max(0)..=(cy_px + rad + 1).min(h as i32 - 1) {
+                    for x in (cx_px - rad - 1).max(0)..=(cx_px + rad + 1).min(w as i32 - 1) {
+                        let d =
+                            (((x - cx_px) * (x - cx_px) + (y - cy_px) * (y - cy_px)) as f32).sqrt();
+                        if (d - rad as f32).abs() <= 1.2 {
+                            let off = ((y as usize) * (w as usize) + (x as usize)) * 3;
+                            rgb[off] = 236;
+                            rgb[off + 1] = 236;
+                            rgb[off + 2] = 236;
+                        }
+                    }
+                }
+            }
+        }
+        // Prose bars in middle corridor (must stay masked as text).
+        draw_rgb_rect(&mut rgb, [w, h], [40, 205, 360, 218], [20, 20, 20]);
+        draw_rgb_rect(&mut rgb, [w, h], [40, 232, 340, 245], [20, 20, 20]);
+        // Color bar chart bottom-left.
+        draw_rgb_rect(&mut rgb, [w, h], [48, 325, 76, 405], [30, 110, 220]);
+        draw_rgb_rect(&mut rgb, [w, h], [92, 345, 120, 405], [220, 80, 45]);
+        draw_rgb_rect(&mut rgb, [w, h], [136, 315, 164, 405], [40, 170, 95]);
+        // Handwritten blue ink signature bottom-right.
+        for step in 0..100u32 {
+            let px = 240 + step;
+            let py = (368.0 + 7.0 * ((step as f32) * 0.18).sin()) as u32;
+            for dy in 0..2u32 {
+                let off = (((py + dy) as usize) * (w as usize) + (px as usize)) * 3;
+                rgb[off] = 15;
+                rgb[off + 1] = 40;
+                rgb[off + 2] = 150;
+            }
+        }
+
+        let stream_a = ImageBuffer::new(w, h, PixelFormat::Rgb8, rgb, None)?;
+        let prose_box = NormalizedBBox::new(0.09, 0.39, 0.91, 0.52)?;
+        let prose_span = TextSpan {
+            text: "This long prose paragraph explains system evaluation across benchmarks."
+                .to_string(),
+            bbox: prose_box,
+            confidence: Confidence::new(0.96)?,
+            provenance: Provenance::RecoveredOcr,
+            is_handwritten: false,
+        };
+        let mut doc = DocumentIr {
+            schema_version: CURRENT_IR_SCHEMA_VERSION,
+            doc_id: DocumentId("doc-1211-stream-a-assets".to_string()),
+            metadata: DocumentMetadata::default(),
+            pages: vec![PageIr {
+                index: PageIndex(0),
+                width_pt: 595.0,
+                height_pt: 842.0,
+                rotation_deg: 0,
+                blocks: vec![BlockIr {
+                    reading_order: 0,
+                    bbox: prose_box,
+                    confidence: Confidence::new(0.96)?,
+                    provenance: Provenance::RecoveredOcr,
+                    kind: BlockKind::Paragraph {
+                        spans: vec![prose_span],
+                    },
+                    lines: Vec::new(),
+                }],
+            }],
+        };
+
+        let gt_venn = NormalizedBBox::new(0.30, 0.10, 0.70, 0.32)?;
+        let neural_hints = vec![
+            DetectedLayoutRegion {
+                class_kind: LayoutRegionClass::Diagram,
+                bbox: gt_venn,
+                confidence: 0.92,
+            },
+            DetectedLayoutRegion {
+                class_kind: LayoutRegionClass::Chart,
+                bbox: NormalizedBBox::new(0.11, 0.62, 0.43, 0.82)?,
+                confidence: 0.90,
+            },
+            DetectedLayoutRegion {
+                class_kind: LayoutRegionClass::Signature,
+                bbox: NormalizedBBox::new(0.58, 0.70, 0.87, 0.79)?,
+                confidence: 0.88,
+            },
+        ];
+
+        let figs = detect_and_crop_page_diagrams_with_hints(
+            &mut doc,
+            PageIndex(0),
+            &stream_a,
+            &store,
+            &neural_hints,
+            &PreserveMediaConfig::default(),
+            &limits,
+            &cancel,
+        )?;
+        assert_eq!(
+            figs.len(),
+            3,
+            "expected Diagram + Chart + Signature, got: {figs:?}"
+        );
+        assert!(
+            figs.iter().any(|f| f.bbox.iou(&gt_venn) >= 0.85),
+            "expected faint Stream A Venn diagram IoU >= 0.85, got: {figs:?}"
+        );
+        // Zero prose-fragment crops anywhere near the prose block!
+        assert!(
+            figs.iter().all(|f| f.bbox.iou(&prose_box) < 0.05),
+            "prose fragment erroneously cropped as figure: {figs:?}"
+        );
         Ok(())
     }
 }
