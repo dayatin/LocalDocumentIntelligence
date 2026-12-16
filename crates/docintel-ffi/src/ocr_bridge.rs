@@ -5,7 +5,7 @@
 //! `OrtRuntime` sessions (with optional local `TesseractOcrEngine` fallback), rendering/decoding
 //! PDF/image pages for OCR, and writing searchable PDFs atomically.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -19,7 +19,7 @@ use docintel_core::image::{decode_image_from_file, ImageBuffer, ImageDecodeOptio
 use docintel_core::ocr::{
     normalize_cache_models_dir, LocalOcrModelRegistry, OcrEngine, OcrEngineCache,
     OcrEngineCacheKey, OcrModelArtifact, OcrModelManifest, OcrModelRole, PaddleOcrEngine,
-    PaddleOrtRuntimeLink, TesseractOcrEngine,
+    PaddleOrtRuntimeLink, PageOcrResult, TesseractOcrEngine,
 };
 use docintel_core::pdf::{PdfEngine, PdfHandle, PdfiumEngine, RenderRequest};
 use docintel_models::{
@@ -35,6 +35,118 @@ static OCR_ENGINE_CACHE: LazyLock<OcrEngineCache> = LazyLock::new(|| OcrEngineCa
 static MODELS_CATALOG_FINGERPRINTS: LazyLock<Mutex<HashMap<String, u64>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static ATOMIC_SEQ: AtomicU64 = AtomicU64::new(1);
+
+const MAX_CACHED_OCR_PAGES: usize = 32;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct PageOcrCacheKey {
+    canon_path: PathBuf,
+    page_index: u32,
+    languages: Vec<String>,
+}
+
+struct PageOcrSessionCache {
+    order: VecDeque<PageOcrCacheKey>,
+    entries: HashMap<PageOcrCacheKey, PageOcrResult>,
+    hits: u64,
+    misses: u64,
+}
+
+impl PageOcrSessionCache {
+    fn new() -> Self {
+        Self {
+            order: VecDeque::with_capacity(MAX_CACHED_OCR_PAGES),
+            entries: HashMap::with_capacity(MAX_CACHED_OCR_PAGES),
+            hits: 0,
+            misses: 0,
+        }
+    }
+}
+
+static PAGE_OCR_SESSION_CACHE: LazyLock<Mutex<PageOcrSessionCache>> =
+    LazyLock::new(|| Mutex::new(PageOcrSessionCache::new()));
+
+fn make_ocr_cache_key(path: &Path, page_index: u32, langs: &[String]) -> PageOcrCacheKey {
+    let canon_path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut languages = normalize_ocr_languages(langs);
+    languages.sort();
+    languages.dedup();
+    PageOcrCacheKey {
+        canon_path,
+        page_index,
+        languages,
+    }
+}
+
+/// Stores a computed [`PageOcrResult`] in the bounded in-memory session cache so subsequent
+/// Clean Digital View synthesis, Reconstruct preview, or export skips duplicate OCR (`5.1.3`).
+pub(crate) fn put_cached_page_ocr(
+    path: &Path,
+    page_index: u32,
+    langs: &[String],
+    res: &PageOcrResult,
+) {
+    let key = make_ocr_cache_key(path, page_index, langs);
+    if let Ok(mut guard) = PAGE_OCR_SESSION_CACHE.lock() {
+        if let Some(pos) = guard.order.iter().position(|k| k == &key) {
+            guard.order.remove(pos);
+        } else if guard.entries.len() >= MAX_CACHED_OCR_PAGES {
+            if let Some(oldest) = guard.order.pop_front() {
+                guard.entries.remove(&oldest);
+            }
+        }
+        guard.order.push_back(key.clone());
+        guard.entries.insert(key, res.clone());
+    }
+}
+
+/// Returns a previously computed [`PageOcrResult`] for `(path, page_index, langs)` if cached.
+pub(crate) fn get_cached_page_ocr(
+    path: &Path,
+    page_index: u32,
+    langs: &[String],
+) -> Option<PageOcrResult> {
+    let key = make_ocr_cache_key(path, page_index, langs);
+    if let Ok(mut guard) = PAGE_OCR_SESSION_CACHE.lock() {
+        if let Some(found) = guard.entries.get(&key).cloned() {
+            guard.hits = guard.hits.saturating_add(1);
+            if let Some(pos) = guard.order.iter().position(|k| k == &key) {
+                guard.order.remove(pos);
+                guard.order.push_back(key);
+            }
+            return Some(found);
+        }
+        guard.misses = guard.misses.saturating_add(1);
+    }
+    None
+}
+
+/// Evicts any cached page OCR entries for `path` (called when PDFs are edited, rotated, or deleted).
+pub(crate) fn invalidate_cached_ocr_for_path(path: &Path) {
+    let canon = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if let Ok(mut guard) = PAGE_OCR_SESSION_CACHE.lock() {
+        guard.order.retain(|k| k.canon_path != canon);
+        guard.entries.retain(|k, _| k.canon_path != canon);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn cached_page_ocr_stats() -> (u64, u64) {
+    PAGE_OCR_SESSION_CACHE
+        .lock()
+        .map(|g| (g.hits, g.misses))
+        .unwrap_or((0, 0))
+}
+
+#[cfg(test)]
+pub(crate) fn clear_cached_page_ocr_for_tests() {
+    if let Ok(mut guard) = PAGE_OCR_SESSION_CACHE.lock() {
+        guard.order.clear();
+        guard.entries.clear();
+        guard.hits = 0;
+        guard.misses = 0;
+    }
+}
 
 /// Thin adapter allowing callers expecting `Box<dyn OcrEngine>` to share a cached `Arc<dyn OcrEngine>`.
 struct SharedOcrEngine(Arc<dyn OcrEngine>);
@@ -1056,4 +1168,138 @@ pub(crate) fn write_bytes_atomic(dst_path: &Path, bytes: &[u8]) -> DocIntelResul
         });
     }
     Ok(u64::try_from(bytes.len()).unwrap_or(u64::MAX))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use docintel_core::ocr::{OcrBlock, OcrBlockKind, OcrLine, OcrWord};
+    use docintel_types::{Confidence, NormalizedBBox, Provenance};
+
+    #[test]
+    fn page_ocr_session_cache_reuses_and_invalidates_without_duplicate_ocr() -> DocIntelResult<()> {
+        clear_cached_page_ocr_for_tests();
+        let tmp_dir =
+            std::env::temp_dir().join(format!("docintel_ffi_ocr_cache_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        fs::create_dir_all(&tmp_dir).map_err(|e| DocIntelError::IoFailure {
+            code: format!("TMP_CREATE_{:?}", e.kind()),
+        })?;
+
+        let sample_png = tmp_dir.join("cached_scan.png");
+        let img = ImageBuffer::new(
+            320,
+            120,
+            PixelFormat::Rgb8,
+            vec![245u8; 320 * 120 * 3],
+            None,
+        )?;
+        let encoded = docintel_core::image::encode_image_bytes(
+            &img,
+            docintel_core::image::ImageFormatKind::Png,
+            85,
+        )?;
+        fs::write(&sample_png, encoded).map_err(|e| DocIntelError::IoFailure {
+            code: format!("TMP_WRITE_{:?}", e.kind()),
+        })?;
+
+        let box_full = NormalizedBBox::new(0.1, 0.1, 0.9, 0.3)?;
+        let conf = Confidence::new(0.96)?;
+        let cached = PageOcrResult {
+            page_index: PageIndex(0),
+            engine_id: "paddle_ort_v1".to_string(),
+            languages_applied: vec!["en".to_string()],
+            full_text: "Cached OCR text reused cleanly".to_string(),
+            blocks: vec![OcrBlock {
+                block_id: "blk_0".to_string(),
+                kind: OcrBlockKind::Text,
+                lines: vec![OcrLine {
+                    text: "Cached OCR text reused cleanly".to_string(),
+                    words: vec![
+                        OcrWord {
+                            text: "Cached".to_string(),
+                            bbox: box_full,
+                            confidence: conf,
+                            uncertain: false,
+                            handwriting_suspected: false,
+                            provenance: Provenance::RecoveredOcr,
+                        },
+                        OcrWord {
+                            text: "OCR".to_string(),
+                            bbox: box_full,
+                            confidence: conf,
+                            uncertain: false,
+                            handwriting_suspected: false,
+                            provenance: Provenance::RecoveredOcr,
+                        },
+                        OcrWord {
+                            text: "reused".to_string(),
+                            bbox: box_full,
+                            confidence: conf,
+                            uncertain: false,
+                            handwriting_suspected: false,
+                            provenance: Provenance::RecoveredOcr,
+                        },
+                        OcrWord {
+                            text: "cleanly".to_string(),
+                            bbox: box_full,
+                            confidence: conf,
+                            uncertain: false,
+                            handwriting_suspected: false,
+                            provenance: Provenance::RecoveredOcr,
+                        },
+                    ],
+                    bbox: box_full,
+                    confidence: conf,
+                    reading_order: 0,
+                    uncertain: false,
+                }],
+                bbox: box_full,
+                confidence: conf,
+                reading_order: 0,
+                column_index: 0,
+            }],
+            mean_confidence: conf,
+            uncertain_word_count: 0,
+            handwritten_word_count: 0,
+            tables: Vec::new(),
+            formulas: Vec::new(),
+            uncertainty_report: Default::default(),
+            provenance: Provenance::RecoveredOcr,
+            elapsed_ms: 42.0,
+        };
+
+        assert!(get_cached_page_ocr(&sample_png, 0, &["en".to_string()]).is_none());
+        put_cached_page_ocr(&sample_png, 0, &["en".to_string()], &cached);
+        let hit = get_cached_page_ocr(&sample_png, 0, &["en".to_string()]);
+        assert!(hit.is_some());
+        assert_eq!(
+            hit.as_ref().map(|r| r.full_text.as_str()),
+            Some("Cached OCR text reused cleanly")
+        );
+
+        let (_hits, misses) = cached_page_ocr_stats();
+        assert_eq!(misses, 1);
+
+        // Reconstruction with `models_dir = None` still includes cached OCR text cleanly (`5.1.3`).
+        let exec = crate::reconstruct_bridge::run_reconstruction_pipeline(
+            &sample_png,
+            None,
+            None,
+            &["en".to_string()],
+            DeviceTier::StandardMobileOrLaptop,
+            &crate::reconstruct_bridge::ReconstructRunConfig::default(),
+            &CancelToken::new(),
+        )?;
+        assert!(exec.markdown_text.contains("Cached OCR reused cleanly"));
+        assert!(!exec.pdf_bytes.is_empty());
+        let (hits_after, _) = cached_page_ocr_stats();
+        assert!(hits_after >= 2);
+
+        invalidate_cached_ocr_for_path(&sample_png);
+        assert!(get_cached_page_ocr(&sample_png, 0, &["en".to_string()]).is_none());
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+        Ok(())
+    }
 }

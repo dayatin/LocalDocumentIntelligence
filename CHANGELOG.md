@@ -1381,3 +1381,13 @@
 ### Verified
 - Real Page 2 `PP-OCRv4` diagnostic on `dokumen.pub_...` jumped from `963` truncated/dropped chars to **`1,836` full-line characters** with intact formulas (`P(Y | X)`), punctuation spaces, and dehyphenated paragraphs.
 - `run_qa_perf_gate.py --suite full` (`3m16s`, exit `0`): `offline_network_isolation` `2/2`, `cargo deny --offline` ok, `cargo fmt` ok, `clippy -D warnings` `0`, `cargo test --workspace --locked` `283/283` across `32` test outputs (`0` failed, `0` ignored), `flutter analyze` `0`, `flutter test` `118/118`, `audit_drift.py --scan-stubs` (`Stub scan hits: 0`).
+
+
+## [v2.0-5.1.3] — Centered 400% Zoom Retention, Live Inspector Metrics & Single-Pass OCR Cache (2026-12-16)
+### Added
+- **In-Memory Page OCR Session Cache (`crates/docintel-ffi/src/{ocr_bridge,api,reconstruct_bridge}.rs`):** Added bounded `32`-entry `PAGE_OCR_SESSION_CACHE` (`put_cached_page_ocr`, `get_cached_page_ocr`, `invalidate_cached_ocr_for_path` hooked into `invalidate_cached_pdf_path`) so Viewer `Clean Digital View`, `Reconstruct & Diff`, and export reuse fresh OCR results without duplicate ONNX inference (`page_ocr_session_cache_reuses_and_invalidates_without_duplicate_ocr`).
+- **Live Inspector Telemetry & Restoration Consistency (`crates/docintel-ffi/src/api.rs`, `app/lib/features/viewer/document_viewer_controller.dart`):** Wired `preprocess_for_ocr` (`OcrPreprocessConfig::restoration_defaults()`) into `ocr_pdf_page` and `run_streaming_ocr_core`, and added `DocumentViewerController.buildLiveInspectionFromOcr` so Processing Inspector chips (`Mean %`, `Direct`, `OCR`, `Uncertain`, `Handwriting`) and block overlays update immediately on `OCR Page`.
+### Fixed
+- **DEFECT-004 (400% Zoom Off-Screen Black Viewport & Flash on Tile Reload) (`app/lib/features/viewer/document_viewer_{screen,controller}.dart`, `app/test/features/viewer_screen_test.dart`):** Anchored `_applyZoom` around live viewport center (`_viewportSize`) clamped to `InteractiveViewer` bounds so zooming to `400%` never pushes centered pages off-screen into dark margin background, and updated `_renderActivePage(preserveExistingLayers: true)` to keep active `previewImage`/`renderedTiles` painted until high-res tiles complete decoding.
+### Verified
+- `run_qa_perf_gate.py --suite full` (exit `0`): `offline_network_isolation` `2/2`, `cargo deny --offline` ok, `cargo fmt` ok, `clippy -D warnings` `0`, `cargo test --workspace --locked` `284/284` across `32` test outputs (`0` failed, `0` ignored), `flutter analyze` `0`, `flutter test --timeout 30s` `119/119`, `docintel-ffi` debug/release built cleanly, and `audit_drift.py --scan-stubs` (`Stub scan hits: 0`).

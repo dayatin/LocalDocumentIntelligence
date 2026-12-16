@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -57,6 +58,7 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
   final FocusNode _findFocusNode = FocusNode(debugLabel: 'ViewerFindInput');
   bool _isEditingPageJump = false;
   double _fitWidthScaleRatio = 1.35;
+  Size _viewportSize = Size.zero;
   ComparisonViewMode _diffComparisonMode = ComparisonViewMode.sideBySide;
   double _diffSplitPosition = 0.5;
   bool _diffSyncZoom = true;
@@ -119,7 +121,26 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
       DocumentViewerController.minZoom,
       DocumentViewerController.maxZoom,
     );
-    _transformController.value = Matrix4.diagonal3Values(clamped, clamped, 1.0);
+    // Scale around viewport center so zoomed pages never drift off-screen into dark margins (`5.1.3`).
+    if (_viewportSize.width > 0 && _viewportSize.height > 0 && clamped > 1.0) {
+      final Matrix4 current = _transformController.value;
+      final double oldScale = current.getMaxScaleOnAxis().clamp(0.1, 10.0);
+      final double oldTx = current.storage[12];
+      final double oldTy = current.storage[13];
+      final double vw = _viewportSize.width;
+      final double vh = _viewportSize.height;
+      final double focalX = (vw * 0.5 - oldTx) / oldScale;
+      final double focalY = (vh * 0.5 - oldTy) / oldScale;
+      final double minTx = math.min(0.0, vw * (1.0 - clamped));
+      final double minTy = math.min(0.0, vh * (1.0 - clamped));
+      final double tx = (vw * 0.5 - clamped * focalX).clamp(minTx, 0.0);
+      final double ty = (vh * 0.5 - clamped * focalY).clamp(minTy, 0.0);
+      _transformController.value = Matrix4.identity()
+        ..translateByDouble(tx, ty, 0.0, 1.0)
+        ..scaleByDouble(clamped, clamped, 1.0, 1.0);
+    } else {
+      _transformController.value = Matrix4.diagonal3Values(clamped, clamped, 1.0);
+    }
     ref.read(documentViewerProvider.notifier).setZoom(clamped, fitMode: fitMode);
   }
 
@@ -1776,9 +1797,12 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                                               controller.selectDiffHighlight,
                                           onHoverDiffHighlight: controller
                                               .setHoveredDiffHighlight,
-                                          onViewportFitWidthRatio:
-                                              (double ratio) {
+                                          onViewportMetrics: (
+                                            double ratio,
+                                            Size vpSize,
+                                          ) {
                                             _fitWidthScaleRatio = ratio;
+                                            _viewportSize = vpSize;
                                           },
                                         ),
                                       ),
@@ -1963,7 +1987,7 @@ class _PageViewportCanvas extends StatefulWidget {
     required this.onSelectInspectorBlock,
     required this.onSelectDiffHighlight,
     required this.onHoverDiffHighlight,
-    this.onViewportFitWidthRatio,
+    this.onViewportMetrics,
   });
 
   final DocumentViewerState viewState;
@@ -1984,7 +2008,8 @@ class _PageViewportCanvas extends StatefulWidget {
   final ValueChanged<int?> onSelectInspectorBlock;
   final ValueChanged<int?> onSelectDiffHighlight;
   final ValueChanged<int?> onHoverDiffHighlight;
-  final ValueChanged<double>? onViewportFitWidthRatio;
+  final void Function(double fitWidthRatio, Size viewportSize)?
+      onViewportMetrics;
 
   @override
   State<_PageViewportCanvas> createState() => _PageViewportCanvasState();
@@ -2024,7 +2049,7 @@ class _PageViewportCanvasState extends State<_PageViewportCanvas> {
           pageW = pageH * aspect;
         }
         if (pageW > 0) {
-          widget.onViewportFitWidthRatio?.call(maxW / pageW);
+          widget.onViewportMetrics?.call(maxW / pageW, constraints.biggest);
         }
 
         final FfiPdfGridInfo? grid = viewState.activeGrid;

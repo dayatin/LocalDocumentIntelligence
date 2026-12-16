@@ -32,7 +32,8 @@ use docintel_types::{
 
 use crate::api::open_or_reuse_pdf_for_path;
 use crate::ocr_bridge::{
-    build_local_ocr_engine, decode_image_page_for_ocr, path_looks_like_pdf, render_pdf_page_for_ocr,
+    build_local_ocr_engine, decode_image_page_for_ocr, get_cached_page_ocr, path_looks_like_pdf,
+    put_cached_page_ocr, render_pdf_page_for_ocr,
 };
 
 /// Options controlling offline reconstruction and diff validation.
@@ -199,7 +200,7 @@ pub(crate) fn run_reconstruction_pipeline(
         TempWorkspaceManager::new(std::env::temp_dir().join("docintel_reconstruct_tmp"))?;
     let temp_dir = temp_mgr.create_workspace("reconstruct")?;
     let store = BlobStore::open(temp_dir.path().join("blobs"))?;
-    let ocr_engine = try_build_optional_ocr_engine(models_dir, languages, tier);
+    let mut ocr_engine: Option<Box<dyn OcrEngine>> = None;
     let ocr_opts = OcrOptions {
         languages: if languages.is_empty() {
             vec!["en".to_string()]
@@ -322,8 +323,23 @@ pub(crate) fn run_reconstruction_pipeline(
                     cancel,
                 )?;
                 page_diagram_sources.push((page_idx, pre.image.clone()));
-                if let Some(ref ocr) = ocr_engine {
-                    let mut ocr_res = ocr.recognize_page(&pre.image, &ocr_opts, cancel)?;
+                let resolved_ocr = if let Some(cached_ocr) =
+                    get_cached_page_ocr(src_path, src_pidx, &ocr_opts.languages)
+                {
+                    Some(cached_ocr)
+                } else {
+                    if ocr_engine.is_none() {
+                        ocr_engine = try_build_optional_ocr_engine(models_dir, languages, tier);
+                    }
+                    if let Some(ref ocr) = ocr_engine {
+                        let ocr_res = ocr.recognize_page(&pre.image, &ocr_opts, cancel)?;
+                        put_cached_page_ocr(src_path, src_pidx, &ocr_opts.languages, &ocr_res);
+                        Some(ocr_res)
+                    } else {
+                        None
+                    }
+                };
+                if let Some(mut ocr_res) = resolved_ocr {
                     ocr_res.page_index = page_idx;
                     builder.add_page(PageIrSource::HybridPdfAndOcr {
                         page_index: page_idx,
@@ -371,8 +387,22 @@ pub(crate) fn run_reconstruction_pipeline(
             CoarseOrientation::Deg0 | CoarseOrientation::Deg180 => (w_pt, h_pt),
         };
 
-        if let Some(ref ocr) = ocr_engine {
-            let mut ocr_res = ocr.recognize_page(&pre.image, &ocr_opts, cancel)?;
+        let resolved_single =
+            if let Some(cached_single) = get_cached_page_ocr(src_path, 0, &ocr_opts.languages) {
+                Some(cached_single)
+            } else {
+                if ocr_engine.is_none() {
+                    ocr_engine = try_build_optional_ocr_engine(models_dir, languages, tier);
+                }
+                if let Some(ref ocr) = ocr_engine {
+                    let ocr_res = ocr.recognize_page(&pre.image, &ocr_opts, cancel)?;
+                    put_cached_page_ocr(src_path, 0, &ocr_opts.languages, &ocr_res);
+                    Some(ocr_res)
+                } else {
+                    None
+                }
+            };
+        if let Some(mut ocr_res) = resolved_single {
             ocr_res.page_index = PageIndex(0);
             let mut builder = DocumentIrBuilder::new(
                 DocumentId(doc_id_str.clone()),

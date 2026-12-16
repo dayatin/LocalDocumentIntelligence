@@ -7,11 +7,11 @@ use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use docintel_core::image::{
-    decode_image_from_file, infer_output_format, persist_image_atomic, restore_document_image,
-    run_batch_restoration, scale_document_image, BatchImageItem, BatchItemOutcome,
-    BatchRestorationConfig, ComparisonQualityMetrics, ImageBuffer, ImageDecodeOptions,
-    ImageFormatKind, PageQuad, PixelFormat, Point2f, RestorationConfig, RestorationPreset,
-    RestorationResult, ScalingConfig, StageTimingsReport,
+    decode_image_from_file, infer_output_format, persist_image_atomic, preprocess_for_ocr,
+    restore_document_image, run_batch_restoration, scale_document_image, BatchImageItem,
+    BatchItemOutcome, BatchRestorationConfig, ComparisonQualityMetrics, ImageBuffer,
+    ImageDecodeOptions, ImageFormatKind, OcrPreprocessConfig, PageQuad, PixelFormat, Point2f,
+    RestorationConfig, RestorationPreset, RestorationResult, ScalingConfig, StageTimingsReport,
 };
 use docintel_core::ocr::{
     inspect_image_handwriting_regions, HandwritingConfig, OcrBackendKind, OcrBlockKind, OcrOptions,
@@ -184,6 +184,7 @@ fn clone_pdf_session(
 }
 
 fn invalidate_cached_pdf_path(path: &Path) {
+    ocr_bridge::invalidate_cached_ocr_for_path(path);
     let canon = canonicalize_best_effort(path);
     if let Ok(mut guard) = PDF_SESSIONS.lock() {
         if let Some(rt) = guard.as_mut() {
@@ -5283,14 +5284,21 @@ pub fn ocr_pdf_page(
             ocr_bridge::decode_image_page_for_ocr(src_path, &limits, &cancel)?
         };
 
+        let pre = preprocess_for_ocr(
+            &img,
+            &OcrPreprocessConfig::restoration_defaults(),
+            &limits,
+            &cancel,
+        )?;
         let opts = OcrOptions {
             languages: langs,
             backend: OcrBackendKind::Auto,
             ep_pref,
             ..OcrOptions::default()
         };
-        let mut page_res = ocr_engine.recognize_page(&img, &opts, &cancel)?;
+        let mut page_res = ocr_engine.recognize_page(&pre.image, &opts, &cancel)?;
         page_res.page_index = PageIndex(page_index);
+        ocr_bridge::put_cached_page_ocr(src_path, page_index, &opts.languages, &page_res);
 
         let mut indexed_in_fts = false;
         if let (Some(ws), Some(did)) = (
@@ -5456,8 +5464,15 @@ fn run_streaming_ocr_core(
                 )?,
                 None => ocr_bridge::decode_image_page_for_ocr(&blob_abs, &limits, cancel)?,
             };
-            let mut res = ocr_engine.recognize_page(&img, &ocr_opts, cancel)?;
+            let pre = preprocess_for_ocr(
+                &img,
+                &OcrPreprocessConfig::restoration_defaults(),
+                &limits,
+                cancel,
+            )?;
+            let mut res = ocr_engine.recognize_page(&pre.image, &ocr_opts, cancel)?;
             res.page_index = PageIndex(pidx);
+            ocr_bridge::put_cached_page_ocr(&blob_abs, pidx, &ocr_opts.languages, &res);
             index_ocr_pages_into_fts5(
                 &mut db,
                 &doc_key,

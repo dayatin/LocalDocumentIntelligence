@@ -70,6 +70,8 @@ class _TestPdfViewerBackend extends PdfViewerBackend {
   String? lastExportStem;
   (int, int, String)? lastExtractCall;
   (String, String, List<FfiPdfRedactionBox>, int?)? lastRedactionCall;
+  Completer<void>? highResTileGate;
+  List<FfiOcrBlock> ocrBlocksOverride = const <FfiOcrBlock>[];
 
   @override
   Future<FfiPdfRedactionResult> applyPdfRedactions({
@@ -145,6 +147,9 @@ class _TestPdfViewerBackend extends PdfViewerBackend {
     int tileSizePx = 512,
   }) async {
     renderedDpis.add(dpi);
+    if (dpi >= 300 && highResTileGate != null) {
+      await highResTileGate!.future;
+    }
     return FfiViewportTileBatch(
       grid: FfiPdfGridInfo(
         cols: 1,
@@ -478,7 +483,7 @@ class _TestPdfViewerBackend extends PdfViewerBackend {
       engineId: 'paddle_ort_v1',
       languagesApplied: languages,
       fullText: 'Recovered Invoice Total USD 420.00',
-      blocks: const <FfiOcrBlock>[],
+      blocks: ocrBlocksOverride,
       meanConfidence: 0.93,
       uncertainWordCount: 0,
       handwrittenWordCount: 0,
@@ -2587,6 +2592,125 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Archival High-Accuracy'), findsWidgets);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'DocumentViewerScreen keeps page centered at 400% zoom, retains tiles during pending tile reload, and updates Inspector metrics live after OCR (5.1.3)',
+      (WidgetTester tester) async {
+    final Completer<void> tileGate = Completer<void>();
+    final _TestPdfViewerBackend backend = _TestPdfViewerBackend()
+      ..ocrEngineReady = true
+      ..simulateScannedPendingOcr = true
+      ..highResTileGate = tileGate
+      ..ocrBlocksOverride = <FfiOcrBlock>[
+        const FfiOcrBlock(
+          blockId: 'blk_0',
+          kind: 'Heading',
+          text: 'Introduction and Overview',
+          bbox: FfiNormalizedBox(x0: 0.10, y0: 0.12, x1: 0.80, y1: 0.18),
+          confidence: 0.97,
+          readingOrder: 0,
+          columnIndex: 0,
+          words: <FfiOcrWord>[],
+        ),
+        const FfiOcrBlock(
+          blockId: 'blk_1',
+          kind: 'Text',
+          text: 'Recovered Invoice Total USD 420.00',
+          bbox: FfiNormalizedBox(x0: 0.10, y0: 0.24, x1: 0.90, y1: 0.34),
+          confidence: 0.95,
+          readingOrder: 1,
+          columnIndex: 0,
+          words: <FfiOcrWord>[],
+        ),
+      ];
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    late ProviderContainer containerRef;
+    await tester.pumpWidget(
+      ProviderScope(
+        key: const ValueKey<String>('viewer-def004-regression'),
+        overrides: [
+          pdfViewerBackendProvider.overrideWithValue(backend),
+          rgbaImageDecoderProvider.overrideWithValue(_testSyncImageDecoder),
+          libraryWorkspaceDirOverrideProvider.overrideWithValue('C:/tmp/ws'),
+          modelsDirOverrideProvider.overrideWithValue('C:/tmp/models'),
+        ],
+        child: MaterialApp(
+          home: Scaffold(
+            body: Consumer(
+              builder: (BuildContext context, WidgetRef ref, _) {
+                containerRef = ProviderScope.containerOf(context);
+                return const DocumentViewerScreen(
+                  filePath: 'C:/docs/book_p2.pdf',
+                  displayName: 'book_p2.pdf',
+                  docId: 'doc-p2-1',
+                  workspaceDirPath: 'C:/tmp/ws',
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 1. Open Inspector and confirm stale un-OCR'd metrics initially show Mean 100% / Direct 1.
+    await tester.tap(find.byKey(const Key('viewer-toggle-inspector-button')));
+    await tester.pumpAndSettle();
+    expect(find.text('Mean 100%'), findsOneWidget);
+    expect(find.text('Direct 1'), findsOneWidget);
+
+    // 2. Run OCR Page -> Inspector metrics must update live to Mean 93%, Direct 0, OCR 2, Uncertain 0.
+    final Finder ocrPageBtn = find.byKey(const Key('inspector-ocr-page-button'));
+    await tester.ensureVisible(ocrPageBtn);
+    await tester.tap(ocrPageBtn);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Mean 93%'), findsOneWidget);
+    expect(find.text('Direct 0'), findsOneWidget);
+    expect(find.text('OCR 2'), findsOneWidget);
+    expect(find.text('Uncertain 0'), findsOneWidget);
+    expect(find.text('Mean 100%'), findsNothing);
+
+    // Switch back to Original Scan so tile retention across 1.75x -> 400% zoom can be verified.
+    await tester.tap(find.byKey(const Key('viewer-canvas-mode-original')));
+    await tester.pumpAndSettle();
+
+    // 3. Cross 1.75x threshold while 300 DPI tiles are blocked: existing tiles must remain visible (never cleared to blank).
+    final Finder zoomInBtn = find.byKey(const Key('viewer-zoom-in-button'));
+    await tester.tap(zoomInBtn); // 125%
+    await tester.pump();
+    await tester.tap(zoomInBtn); // 150%
+    await tester.pump();
+    await tester.tap(zoomInBtn); // 175% -> starts 300 DPI gated reload
+    await tester.pump();
+
+    final DocumentViewerState midReload = containerRef.read(documentViewerProvider);
+    expect(midReload.isRenderingPage, isTrue);
+    expect(midReload.previewImage, isNotNull);
+    expect(midReload.renderedTiles, isNotEmpty);
+
+    // Continue tapping up to 400% zoom and complete delayed high-res tile load.
+    for (int i = 0; i < 9; i++) {
+      await tester.tap(zoomInBtn);
+      await tester.pump();
+    }
+    tileGate.complete();
+    await tester.pumpAndSettle();
+
+    expect(find.text('400%'), findsOneWidget);
+    final Rect viewportRect =
+        tester.getRect(find.byKey(const Key('viewer-interactive-canvas')));
+    final Rect paperRect =
+        tester.getRect(find.byKey(const Key('viewer-page-paper')));
+    // Paper center must remain inside viewport bounds at 400% (never tossed off-screen into dark void).
+    expect(paperRect.overlaps(viewportRect), isTrue);
+    expect(viewportRect.contains(viewportRect.center), isTrue);
+    expect(paperRect.contains(viewportRect.center), isTrue);
     expect(tester.takeException(), isNull);
   });
 }

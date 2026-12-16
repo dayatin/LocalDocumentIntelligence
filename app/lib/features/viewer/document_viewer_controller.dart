@@ -1544,7 +1544,10 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
     state = state.copyWith(zoom: clamped, fitMode: fitMode);
     if (crossedHighResThreshold && state.document != null) {
       final int epoch = ++_renderEpoch;
-      await _renderActivePage(epoch);
+      await _renderActivePage(
+        epoch,
+        preserveExistingLayers: state.previewImage != null,
+      );
     }
   }
 
@@ -2497,9 +2500,12 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
       if (modelsDir.trim().isNotEmpty) {
         _lastReconstructModelsDir = modelsDir;
       }
+      final FfiPageProcessingInspection liveInspection =
+          buildLiveInspectionFromOcr(res);
       state = state.copyWith(
         isRunningOcr: false,
         lastOcrPageResult: res,
+        pageInspection: liveInspection,
         ocrStatusMessage: chars > 0
             ? 'OCR recovered $chars char(s) (${res.engineId})${res.indexedInFts ? ' · indexed in FTS5' : ''}.'
             : 'OCR completed with 0 text blocks (${res.engineId}).',
@@ -3421,7 +3427,77 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
     }
   }
 
-  Future<void> _renderActivePage(int epoch) async {
+  /// Builds a live [FfiPageProcessingInspection] directly from an executed [FfiOcrPageResult]
+  /// so Inspector confidence/provenance chips update immediately after OCR completes (`5.1.3`).
+  static FfiPageProcessingInspection buildLiveInspectionFromOcr(
+    FfiOcrPageResult ocr,
+  ) {
+    final List<FfiInspectorOverlayBlock> overlayBlocks =
+        <FfiInspectorOverlayBlock>[];
+    int uncertainCount = 0;
+    int handwritingCount = 0;
+    for (int i = 0; i < ocr.blocks.length; i++) {
+      final FfiOcrBlock blk = ocr.blocks[i];
+      final String kLower = blk.kind.trim().toLowerCase();
+      final FfiInspectorBlockKind kind = switch (kLower) {
+        'heading' || 'title' => FfiInspectorBlockKind.heading,
+        'listitem' || 'list_item' || 'list' => FfiInspectorBlockKind.listItem,
+        'table' || 'tablecell' || 'table_cell' => FfiInspectorBlockKind.table,
+        'formula' => FfiInspectorBlockKind.formula,
+        'headerfooter' || 'header_footer' => FfiInspectorBlockKind.headerFooter,
+        'figure' => FfiInspectorBlockKind.figure,
+        _ => FfiInspectorBlockKind.paragraph,
+      };
+      final bool isHw = blk.words.any((FfiOcrWord w) => w.handwritingSuspected);
+      final bool isUncertain =
+          blk.confidence < 0.72 || blk.words.any((FfiOcrWord w) => w.uncertain);
+      if (isHw) {
+        handwritingCount += 1;
+      }
+      if (isUncertain) {
+        uncertainCount += 1;
+      }
+      final String preview = blk.text.trim();
+      overlayBlocks.add(
+        FfiInspectorOverlayBlock(
+          readingOrder: i,
+          kind: kind,
+          provenance: FfiInspectorProvenance.recoveredOcr,
+          confidence: blk.confidence,
+          uncertain: isUncertain,
+          isHandwritten: isHw,
+          x0: blk.bbox.x0,
+          y0: blk.bbox.y0,
+          x1: blk.bbox.x1,
+          y1: blk.bbox.y1,
+          textPreview:
+              preview.length > 96 ? '${preview.substring(0, 96)}…' : preview,
+        ),
+      );
+    }
+    if (uncertainCount == 0 && ocr.uncertainWordCount > 0) {
+      uncertainCount = ocr.uncertainWordCount;
+    }
+    if (handwritingCount == 0 && ocr.handwrittenWordCount > 0) {
+      handwritingCount = ocr.handwrittenWordCount;
+    }
+    return FfiPageProcessingInspection(
+      pageIndex: ocr.pageIndex,
+      blocks: overlayBlocks,
+      recoveredDirectCount: 0,
+      recoveredOcrCount: overlayBlocks.length,
+      inferredCount: 0,
+      uncertainCount: uncertainCount,
+      handwritingCount: handwritingCount,
+      meanConfidence: ocr.meanConfidence,
+      uncertaintyReport: ocr.uncertaintyReport,
+    );
+  }
+
+  Future<void> _renderActivePage(
+    int epoch, {
+    bool preserveExistingLayers = false,
+  }) async {
     final FfiOpenedPdfDocument? doc = state.document;
     if (doc == null) {
       return;
@@ -3430,35 +3506,37 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
     state = state.copyWith(isRenderingPage: true);
 
     try {
-      // Stage 1: Fast 72 DPI preview paint
-      final FfiRenderedPdfBitmap previewBmp = await _backend.renderPreview(
-        docId: doc.docId,
-        pageIndex: pageIndex,
-        dpi: 72,
-        maxWidthPx: 1200,
-      );
-      if (epoch != _renderEpoch) {
-        return;
+      // Stage 1: Fast 72 DPI preview paint (skipped on same-page zoom reload so sharp layers stay intact).
+      if (!preserveExistingLayers || state.previewImage == null) {
+        final FfiRenderedPdfBitmap previewBmp = await _backend.renderPreview(
+          docId: doc.docId,
+          pageIndex: pageIndex,
+          dpi: 72,
+          maxWidthPx: 1200,
+        );
+        if (epoch != _renderEpoch) {
+          return;
+        }
+        final ui.Image previewImg = _trackImage(
+          await _decodeImage(
+            previewBmp.rgbaBytes,
+            previewBmp.width,
+            previewBmp.height,
+          ),
+        );
+        if (epoch != _renderEpoch) {
+          _releaseImage(previewImg);
+          return;
+        }
+        final ui.Image? oldPreview = state.previewImage;
+        final List<DecodedPdfTile> oldTiles = state.renderedTiles;
+        state = state.copyWith(
+          previewImage: previewImg,
+          renderedTiles: const <DecodedPdfTile>[],
+          clearGrid: true,
+        );
+        _disposePageImages(preview: oldPreview, tiles: oldTiles);
       }
-      final ui.Image previewImg = _trackImage(
-        await _decodeImage(
-          previewBmp.rgbaBytes,
-          previewBmp.width,
-          previewBmp.height,
-        ),
-      );
-      if (epoch != _renderEpoch) {
-        _releaseImage(previewImg);
-        return;
-      }
-      final ui.Image? oldPreview = state.previewImage;
-      final List<DecodedPdfTile> oldTiles = state.renderedTiles;
-      state = state.copyWith(
-        previewImage: previewImg,
-        renderedTiles: const <DecodedPdfTile>[],
-        clearGrid: true,
-      );
-      _disposePageImages(preview: oldPreview, tiles: oldTiles);
 
       // Stage 2: Sharp tiled layer (150 DPI default, 300 DPI when zoomed in >= 1.75x)
       final int targetDpi = state.zoom >= 1.75 ? 300 : 150;
@@ -3514,7 +3592,9 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
       }
       state = state.copyWith(
         isRenderingPage: false,
-        errorMessage: 'Page rendering failed: $err',
+        errorMessage: preserveExistingLayers && state.previewImage != null
+            ? state.errorMessage
+            : 'Page rendering failed: $err',
       );
     }
   }

@@ -6,11 +6,11 @@
 
 ## Current State
 
-- **Active Stage:** Stage `5` (`v2.0` Production Fidelity & Hybrid Reconstruction) — Phase `5.1` (`DEFECT-001` & `DEFECT-003` Fixes Complete; Stages `0`–`4` `18/18` subphases complete at `v1.3.2` / `b321984`)
-- **Active Phase:** Phase `5.1` — Critical P0 Visual & OCR Readability Repairs
-- **Latest Completed Subphase:** `5.1.2` (`[x] Completed` — Fix Truncated OCR Lines, DBNet Unclipping & Post-OCR Normalization)
-- **Next Approved Subphase Candidate:** `5.1.3` (`[ ] Not Started` — Fix 400% Zoom Black Canvas, Live Inspector Metrics & Zero Duplicate OCR)
-- **Repository Baseline:** Local & remote Git on `main` (`v1.3.2` + `5.0.1`/`5.1.1`/`5.1.2`); `5.1.2` verified (`run_qa_perf_gate.py --suite full` exit `0` in `3m16s`: `offline_network_isolation` `2/2`, `cargo deny --offline` ok, `cargo fmt` ok, `clippy -D warnings` `0`, `cargo test --workspace --locked` `283/283` across `32` test outputs, `flutter analyze` `0`, `flutter test` `118/118`, `audit_drift.py --scan-stubs` `0` hits; real Page 2 `PP-OCRv4` recovery jumped `963 -> 1,836` chars end-to-end).
+- **Active Stage:** Stage `5` (`v2.0` Production Fidelity & Hybrid Reconstruction) — Phase `5.1` (`DEFECT-001`, `DEFECT-003` & `DEFECT-004` Complete; Stages `0`–`4` `18/18` subphases complete at `v1.3.2` / `b321984`)
+- **Active Phase:** Phase `5.1` Complete (`5.1.1`–`5.1.3`) → Next: Phase `6.1` (Intact Diagram & Figure Isolation)
+- **Latest Completed Subphase:** `5.1.3` (`[x] Completed` — Fix 400% Zoom Black Canvas, Live Inspector Metrics & Zero Duplicate OCR)
+- **Next Approved Subphase Candidate:** `6.1.1` (`[ ] Not Started` — Intact Diagram, Figure, Chart & Signature Isolation)
+- **Repository Baseline:** Local & remote Git on `main` (`v1.3.2` + `5.0.1`/`5.1.1`/`5.1.2`/`5.1.3`); `5.1.3` verified (`run_qa_perf_gate.py --suite full` exit `0` in `~2m`: `offline_network_isolation` `2/2`, `cargo deny --offline` ok, `cargo fmt` ok, `clippy -D warnings` `0`, `cargo test --workspace --locked` `284/284` across `32` test outputs, `flutter analyze` `0`, `flutter test` `119/119`, `audit_drift.py --scan-stubs` `0` hits).
 
 ---
 
