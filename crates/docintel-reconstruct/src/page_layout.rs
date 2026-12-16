@@ -213,6 +213,34 @@ pub fn infer_block_alignment(
         }
     }
 
+    // Multi-line blocks inside columns or sharing a consistent left edge stay Left-aligned.
+    if placement.zone_column_count > 1 && !placement.is_header_or_footer {
+        return TextAlignment::Left;
+    }
+    if placement.block.lines.len() >= 2 {
+        let min_x0 = placement
+            .block
+            .lines
+            .iter()
+            .map(|l| l.indent_x0)
+            .reduce(f32::min)
+            .unwrap_or(0.0);
+        let max_x0 = placement
+            .block
+            .lines
+            .iter()
+            .map(|l| l.indent_x0)
+            .reduce(f32::max)
+            .unwrap_or(0.0);
+        let left_jitter_pt = (max_x0 - min_x0) * geom.width_pt.max(1.0);
+        let left_gap = (placement.rect_pt.x_pt - geom.margin_left_pt).max(0.0);
+        let right_edge = geom.width_pt - geom.margin_right_pt;
+        let right_gap = (right_edge - placement.rect_pt.right_pt()).max(0.0);
+        if left_jitter_pt <= 8.0 && left_gap <= right_gap + 12.0 {
+            return TextAlignment::Left;
+        }
+    }
+
     let left_gap = (placement.rect_pt.x_pt - geom.margin_left_pt).max(0.0);
     let right_edge = geom.width_pt - geom.margin_right_pt;
     let right_gap = (right_edge - placement.rect_pt.right_pt()).max(0.0);
@@ -552,17 +580,23 @@ fn compute_page_geometry(
     body_blocks: &[&BlockIr],
     config: &PageLayoutConfig,
 ) -> PageGeometryPt {
-    let eff_min_h = config.min_margin_pt.min((width_pt * 0.08).max(2.0));
-    let eff_min_v = config.min_margin_pt.min((height_pt * 0.08).max(2.0));
+    let page_scale = if width_pt.max(height_pt) > 1050.0 {
+        (width_pt.min(height_pt) / 595.0).clamp(1.0, 5.0)
+    } else {
+        1.0
+    };
+    let eff_min_h = (config.min_margin_pt * page_scale).min((width_pt * 0.08).max(2.0));
+    let eff_min_v = (config.min_margin_pt * page_scale).min((height_pt * 0.08).max(2.0));
+    let eff_default_margin = config.default_margin_pt * page_scale;
     let max_h_margin = (width_pt * 0.25).max(eff_min_h);
     let max_v_margin = (height_pt * 0.25).max(eff_min_v);
 
     let (m_left, m_right, m_top, m_bottom) = if body_blocks.is_empty() {
         (
-            config.default_margin_pt.min(max_h_margin),
-            config.default_margin_pt.min(max_h_margin),
-            config.default_margin_pt.min(max_v_margin),
-            config.default_margin_pt.min(max_v_margin),
+            eff_default_margin.min(max_h_margin),
+            eff_default_margin.min(max_h_margin),
+            eff_default_margin.min(max_v_margin),
+            eff_default_margin.min(max_v_margin),
         )
     } else {
         let min_x0 = body_blocks
@@ -692,18 +726,27 @@ fn partition_and_solve_body(
             });
 
         let mut track_meta = Vec::with_capacity(tracks.len());
+        let track_lefts: Vec<f32> = tracks
+            .iter()
+            .map(|t| {
+                t.iter()
+                    .map(|&i| items[i].rect.x_pt)
+                    .reduce(f32::min)
+                    .unwrap_or(geom.margin_left_pt)
+            })
+            .collect();
         for (c_idx, mut track_items) in tracks.into_iter().enumerate() {
             track_items.sort_by(|&a, &b| items[a].rect.top_pt.total_cmp(&items[b].rect.top_pt));
-            let track_x = track_items
-                .iter()
-                .map(|&i| items[i].rect.x_pt)
-                .reduce(f32::min)
-                .unwrap_or(geom.margin_left_pt);
+            let track_x = track_lefts[c_idx];
             let track_r = track_items
                 .iter()
                 .map(|&i| items[i].rect.right_pt())
                 .reduce(f32::max)
                 .unwrap_or(geom.width_pt - geom.margin_right_pt);
+            let next_track_limit = track_lefts
+                .get(c_idx + 1)
+                .map(|&nx| (nx - config.min_column_gutter_pt * 0.85).max(track_r))
+                .unwrap_or_else(|| geom.width_pt - geom.margin_right_pt.min(config.min_margin_pt));
             track_meta.push((track_x, (track_r - track_x).max(1.0)));
 
             let mut cursor_y = if z_idx == 0 {
@@ -740,10 +783,14 @@ fn partition_and_solve_body(
                 }
 
                 // Expand single-column flush-left Headings and centered Figure/Table captions
-                // cleanly so headings stay single-line and captions never shrink to 4pt inside
-                // tight OCR boxes; give single-column prose/lists modest slack for font metrics.
-                let col_right_limit_w =
-                    (geom.width_pt - geom.margin_right_pt - orig_rect.x_pt).max(orig_rect.width_pt);
+                // cleanly while keeping every block strictly inside its column corridor and page margins.
+                let col_right_limit_w = if col_cnt == 1 {
+                    (geom.width_pt - geom.margin_right_pt - orig_rect.x_pt).max(orig_rect.width_pt)
+                } else {
+                    (next_track_limit - orig_rect.x_pt).max(orig_rect.width_pt)
+                };
+                let max_page_w = ((geom.width_pt - 2.0) - orig_rect.x_pt)
+                    .max(orig_rect.width_pt.min(geom.width_pt - 2.0));
                 let is_caption_blk = matches!(it.blk.kind, BlockKind::Paragraph { .. })
                     && crate::is_caption_text(&extract_block_plain_text(&it.blk.kind));
                 let (placed_x, placed_w) = if col_cnt == 1 && is_caption_blk {
@@ -752,28 +799,27 @@ fn partition_and_solve_body(
                     && orig_rect.x_pt < geom.width_pt * 0.45
                     && matches!(it.blk.kind, BlockKind::Heading { .. })
                 {
-                    (orig_rect.x_pt, col_right_limit_w.max(20.0))
-                } else if col_cnt == 1
-                    && matches!(
-                        it.blk.kind,
-                        BlockKind::Paragraph { .. } | BlockKind::ListItem { .. }
-                    )
-                {
+                    (orig_rect.x_pt, col_right_limit_w.min(max_page_w).max(20.0))
+                } else if matches!(
+                    it.blk.kind,
+                    BlockKind::Paragraph { .. } | BlockKind::ListItem { .. }
+                ) {
                     (
                         orig_rect.x_pt,
                         (orig_rect.width_pt * 1.06)
                             .min(col_right_limit_w)
-                            .max(orig_rect.width_pt)
+                            .min(max_page_w)
+                            .max(orig_rect.width_pt.min(max_page_w))
                             .max(2.0),
                     )
                 } else {
-                    (orig_rect.x_pt, orig_rect.width_pt.max(2.0))
+                    (orig_rect.x_pt, orig_rect.width_pt.min(max_page_w).max(2.0))
                 };
                 let required_wrap_lines = match &it.blk.kind {
                     BlockKind::Heading { .. }
                     | BlockKind::Paragraph { .. }
                     | BlockKind::ListItem { .. } => {
-                        let txt = extract_block_plain_text(&it.blk.kind);
+                        let txt = crate::extract_block_ir_plain_text(it.blk);
                         let trimmed = txt.trim();
                         if trimmed.is_empty() {
                             0.0
@@ -784,12 +830,31 @@ fn partition_and_solve_body(
                             } else {
                                 placed_w
                             };
-                            let lines_w = estimate_greedy_wrap_line_count(
-                                trimmed,
-                                it.measured_width_pt * 1.06,
-                                effective_w,
-                            );
-                            (lines_w as f32) * it.line_height_pt.max(8.0)
+                            if !it.blk.lines.is_empty() {
+                                let n_src = it.blk.lines.len() as f32;
+                                let fits_with_tz = if it.blk.lines.len() == 1 {
+                                    it.measured_width_pt * 0.92 <= effective_w + 2.0
+                                } else {
+                                    it.measured_width_pt * 0.92 <= effective_w * n_src * 0.96
+                                };
+                                if fits_with_tz {
+                                    n_src * it.line_height_pt.max(8.0)
+                                } else {
+                                    let lines_w = estimate_greedy_wrap_line_count(
+                                        trimmed,
+                                        it.measured_width_pt * 1.06,
+                                        effective_w,
+                                    );
+                                    (lines_w as f32) * it.line_height_pt.max(8.0)
+                                }
+                            } else {
+                                let lines_w = estimate_greedy_wrap_line_count(
+                                    trimmed,
+                                    it.measured_width_pt * 1.06,
+                                    effective_w,
+                                );
+                                (lines_w as f32) * it.line_height_pt.max(8.0)
+                            }
                         }
                     }
                     BlockKind::Table { rows, .. } => (*rows).max(1) as f32 * 16.0,
@@ -1447,6 +1512,78 @@ mod tests {
         );
         assert_eq!(
             infer_block_alignment(&p.body_blocks[2], &p.geometry),
+            TextAlignment::Left
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn high_pt_camera_scan_layout_preserves_margins_alignment_and_zero_collisions_13_1_1(
+    ) -> DocIntelResult<()> {
+        let limits = ResourceLimits::default();
+        let cancel = CancelToken::new();
+        let catalog = OflFallbackCatalog::with_builtin_ofl_fallbacks()?;
+        let conf = docintel_types::Confidence::new(0.95)?;
+
+        // Multi-line left-aligned OCR block on a 1500x2000pt high-pt camera scan.
+        let b_multi = NormalizedBBox::new(0.10, 0.14, 0.72, 0.24)?;
+        let l1_b = NormalizedBBox::new(0.10, 0.14, 0.72, 0.165)?;
+        let l2_b = NormalizedBBox::new(0.10, 0.18, 0.68, 0.205)?;
+        let s1 = TextSpan {
+            text: "First left-aligned camera scan line with tight edge".to_string(),
+            bbox: l1_b,
+            confidence: conf,
+            provenance: Provenance::RecoveredOcr,
+            is_handwritten: false,
+        };
+        let s2 = TextSpan {
+            text: "Second line sharing exact left margin edge".to_string(),
+            bbox: l2_b,
+            confidence: conf,
+            provenance: Provenance::RecoveredOcr,
+            is_handwritten: false,
+        };
+        let multi_blk = BlockIr {
+            reading_order: 0,
+            bbox: b_multi,
+            confidence: conf,
+            provenance: Provenance::RecoveredOcr,
+            kind: BlockKind::Paragraph {
+                spans: vec![s1.clone(), s2.clone()],
+            },
+            lines: vec![
+                docintel_types::ir::TextLine::new(l1_b, 0, conf, vec![s1]),
+                docintel_types::ir::TextLine::new(l2_b, 1, conf, vec![s2]),
+            ],
+        };
+
+        let doc = DocumentIr {
+            schema_version: CURRENT_IR_SCHEMA_VERSION,
+            doc_id: DocumentId("camera-13-1-1".to_string()),
+            metadata: DocumentMetadata::default(),
+            pages: vec![PageIr {
+                index: PageIndex(0),
+                width_pt: 1500.0,
+                height_pt: 2000.0,
+                rotation_deg: 0,
+                blocks: vec![multi_blk],
+            }],
+        };
+
+        let typo = estimate_document_typography(&doc, &[], &catalog, &cancel)?;
+        let solved = solve_document_layout(
+            &doc,
+            Some(&typo),
+            &PageLayoutConfig::default(),
+            &limits,
+            &cancel,
+        )?;
+        let p = &solved.pages[0];
+        assert_eq!(p.body_collision_pairs, 0);
+        assert!(p.geometry.margin_left_pt >= 100.0);
+        assert!(p.body_blocks[0].rect_pt.right_pt() <= p.geometry.width_pt - 2.0);
+        assert_eq!(
+            infer_block_alignment(&p.body_blocks[0], &p.geometry),
             TextAlignment::Left
         );
         Ok(())

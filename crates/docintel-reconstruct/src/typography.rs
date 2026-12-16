@@ -8,8 +8,8 @@ use std::io::Write;
 use std::path::Path;
 
 use crate::text_blocks::{
-    extract_block_ir_plain_text, extract_block_plain_text, infer_list_nesting_level,
-    is_caption_text, parse_list_marker,
+    extract_block_ir_plain_text, extract_block_lines, extract_block_plain_text,
+    infer_list_nesting_level, is_caption_text, parse_list_marker,
 };
 use docintel_pdf::ExtractedPageText;
 use docintel_types::ir::{BlockIr, BlockKind, DocumentIr, TextSpan};
@@ -245,6 +245,96 @@ pub fn resolve_block_ir_presentation(
         pres.list_level = infer_list_nesting_level(blk, col_left_norm);
     }
     pres
+}
+
+/// Resolves per-atomic-line styled inline runs when [`BlockIr::lines`] is populated, preserving
+/// original line breaks alongside lead-in bold, italic caption/math, `<u>` underline, and inline code (`13.1.1`).
+#[must_use]
+pub fn resolve_block_ir_line_runs(
+    blk: &BlockIr,
+    pres: &ResolvedBlockPresentation,
+) -> Option<Vec<Vec<InlineTextRun>>> {
+    if blk.lines.is_empty() {
+        return None;
+    }
+    if !matches!(
+        blk.kind,
+        BlockKind::Heading { .. }
+            | BlockKind::Paragraph { .. }
+            | BlockKind::ListItem { .. }
+            | BlockKind::HeaderFooter { .. }
+    ) {
+        return None;
+    }
+    let ink_body = pres
+        .runs
+        .first()
+        .map(|r| r.color_rgb)
+        .unwrap_or([0.08, 0.10, 0.14]);
+    let mut out = Vec::with_capacity(blk.lines.len());
+    for (idx, line) in blk.lines.iter().enumerate() {
+        let raw = line.plain_text();
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let line_runs = match &blk.kind {
+            BlockKind::Heading { level, .. } => {
+                let italic_h6 = *level >= 6 || pres.base_role.is_italic();
+                let h_role = pres.base_role.with_style(true, italic_h6);
+                vec![InlineTextRun {
+                    text: trimmed.to_string(),
+                    role: h_role,
+                    is_bold: true,
+                    is_italic: italic_h6,
+                    is_monospace: h_role.generic_family() == FontGenericFamily::Monospace,
+                    is_underline: false,
+                    color_rgb: ink_body,
+                }]
+            }
+            BlockKind::ListItem { .. } => {
+                if idx == 0 {
+                    let body_txt = parse_list_marker(trimmed)
+                        .map(|m| m.content_text)
+                        .unwrap_or_else(|| trimmed.to_string());
+                    split_lead_in_and_math_runs(&body_txt, pres.base_role, ink_body)
+                } else {
+                    split_prose_inline_runs(trimmed, pres.base_role, ink_body)
+                }
+            }
+            BlockKind::Paragraph { .. } => {
+                if pres.is_caption {
+                    if idx == 0 {
+                        split_caption_runs(trimmed, pres.base_role, ink_body)
+                    } else {
+                        vec![InlineTextRun {
+                            text: trimmed.to_string(),
+                            role: pres.base_role.with_style(false, true),
+                            is_bold: false,
+                            is_italic: true,
+                            is_monospace: false,
+                            is_underline: false,
+                            color_rgb: ink_body,
+                        }]
+                    }
+                } else {
+                    split_prose_inline_runs(trimmed, pres.base_role, ink_body)
+                }
+            }
+            BlockKind::HeaderFooter { .. } => {
+                split_margin_bar_runs(trimmed, pres.base_role, ink_body)
+            }
+            _ => Vec::new(),
+        };
+        if !line_runs.is_empty() {
+            out.push(line_runs);
+        }
+    }
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
 }
 
 /// Resolves semantic block styling (`H1..H6` scale, list hanging marker + bold lead-ins,
@@ -990,6 +1080,14 @@ impl OflFallbackCatalog {
     }
 }
 
+fn default_horizontal_scale_pct() -> f32 {
+    100.0
+}
+
+fn default_line_height_multiplier() -> f32 {
+    1.20
+}
+
 /// Resolved typography entry bound to a specific [`BlockIr`] inside a [`DocumentIr`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ResolvedBlockTypography {
@@ -1001,8 +1099,17 @@ pub struct ResolvedBlockTypography {
     pub block_style: FontStyleSpec,
     /// Measured width of block text using the bound fallback font (`pt`).
     pub measured_text_width_pt: f32,
-    /// Recommended single-line height in PDF points from bound fallback font metrics.
+    /// Recommended single-line height in PDF points from bound fallback font metrics or source line pitch.
     pub recommended_line_height_pt: f32,
+    /// Subtle character spacing (`Tc`, in PDF points) for coordinate-exact line fit (`13.1.1`).
+    #[serde(default)]
+    pub character_spacing_pt: f32,
+    /// Horizontal glyph scaling (`Tz`, in percent `92.0..=105.0`) preventing overflow/wrapping drift (`13.1.1`).
+    #[serde(default = "default_horizontal_scale_pct")]
+    pub horizontal_scale_pct: f32,
+    /// Resolved line-height multiplier (`recommended_line_height_pt / block_style.font_size_pt`).
+    #[serde(default = "default_line_height_multiplier")]
+    pub line_height_multiplier: f32,
 }
 
 /// Aggregate counters tracking recovered vs inferred typography across a document.
@@ -1158,9 +1265,9 @@ pub fn estimate_document_typography(
         for blk in &page.blocks {
             let block_style =
                 resolve_block_style(blk, page.height_pt, body_font_size_pt, native_page)?;
-            let plain_text = crate::text_blocks::extract_block_plain_text(&blk.kind);
+            let plain_text = extract_block_ir_plain_text(blk);
             let asset = catalog.resolve_for_style(&block_style);
-            let (measured_w, line_h) = match asset {
+            let (measured_w, base_line_h) = match asset {
                 Some(a) => (
                     a.metrics
                         .measure_text_width_pt(&plain_text, block_style.font_size_pt),
@@ -1171,6 +1278,16 @@ pub fn estimate_document_typography(
                     1.20 * block_style.font_size_pt,
                 ),
             };
+            let (line_h, character_spacing_pt, horizontal_scale_pct) = estimate_block_line_geometry(
+                blk,
+                page.width_pt,
+                page.height_pt,
+                block_style.font_size_pt,
+                base_line_h,
+                asset,
+            );
+            let line_height_multiplier =
+                (line_h / block_style.font_size_pt.max(1.0)).clamp(1.05, 1.85);
 
             stats.total_styled_blocks = stats.total_styled_blocks.saturating_add(1);
             match block_style.style_provenance {
@@ -1202,6 +1319,9 @@ pub fn estimate_document_typography(
                 block_style,
                 measured_text_width_pt: measured_w,
                 recommended_line_height_pt: line_h,
+                character_spacing_pt,
+                horizontal_scale_pct,
+                line_height_multiplier,
             });
         }
     }
@@ -1329,15 +1449,127 @@ fn block_spans(blk: &BlockIr) -> &[TextSpan] {
     }
 }
 
+fn estimate_block_line_geometry(
+    blk: &BlockIr,
+    page_width_pt: f32,
+    page_height_pt: f32,
+    font_size_pt: f32,
+    base_line_h_pt: f32,
+    asset: Option<&FallbackFontAsset>,
+) -> (f32, f32, f32) {
+    let min_lh = (font_size_pt * 1.05).max(base_line_h_pt * 0.92);
+    let max_lh = (font_size_pt * 1.75).max(base_line_h_pt * 1.35);
+
+    if blk.lines.is_empty() {
+        return (base_line_h_pt.clamp(min_lh, max_lh), 0.0, 100.0);
+    }
+
+    // Recover vertical baseline-to-baseline pitch across sequential atomic TextLines.
+    let mut pitches = Vec::new();
+    for pair in blk.lines.windows(2) {
+        let b0 = if pair[0].baseline_y > 0.0 {
+            pair[0].baseline_y
+        } else {
+            pair[0].bbox.y1
+        };
+        let b1 = if pair[1].baseline_y > 0.0 {
+            pair[1].baseline_y
+        } else {
+            pair[1].bbox.y1
+        };
+        let dy_pt = (b1 - b0) * page_height_pt;
+        if dy_pt >= font_size_pt * 0.95 && dy_pt <= font_size_pt * 2.15 {
+            pitches.push(dy_pt);
+        }
+    }
+    let rec_lh = if pitches.is_empty() {
+        base_line_h_pt.clamp(min_lh, max_lh)
+    } else {
+        pitches.sort_by(f32::total_cmp);
+        pitches[(pitches.len() - 1) / 2].clamp(min_lh, max_lh)
+    };
+
+    // Estimate width ratio (source TextLine box width / measured fallback font advance width)
+    // to derive tight Tz (92%..=105%) and micro Tc spacing without distorting short tail lines.
+    let mut ratios = Vec::new();
+    let mut delta_per_char = Vec::new();
+    for line in &blk.lines {
+        let line_txt = line.plain_text();
+        let trimmed = line_txt.trim();
+        let n_chars = trimmed.chars().count();
+        if n_chars < 6 {
+            continue;
+        }
+        let box_w_pt = line.bbox.width() * page_width_pt;
+        if box_w_pt <= 8.0 {
+            continue;
+        }
+        let meas_w_pt = match asset {
+            Some(a) => a.metrics.measure_text_width_pt(trimmed, font_size_pt),
+            None => (n_chars as f32) * 0.55 * font_size_pt,
+        };
+        if meas_w_pt <= 8.0 {
+            continue;
+        }
+        let ratio = box_w_pt / meas_w_pt;
+        if (0.85..=1.18).contains(&ratio) {
+            ratios.push(ratio);
+            if n_chars > 1 {
+                delta_per_char.push((box_w_pt - meas_w_pt) / ((n_chars - 1) as f32));
+            }
+        }
+    }
+
+    if ratios.is_empty() {
+        return (rec_lh, 0.0, 100.0);
+    }
+
+    ratios.sort_by(f32::total_cmp);
+    let median_ratio = ratios[(ratios.len() - 1) / 2];
+    let tz_pct = if median_ratio < 0.995 || median_ratio > 1.015 {
+        (median_ratio * 100.0).clamp(92.0, 105.0)
+    } else {
+        100.0
+    };
+    let tc_pt = if delta_per_char.is_empty() || (tz_pct - 100.0).abs() < 0.5 {
+        0.0
+    } else {
+        delta_per_char.sort_by(f32::total_cmp);
+        let raw_tc = delta_per_char[(delta_per_char.len() - 1) / 2];
+        if median_ratio < 0.995 {
+            raw_tc.clamp(-0.20, 0.0)
+        } else {
+            raw_tc.clamp(0.0, 0.30)
+        }
+    };
+
+    (rec_lh, tc_pt, tz_pct)
+}
+
 fn estimate_doc_body_pt(
     doc: &DocumentIr,
     native_by_page: &HashMap<u32, &ExtractedPageText>,
 ) -> f32 {
+    let page_scale = if doc.pages.is_empty() {
+        1.0
+    } else {
+        let mut phs: Vec<f32> = doc.pages.iter().map(|p| p.height_pt.max(120.0)).collect();
+        phs.sort_by(f32::total_cmp);
+        let med_h = phs[(phs.len() - 1) / 2];
+        if (700.0..=1050.0).contains(&med_h) {
+            1.0
+        } else {
+            (med_h / 842.0).clamp(0.70, 5.0)
+        }
+    };
+    let min_pt = (6.0 * page_scale).max(5.0);
+    let max_pt = (22.0 * page_scale).max(22.0);
+
     let mut pts = Vec::new();
     for np in native_by_page.values() {
         for s in &np.spans {
             if let Some(pt) = s.font_size_pt {
-                if pt.is_finite() && (6.0..=22.0).contains(&pt) {
+                if pt.is_finite() && (min_pt..=max_pt).contains(&pt) {
                     pts.push(pt);
                 }
             }
@@ -1351,15 +1583,30 @@ fn estimate_doc_body_pt(
     let mut heights = Vec::new();
     for page in &doc.pages {
         for blk in &page.blocks {
-            if let BlockKind::Paragraph { spans } = &blk.kind {
-                for s in spans {
-                    heights.push(((s.bbox.height() * page.height_pt) / 1.12).clamp(6.0, 22.0));
+            if matches!(
+                blk.kind,
+                BlockKind::Paragraph { .. } | BlockKind::ListItem { .. }
+            ) {
+                if !blk.lines.is_empty() {
+                    for line in &blk.lines {
+                        heights.push(
+                            ((line.bbox.height() * page.height_pt) / 1.15).clamp(min_pt, max_pt),
+                        );
+                    }
+                } else {
+                    for spans in extract_block_lines(blk) {
+                        for s in spans {
+                            heights.push(
+                                ((s.bbox.height() * page.height_pt) / 1.12).clamp(min_pt, max_pt),
+                            );
+                        }
+                    }
                 }
             }
         }
     }
     if heights.is_empty() {
-        11.0
+        (11.0 * page_scale).clamp(min_pt, max_pt)
     } else {
         heights.sort_by(f32::total_cmp);
         heights[(heights.len() - 1) / 2]
@@ -1367,12 +1614,23 @@ fn estimate_doc_body_pt(
 }
 
 fn estimate_block_size_pt(blk: &BlockIr, page_height_pt: f32, body_pt: f32) -> f32 {
-    let spans = block_spans(blk);
-    if !spans.is_empty() {
-        let mut hs: Vec<f32> = spans
+    let page_scale = (page_height_pt.max(120.0) / 842.0).clamp(0.70, 5.0);
+    let min_pt = (6.0 * page_scale).max(5.0);
+    let max_pt = (96.0 * page_scale).max(96.0);
+
+    let mut hs: Vec<f32> = if !blk.lines.is_empty() {
+        blk.lines
             .iter()
-            .map(|s| ((s.bbox.height() * page_height_pt) / 1.12).clamp(6.0, 96.0))
-            .collect();
+            .map(|l| ((l.bbox.height() * page_height_pt) / 1.15).clamp(min_pt, max_pt))
+            .collect()
+    } else {
+        block_spans(blk)
+            .iter()
+            .map(|s| ((s.bbox.height() * page_height_pt) / 1.12).clamp(min_pt, max_pt))
+            .collect()
+    };
+
+    if !hs.is_empty() {
         hs.sort_by(f32::total_cmp);
         let raw_pt = hs[(hs.len() - 1) / 2];
         // Snap near body size when within 8% jitter for uniform typographic output.
@@ -1383,7 +1641,7 @@ fn estimate_block_size_pt(blk: &BlockIr, page_height_pt: f32, body_pt: f32) -> f
     }
     match &blk.kind {
         BlockKind::Heading { level, .. } => heading_font_size_pt(*level, body_pt),
-        BlockKind::HeaderFooter { .. } => (body_pt * 0.85).clamp(7.0, 11.0),
+        BlockKind::HeaderFooter { .. } => (body_pt * 0.85).clamp(7.0, (body_pt * 0.92).max(11.0)),
         _ => body_pt,
     }
 }
@@ -2447,6 +2705,81 @@ mod tests {
                 .any(|r| !r.is_bold && !r.is_italic && r.text.contains("Plain scanned paragraph")),
             "OCR prose must stay non-bold/non-italic by default: {:?}",
             p_pres.runs
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn recovers_page_scale_font_size_line_pitch_and_tz_horizontal_scaling_13_1_1(
+    ) -> DocIntelResult<()> {
+        let cancel = CancelToken::new();
+        let catalog = OflFallbackCatalog::with_builtin_ofl_fallbacks()?;
+        let conf = Confidence::new(0.95)?;
+
+        // Two atomic TextLines on a 1600x2000pt camera scan with distinct vertical line pitch.
+        let b_blk = NormalizedBBox::new(0.10, 0.20, 0.42, 0.27)?;
+        let l0_b = NormalizedBBox::new(0.10, 0.20, 0.42, 0.218)?;
+        let l1_b = NormalizedBBox::new(0.10, 0.228, 0.42, 0.246)?;
+        let t0 = "Dense calibrated OCR text line fitted neatly to source geometry";
+        let t1 = "Second calibrated OCR line sharing source line spacing rhythm";
+        let s0 = TextSpan {
+            text: t0.to_string(),
+            bbox: l0_b,
+            confidence: conf,
+            provenance: Provenance::RecoveredOcr,
+            is_handwritten: false,
+        };
+        let s1 = TextSpan {
+            text: t1.to_string(),
+            bbox: l1_b,
+            confidence: conf,
+            provenance: Provenance::RecoveredOcr,
+            is_handwritten: false,
+        };
+        let mut line0 = docintel_types::ir::TextLine::new(l0_b, 0, conf, vec![s0.clone()]);
+        line0.baseline_y = 0.218;
+        let mut line1 = docintel_types::ir::TextLine::new(l1_b, 1, conf, vec![s1.clone()]);
+        line1.baseline_y = 0.246;
+
+        let doc = DocumentIr {
+            schema_version: CURRENT_IR_SCHEMA_VERSION,
+            doc_id: DocumentId("typo-13-1-1".to_string()),
+            metadata: DocumentMetadata::default(),
+            pages: vec![PageIr {
+                index: PageIndex(0),
+                width_pt: 1600.0,
+                height_pt: 2000.0,
+                rotation_deg: 0,
+                blocks: vec![BlockIr {
+                    reading_order: 0,
+                    bbox: b_blk,
+                    confidence: conf,
+                    provenance: Provenance::RecoveredOcr,
+                    kind: BlockKind::Paragraph {
+                        spans: vec![s0, s1],
+                    },
+                    lines: vec![line0, line1],
+                }],
+            }],
+        };
+
+        let map = estimate_document_typography(&doc, &[], &catalog, &cancel)?;
+        let bt = &map.blocks[0];
+        // Page-scale body pt on 2000pt tall page exceeds standard A4 22pt clamp!
+        assert!(
+            map.body_font_size_pt > 25.0,
+            "expected page-scale body pt > 25 on 2000pt scan, got {}",
+            map.body_font_size_pt
+        );
+        assert!(
+            bt.recommended_line_height_pt > bt.block_style.font_size_pt * 1.15,
+            "expected recovered line height pitch, got {}",
+            bt.recommended_line_height_pt
+        );
+        assert!(
+            (92.0..=105.0).contains(&bt.horizontal_scale_pct),
+            "Tz must stay bounded in 92..=105%, got {}",
+            bt.horizontal_scale_pct
         );
         Ok(())
     }

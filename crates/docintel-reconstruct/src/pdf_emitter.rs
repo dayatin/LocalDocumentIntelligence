@@ -22,9 +22,9 @@ use crate::page_layout::{
 };
 use crate::text_blocks::extract_document_outline;
 use crate::typography::{
-    embed_sfnt_font_in_pdf, encode_text_as_glyph_ids_be, resolve_block_presentation,
-    DocumentTypographyMap, FallbackFontAsset, FallbackFontRole, InlineTextRun, OflFallbackCatalog,
-    ResolvedBlockTypography,
+    embed_sfnt_font_in_pdf, encode_text_as_glyph_ids_be, resolve_block_ir_line_runs,
+    resolve_block_ir_presentation, DocumentTypographyMap, FallbackFontAsset, FallbackFontRole,
+    InlineTextRun, OflFallbackCatalog, ResolvedBlockTypography,
 };
 
 /// Configuration governing editable reconstructed PDF generation (`REQ-REC-006`).
@@ -144,13 +144,25 @@ pub fn emit_reconstructed_pdf(
                         ))
                         .copied()
                 });
-            let pres = resolve_block_presentation(&placement.block.kind, b_typo, body_pt);
+            let col_left_norm =
+                solved_page.geometry.margin_left_pt / solved_page.geometry.width_pt.max(1.0);
+            let pres =
+                resolve_block_ir_presentation(&placement.block, b_typo, col_left_norm, body_pt);
             if !used_roles.contains(&pres.base_role) {
                 used_roles.push(pres.base_role);
             }
             for r in &pres.runs {
                 if !used_roles.contains(&r.role) {
                     used_roles.push(r.role);
+                }
+            }
+            if let Some(lines) = resolve_block_ir_line_runs(&placement.block, &pres) {
+                for lr in &lines {
+                    for r in lr {
+                        if !used_roles.contains(&r.role) {
+                            used_roles.push(r.role);
+                        }
+                    }
                 }
             }
         }
@@ -470,7 +482,15 @@ fn draw_placement_to_pdf_stream<'a>(
 ) -> bool {
     let rect = &placement.rect_pt;
     let [llx, lly, _urx, ury] = rect.to_pdf_bottom_up(geom.height_pt);
-    let pres = resolve_block_presentation(&placement.block.kind, typo, body_pt);
+    let col_left_norm = geom.margin_left_pt / geom.width_pt.max(1.0);
+    let pres = resolve_block_ir_presentation(&placement.block, typo, col_left_norm, body_pt);
+    let source_line_runs = resolve_block_ir_line_runs(&placement.block, &pres);
+    let fit_spec = TextFitSpec {
+        source_lines: source_line_runs.as_deref(),
+        tz_hint_pct: typo.map(|t| t.horizontal_scale_pct).unwrap_or(100.0),
+        tc_hint_pt: typo.map(|t| t.character_spacing_pt).unwrap_or(0.0),
+        preferred_line_height_pt: typo.map(|t| t.recommended_line_height_pt),
+    };
 
     match &placement.block.kind {
         BlockKind::Figure { blob_ref } => {
@@ -621,6 +641,7 @@ fn draw_placement_to_pdf_stream<'a>(
                     cell_font_sz,
                     cell_role,
                     TextAlignment::Left,
+                    TextFitSpec::default(),
                     font_refs,
                     unicode_atlas,
                 );
@@ -644,6 +665,7 @@ fn draw_placement_to_pdf_stream<'a>(
                     pres.font_size_pt,
                     pres.base_role,
                     TextAlignment::Left,
+                    fit_spec,
                     font_refs,
                     unicode_atlas,
                 );
@@ -668,6 +690,7 @@ fn draw_placement_to_pdf_stream<'a>(
                         eff_pt,
                         marker_role,
                         TextAlignment::Left,
+                        TextFitSpec::default(),
                         font_refs,
                         unicode_atlas,
                     );
@@ -699,6 +722,7 @@ fn draw_placement_to_pdf_stream<'a>(
                     pres.font_size_pt,
                     pres.base_role,
                     align,
+                    fit_spec,
                     font_refs,
                     unicode_atlas,
                 );
@@ -708,7 +732,7 @@ fn draw_placement_to_pdf_stream<'a>(
         _ => {
             if !pres.runs.is_empty() {
                 let align = infer_block_alignment(placement, geom);
-                let avail_h = (ury - 1.5).max(rect.height_pt).max(12.0);
+                let avail_h = (rect.height_pt + 2.0).min((ury - 1.5).max(8.0)).max(8.0);
                 draw_styled_text_lines(
                     content,
                     &pres.runs,
@@ -719,6 +743,7 @@ fn draw_placement_to_pdf_stream<'a>(
                     pres.font_size_pt,
                     pres.base_role,
                     align,
+                    fit_spec,
                     font_refs,
                     unicode_atlas,
                 );
@@ -728,15 +753,36 @@ fn draw_placement_to_pdf_stream<'a>(
     }
 }
 
+#[derive(Clone, Copy)]
+struct TextFitSpec<'a> {
+    source_lines: Option<&'a [Vec<InlineTextRun>]>,
+    tz_hint_pct: f32,
+    tc_hint_pt: f32,
+    preferred_line_height_pt: Option<f32>,
+}
+
+impl Default for TextFitSpec<'_> {
+    fn default() -> Self {
+        Self {
+            source_lines: None,
+            tz_hint_pct: 100.0,
+            tc_hint_pt: 0.0,
+            preferred_line_height_pt: None,
+        }
+    }
+}
+
 #[derive(Clone)]
 struct StyledWord {
     text: String,
     role: FallbackFontRole,
     color_rgb: [f32; 3],
+    is_underline: bool,
     space_before: bool,
 }
 
-/// Wraps and renders styled inline tokens aligned cleanly (`Left`/`Center`/`Right`) using real TTF `hmtx` widths.
+/// Wraps and renders styled inline tokens aligned cleanly (`Left`/`Center`/`Right`) using real TTF
+/// `hmtx` widths, line-preserving `Tz`/`Tc` coordinate fit (`92%..105%`), and vector underlines (`13.1.1`).
 #[allow(clippy::too_many_arguments)]
 fn draw_styled_text_lines(
     content: &mut Content,
@@ -748,6 +794,7 @@ fn draw_styled_text_lines(
     font_size_pt: f32,
     base_role: FallbackFontRole,
     align: TextAlignment,
+    fit: TextFitSpec<'_>,
     font_refs: &BTreeMap<FallbackFontRole, (String, Ref, &FallbackFontAsset)>,
     unicode_atlas: &mut UnicodeType3Atlas,
 ) -> f32 {
@@ -760,44 +807,63 @@ fn draw_styled_text_lines(
             .map(|s| s.2)
     };
 
-    // Split inline runs into atomic styled words while remembering whitespace separation across run boundaries.
-    let mut words: Vec<StyledWord> = Vec::new();
-    let mut prev_ended_with_ws = false;
-    for (r_idx, run) in runs.iter().enumerate() {
-        let asset_opt = lookup_asset(run.role);
-        let norm = normalize_for_embedded_font(&run.text, asset_opt);
-        let starts_ws = norm.starts_with(char::is_whitespace);
-        let ends_ws = norm.ends_with(char::is_whitespace);
-        for (w_idx, w) in norm.split_whitespace().enumerate() {
-            let need_space = if words.is_empty() {
-                false
-            } else if w_idx > 0 {
-                true
-            } else {
-                r_idx > 0 && (starts_ws || prev_ended_with_ws)
-            };
-            words.push(StyledWord {
-                text: w.to_string(),
-                role: run.role,
-                color_rgb: run.color_rgb,
-                space_before: need_space,
-            });
+    let tokenize_runs = |in_runs: &[InlineTextRun]| -> Vec<StyledWord> {
+        let mut out_words: Vec<StyledWord> = Vec::new();
+        let mut prev_ended_with_ws = false;
+        for (r_idx, run) in in_runs.iter().enumerate() {
+            let asset_opt = lookup_asset(run.role);
+            let norm = normalize_for_embedded_font(&run.text, asset_opt);
+            let starts_ws = norm.starts_with(char::is_whitespace);
+            let ends_ws = norm.ends_with(char::is_whitespace);
+            for (w_idx, w) in norm.split_whitespace().enumerate() {
+                let need_space = if out_words.is_empty() {
+                    false
+                } else if w_idx > 0 {
+                    true
+                } else {
+                    r_idx > 0 && (starts_ws || prev_ended_with_ws)
+                };
+                out_words.push(StyledWord {
+                    text: w.to_string(),
+                    role: run.role,
+                    color_rgb: run.color_rgb,
+                    is_underline: run.is_underline,
+                    space_before: need_space,
+                });
+            }
+            prev_ended_with_ws = ends_ws;
         }
-        prev_ended_with_ws = ends_ws;
-    }
+        out_words
+    };
 
+    let words = tokenize_runs(runs);
     if words.is_empty() {
         return font_size_pt.max(4.0);
     }
 
-    type StyledSegment = (String, FallbackFontRole, [f32; 3]);
-    type StyledWrappedLine = (Vec<StyledSegment>, f32);
+    type StyledSegment = (String, FallbackFontRole, [f32; 3], bool);
+    type StyledWrappedLine = (Vec<StyledSegment>, f32, f32);
+
+    let limit_w = max_width_pt.max(8.0);
+    let compute_line_tz = |raw_w: f32| -> f32 {
+        if raw_w > limit_w {
+            ((limit_w / raw_w.max(1.0)) * 100.0).clamp(92.0, 100.0)
+        } else if (fit.tz_hint_pct - 100.0).abs() > 0.25 {
+            let candidate = fit.tz_hint_pct.clamp(92.0, 105.0);
+            if raw_w * (candidate / 100.0) <= limit_w {
+                candidate
+            } else {
+                100.0
+            }
+        } else {
+            100.0
+        }
+    };
 
     let wrap_styled = |pt: f32| -> Vec<StyledWrappedLine> {
         let mut lines: Vec<StyledWrappedLine> = Vec::new();
         let mut cur_segs: Vec<StyledSegment> = Vec::new();
         let mut cur_w = 0.0f32;
-        let limit_w = max_width_pt.max(8.0);
 
         for w in &words {
             let asset_opt = lookup_asset(w.role);
@@ -807,73 +873,176 @@ fn draw_styled_text_lines(
                 format!(" {}", w.text)
             };
             let piece_w = measure_rendered_line_pt(&piece, pt, asset_opt);
-            if !cur_segs.is_empty() && cur_w + piece_w > limit_w {
-                lines.push((cur_segs, cur_w));
+            // Permit subtle 92% Tz width tolerance on near-edge line endings before breaking cleanly.
+            if !cur_segs.is_empty() && (cur_w + piece_w) * 0.92 > limit_w {
+                lines.push((cur_segs, cur_w, compute_line_tz(cur_w)));
                 let fresh_w = measure_rendered_line_pt(&w.text, pt, asset_opt);
-                cur_segs = vec![(w.text.clone(), w.role, w.color_rgb)];
+                cur_segs = vec![(w.text.clone(), w.role, w.color_rgb, w.is_underline)];
                 cur_w = fresh_w;
             } else {
                 if let Some(last) = cur_segs.last_mut() {
-                    if last.1 == w.role && last.2 == w.color_rgb {
+                    if last.1 == w.role && last.2 == w.color_rgb && last.3 == w.is_underline {
                         last.0.push_str(&piece);
                     } else {
-                        cur_segs.push((piece, w.role, w.color_rgb));
+                        cur_segs.push((piece, w.role, w.color_rgb, w.is_underline));
                     }
                 } else {
-                    cur_segs.push((piece, w.role, w.color_rgb));
+                    cur_segs.push((piece, w.role, w.color_rgb, w.is_underline));
                 }
                 cur_w += piece_w;
             }
         }
         if !cur_segs.is_empty() {
-            lines.push((cur_segs, cur_w));
+            lines.push((cur_segs, cur_w, compute_line_tz(cur_w)));
         }
         lines
     };
 
+    let build_source_lines =
+        |pt: f32, src_runs: &[Vec<InlineTextRun>]| -> Option<Vec<StyledWrappedLine>> {
+            let mut lines = Vec::with_capacity(src_runs.len());
+            for line_r in src_runs {
+                let lw = tokenize_runs(line_r);
+                if lw.is_empty() {
+                    continue;
+                }
+                let mut segs: Vec<StyledSegment> = Vec::new();
+                let mut total_w = 0.0f32;
+                for w in lw {
+                    let asset_opt = lookup_asset(w.role);
+                    let piece = if segs.is_empty() || !w.space_before {
+                        w.text
+                    } else {
+                        format!(" {}", w.text)
+                    };
+                    total_w += measure_rendered_line_pt(&piece, pt, asset_opt);
+                    if let Some(last) = segs.last_mut() {
+                        if last.1 == w.role && last.2 == w.color_rgb && last.3 == w.is_underline {
+                            last.0.push_str(&piece);
+                        } else {
+                            segs.push((piece, w.role, w.color_rgb, w.is_underline));
+                        }
+                    } else {
+                        segs.push((piece, w.role, w.color_rgb, w.is_underline));
+                    }
+                }
+                if !segs.is_empty() {
+                    lines.push((segs, total_w, compute_line_tz(total_w)));
+                }
+            }
+            if lines.is_empty() {
+                None
+            } else {
+                Some(lines)
+            }
+        };
+
     let base_asset = lookup_asset(base_role);
-    let mut eff_font_size_pt = font_size_pt.max(4.0);
-    let mut wrapped = wrap_styled(eff_font_size_pt);
-    let mut leading = base_asset
-        .map(|a| a.metrics.measure_line_height_pt(eff_font_size_pt))
-        .unwrap_or(eff_font_size_pt * 1.25)
-        .max(eff_font_size_pt * 1.05);
+    let compute_leading = |pt: f32| -> f32 {
+        let base_lh = base_asset
+            .map(|a| a.metrics.measure_line_height_pt(pt))
+            .unwrap_or(pt * 1.25)
+            .max(pt * 1.05);
+        if let Some(pref_lh) = fit.preferred_line_height_pt {
+            let scale = (pt / font_size_pt.max(1.0)).clamp(0.4, 1.0);
+            (pref_lh * scale).clamp(pt * 1.04, base_lh * 1.45)
+        } else {
+            base_lh
+        }
+    };
 
     let avail_h_pt = max_height_pt.min((box_top_y_pt - 1.5).max(8.0)).max(8.0);
-    while eff_font_size_pt > 4.0 {
-        let max_line_w = wrapped.iter().map(|(_, w)| *w).fold(0.0f32, f32::max);
-        let fits_h = (wrapped.len() as f32) * leading <= avail_h_pt;
-        let fits_w = max_line_w <= max_width_pt.max(8.0);
-        if fits_h && fits_w {
-            break;
+    let mut eff_font_size_pt = font_size_pt.max(4.0);
+    let mut wrapped: Vec<StyledWrappedLine> = Vec::new();
+    let mut leading = compute_leading(eff_font_size_pt);
+    let mut matched_source_lines = false;
+
+    // 1. Try preserving original TextLine breaks cleanly via 92%..105% Tz/Tc fit before reflowing.
+    if let Some(src_runs) = fit.source_lines {
+        if let Some(src_lines) = build_source_lines(eff_font_size_pt, src_runs) {
+            let max_w = src_lines.iter().map(|(_, w, _)| *w).fold(0.0f32, f32::max);
+            let single_or_gentle_scale = if src_lines.len() == 1 && max_w * 0.92 > limit_w {
+                (limit_w / (max_w * 0.92).max(1.0)).clamp(0.72, 1.0)
+            } else {
+                1.0
+            };
+            let cand_pt = (eff_font_size_pt * single_or_gentle_scale).max(4.0);
+            if let Some(cand_lines) = build_source_lines(cand_pt, src_runs) {
+                let cand_max_w = cand_lines.iter().map(|(_, w, _)| *w).fold(0.0f32, f32::max);
+                let cand_lh = compute_leading(cand_pt);
+                let need_h = (cand_lines.len() as f32) * cand_lh;
+                if cand_max_w * 0.92 <= limit_w + 0.5 {
+                    if need_h <= avail_h_pt + 0.5 {
+                        eff_font_size_pt = cand_pt;
+                        wrapped = cand_lines;
+                        leading = cand_lh;
+                        matched_source_lines = true;
+                    } else if avail_h_pt / (cand_lines.len().max(1) as f32) >= cand_pt * 1.02 {
+                        eff_font_size_pt = cand_pt;
+                        wrapped = cand_lines;
+                        leading = avail_h_pt / (wrapped.len().max(1) as f32);
+                        matched_source_lines = true;
+                    }
+                }
+            }
         }
-        eff_font_size_pt = (eff_font_size_pt * 0.80).max(4.0);
+    }
+
+    // 2. Fallback: smooth 0.94x width-aware greedy wrapping with strict zero-overflow & zero-clipping.
+    if !matched_source_lines {
         wrapped = wrap_styled(eff_font_size_pt);
-        leading = base_asset
-            .map(|a| a.metrics.measure_line_height_pt(eff_font_size_pt))
-            .unwrap_or(eff_font_size_pt * 1.25)
-            .max(eff_font_size_pt * 1.05);
+        leading = compute_leading(eff_font_size_pt);
+        while eff_font_size_pt > 4.0 {
+            let max_line_w = wrapped.iter().map(|(_, w, _)| *w).fold(0.0f32, f32::max);
+            let fits_w = max_line_w * 0.92 <= limit_w + 0.5;
+            let fits_h = (wrapped.len() as f32) * leading <= avail_h_pt + 0.5;
+            if fits_w && fits_h {
+                break;
+            }
+            if fits_w && avail_h_pt / (wrapped.len().max(1) as f32) >= eff_font_size_pt * 1.03 {
+                leading = avail_h_pt / (wrapped.len().max(1) as f32);
+                break;
+            }
+            eff_font_size_pt = (eff_font_size_pt * 0.94).max(4.0);
+            if eff_font_size_pt <= 4.05 {
+                wrapped = wrap_styled(4.0);
+                leading = compute_leading(4.0);
+                break;
+            }
+            wrapped = wrap_styled(eff_font_size_pt);
+            leading = compute_leading(eff_font_size_pt);
+        }
     }
 
     let start_y_pt = (box_top_y_pt - eff_font_size_pt * 0.85).max(1.5);
     content.save_state();
 
-    for (idx, (segs, line_w)) in wrapped.iter().enumerate() {
+    for (idx, (segs, raw_w, line_tz)) in wrapped.iter().enumerate() {
         let line_y = start_y_pt - (idx as f32) * leading;
         if line_y < 0.5 {
             break;
         }
+        let drawn_w = *raw_w * (*line_tz / 100.0);
         let line_x = match align {
             TextAlignment::Left => x_pt,
-            TextAlignment::Center => x_pt + ((max_width_pt - *line_w).max(0.0)) * 0.5,
-            TextAlignment::Right => x_pt + (max_width_pt - *line_w).max(0.0),
+            TextAlignment::Center => x_pt + ((max_width_pt - drawn_w).max(0.0)) * 0.5,
+            TextAlignment::Right => x_pt + (max_width_pt - drawn_w).max(0.0),
         };
 
         let mut last_color: Option<[f32; 3]> = None;
+        let mut underline_spans: Vec<(f32, f32, [f32; 3])> = Vec::new();
+        let mut cur_x = line_x;
+
         content.begin_text();
         content.next_line(line_x, line_y);
+        if (*line_tz - 100.0).abs() > 0.1 {
+            content.set_horizontal_scaling(*line_tz);
+        }
+        if (*line_tz - 100.0).abs() > 0.1 && fit.tc_hint_pt.abs() > 0.01 {
+            content.set_char_spacing(fit.tc_hint_pt);
+        }
 
-        for (seg_text, role, color) in segs {
+        for (seg_text, role, color, is_underline) in segs {
             if last_color != Some(*color) {
                 content.set_fill_rgb(color[0], color[1], color[2]);
                 last_color = Some(*color);
@@ -883,6 +1052,13 @@ fn draw_styled_text_lines(
                 .or_else(|| font_refs.get(&base_role))
                 .or_else(|| font_refs.get(&FallbackFontRole::SansRegular))
                 .or_else(|| font_refs.values().next());
+            let seg_w = measure_rendered_line_pt(seg_text, eff_font_size_pt, selected.map(|s| s.2))
+                * (*line_tz / 100.0);
+            if *is_underline && seg_w > 0.5 {
+                underline_spans.push((cur_x, cur_x + seg_w, *color));
+            }
+            cur_x += seg_w;
+
             let is_primary_char = |ch: char| -> bool {
                 match selected {
                     Some((_, _, asset)) => asset.metrics.cmap.contains_key(&(ch as u32)),
@@ -927,7 +1103,24 @@ fn draw_styled_text_lines(
                 }
             }
         }
+        if (*line_tz - 100.0).abs() > 0.1 {
+            content.set_horizontal_scaling(100.0);
+        }
+        if (*line_tz - 100.0).abs() > 0.1 && fit.tc_hint_pt.abs() > 0.01 {
+            content.set_char_spacing(0.0);
+        }
         content.end_text();
+
+        if !underline_spans.is_empty() {
+            let ul_y = (line_y - eff_font_size_pt * 0.14).max(0.4);
+            content.set_line_width((eff_font_size_pt * 0.05).clamp(0.4, 1.2));
+            for (ux0, ux1, col) in underline_spans {
+                content.set_stroke_rgb(col[0], col[1], col[2]);
+                content.move_to(ux0, ul_y);
+                content.line_to(ux1, ul_y);
+                content.stroke();
+            }
+        }
     }
     content.restore_state();
     eff_font_size_pt
@@ -1315,6 +1508,98 @@ mod tests {
             "Unicode scripts lost in clean digital PDF: {:?}",
             extracted.full_text
         );
+        Ok(())
+    }
+
+    #[test]
+    fn preserves_source_lines_via_tz_tc_underline_strokes_and_high_pt_readability_13_1_1(
+    ) -> DocIntelResult<()> {
+        let cancel = CancelToken::new();
+        let limits = ResourceLimits::default();
+        let catalog = OflFallbackCatalog::with_builtin_ofl_fallbacks()?;
+        let conf = Confidence::new(0.96)?;
+
+        let b_blk = NormalizedBBox::new(0.10, 0.14, 0.88, 0.25)?;
+        let l0_b = NormalizedBBox::new(0.10, 0.14, 0.88, 0.165)?;
+        let l1_b = NormalizedBBox::new(0.10, 0.185, 0.88, 0.21)?;
+        let s0 = TextSpan {
+            text: "Note: Preserve <u>exact coordinate line</u> breaks across wide camera PDFs."
+                .to_string(),
+            bbox: l0_b,
+            confidence: conf,
+            provenance: Provenance::RecoveredOcr,
+            is_handwritten: false,
+        };
+        let s1 = TextSpan {
+            text: "Run `fit_tz()` for P(Y | X) at https://doc.local cleanly.".to_string(),
+            bbox: l1_b,
+            confidence: conf,
+            provenance: Provenance::RecoveredOcr,
+            is_handwritten: false,
+        };
+        let mut line0 = docintel_types::ir::TextLine::new(l0_b, 0, conf, vec![s0.clone()]);
+        line0.baseline_y = 0.165;
+        let mut line1 = docintel_types::ir::TextLine::new(l1_b, 1, conf, vec![s1.clone()]);
+        line1.baseline_y = 0.210;
+
+        let doc = DocumentIr {
+            schema_version: CURRENT_IR_SCHEMA_VERSION,
+            doc_id: DocumentId("pdf-13-1-1".to_string()),
+            metadata: DocumentMetadata::default(),
+            pages: vec![PageIr {
+                index: PageIndex(0),
+                width_pt: 1200.0,
+                height_pt: 1600.0,
+                rotation_deg: 0,
+                blocks: vec![BlockIr {
+                    reading_order: 0,
+                    bbox: b_blk,
+                    confidence: conf,
+                    provenance: Provenance::RecoveredOcr,
+                    kind: BlockKind::Paragraph {
+                        spans: vec![s0, s1],
+                    },
+                    lines: vec![line0, line1],
+                }],
+            }],
+        };
+
+        let typo = estimate_document_typography(&doc, &[], &catalog, &cancel)?;
+        let solved = solve_document_layout(
+            &doc,
+            Some(&typo),
+            &PageLayoutConfig::default(),
+            &limits,
+            &cancel,
+        )?;
+        assert_eq!(solved.pages[0].body_collision_pairs, 0);
+
+        let emitted = emit_reconstructed_pdf(
+            &solved,
+            Some(&typo),
+            &catalog,
+            None,
+            &PdfEmitConfig::default(),
+            &limits,
+            &cancel,
+        )?;
+        let engine = PdfiumEngine::discover()?;
+        let handle = engine.open_bytes(emitted.pdf_bytes, &limits)?;
+        let extracted = extract_page_text(&engine, &handle, PageIndex(0), &cancel)?;
+        let norm_txt = extracted
+            .full_text
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            norm_txt.contains("Note: Preserve exact coordinate line breaks")
+                && norm_txt.contains("https://doc.local cleanly."),
+            "missing extracted text on high-pt reconstructed PDF: {:?}",
+            norm_txt
+        );
+        let rendered =
+            engine.render_page(&handle, &RenderRequest::at_dpi(PageIndex(0), 72), &cancel)?;
+        assert!(rendered.pixels_rgba[0] >= 250 && rendered.pixels_rgba[1] >= 250);
         Ok(())
     }
 }

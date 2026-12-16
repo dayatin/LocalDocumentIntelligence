@@ -56,10 +56,10 @@ pub use text_blocks::{
 pub use typography::{
     builtin_fallback_font_bytes, embed_sfnt_font_in_pdf, encode_text_as_glyph_ids_be,
     estimate_document_typography, heading_font_size_pt, parse_pdf_font_descriptor,
-    parse_sfnt_font_metrics, resolve_block_ir_presentation, resolve_block_presentation,
-    DocumentTypographyMap, FallbackFontAsset, FallbackFontRole, FontGenericFamily, FontStyleSpec,
-    InlineTextRun, OflFallbackCatalog, ResolvedBlockPresentation, ResolvedBlockTypography,
-    SfntFontMetrics, TypographyStats,
+    parse_sfnt_font_metrics, resolve_block_ir_line_runs, resolve_block_ir_presentation,
+    resolve_block_presentation, DocumentTypographyMap, FallbackFontAsset, FallbackFontRole,
+    FontGenericFamily, FontStyleSpec, InlineTextRun, OflFallbackCatalog, ResolvedBlockPresentation,
+    ResolvedBlockTypography, SfntFontMetrics, TypographyStats,
 };
 
 use docintel_types::SubsystemInfo;
