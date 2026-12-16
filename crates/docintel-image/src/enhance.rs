@@ -4,6 +4,9 @@
 
 use docintel_types::{CancelToken, DocIntelError, DocIntelResult};
 
+use crate::illumination::{correct_uneven_illumination, ShadowRemovalConfig};
+use crate::ocr_preprocess::detect_color_photo_mask;
+use crate::sharpen::{sharpen_document_image, SharpenConfig};
 use crate::types::{ImageBuffer, PixelFormat};
 
 /// Target tone restoration mode for [`restore_document_tone`].
@@ -520,6 +523,520 @@ pub fn restore_document_tone(
             dark_pixel_ratio,
         },
     })
+}
+
+/// Configuration for non-destructive cropped figure/diagram background whitening and
+/// edge-preserving contrast restoration (`15.2.1`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DiagramRestorationConfig {
+    /// Remove local illumination gradients and cast shadows when dimensions >= 16x16 (`default true`).
+    pub remove_shadows: bool,
+    /// Snap flat neutral paper background pixels to pure `#FFFFFF` (`default true`).
+    pub whiten_background: bool,
+    /// Minimum normalized luminance below which shaded diagram fills are never snapped (`default 205`).
+    pub white_snap_luma_floor: u8,
+    /// Maximum luminance gap below estimated white paper treated as background grain (`default 22`).
+    pub paper_whiten_margin: u8,
+    /// Maximum WB-corrected RGB channel spread treated as neutral gray (`default 18`).
+    pub neutral_chroma_max: u8,
+    /// Minimum 4-neighbor gradient protecting faint Venn arcs/borders from whitening (`default 8`).
+    pub edge_preserve_gradient: u8,
+    /// Gentle Sauvola `k` sensitivity (`0.02..=0.6`, default `0.14`) so fine diagram arcs remain below threshold.
+    pub sauvola_k: f32,
+    /// Contrast curve exponent (`0.5..=2.5`, default `1.12`) deepening faint ink cleanly.
+    pub contrast_gamma: f32,
+    /// Edge-aware unsharp boost strength (`0.0..=1.5`, default `0.42`).
+    pub sharpen_strength: f32,
+    /// Edge deadband (`0..=64`, default `6`) leaving whitened background grain untouched.
+    pub sharpen_edge_threshold: u8,
+    /// Maximum single-pixel overshoot clamp (`0..=64`, default `28`).
+    pub sharpen_max_overshoot: u8,
+}
+
+impl Default for DiagramRestorationConfig {
+    fn default() -> Self {
+        Self {
+            remove_shadows: true,
+            whiten_background: true,
+            white_snap_luma_floor: 205,
+            paper_whiten_margin: 22,
+            neutral_chroma_max: 18,
+            edge_preserve_gradient: 8,
+            sauvola_k: 0.14,
+            contrast_gamma: 1.12,
+            sharpen_strength: 0.42,
+            sharpen_edge_threshold: 6,
+            sharpen_max_overshoot: 28,
+        }
+    }
+}
+
+/// Quantitative quality telemetry returned by [`restore_diagram_figure`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DiagramRestorationStats {
+    /// Estimated paper luminance (`90th` percentile) prior to restoration.
+    pub paper_luma_before: u8,
+    /// Estimated paper luminance (`90th` percentile) after restoration.
+    pub paper_luma_after: u8,
+    /// Fraction of neutral flat background pixels normalized to pure `#FFFFFF` (`0.0..=1.0`).
+    pub white_background_ratio: f64,
+    /// Number of chromatic/color-diagram pixels preserved with intact hue.
+    pub color_pixels_preserved: usize,
+    /// Mean active finite-difference edge gradient before restoration.
+    pub edge_gradient_before: f64,
+    /// Mean active finite-difference edge gradient after restoration.
+    pub edge_gradient_after: f64,
+}
+
+/// Output produced by [`restore_diagram_figure`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct DiagramRestorationResult {
+    /// Restored diagram buffer preserving original dimensions, format, and alpha channel.
+    pub image: ImageBuffer,
+    /// Quantitative restoration metrics.
+    pub stats: DiagramRestorationStats,
+}
+
+/// Applies non-destructive `#FFFFFF` background whitening and edge-preserving contrast boost
+/// to a cropped diagram, chart, or figure while retaining original colors, faint Venn arcs,
+/// subtle shaded regions, and small internal text labels (`15.2.1`).
+pub fn restore_diagram_figure(
+    image: &ImageBuffer,
+    config: &DiagramRestorationConfig,
+    cancel: &CancelToken,
+) -> DocIntelResult<DiagramRestorationResult> {
+    cancel.check("diagram_restore_start")?;
+    validate_diagram_config(config)?;
+
+    let w = image.width as usize;
+    let h = image.height as usize;
+    let total = w.saturating_mul(h);
+    let in_gray = image.to_gray8();
+    let in_hist = luma_histogram(&in_gray);
+    let paper_luma_before = histogram_quantile(&in_hist, total, 0.90);
+    let edge_gradient_before = measure_active_gradient(&in_gray, w, h, 8);
+
+    if w < 8 || h < 8 || total == 0 {
+        let white_bg = count_pure_white_ratio(image);
+        return Ok(DiagramRestorationResult {
+            image: image.clone(),
+            stats: DiagramRestorationStats {
+                paper_luma_before,
+                paper_luma_after: paper_luma_before,
+                white_background_ratio: white_bg,
+                color_pixels_preserved: 0,
+                edge_gradient_before,
+                edge_gradient_after: edge_gradient_before,
+            },
+        });
+    }
+
+    // 1. Gently flatten uneven cast shadows on sufficiently large crops using a broad closing
+    // kernel so slow lighting gradients normalize without erasing intentional shaded fills.
+    let illum_img = if config.remove_shadows && w.min(h) >= 16 {
+        let diag_win_r = (w.max(h) / 3).clamp(16, 96);
+        let diag_smooth_r = (diag_win_r / 3).clamp(4, 24);
+        correct_uneven_illumination(
+            image,
+            &ShadowRemovalConfig {
+                window_radius_px: diag_win_r,
+                smoothing_radius_px: diag_smooth_r,
+                target_paper_luma: 248,
+                blend_strength: 0.90,
+                ..ShadowRemovalConfig::default()
+            },
+            cancel,
+        )?
+        .image
+    } else {
+        image.clone()
+    };
+
+    // 2. Neutralize warm/cool paper cast toward bright clean neutral paper.
+    let (wb_img, _, _) = apply_document_white_balance(
+        &illum_img,
+        &WhiteBalanceConfig {
+            target_paper_luma: 252,
+            min_paper_luma: 60,
+            ..WhiteBalanceConfig::default()
+        },
+        cancel,
+    )?;
+
+    let wb_gray = wb_img.to_gray8();
+    let wb_hist = luma_histogram(&wb_gray);
+    let paper_luma_wb = histogram_quantile(&wb_hist, total, 0.92).max(200);
+
+    // 3. Protect core strokes, faint Venn arcs, and 1px anti-aliased edge halos from over-whitening.
+    let (sauvola_mask, _) = binarize_sauvola(
+        &wb_img,
+        &SauvolaConfig {
+            window_radius_px: 0,
+            k: config.sauvola_k,
+            dynamic_range_r: 128.0,
+            invert_polarity: false,
+        },
+        cancel,
+    )?;
+    let (stroke_or_edge, protected_halo) = compute_edge_and_halo_masks(
+        &wb_gray,
+        &sauvola_mask.data,
+        w,
+        h,
+        config.edge_preserve_gradient,
+    );
+
+    // 4. Boost luminance contrast while preserving RGB hues and chromatic diagram fills.
+    let (contrasted, is_chromatic, color_pixels_preserved) = enhance_diagram_luma_and_colors(
+        image,
+        &wb_img,
+        &wb_gray,
+        &wb_hist,
+        paper_luma_wb,
+        &stroke_or_edge,
+        config,
+        cancel,
+    )?;
+
+    // 5. Edge-preserving unsharp boost so thin Venn circles & internal labels read crisply.
+    let sharpened = if config.sharpen_strength > 1e-6 && config.sharpen_max_overshoot > 0 {
+        sharpen_document_image(
+            &contrasted,
+            &SharpenConfig {
+                strength: config.sharpen_strength,
+                radius_px: 1,
+                edge_threshold: config.sharpen_edge_threshold,
+                max_overshoot: config.sharpen_max_overshoot,
+            },
+            cancel,
+        )?
+        .image
+    } else {
+        contrasted
+    };
+
+    // 6. Non-destructive `#FFFFFF` background snap strictly outside chromatic & edge-protected masks.
+    let restored_img = if config.whiten_background {
+        whiten_flat_diagram_paper(
+            &sharpened,
+            &wb_gray,
+            paper_luma_wb,
+            &is_chromatic,
+            &protected_halo,
+            config,
+            cancel,
+        )?
+    } else {
+        sharpened
+    };
+
+    let out_gray = restored_img.to_gray8();
+    let out_hist = luma_histogram(&out_gray);
+    let paper_luma_after = histogram_quantile(&out_hist, total, 0.90);
+    let edge_gradient_after = measure_active_gradient(&out_gray, w, h, 8);
+    let white_background_ratio = count_pure_white_ratio(&restored_img);
+
+    Ok(DiagramRestorationResult {
+        image: restored_img,
+        stats: DiagramRestorationStats {
+            paper_luma_before,
+            paper_luma_after,
+            white_background_ratio,
+            color_pixels_preserved,
+            edge_gradient_before,
+            edge_gradient_after,
+        },
+    })
+}
+
+fn compute_edge_and_halo_masks(
+    gray: &[u8],
+    sauvola_data: &[u8],
+    w: usize,
+    h: usize,
+    edge_grad_thresh: u8,
+) -> (Vec<bool>, Vec<bool>) {
+    let total = w * h;
+    let mut stroke_or_edge = vec![false; total];
+    for y in 0..h {
+        let ym1 = y.saturating_sub(1);
+        let yp1 = (y + 1).min(h - 1);
+        for x in 0..w {
+            let idx = y * w + x;
+            let xm1 = x.saturating_sub(1);
+            let xp1 = (x + 1).min(w - 1);
+            let gx = gray[y * w + xp1].abs_diff(gray[y * w + xm1]);
+            let gy = gray[yp1 * w + x].abs_diff(gray[ym1 * w + x]);
+            let c = gray[idx];
+            let max_step = gx
+                .max(gy)
+                .max(c.abs_diff(gray[y * w + xm1]))
+                .max(c.abs_diff(gray[y * w + xp1]))
+                .max(c.abs_diff(gray[ym1 * w + x]))
+                .max(c.abs_diff(gray[yp1 * w + x]));
+            if sauvola_data[idx] == 0 || max_step >= edge_grad_thresh {
+                stroke_or_edge[idx] = true;
+            }
+        }
+    }
+
+    let mut protected_halo = stroke_or_edge.clone();
+    for y in 0..h {
+        let y_lo = y.saturating_sub(1);
+        let y_hi = (y + 1).min(h - 1);
+        for x in 0..w {
+            let idx = y * w + x;
+            if protected_halo[idx] {
+                continue;
+            }
+            let x_lo = x.saturating_sub(1);
+            let x_hi = (x + 1).min(w - 1);
+            'nbr: for ny in y_lo..=y_hi {
+                for nx in x_lo..=x_hi {
+                    if stroke_or_edge[ny * w + nx] {
+                        protected_halo[idx] = true;
+                        break 'nbr;
+                    }
+                }
+            }
+        }
+    }
+    (stroke_or_edge, protected_halo)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn enhance_diagram_luma_and_colors(
+    orig: &ImageBuffer,
+    wb_img: &ImageBuffer,
+    wb_gray: &[u8],
+    wb_hist: &[usize; 256],
+    paper_luma_wb: u8,
+    stroke_or_edge: &[bool],
+    config: &DiagramRestorationConfig,
+    cancel: &CancelToken,
+) -> DocIntelResult<(ImageBuffer, Vec<bool>, usize)> {
+    let w = wb_img.width as usize;
+    let h = wb_img.height as usize;
+    let total = w * h;
+    let ch = wb_img.format.channels();
+    let orig_ch = orig.format.channels();
+
+    let lo = histogram_quantile(wb_hist, total, 0.002).min(48);
+    let hi = histogram_quantile(wb_hist, total, 0.985).max(lo.saturating_add(1));
+    let stretch = hi.saturating_sub(lo) >= 14;
+    let luma_lut = build_contrast_lut(lo, hi, config.contrast_gamma);
+
+    let color_mask = if ch >= 3 && orig_ch >= 3 {
+        Some(detect_color_photo_mask(orig, 16))
+    } else {
+        None
+    };
+
+    let mut is_chromatic_vec = vec![false; total];
+    let mut color_pixels_preserved = 0usize;
+    let mut out = Vec::with_capacity(wb_img.data.len());
+    let tile_size = color_mask
+        .as_ref()
+        .map(|m| m.tile_size.max(1) as usize)
+        .unwrap_or(16);
+
+    for y in 0..h {
+        if y % 64 == 0 {
+            cancel.check("diagram_contrast")?;
+        }
+        let tr = color_mask
+            .as_ref()
+            .map(|m| (y / tile_size).min(m.rows.saturating_sub(1)))
+            .unwrap_or(0);
+        for x in 0..w {
+            let idx = y * w + x;
+            let off = idx * ch;
+            let g_in = wb_gray[idx];
+
+            let mut target_luma = if stretch {
+                f64::from(luma_lut[g_in as usize])
+            } else {
+                f64::from(g_in)
+            };
+            // Deepen faint neutral arcs & thin strokes cleanly while preserving shading separation.
+            if stroke_or_edge[idx] && g_in < paper_luma_wb.saturating_sub(4) {
+                let gap = f64::from(paper_luma_wb.saturating_sub(g_in));
+                let deepened = (f64::from(g_in) - gap * 0.35).clamp(0.0, 255.0);
+                target_luma = target_luma.min(deepened);
+            }
+
+            if ch == 1 {
+                out.push(target_luma.round().clamp(0.0, 255.0) as u8);
+                continue;
+            }
+
+            let r = wb_img.data[off];
+            let g = wb_img.data[off + 1];
+            let b = wb_img.data[off + 2];
+            let cmax = r.max(g).max(b);
+            let cmin = r.min(g).min(b);
+            let wb_chroma = cmax.saturating_sub(cmin);
+            let in_color_tile = color_mask
+                .as_ref()
+                .and_then(|m| {
+                    let tc = (x / tile_size).min(m.cols.saturating_sub(1));
+                    m.is_color_tile.get(tr * m.cols + tc).copied()
+                })
+                .unwrap_or(false);
+
+            let orig_off = idx * orig_ch;
+            let orig_chroma = if orig_ch >= 3 {
+                let or = orig.data[orig_off];
+                let og = orig.data[orig_off + 1];
+                let ob = orig.data[orig_off + 2];
+                or.max(og).max(ob).saturating_sub(or.min(og).min(ob))
+            } else {
+                0
+            };
+
+            let chromatic = (wb_chroma >= config.neutral_chroma_max && cmin < 238)
+                || (in_color_tile
+                    && wb_chroma.max(orig_chroma) >= config.neutral_chroma_max.saturating_sub(6)
+                    && cmin < 232);
+
+            if chromatic {
+                is_chromatic_vec[idx] = true;
+                color_pixels_preserved += 1;
+                // Hue-preserving luminance ratio keeps original bar/diagram colors intact.
+                let old_luma =
+                    (0.299 * f64::from(r) + 0.587 * f64::from(g) + 0.114 * f64::from(b)).max(1.0);
+                let safe_scale = (target_luma / old_luma).clamp(0.88, 1.12);
+                let max_c = f64::from(cmax).max(1.0);
+                let headroom_scale = safe_scale.min(255.0 / max_c);
+                out.push((f64::from(r) * headroom_scale).round().clamp(0.0, 255.0) as u8);
+                out.push((f64::from(g) * headroom_scale).round().clamp(0.0, 255.0) as u8);
+                out.push((f64::from(b) * headroom_scale).round().clamp(0.0, 255.0) as u8);
+            } else {
+                let v = target_luma.round().clamp(0.0, 255.0) as u8;
+                out.push(v);
+                out.push(v);
+                out.push(v);
+            }
+
+            if ch == 4 {
+                out.push(wb_img.data[off + 3]);
+            }
+        }
+    }
+
+    let img = ImageBuffer::new(
+        wb_img.width,
+        wb_img.height,
+        wb_img.format,
+        out,
+        wb_img.header.clone(),
+    )?;
+    Ok((img, is_chromatic_vec, color_pixels_preserved))
+}
+
+fn whiten_flat_diagram_paper(
+    image: &ImageBuffer,
+    wb_gray: &[u8],
+    paper_luma_wb: u8,
+    is_chromatic: &[bool],
+    protected_halo: &[bool],
+    config: &DiagramRestorationConfig,
+    cancel: &CancelToken,
+) -> DocIntelResult<ImageBuffer> {
+    let ch = image.format.channels();
+    let paper_floor = paper_luma_wb
+        .saturating_sub(config.paper_whiten_margin)
+        .max(config.white_snap_luma_floor);
+    let mut out = image.data.clone();
+    for (idx, px) in out.chunks_exact_mut(ch).enumerate() {
+        if idx % 65_536 == 0 {
+            cancel.check("diagram_whiten")?;
+        }
+        if is_chromatic[idx] || protected_halo[idx] || wb_gray[idx] < paper_floor {
+            continue;
+        }
+        if ch == 1 {
+            px[0] = 255;
+        } else {
+            px[0] = 255;
+            px[1] = 255;
+            px[2] = 255;
+        }
+    }
+    ImageBuffer::new(
+        image.width,
+        image.height,
+        image.format,
+        out,
+        image.header.clone(),
+    )
+}
+
+fn measure_active_gradient(gray: &[u8], w: usize, h: usize, min_grad: u8) -> f64 {
+    if w < 3 || h < 3 {
+        return 0.0;
+    }
+    let mut sum = 0.0f64;
+    let mut cnt = 0usize;
+    for y in 1..h - 1 {
+        for x in 1..w - 1 {
+            let gx = gray[y * w + x + 1].abs_diff(gray[y * w + x - 1]);
+            let gy = gray[(y + 1) * w + x].abs_diff(gray[(y - 1) * w + x]);
+            let grad = gx.max(gy);
+            if grad >= min_grad {
+                sum += f64::from(grad);
+                cnt += 1;
+            }
+        }
+    }
+    if cnt == 0 {
+        0.0
+    } else {
+        sum / (cnt as f64)
+    }
+}
+
+fn count_pure_white_ratio(image: &ImageBuffer) -> f64 {
+    let ch = image.format.channels();
+    if image.data.is_empty() {
+        return 0.0;
+    }
+    let total = image.data.len() / ch;
+    let pure = image
+        .data
+        .chunks_exact(ch)
+        .filter(|px| {
+            if ch == 1 {
+                px[0] == 255
+            } else {
+                px[0] == 255 && px[1] == 255 && px[2] == 255
+            }
+        })
+        .count();
+    (pure as f64) / (total.max(1) as f64)
+}
+
+fn validate_diagram_config(cfg: &DiagramRestorationConfig) -> DocIntelResult<()> {
+    if !cfg.sauvola_k.is_finite() || cfg.sauvola_k < 0.01 || cfg.sauvola_k > 1.0 {
+        return Err(DocIntelError::invalid_input(
+            "INVALID_DIAGRAM_SAUVOLA_K",
+            "diagram sauvola_k must be within 0.01..=1.0",
+        ));
+    }
+    if !cfg.contrast_gamma.is_finite() || cfg.contrast_gamma < 0.2 || cfg.contrast_gamma > 4.0 {
+        return Err(DocIntelError::invalid_input(
+            "INVALID_DIAGRAM_GAMMA",
+            "diagram contrast_gamma must be within 0.2..=4.0",
+        ));
+    }
+    if !cfg.sharpen_strength.is_finite() || cfg.sharpen_strength < 0.0 || cfg.sharpen_strength > 2.0
+    {
+        return Err(DocIntelError::invalid_input(
+            "INVALID_DIAGRAM_SHARPEN",
+            "diagram sharpen_strength must be within 0.0..=2.0",
+        ));
+    }
+    Ok(())
 }
 
 fn validate_white_balance_config(cfg: &WhiteBalanceConfig) -> DocIntelResult<()> {
@@ -1043,6 +1560,141 @@ mod tests {
         // Text ink at (26, 40) (`26 % 8 == 2 < 5`) remains crisp dark stroke.
         let ink_off = ((40 * w + 26) * 4) as usize;
         assert!(white_img.data[ink_off] < 40);
+        Ok(())
+    }
+
+    #[test]
+    fn stage_15_2_1_diagram_restoration_whitens_background_preserves_faint_venn_arcs_labels_and_colors(
+    ) -> DocIntelResult<()> {
+        let cancel = CancelToken::new();
+        let w = 240u32;
+        let h = 180u32;
+        let mut rgba = vec![255u8; (w * h * 4) as usize];
+
+        // Shaded warm paper background (`R=224..202`, `G=218..196`, `B=204..182`)
+        for y in 0..h {
+            for x in 0..w {
+                let shade = ((x * 22) / w) as u8;
+                let off = ((y * w + x) * 4) as usize;
+                rgba[off] = 224 - shade;
+                rgba[off + 1] = 218 - shade;
+                rgba[off + 2] = 204 - shade;
+                rgba[off + 3] = 248;
+            }
+        }
+
+        // Soft shaded inner oval tint (`~182` luma) inside inner right circle (`(148, 94)` r=26)
+        for y in 66..=122u32 {
+            for x in 120..=176u32 {
+                let dx = x as i32 - 148;
+                let dy = y as i32 - 94;
+                if dx * dx + dy * dy <= 24 * 24 {
+                    let off = ((y * w + x) * 4) as usize;
+                    rgba[off] = 182;
+                    rgba[off + 1] = 182;
+                    rgba[off + 2] = 182;
+                }
+            }
+        }
+
+        // Faint 1px concentric Venn circles (`luma = 172` outer circle r=54; `198` faint arc r=38)
+        for (cx, cy, rad, luma) in [(116i32, 92i32, 54i32, 172u8), (116, 92, 38, 198u8)] {
+            for y in 0..h as i32 {
+                for x in 0..w as i32 {
+                    let d = (((x - cx) * (x - cx) + (y - cy) * (y - cy)) as f32).sqrt();
+                    if (d - rad as f32).abs() <= 0.9 {
+                        let off = ((y as u32 * w + x as u32) * 4) as usize;
+                        rgba[off] = luma;
+                        rgba[off + 1] = luma;
+                        rgba[off + 2] = luma;
+                    }
+                }
+            }
+        }
+
+        // Small soft-scanned label glyph strokes (`AI`, `ML`) inside the circles
+        for &(lx, ly) in &[(108u32, 48u32), (108, 66), (82, 90), (144, 90)] {
+            for dy in 0..6u32 {
+                for dx in 0..14u32 {
+                    if (dx % 4) < 2 {
+                        let off = (((ly + dy) * w + (lx + dx)) * 4) as usize;
+                        rgba[off] = 68;
+                        rgba[off + 1] = 66;
+                        rgba[off + 2] = 64;
+                    }
+                }
+            }
+        }
+
+        // Chromatic legend swatch (blue `[35, 115, 220]` and green `[40, 175, 95]`)
+        for y in 140..162u32 {
+            for x in 20..44u32 {
+                let off = ((y * w + x) * 4) as usize;
+                rgba[off] = 35;
+                rgba[off + 1] = 115;
+                rgba[off + 2] = 220;
+            }
+            for x in 52..76u32 {
+                let off = ((y * w + x) * 4) as usize;
+                rgba[off] = 40;
+                rgba[off + 1] = 175;
+                rgba[off + 2] = 95;
+            }
+        }
+
+        let buf = ImageBuffer::new(w, h, PixelFormat::Rgba8, rgba, None)?;
+        let res = restore_diagram_figure(&buf, &DiagramRestorationConfig::default(), &cancel)?;
+        assert_eq!(res.image.format, PixelFormat::Rgba8);
+        assert!(res.stats.paper_luma_after >= 253);
+        assert!(
+            res.stats.white_background_ratio >= 0.65,
+            "expected clean #FFFFFF background ratio >= 0.65, got {}",
+            res.stats.white_background_ratio
+        );
+        assert!(
+            res.stats.edge_gradient_after >= res.stats.edge_gradient_before,
+            "expected edge-preserving contrast boost to raise active gradient ({} -> {})",
+            res.stats.edge_gradient_before,
+            res.stats.edge_gradient_after
+        );
+        assert!(res.stats.color_pixels_preserved >= 800);
+
+        // Background corners snapped to crisp #FFFFFF with preserved alpha 248.
+        let bg_off = ((10 * w + 10) * 4) as usize;
+        assert_eq!(&res.image.data[bg_off..bg_off + 4], &[255, 255, 255, 248]);
+
+        // Faint 1px circle arc at (116, 38) (`116, 92 - 54`) stayed intact and crisp.
+        let mut min_arc_luma = 255u8;
+        for y in 36..=40u32 {
+            let off = ((y * w + 116) * 4) as usize;
+            min_arc_luma = min_arc_luma.min(res.image.data[off]);
+        }
+        assert!(
+            min_arc_luma <= 185,
+            "faint outer Venn arc must remain crisp and legible, min_arc_luma={min_arc_luma}"
+        );
+
+        // Soft inner oval tint remains gently shaded (< 242) rather than over-whitened to 255.
+        let oval_off = ((108 * w + 150) * 4) as usize;
+        assert!(
+            res.image.data[oval_off] < 245,
+            "inner shaded Venn fill must not wash out: {:?}",
+            &res.image.data[oval_off..oval_off + 3]
+        );
+
+        // Chromatic blue and green swatches retain their hues.
+        let blue_off = ((150 * w + 32) * 4) as usize;
+        let green_off = ((150 * w + 64) * 4) as usize;
+        assert!(
+            res.image.data[blue_off + 2] > res.image.data[blue_off] + 100,
+            "blue swatch hue lost: {:?}",
+            &res.image.data[blue_off..blue_off + 3]
+        );
+        assert!(
+            res.image.data[green_off + 1] > res.image.data[green_off] + 60,
+            "green swatch hue lost: {:?}",
+            &res.image.data[green_off..green_off + 3]
+        );
         Ok(())
     }
 }

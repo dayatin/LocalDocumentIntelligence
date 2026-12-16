@@ -6,9 +6,8 @@
 use std::collections::VecDeque;
 
 use docintel_image::{
-    clean_white_tone_config, correct_uneven_illumination, crop_image_to_bounds,
-    decode_image_from_bytes, detect_color_photo_mask, encode_image_bytes, restore_document_tone,
-    ImageBuffer, ImageDecodeOptions, ImageFormatKind, PixelFormat, ShadowRemovalConfig,
+    crop_image_to_bounds, decode_image_from_bytes, encode_image_bytes, restore_diagram_figure,
+    DiagramRestorationConfig, ImageBuffer, ImageDecodeOptions, ImageFormatKind, PixelFormat,
 };
 use docintel_ocr::DetectedLayoutRegion;
 use docintel_pdf::ExtractedImageObject;
@@ -197,94 +196,7 @@ fn restore_cropped_figure_background(
     if cropped.width < 8 || cropped.height < 8 {
         return Ok(cropped.clone());
     }
-    let paper_luma = estimate_paper_luma(&cropped.to_gray8());
-    if paper_luma >= 244 {
-        return Ok(cropped.clone());
-    }
-
-    let illum = correct_uneven_illumination(cropped, &ShadowRemovalConfig::default(), cancel)?;
-    if cropped.format == PixelFormat::Gray8 {
-        let toned = restore_document_tone(&illum.image, &clean_white_tone_config(), cancel)?;
-        return Ok(toned.image);
-    }
-
-    let color_mask = detect_color_photo_mask(cropped, 16);
-
-    let toned = restore_document_tone(&illum.image, &clean_white_tone_config(), cancel)?;
-    let illum_rgb = illum.image.to_rgb8();
-    let mut out_rgb = toned.image.to_rgb8();
-    let w = toned.image.width as usize;
-    let h = toned.image.height as usize;
-    let ts = color_mask.tile_size.max(1) as usize;
-
-    // Normalize warm/cool paper cast before measuring per-pixel chromaticity so warm paper
-    // margins inside cropped diagrams stay crisp #FFFFFF while genuine colorful content stays intact.
-    let total_px = w * h;
-    let stride = (total_px / 4_096).max(1);
-    let mut paper_samples: Vec<(u8, u8, u8)> = Vec::new();
-    for px in illum_rgb.chunks_exact(3).step_by(stride) {
-        let luma = ((u16::from(px[0]) + u16::from(px[1]) + u16::from(px[2])) / 3) as u8;
-        if luma >= paper_luma.saturating_sub(24) && luma >= 120 {
-            paper_samples.push((px[0], px[1], px[2]));
-        }
-    }
-    let paper_gains = if paper_samples.is_empty() {
-        [1.0_f32, 1.0, 1.0]
-    } else {
-        let sr: u64 = paper_samples.iter().map(|p| u64::from(p.0)).sum();
-        let sg: u64 = paper_samples.iter().map(|p| u64::from(p.1)).sum();
-        let sb: u64 = paper_samples.iter().map(|p| u64::from(p.2)).sum();
-        let n = paper_samples.len() as f32;
-        let (pr, pg, pb) = (
-            (sr as f32 / n).max(1.0),
-            (sg as f32 / n).max(1.0),
-            (sb as f32 / n).max(1.0),
-        );
-        let neutral = (pr + pg + pb) / 3.0;
-        [
-            (neutral / pr).clamp(0.75, 1.35),
-            (neutral / pg).clamp(0.75, 1.35),
-            (neutral / pb).clamp(0.75, 1.35),
-        ]
-    };
-
-    for y in 0..h {
-        let tr = (y / ts).min(color_mask.rows.saturating_sub(1));
-        for x in 0..w {
-            let tc = (x / ts).min(color_mask.cols.saturating_sub(1));
-            let off = (y * w + x) * 3;
-            let r = illum_rgb[off];
-            let g = illum_rgb[off + 1];
-            let b = illum_rgb[off + 2];
-            let nr = (f32::from(r) * paper_gains[0]).round().clamp(0.0, 255.0) as u8;
-            let ng = (f32::from(g) * paper_gains[1]).round().clamp(0.0, 255.0) as u8;
-            let nb = (f32::from(b) * paper_gains[2]).round().clamp(0.0, 255.0) as u8;
-            let nmax = nr.max(ng).max(nb);
-            let nmin = nr.min(ng).min(nb);
-            let wb_chroma = nmax.saturating_sub(nmin);
-            let is_chromatic = wb_chroma >= 30 && nmin < 235;
-            let in_color_tile = color_mask
-                .is_color_tile
-                .get(tr * color_mask.cols + tc)
-                .copied()
-                .unwrap_or(false)
-                && wb_chroma >= 20
-                && nmin < 228;
-            if is_chromatic || in_color_tile {
-                out_rgb[off] = r;
-                out_rgb[off + 1] = g;
-                out_rgb[off + 2] = b;
-            }
-        }
-    }
-
-    ImageBuffer::new(
-        toned.image.width,
-        toned.image.height,
-        PixelFormat::Rgb8,
-        out_rgb,
-        None,
-    )
+    Ok(restore_diagram_figure(cropped, &DiagramRestorationConfig::default(), cancel)?.image)
 }
 
 /// linking/updating [`BlockKind::Figure`] `blob_ref` handles (`"sha256:<digest>"`) in [`DocumentIr`].
@@ -2693,6 +2605,189 @@ mod tests {
         assert_eq!(
             leaked_black_px, 0,
             "expected 0 body-text pixels leaked inside Venn figure crop, got {leaked_black_px}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn stage_15_2_1_cropped_page2_venn_diagram_is_crisp_white_with_intact_circles_and_labels(
+    ) -> DocIntelResult<()> {
+        let dir = TempDir::new().map_err(|_| DocIntelError::IoFailure {
+            code: "TEMP_DIR".to_string(),
+        })?;
+        let store = BlobStore::open(dir.path())?;
+        let limits = ResourceLimits::default();
+        let cancel = CancelToken::new();
+
+        // Warm shaded Page 2 paper (`R=242..226`, `G=236..220`, `B=224..208`) with Venn diagram at
+        // top half containing outer & middle faint arcs, shaded Discriminative/Generative ovals,
+        // and crisp internal label strokes (`AI`, `ML`, `Discriminative`, `Generative`),
+        // plus caption and body prose below (`y >= 0.352`).
+        let (w, h) = (500u32, 700u32);
+        let mut rgb = vec![0u8; (w as usize) * (h as usize) * 3];
+        for y in 0..h {
+            for x in 0..w {
+                let shade = ((x * 16) / w) as u8;
+                let off = ((y * w + x) * 3) as usize;
+                rgb[off] = 242 - shade;
+                rgb[off + 1] = 236 - shade;
+                rgb[off + 2] = 224 - shade;
+            }
+        }
+
+        // Inner oval tints for Discriminative & Generative inside Venn (`(210, 148)` and `(290, 148)`).
+        for (cx, cy, rx, ry) in [(210i32, 148i32, 28i32, 18i32), (290, 148, 28, 18)] {
+            for y in (cy - ry)..=(cy + ry) {
+                for x in (cx - rx)..=(cx + rx) {
+                    let nx = (x - cx) as f32 / rx as f32;
+                    let ny = (y - cy) as f32 / ry as f32;
+                    if nx * nx + ny * ny <= 1.0 {
+                        let off = ((y as usize) * (w as usize) + (x as usize)) * 3;
+                        rgb[off] = 186;
+                        rgb[off + 1] = 186;
+                        rgb[off + 2] = 186;
+                    }
+                }
+            }
+        }
+
+        // Outer & middle faint Venn ellipses + inner circle borders.
+        let paint_ellipse = |buf: &mut [u8], cx: i32, cy: i32, rx: i32, ry: i32, luma: u8| {
+            for y in (cy - ry - 2).max(0)..=(cy + ry + 2).min(h as i32 - 1) {
+                for x in (cx - rx - 2).max(0)..=(cx + rx + 2).min(w as i32 - 1) {
+                    let nx = (x - cx) as f32 / rx as f32;
+                    let ny = (y - cy) as f32 / ry as f32;
+                    let r = (nx * nx + ny * ny).sqrt();
+                    if (r - 1.0).abs() <= 0.025 {
+                        let off = ((y as usize) * (w as usize) + (x as usize)) * 3;
+                        buf[off] = luma;
+                        buf[off + 1] = luma;
+                        buf[off + 2] = luma;
+                    }
+                }
+            }
+        };
+        paint_ellipse(&mut rgb, 250, 130, 125, 82, 118); // Outer AI ellipse
+        paint_ellipse(&mut rgb, 250, 140, 96, 56, 132); // ML ellipse
+        paint_ellipse(&mut rgb, 210, 148, 28, 18, 136); // Discriminative oval border
+        paint_ellipse(&mut rgb, 290, 148, 28, 18, 136); // Generative oval border
+
+        // Internal label glyph strokes (AI / ML / Discriminative / Generative).
+        for &(lx, ly) in &[(226u32, 66u32), (226, 102), (194, 144), (274, 144)] {
+            draw_rgb_rect(&mut rgb, [w, h], [lx, ly, lx + 34, ly + 8], [52, 50, 48]);
+        }
+
+        // Caption + body prose below figure.
+        draw_rgb_rect(&mut rgb, [w, h], [150, 252, 350, 266], [30, 30, 30]);
+        draw_rgb_rect(&mut rgb, [w, h], [40, 292, 460, 345], [22, 22, 22]);
+
+        let page_img = ImageBuffer::new(w, h, PixelFormat::Rgb8, rgb, None)?;
+        let conf = Confidence::new(0.96)?;
+        let mk_block = |text: &str, bbox: NormalizedBBox, ord: u32| BlockIr {
+            reading_order: ord,
+            bbox,
+            confidence: conf,
+            provenance: Provenance::RecoveredOcr,
+            kind: BlockKind::Paragraph {
+                spans: vec![TextSpan {
+                    text: text.to_string(),
+                    bbox,
+                    confidence: conf,
+                    provenance: Provenance::RecoveredOcr,
+                    is_handwritten: false,
+                }],
+            },
+            lines: Vec::new(),
+        };
+
+        let mut doc = DocumentIr {
+            schema_version: CURRENT_IR_SCHEMA_VERSION,
+            doc_id: DocumentId("doc-1521-venn-restore".to_string()),
+            metadata: DocumentMetadata::default(),
+            pages: vec![PageIr {
+                index: PageIndex(0),
+                width_pt: 432.0,
+                height_pt: 612.0,
+                rotation_deg: 0,
+                blocks: vec![
+                    mk_block(
+                        "Artificial Intelligence",
+                        NormalizedBBox::new(0.43, 0.088, 0.56, 0.114)?,
+                        0,
+                    ),
+                    mk_block(
+                        "Machine Learning",
+                        NormalizedBBox::new(0.43, 0.138, 0.56, 0.165)?,
+                        1,
+                    ),
+                    mk_block(
+                        "Figure 1.1: The relationship between AI and ML",
+                        NormalizedBBox::new(0.28, 0.352, 0.72, 0.386)?,
+                        2,
+                    ),
+                    mk_block(
+                        "Discriminative models classify data by learning feature differences.",
+                        NormalizedBBox::new(0.06, 0.405, 0.94, 0.505)?,
+                        3,
+                    ),
+                ],
+            }],
+        };
+
+        let figs = detect_and_crop_page_diagrams_aligned(
+            &mut doc,
+            PageIndex(0),
+            &page_img,
+            &store,
+            &[],
+            None,
+            &PreserveMediaConfig::default(),
+            &limits,
+            &cancel,
+        )?;
+        assert_eq!(figs.len(), 1, "figs={figs:?}");
+        assert!(
+            figs[0].bbox.y0 < 0.15 && figs[0].bbox.y1 <= 0.35,
+            "expected top-half Venn crop bounds, got {:?} (all={figs:?})",
+            figs[0].bbox
+        );
+
+        let decoded = decode_image_from_bytes(
+            &store.get_bytes(&figs[0].sha256, &limits)?,
+            &ImageDecodeOptions::default(),
+            &limits,
+            &cancel,
+        )?;
+        let out_rgb = decoded.to_rgb8();
+        let pure_white = out_rgb
+            .chunks_exact(3)
+            .filter(|p| p[0] == 255 && p[1] == 255 && p[2] == 255)
+            .count();
+        let total_px = (decoded.width as usize) * (decoded.height as usize);
+        let white_ratio = pure_white as f64 / (total_px.max(1) as f64);
+        assert!(
+            white_ratio >= 0.70,
+            "expected crisp #FFFFFF paper restoration inside Venn crop >= 0.70, got {white_ratio:.3}"
+        );
+
+        // Verify dark label strokes inside AI/ML region remain deep, crisp, and legible.
+        let dark_ink = out_rgb
+            .chunks_exact(3)
+            .filter(|p| p[0] < 90 && p[1] < 90 && p[2] < 90)
+            .count();
+        assert!(
+            dark_ink >= 400,
+            "expected crisp internal Venn labels/arcs preserved, dark_ink={dark_ink}"
+        );
+
+        // Verify subtle shaded midtone fill (~150..235) inside inner Discriminative/Generative ovals survived.
+        let shaded_midtones = out_rgb
+            .chunks_exact(3)
+            .filter(|p| (150..=238).contains(&p[0]) && p[0].abs_diff(p[2]) <= 8)
+            .count();
+        assert!(
+            shaded_midtones >= 800,
+            "expected shaded inner Venn oval fills & anti-aliased arcs intact, got {shaded_midtones}"
         );
         Ok(())
     }
