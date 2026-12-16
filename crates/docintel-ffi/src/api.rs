@@ -7213,6 +7213,10 @@ pub struct FfiImageOcrResult {
     pub json_path: Option<String>,
     /// Optional CSV table export paths.
     pub csv_paths: Vec<String>,
+    /// Optional TSV table export paths.
+    pub tsv_paths: Vec<String>,
+    /// Optional OOXML Excel workbook export path.
+    pub xlsx_path: Option<String>,
     /// Optional Markdown export path.
     pub markdown_path: Option<String>,
     /// Optional self-contained offline HTML5 export path.
@@ -7244,6 +7248,10 @@ pub struct FfiPdfOcrResult {
     pub json_path: Option<String>,
     /// Optional CSV table export paths.
     pub csv_paths: Vec<String>,
+    /// Optional TSV table export paths.
+    pub tsv_paths: Vec<String>,
+    /// Optional OOXML Excel workbook export path.
+    pub xlsx_path: Option<String>,
     /// Optional Markdown export path.
     pub markdown_path: Option<String>,
     /// Optional self-contained offline HTML5 export path.
@@ -7362,6 +7370,8 @@ fn parse_ocr_export_formats(tags: &[String]) -> Vec<docintel_core::OcrExportForm
             "docx" | "word" => Some(docintel_core::OcrExportFormat::Docx),
             "json" => Some(docintel_core::OcrExportFormat::Json),
             "csv" => Some(docintel_core::OcrExportFormat::Csv),
+            "tsv" => Some(docintel_core::OcrExportFormat::Tsv),
+            "xlsx" | "excel" => Some(docintel_core::OcrExportFormat::Xlsx),
             "md" | "markdown" => Some(docintel_core::OcrExportFormat::Markdown),
             "html" | "html5" | "htm" => Some(docintel_core::OcrExportFormat::Html),
             "figures" | "images" | "extracted_figures" => {
@@ -7473,6 +7483,12 @@ fn execute_image_ocr_req_ffi(
             .into_iter()
             .map(|p| p.to_string_lossy().to_string())
             .collect(),
+        tsv_paths: art
+            .tsv_paths
+            .into_iter()
+            .map(|p| p.to_string_lossy().to_string())
+            .collect(),
+        xlsx_path: art.xlsx_path.map(|p| p.to_string_lossy().to_string()),
         markdown_path: art.markdown_path.map(|p| p.to_string_lossy().to_string()),
         html_path: art.html_path.map(|p| p.to_string_lossy().to_string()),
         extracted_figure_paths: art
@@ -7627,6 +7643,12 @@ fn execute_pdf_ocr_req_ffi(
             .into_iter()
             .map(|p| p.to_string_lossy().to_string())
             .collect(),
+        tsv_paths: art
+            .tsv_paths
+            .into_iter()
+            .map(|p| p.to_string_lossy().to_string())
+            .collect(),
+        xlsx_path: art.xlsx_path.map(|p| p.to_string_lossy().to_string()),
         markdown_path: art.markdown_path.map(|p| p.to_string_lossy().to_string()),
         html_path: art.html_path.map(|p| p.to_string_lossy().to_string()),
         combined_text,

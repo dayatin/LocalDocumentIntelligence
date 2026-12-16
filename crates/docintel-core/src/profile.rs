@@ -133,8 +133,8 @@ pub fn profile_to_companion_exports(profile: &ProcessingProfile) -> Vec<OcrExpor
             ProfileCompanionFormat::Docx => OcrExportFormat::Docx,
             ProfileCompanionFormat::Json => OcrExportFormat::Json,
             ProfileCompanionFormat::Csv => OcrExportFormat::Csv,
-            ProfileCompanionFormat::Tsv => OcrExportFormat::Csv,
-            ProfileCompanionFormat::Xlsx => OcrExportFormat::Markdown,
+            ProfileCompanionFormat::Tsv => OcrExportFormat::Tsv,
+            ProfileCompanionFormat::Xlsx => OcrExportFormat::Xlsx,
             ProfileCompanionFormat::Markdown => OcrExportFormat::Markdown,
             ProfileCompanionFormat::Html => OcrExportFormat::Html,
             ProfileCompanionFormat::ExtractedFigures => OcrExportFormat::ExtractedFigures,
@@ -233,6 +233,7 @@ impl BatchOcrConfig {
     #[must_use]
     pub fn from_processing_profile(output_dir: PathBuf, profile: &ProcessingProfile) -> Self {
         let mut cfg = Self::new(output_dir);
+        cfg.synthesis_mode = profile_to_synthesis_mode(profile.output_mode);
         cfg.ocr_options = profile_to_ocr_options(profile);
         cfg.preprocess = profile_to_ocr_preprocess_config(profile);
         cfg.render_dpi = profile.render_dpi.clamp(72, 600);
@@ -286,6 +287,15 @@ mod tests {
         raw_overlay.combine_images_into_pdf = false;
         raw_overlay.compression = ProfileCompressionKind::Jpeg;
         raw_overlay.batch_concurrency = 3;
+        raw_overlay
+            .companion_formats
+            .push(ProfileCompanionFormat::Tsv);
+        raw_overlay
+            .companion_formats
+            .push(ProfileCompanionFormat::Xlsx);
+        raw_overlay
+            .companion_formats
+            .push(ProfileCompanionFormat::Html);
         let img_raw = ImageOcrRequest::new(vec![PathBuf::from("a.png")], PathBuf::from("out"))
             .with_processing_profile(&raw_overlay);
         assert_eq!(img_raw.output_mode, ImageOutputMode::IndividualPdfs);
@@ -297,7 +307,18 @@ mod tests {
             img_raw.compression,
             RasterImageCompression::Jpeg { quality: 88 }
         );
+        assert!(img_raw.additional_exports.contains(&OcrExportFormat::Tsv));
+        assert!(img_raw.additional_exports.contains(&OcrExportFormat::Xlsx));
+        assert!(img_raw.additional_exports.contains(&OcrExportFormat::Html));
         let batch_cfg = BatchOcrConfig::from_processing_profile(PathBuf::from("out"), &raw_overlay);
         assert_eq!(batch_cfg.max_concurrent_jobs, Some(3));
+        assert_eq!(
+            batch_cfg.synthesis_mode,
+            PdfSynthesisMode::PreserveOriginalScan
+        );
+        assert!(batch_cfg.additional_exports.contains(&OcrExportFormat::Tsv));
+        assert!(batch_cfg
+            .additional_exports
+            .contains(&OcrExportFormat::Xlsx));
     }
 }

@@ -216,13 +216,22 @@ pub fn export_document_tables_xlsx(
         .map(|(k, v)| (k.as_str(), v.clone()))
         .collect();
     let xlsx_bytes = build_pkzip_archive(&borrowed)?;
-    validate_xlsx_archive(&xlsx_bytes, sheets.len(), limits, cancel)?;
+    validate_xlsx_archive(&xlsx_bytes, Some(sheets.len()), limits, cancel)?;
     Ok(xlsx_bytes)
+}
+
+/// Validates an emitted OOXML Excel workbook (`.xlsx`) archive against resource limits.
+pub fn validate_xlsx_archive_safe(
+    xlsx_bytes: &[u8],
+    limits: &ResourceLimits,
+    cancel: &CancelToken,
+) -> DocIntelResult<()> {
+    validate_xlsx_archive(xlsx_bytes, None, limits, cancel)
 }
 
 fn validate_xlsx_archive(
     xlsx_bytes: &[u8],
-    expected_sheets: usize,
+    expected_sheets: Option<usize>,
     limits: &ResourceLimits,
     cancel: &CancelToken,
 ) -> DocIntelResult<()> {
@@ -249,7 +258,8 @@ fn validate_xlsx_archive(
         }
     }
 
-    if !xml_ok || !found_workbook || sheet_count != expected_sheets {
+    let sheets_match = expected_sheets.map_or(sheet_count > 0, |expected| sheet_count == expected);
+    if !xml_ok || !found_workbook || !sheets_match {
         return Err(DocIntelError::EngineFailure {
             subsystem: "reconstruct".to_string(),
             code: "XLSX_VALIDATION_FAILED".to_string(),

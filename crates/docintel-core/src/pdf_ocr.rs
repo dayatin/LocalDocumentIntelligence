@@ -31,6 +31,7 @@ use docintel_pdf::{
 use docintel_reconstruct::{
     absorb_internal_figure_labels, detect_and_crop_page_diagrams, emit_reconstructed_docx,
     emit_reconstructed_html, emit_reconstructed_pdf, estimate_document_typography,
+    export_document_tables_delimited, export_document_tables_xlsx, extract_document_table_sheets,
     is_full_page_scan_bbox, normalize_document_tables, preserve_pdf_images_to_blobs,
     reconstruct_semantic_text, solve_document_layout, DocumentIrBuilder, DocxEmitConfig,
     HtmlEmitConfig, IrBuildConfig, OflFallbackCatalog, PageIrSource, PageLayoutConfig,
@@ -193,6 +194,10 @@ pub struct PdfOcrOutputArtifact {
     pub json_path: Option<PathBuf>,
     /// Optional RFC-4180 CSV table export paths (`.csv`).
     pub csv_paths: Vec<PathBuf>,
+    /// Optional tab-separated table export paths (`.tsv`).
+    pub tsv_paths: Vec<PathBuf>,
+    /// Optional structured OOXML Excel workbook export path (`.xlsx`).
+    pub xlsx_path: Option<PathBuf>,
     /// Optional Markdown export path (`.md`).
     pub markdown_path: Option<PathBuf>,
     /// Optional self-contained offline HTML5 export path (`.html`).
@@ -436,6 +441,8 @@ pub(crate) struct SynthesizedArtifacts {
     pub pdf_bytes: Option<Vec<u8>>,
     pub docx_bytes: Option<Vec<u8>>,
     pub html_bytes: Option<Vec<u8>>,
+    pub tsv_text: Option<String>,
+    pub xlsx_bytes: Option<Vec<u8>>,
 }
 
 /// Output format toggles for `synthesize_reconstructed_pdf_and_docx`.
@@ -444,6 +451,8 @@ pub(crate) struct SynthesisTargets {
     pub emit_pdf: bool,
     pub emit_docx: bool,
     pub emit_html: bool,
+    pub emit_tsv: bool,
+    pub emit_xlsx: bool,
 }
 
 /// Crops non-text figures/diagrams from a single in-RAM restored scan image into `store`,
@@ -579,6 +588,29 @@ pub(crate) fn synthesize_reconstructed_pdf_and_docx(
     }
     let _ = normalize_document_tables(&mut sem_doc, &media_cfg, cancel)?;
 
+    let has_tables = (targets.emit_tsv || targets.emit_xlsx)
+        && !extract_document_table_sheets(&sem_doc).is_empty();
+    let tsv_text = if targets.emit_tsv && has_tables {
+        Some(export_document_tables_delimited(&sem_doc, '\t')?)
+    } else {
+        None
+    };
+    let xlsx_bytes = if targets.emit_xlsx && has_tables {
+        Some(export_document_tables_xlsx(&sem_doc, limits, cancel)?)
+    } else {
+        None
+    };
+
+    if !(targets.emit_pdf || targets.emit_docx || targets.emit_html) {
+        return Ok(SynthesizedArtifacts {
+            pdf_bytes: None,
+            docx_bytes: None,
+            html_bytes: None,
+            tsv_text,
+            xlsx_bytes,
+        });
+    }
+
     let catalog = OflFallbackCatalog::with_builtin_ofl_fallbacks()?;
     let typo = estimate_document_typography(&sem_doc, &[], &catalog, cancel)?;
     let solved = solve_document_layout(
@@ -643,6 +675,8 @@ pub(crate) fn synthesize_reconstructed_pdf_and_docx(
         pdf_bytes,
         docx_bytes,
         html_bytes,
+        tsv_text,
+        xlsx_bytes,
     })
 }
 
@@ -694,7 +728,10 @@ where
         request.synthesis_mode == PdfSynthesisMode::CleanDigitalReconstructed;
     let wants_docx = request.additional_exports.contains(&OcrExportFormat::Docx);
     let wants_html = request.additional_exports.contains(&OcrExportFormat::Html);
-    let need_synthesis = wants_clean_digital_pdf || wants_docx || wants_html;
+    let wants_tsv = request.additional_exports.contains(&OcrExportFormat::Tsv);
+    let wants_xlsx = request.additional_exports.contains(&OcrExportFormat::Xlsx);
+    let need_synthesis =
+        wants_clean_digital_pdf || wants_docx || wants_html || wants_tsv || wants_xlsx;
     let synth_temp = if need_synthesis {
         Some(
             TempWorkspaceManager::new(std::env::temp_dir().join("docintel_ocr_synth"))?
@@ -1331,6 +1368,8 @@ where
         pdf_bytes: synthesized_pdf_opt,
         docx_bytes: synthesized_docx_opt,
         html_bytes: synthesized_html_opt,
+        tsv_text: synthesized_tsv_opt,
+        xlsx_bytes: synthesized_xlsx_opt,
     } = if need_synthesis {
         synthesize_reconstructed_pdf_and_docx(
             &format!("pdf-ocr-{primary_stem}"),
@@ -1341,6 +1380,8 @@ where
                 emit_pdf: wants_clean_digital_pdf,
                 emit_docx: wants_docx,
                 emit_html: wants_html,
+                emit_tsv: wants_tsv,
+                emit_xlsx: wants_xlsx,
             },
             limits,
             cancel,
@@ -1403,11 +1444,13 @@ where
         None
     };
 
-    // Companion exports (TXT, DOCX, JSON, CSV, Markdown, HTML5).
+    // Companion exports (TXT, DOCX, JSON, CSV, TSV, XLSX, Markdown, HTML5).
     let mut txt_path = None;
     let mut docx_path = None;
     let mut json_path = None;
     let mut csv_paths = Vec::new();
+    let mut tsv_paths = Vec::new();
+    let mut xlsx_path = None;
     let mut markdown_path = None;
     let mut html_path = None;
 
@@ -1517,6 +1560,40 @@ where
                     html_path = Some(out_path);
                 }
             }
+            OcrExportFormat::Tsv => {
+                if let Some(ref tsv_text) = synthesized_tsv_opt {
+                    let out_path = request
+                        .output_dir
+                        .join(format!("{primary_stem}_tables.tsv"));
+                    write_bytes_atomic(&out_path, tsv_text.as_bytes())?;
+                    if request.validate_outputs {
+                        validate_companion_export_file(
+                            &out_path,
+                            OcrExportFormat::Tsv,
+                            limits,
+                            cancel,
+                        )?;
+                    }
+                    tsv_paths.push(out_path);
+                }
+            }
+            OcrExportFormat::Xlsx => {
+                if let Some(ref xlsx_bytes) = synthesized_xlsx_opt {
+                    let out_path = request
+                        .output_dir
+                        .join(format!("{primary_stem}_tables.xlsx"));
+                    write_bytes_atomic(&out_path, xlsx_bytes)?;
+                    if request.validate_outputs {
+                        validate_companion_export_file(
+                            &out_path,
+                            OcrExportFormat::Xlsx,
+                            limits,
+                            cancel,
+                        )?;
+                    }
+                    xlsx_path = Some(out_path);
+                }
+            }
             OcrExportFormat::ExtractedFigures => {}
         }
     }
@@ -1527,6 +1604,8 @@ where
         docx_path,
         json_path,
         csv_paths,
+        tsv_paths,
+        xlsx_path,
         markdown_path,
         html_path,
         page_summaries,

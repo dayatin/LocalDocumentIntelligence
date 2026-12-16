@@ -2442,6 +2442,12 @@ class FfiImageOcrResult {
   /// Optional CSV table export paths.
   final List<String> csvPaths;
 
+  /// Optional TSV table export paths.
+  final List<String> tsvPaths;
+
+  /// Optional OOXML Excel workbook export path.
+  final String? xlsxPath;
+
   /// Optional Markdown export path.
   final String? markdownPath;
 
@@ -2472,6 +2478,8 @@ class FfiImageOcrResult {
     this.docxPath,
     this.jsonPath,
     required this.csvPaths,
+    required this.tsvPaths,
+    this.xlsxPath,
     this.markdownPath,
     this.htmlPath,
     required this.extractedFigurePaths,
@@ -2489,6 +2497,8 @@ class FfiImageOcrResult {
       docxPath.hashCode ^
       jsonPath.hashCode ^
       csvPaths.hashCode ^
+      tsvPaths.hashCode ^
+      xlsxPath.hashCode ^
       markdownPath.hashCode ^
       htmlPath.hashCode ^
       extractedFigurePaths.hashCode ^
@@ -2508,6 +2518,8 @@ class FfiImageOcrResult {
           docxPath == other.docxPath &&
           jsonPath == other.jsonPath &&
           csvPaths == other.csvPaths &&
+          tsvPaths == other.tsvPaths &&
+          xlsxPath == other.xlsxPath &&
           markdownPath == other.markdownPath &&
           htmlPath == other.htmlPath &&
           extractedFigurePaths == other.extractedFigurePaths &&
@@ -4440,6 +4452,12 @@ class FfiPdfOcrResult {
   /// Optional CSV table export paths.
   final List<String> csvPaths;
 
+  /// Optional TSV table export paths.
+  final List<String> tsvPaths;
+
+  /// Optional OOXML Excel workbook export path.
+  final String? xlsxPath;
+
   /// Optional Markdown export path.
   final String? markdownPath;
 
@@ -4476,6 +4494,8 @@ class FfiPdfOcrResult {
     this.docxPath,
     this.jsonPath,
     required this.csvPaths,
+    required this.tsvPaths,
+    this.xlsxPath,
     this.markdownPath,
     this.htmlPath,
     required this.combinedText,
@@ -4495,6 +4515,8 @@ class FfiPdfOcrResult {
       docxPath.hashCode ^
       jsonPath.hashCode ^
       csvPaths.hashCode ^
+      tsvPaths.hashCode ^
+      xlsxPath.hashCode ^
       markdownPath.hashCode ^
       htmlPath.hashCode ^
       combinedText.hashCode ^
@@ -4516,6 +4538,8 @@ class FfiPdfOcrResult {
           docxPath == other.docxPath &&
           jsonPath == other.jsonPath &&
           csvPaths == other.csvPaths &&
+          tsvPaths == other.tsvPaths &&
+          xlsxPath == other.xlsxPath &&
           markdownPath == other.markdownPath &&
           htmlPath == other.htmlPath &&
           combinedText == other.combinedText &&

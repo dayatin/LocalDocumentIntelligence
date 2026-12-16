@@ -6,6 +6,7 @@ import 'package:docintel_app/core/platform/app_paths.dart';
 import 'package:docintel_app/core/platform/file_picker_service.dart';
 import 'package:docintel_app/core/settings/processing_profile_controller.dart';
 import 'package:docintel_app/core/theme/app_theme.dart';
+import 'package:docintel_app/features/batch/batch_ocr_centre_controller.dart';
 import 'package:docintel_app/features/batch/batch_ocr_centre_panel.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
@@ -17,6 +18,8 @@ class _FakeBatchOcrFfi extends DocIntelFfiService {
   final List<ffi_api.FfiBatchOcrTask> store = <ffi_api.FfiBatchOcrTask>[];
   int runCalls = 0;
   int retryCalls = 0;
+  int pauseCalls = 0;
+  bool? lastPauseOnly;
   int removeCalls = 0;
   ffi_api.FfiProcessingProfile? lastProfile;
 
@@ -75,7 +78,7 @@ class _FakeBatchOcrFfi extends DocIntelFfiService {
     runCalls++;
     for (int i = 0; i < store.length; i++) {
       final ffi_api.FfiBatchOcrTask t = store[i];
-      if (t.status != 'queued') {
+      if (t.status != 'queued' && t.status != 'paused') {
         continue;
       }
       if (t.inputPath.contains('corrupt') && runCalls == 1) {
@@ -181,6 +184,38 @@ class _FakeBatchOcrFfi extends DocIntelFfiService {
       }
     }
     return count;
+  }
+
+  @override
+  Future<bool> pauseOrCancelOcrBatch({
+    required String batchId,
+    required bool pauseOnly,
+  }) async {
+    pauseCalls++;
+    lastPauseOnly = pauseOnly;
+    if (pauseOnly) {
+      for (int i = 0; i < store.length; i++) {
+        if (store[i].status == 'queued') {
+          final ffi_api.FfiBatchOcrTask t = store[i];
+          store[i] = ffi_api.FfiBatchOcrTask(
+            taskId: t.taskId,
+            batchId: t.batchId,
+            inputPath: t.inputPath,
+            inputKind: t.inputKind,
+            pageCount: t.pageCount,
+            modeLabel: t.modeLabel,
+            status: 'paused',
+            completedPages: t.completedPages,
+            failedPages: t.failedPages,
+            outputPdfPath: t.outputPdfPath,
+            companionOutputs: t.companionOutputs,
+            errorMessage: t.errorMessage,
+            pagesPerSec: t.pagesPerSec,
+          );
+        }
+      }
+    }
+    return true;
   }
 
   @override
@@ -360,6 +395,103 @@ void main() {
         ffi_api.FfiProcessingAccuracyTier.tiny,
       );
       expect(fakeFfi.lastProfile!.renderDpi, 150);
+    },
+  );
+
+  testWidgets(
+    'BatchOcrCentrePanel Resume continues paused/queued tasks via startAll without calling retryFailed (8.2.1)',
+    (WidgetTester tester) async {
+      final Directory tmp =
+          Directory.systemTemp.createTempSync('docintel_batch_resume_ui_');
+      addTearDown(() {
+        if (tmp.existsSync()) {
+          tmp.deleteSync(recursive: true);
+        }
+      });
+
+      final File pdfOk = File('${tmp.path}/ok.pdf')
+        ..writeAsBytesSync(<int>[0x25, 0x50, 0x44, 0x46]);
+      final File pdfBad = File('${tmp.path}/corrupt.pdf')
+        ..writeAsBytesSync(<int>[0x25, 0x50, 0x44, 0x46]);
+      final _FakeBatchOcrFfi fakeFfi = _FakeBatchOcrFfi();
+      final _FakeBatchFileBackend fakeFiles = _FakeBatchFileBackend(
+        <XFile>[XFile(pdfOk.path), XFile(pdfBad.path)],
+        '${tmp.path}/summary.json',
+      );
+
+      // Seed 1 failed task + 1 paused task directly in the persistent queue store.
+      fakeFfi.store.addAll(<ffi_api.FfiBatchOcrTask>[
+        ffi_api.FfiBatchOcrTask(
+          taskId: 'task_failed',
+          batchId: 'default',
+          inputPath: pdfBad.path,
+          inputKind: 'pdf',
+          pageCount: 3,
+          modeLabel: 'full_pdf',
+          status: 'failed',
+          completedPages: 0,
+          failedPages: 3,
+          outputPdfPath: null,
+          companionOutputs: const <String>[],
+          errorMessage: 'Corrupt PDF header',
+          pagesPerSec: 0.0,
+        ),
+        ffi_api.FfiBatchOcrTask(
+          taskId: 'task_paused',
+          batchId: 'default',
+          inputPath: pdfOk.path,
+          inputKind: 'pdf',
+          pageCount: 3,
+          modeLabel: 'full_pdf',
+          status: 'paused',
+          completedPages: 0,
+          failedPages: 0,
+          outputPdfPath: null,
+          companionOutputs: const <String>[],
+          errorMessage: null,
+          pagesPerSec: 0.0,
+        ),
+      ]);
+
+      await tester.binding.setSurfaceSize(const Size(1280, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            docIntelFfiProvider.overrideWithValue(fakeFfi),
+            appPathResolverProvider.overrideWithValue(
+              AppPathResolver.rootedAt(tmp),
+            ),
+            filePickerServiceProvider.overrideWithValue(
+              FilePickerService(fakeFiles),
+            ),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            home: const Scaffold(
+              body: SingleChildScrollView(child: BatchOcrCentrePanel()),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Call resumeBatch() via ProviderScope / Resume flow: must run paused task without calling retryFailed!
+      final ProviderContainer container = ProviderScope.containerOf(
+        tester.element(find.byType(BatchOcrCentrePanel)),
+      );
+      await container.read(batchOcrCentreProvider.notifier).resumeBatch();
+      await tester.pumpAndSettle();
+
+      expect(fakeFfi.runCalls, 1);
+      expect(
+        fakeFfi.retryCalls,
+        0,
+        reason: 'Resume must continue paused/queued tasks via startAll without calling retryFailed',
+      );
+      expect(find.text('Completed: 1'), findsOneWidget);
+      expect(find.text('Failed: 1'), findsOneWidget);
     },
   );
 }

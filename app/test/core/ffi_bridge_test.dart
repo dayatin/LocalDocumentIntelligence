@@ -1138,7 +1138,7 @@ void main() {
       outputDir: universalOut,
       outputStem: 'dart_full_pdf',
       mode: 'full',
-      additionalExports: const <String>['txt'],
+      additionalExports: const <String>['txt', 'html', 'xlsx', 'tsv'],
       enablePreprocess: false,
       renderDpi: 150,
     );
@@ -1147,6 +1147,7 @@ void main() {
     expect(fullPdfRes.combinedText.trim(), isNotEmpty);
     expect(File(fullPdfRes.searchablePdfPath).existsSync(), isTrue);
     expect(fullPdfRes.txtPath != null && File(fullPdfRes.txtPath!).existsSync(), isTrue);
+    expect(fullPdfRes.htmlPath != null && File(fullPdfRes.htmlPath!).existsSync(), isTrue);
 
     final FfiPdfOcrResult selectedPdfRes = await service.ocrPdfToSearchablePdf(
       workspaceDir: wsDir,

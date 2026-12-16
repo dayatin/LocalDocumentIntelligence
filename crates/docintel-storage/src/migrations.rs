@@ -160,10 +160,10 @@ const MIGRATIONS: &[Migration] = &[
 /// Configures SQLite durability/safety PRAGMAs and applies pending schema migrations.
 pub fn configure_and_migrate(conn: &mut Connection) -> DocIntelResult<()> {
     conn.execute_batch(
-        "PRAGMA foreign_keys = ON;
+        "PRAGMA busy_timeout = 5000;
+         PRAGMA foreign_keys = ON;
          PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;
-         PRAGMA busy_timeout = 5000;
          PRAGMA temp_store = MEMORY;",
     )
     .map_err(|err| map_sqlite_err("MIGRATION_PRAGMA", err))?;

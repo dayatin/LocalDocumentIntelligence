@@ -183,6 +183,7 @@ pub struct ModelRecord {
 /// Bundled local SQLite + FTS5 database handle.
 pub struct LocalDatabase {
     conn: Connection,
+    path: Option<std::path::PathBuf>,
 }
 
 impl LocalDatabase {
@@ -190,7 +191,10 @@ impl LocalDatabase {
     pub fn open(path: &Path) -> DocIntelResult<Self> {
         let mut conn = Connection::open(path).map_err(|err| map_sqlite_err("DB_OPEN", err))?;
         configure_and_migrate(&mut conn)?;
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            path: Some(path.to_path_buf()),
+        })
     }
 
     /// Opens an isolated in-memory SQLite database (useful for deterministic unit tests).
@@ -198,7 +202,12 @@ impl LocalDatabase {
         let mut conn =
             Connection::open_in_memory().map_err(|err| map_sqlite_err("DB_OPEN_MEM", err))?;
         configure_and_migrate(&mut conn)?;
-        Ok(Self { conn })
+        Ok(Self { conn, path: None })
+    }
+
+    /// Returns the filesystem path of this database when file-backed (non-SQLCipher), or `None`.
+    pub fn database_path(&self) -> Option<&Path> {
+        self.path.as_deref()
     }
 
     /// Opens a page-level encrypted SQLCipher database when compiled with `--features sqlcipher`.
@@ -213,7 +222,7 @@ impl LocalDatabase {
         conn.pragma_update(None, "key", &*key_literal)
             .map_err(|err| map_sqlite_err("SQLCIPHER_KEY", err))?;
         configure_and_migrate(&mut conn)?;
-        Ok(Self { conn })
+        Ok(Self { conn, path: None })
     }
 
     /// Rotates the SQLCipher encryption key on an open database (`--features sqlcipher`).

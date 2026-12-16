@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use docintel_pdf::{PdfEngine, PdfiumEngine};
-use docintel_reconstruct::validate_docx_archive;
+use docintel_reconstruct::{validate_docx_archive, validate_xlsx_archive_safe};
 use docintel_storage::sha256_file;
 use docintel_types::{CancelToken, DocIntelError, DocIntelResult, PageIndex, ResourceLimits};
 use serde::{Deserialize, Serialize};
@@ -24,6 +24,10 @@ pub enum OcrExportFormat {
     Json,
     /// RFC-4180 CSV table export (`.csv`).
     Csv,
+    /// Tab-separated table export (`.tsv`).
+    Tsv,
+    /// Structured OOXML Excel workbook export (`.xlsx`).
+    Xlsx,
     /// Structured Markdown export (`.md`).
     Markdown,
     /// Self-contained responsive offline HTML5 export (`.html`).
@@ -204,6 +208,9 @@ pub fn validate_companion_export_file(
                 ));
             }
         }
+        OcrExportFormat::Xlsx => {
+            validate_xlsx_archive_safe(&bytes, limits, cancel)?;
+        }
         OcrExportFormat::Json => {
             let _: serde_json::Value = serde_json::from_slice(&bytes).map_err(|err| {
                 DocIntelError::invalid_input(
@@ -245,7 +252,10 @@ pub fn validate_companion_export_file(
                 ));
             }
         }
-        OcrExportFormat::Txt | OcrExportFormat::Csv | OcrExportFormat::Markdown => {
+        OcrExportFormat::Txt
+        | OcrExportFormat::Csv
+        | OcrExportFormat::Tsv
+        | OcrExportFormat::Markdown => {
             std::str::from_utf8(&bytes).map_err(|err| {
                 DocIntelError::invalid_input(
                     "INVALID_UTF8_EXPORT",

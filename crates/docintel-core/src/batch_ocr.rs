@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::image_ocr::{run_image_ocr_service, ImageOcrRequest, ImageOutputMode};
 use crate::output_validator::OcrExportFormat;
-use crate::pdf_ocr::{run_pdf_ocr_service, PdfOcrMode, PdfOcrRequest};
+use crate::pdf_ocr::{run_pdf_ocr_service, PdfOcrMode, PdfOcrRequest, PdfSynthesisMode};
 use crate::power::{
     evaluate_memory_pressure, evaluate_power_thermal_policy, probe_device_power_snapshot,
     sample_process_rss_bytes, MemoryPressureLevel, ThermalState,
@@ -75,13 +75,15 @@ pub struct DiscoveredOcrInput {
 pub struct BatchOcrConfig {
     /// Destination directory where organized outputs are written.
     pub output_dir: PathBuf,
+    /// Clean `#FFFFFF` digital reconstructed PDF (default) vs original-scan raster overlay.
+    pub synthesis_mode: PdfSynthesisMode,
     /// OCR options applied to every document in the batch.
     pub ocr_options: OcrOptions,
     /// Optional photo-safe preprocessing applied to scanned PDF pages & images.
     pub preprocess: Option<OcrPreprocessConfig>,
     /// Render DPI for scanned PDF pages (`72..=600`, default `200`).
     pub render_dpi: u16,
-    /// Additional companion export formats (`TXT`, `DOCX`, `JSON`, `CSV`, `Markdown`, `ExtractedFigures`).
+    /// Additional companion export formats (`TXT`, `DOCX`, `JSON`, `CSV`, `TSV`, `XLSX`, `Markdown`, `HTML`, `ExtractedFigures`).
     pub additional_exports: Vec<OcrExportFormat>,
     /// Maximum concurrent workers (bounded automatically by [`DeviceTier::max_page_workers`]).
     pub max_concurrent_jobs: Option<usize>,
@@ -96,6 +98,7 @@ impl BatchOcrConfig {
     pub fn new(output_dir: PathBuf) -> Self {
         Self {
             output_dir,
+            synthesis_mode: PdfSynthesisMode::default(),
             ocr_options: OcrOptions::default(),
             preprocess: None,
             render_dpi: 200,
@@ -466,23 +469,17 @@ fn build_task_output_stems(tasks: &[BatchOcrTaskRecord]) -> Vec<Option<String>> 
 }
 
 fn collect_companion_paths(
-    txt_path: Option<PathBuf>,
-    docx_path: Option<PathBuf>,
-    json_path: Option<PathBuf>,
-    markdown_path: Option<PathBuf>,
-    html_path: Option<PathBuf>,
-    csv_paths: Vec<PathBuf>,
-    extracted_figure_paths: Vec<PathBuf>,
+    single_paths: impl IntoIterator<Item = Option<PathBuf>>,
+    multi_paths: impl IntoIterator<Item = Vec<PathBuf>>,
 ) -> Vec<String> {
     let mut companions = Vec::new();
-    for opt in [txt_path, docx_path, json_path, markdown_path, html_path]
-        .into_iter()
-        .flatten()
-    {
+    for opt in single_paths.into_iter().flatten() {
         companions.push(opt.to_string_lossy().to_string());
     }
-    for p in csv_paths.into_iter().chain(extracted_figure_paths) {
-        companions.push(p.to_string_lossy().to_string());
+    for group in multi_paths {
+        for p in group {
+            companions.push(p.to_string_lossy().to_string());
+        }
     }
     companions
 }
@@ -503,6 +500,7 @@ fn execute_single_batch_task(
         let mut req = PdfOcrRequest::new(inp_path, config.output_dir.clone());
         req.output_stem = output_stem;
         req.mode = PdfOcrMode::FullDocument;
+        req.synthesis_mode = config.synthesis_mode;
         req.render_dpi = config.render_dpi;
         // Avoid nested thread oversubscription when the outer batch worker pool is active.
         req.worker_threads = 1;
@@ -514,19 +512,22 @@ fn execute_single_batch_task(
             on_progress(prog.completed_pages, prog.pages_per_sec);
         })?;
         let companions = collect_companion_paths(
-            art.txt_path,
-            art.docx_path,
-            art.json_path,
-            art.markdown_path,
-            art.html_path,
-            art.csv_paths,
-            Vec::new(),
+            [
+                art.txt_path,
+                art.docx_path,
+                art.json_path,
+                art.markdown_path,
+                art.html_path,
+                art.xlsx_path,
+            ],
+            [art.csv_paths, art.tsv_paths],
         );
         Ok((art.searchable_pdf_path, companions, art.output_page_count))
     } else {
         let mut req = ImageOcrRequest::new(vec![inp_path], config.output_dir.clone());
         req.output_stem = output_stem;
         req.output_mode = ImageOutputMode::CombinedPdf;
+        req.synthesis_mode = config.synthesis_mode;
         req.worker_threads = 1;
         req.preprocess = config.preprocess.clone();
         req.ocr_options = config.ocr_options.clone();
@@ -539,13 +540,15 @@ fn execute_single_batch_task(
             .next()
             .unwrap_or_default();
         let companions = collect_companion_paths(
-            art.txt_path,
-            art.docx_path,
-            art.json_path,
-            art.markdown_path,
-            art.html_path,
-            art.csv_paths,
-            art.extracted_figure_paths,
+            [
+                art.txt_path,
+                art.docx_path,
+                art.json_path,
+                art.markdown_path,
+                art.html_path,
+                art.xlsx_path,
+            ],
+            [art.csv_paths, art.tsv_paths, art.extracted_figure_paths],
         );
         Ok((pdf, companions, art.total_pages_processed))
     }
@@ -679,11 +682,14 @@ where
 
                     let task_snapshot = tasks[idx].clone();
                     let stem_snapshot = stems[idx].clone();
+                    let db_path = db.database_path().map(Path::to_path_buf);
                     let worker_tx = tx.clone();
                     active_workers += 1;
 
                     scope.spawn(move || {
                         let task_start = Instant::now();
+                        let worker_db =
+                            db_path.as_deref().and_then(|p| LocalDatabase::open(p).ok());
                         let mut progress_cb = |done_pages: u32, pps: f64| {
                             let _ = worker_tx.send(WorkerMsg::Progress {
                                 idx,
@@ -696,7 +702,7 @@ where
                             stem_snapshot,
                             config,
                             ocr_engine,
-                            None,
+                            worker_db.as_ref(),
                             limits,
                             cancel,
                             &mut progress_cb,
@@ -1153,6 +1159,253 @@ mod tests {
         for p in out_paths {
             assert!(Path::new(&p).is_file());
         }
+        Ok(())
+    }
+
+    struct CountingTableBatchOcrEngine {
+        calls: AtomicU64,
+    }
+
+    impl OcrEngine for CountingTableBatchOcrEngine {
+        fn engine_id(&self) -> &'static str {
+            "counting_table_batch_ocr_v1"
+        }
+
+        fn recognize_page(
+            &self,
+            img: &ImageBuffer,
+            opts: &OcrOptions,
+            cancel: &CancelToken,
+        ) -> DocIntelResult<PageOcrResult> {
+            cancel.check("counting_table_ocr")?;
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let table = docintel_ocr::ExtractedTable {
+                table_id: "t0".to_string(),
+                bbox: NormalizedBBox::new(0.1, 0.35, 0.85, 0.65)?,
+                rows: 2,
+                cols: 2,
+                confidence: Confidence::new(0.93)?,
+                has_borders: true,
+                has_header_row: true,
+                provenance: Provenance::RecoveredOcr,
+                cells: vec![
+                    docintel_ocr::ExtractedTableCell {
+                        row: 0,
+                        col: 0,
+                        row_span: 1,
+                        col_span: 1,
+                        text: "Item".to_string(),
+                        bbox: NormalizedBBox::new(0.10, 0.35, 0.45, 0.48)?,
+                        confidence: Confidence::new(0.95)?,
+                        is_header: true,
+                        uncertain: false,
+                        words: Vec::new(),
+                    },
+                    docintel_ocr::ExtractedTableCell {
+                        row: 0,
+                        col: 1,
+                        row_span: 1,
+                        col_span: 1,
+                        text: "Amount".to_string(),
+                        bbox: NormalizedBBox::new(0.45, 0.35, 0.85, 0.48)?,
+                        confidence: Confidence::new(0.95)?,
+                        is_header: true,
+                        uncertain: false,
+                        words: Vec::new(),
+                    },
+                    docintel_ocr::ExtractedTableCell {
+                        row: 1,
+                        col: 0,
+                        row_span: 1,
+                        col_span: 1,
+                        text: "Audit".to_string(),
+                        bbox: NormalizedBBox::new(0.10, 0.48, 0.45, 0.65)?,
+                        confidence: Confidence::new(0.93)?,
+                        is_header: false,
+                        uncertain: false,
+                        words: Vec::new(),
+                    },
+                    docintel_ocr::ExtractedTableCell {
+                        row: 1,
+                        col: 1,
+                        row_span: 1,
+                        col_span: 1,
+                        text: "$120".to_string(),
+                        bbox: NormalizedBBox::new(0.45, 0.48, 0.85, 0.65)?,
+                        confidence: Confidence::new(0.93)?,
+                        is_header: false,
+                        uncertain: false,
+                        words: Vec::new(),
+                    },
+                ],
+            };
+            let text = format!("Invoice TablePage {}x{}", img.width, img.height);
+            let bbox = NormalizedBBox::new(0.1, 0.08, 0.85, 0.18)?;
+            let word = OcrWord {
+                text: text.clone(),
+                bbox,
+                confidence: Confidence::new(0.95)?,
+                provenance: Provenance::RecoveredOcr,
+                uncertain: false,
+                handwriting_suspected: false,
+            };
+            let line = OcrLine {
+                text: text.clone(),
+                words: vec![word],
+                bbox,
+                confidence: Confidence::new(0.95)?,
+                reading_order: 0,
+                uncertain: false,
+            };
+            let block = OcrBlock {
+                block_id: "b0".to_string(),
+                kind: OcrBlockKind::Text,
+                lines: vec![line],
+                bbox,
+                confidence: Confidence::new(0.95)?,
+                reading_order: 0,
+                column_index: 0,
+            };
+            Ok(PageOcrResult {
+                page_index: PageIndex(0),
+                engine_id: self.engine_id().to_string(),
+                languages_applied: opts.languages.clone(),
+                blocks: vec![block],
+                tables: vec![table],
+                formulas: Vec::new(),
+                mean_confidence: Confidence::new(0.95)?,
+                uncertain_word_count: 0,
+                handwritten_word_count: 0,
+                uncertainty_report: UncertaintyReport::default(),
+                elapsed_ms: 1.0,
+                provenance: Provenance::RecoveredOcr,
+                full_text: format!("{text}\nItem\tAmount\nAudit\t$120"),
+            })
+        }
+    }
+
+    #[test]
+    fn file_backed_multiworker_batch_emits_all_exports_and_hits_cache_on_crash_resume(
+    ) -> DocIntelResult<()> {
+        let dir = tempdir().map_err(|_| DocIntelError::IoFailure {
+            code: "TEMPDIR".into(),
+        })?;
+        let cancel = CancelToken::new();
+        let limits = ResourceLimits::desktop_default();
+        let inbox = dir.path().join("inbox");
+        fs::create_dir_all(&inbox).map_err(|_| DocIntelError::IoFailure {
+            code: "MKDIR".into(),
+        })?;
+
+        let pdf_path = inbox.join("ledger.pdf");
+        let rgb = [242u8, 242, 242].repeat(120 * 140);
+        let pdf_bytes = build_searchable_pdf_from_rgb_pages(
+            &[SearchableRasterPage {
+                rgb_bytes: &rgb,
+                width_px: 120,
+                height_px: 140,
+                dpi: 72.0,
+                words: &[],
+            }],
+            &cancel,
+        )?;
+        fs::write(&pdf_path, &pdf_bytes).map_err(|_| DocIntelError::IoFailure {
+            code: "WRITE_PDF".into(),
+        })?;
+
+        let png_path = inbox.join("table_scan.png");
+        let img = ImageBuffer::new(
+            120,
+            120,
+            PixelFormat::Rgb8,
+            [236u8, 236, 236].repeat(120 * 120),
+            None,
+        )?;
+        fs::write(
+            &png_path,
+            encode_image_bytes(&img, ImageFormatKind::Png, 90)?,
+        )
+        .map_err(|_| DocIntelError::IoFailure {
+            code: "WRITE_PNG".into(),
+        })?;
+
+        let db_path = dir.path().join("batch_cache.sqlite");
+        let db = LocalDatabase::open(&db_path)?;
+        let enqueued = enqueue_batch_ocr_inputs(&db, "batch-821", &[inbox], true, &limits)?;
+        assert_eq!(enqueued.len(), 2);
+
+        let mut cfg = BatchOcrConfig::new(dir.path().join("out"));
+        cfg.render_dpi = 96;
+        cfg.max_concurrent_jobs = Some(2);
+        cfg.additional_exports = vec![
+            OcrExportFormat::Txt,
+            OcrExportFormat::Docx,
+            OcrExportFormat::Json,
+            OcrExportFormat::Csv,
+            OcrExportFormat::Tsv,
+            OcrExportFormat::Xlsx,
+            OcrExportFormat::Markdown,
+            OcrExportFormat::Html,
+        ];
+
+        let engine = CountingTableBatchOcrEngine {
+            calls: AtomicU64::new(0),
+        };
+        let pause = AtomicBool::new(false);
+        let rep1 = run_persistent_ocr_batch(
+            &db,
+            "batch-821",
+            &cfg,
+            &engine,
+            DeviceTier::HighSpecDesktop,
+            &limits,
+            &cancel,
+            &pause,
+            |_| {},
+        )?;
+        assert_eq!(rep1.completed_tasks, 2);
+        assert_eq!(rep1.failed_tasks, 0);
+        let calls_after_first = engine.calls.load(Ordering::SeqCst);
+        assert_eq!(calls_after_first, 2);
+
+        let tasks = db.list_batch_ocr_tasks(Some("batch-821"))?;
+        for t in &tasks {
+            let comps = parse_companion_outputs_json(&t.companion_outputs_json);
+            for ext in [
+                ".txt", ".docx", ".json", ".csv", ".tsv", ".xlsx", ".md", ".html",
+            ] {
+                assert!(
+                    comps
+                        .iter()
+                        .any(|p| p.ends_with(ext) && Path::new(p).is_file()),
+                    "missing validated companion {ext} in {comps:?}"
+                );
+            }
+        }
+
+        // Simulate crash on both tasks (`status = "running"`) and resume in multi-worker mode:
+        // worker-local SQLite `ocr_page_cache` must serve cached OCR results with zero new OCR calls!
+        for mut t in tasks {
+            t.status = "running".to_string();
+            db.upsert_batch_ocr_task(&t)?;
+        }
+        let rep2 = run_persistent_ocr_batch(
+            &db,
+            "batch-821",
+            &cfg,
+            &engine,
+            DeviceTier::HighSpecDesktop,
+            &limits,
+            &cancel,
+            &pause,
+            |_| {},
+        )?;
+        assert_eq!(rep2.completed_tasks, 2);
+        assert_eq!(
+            engine.calls.load(Ordering::SeqCst),
+            calls_after_first,
+            "crash-resumed multi-worker batch must skip already-cached pages via SQLite ocr_page_cache"
+        );
         Ok(())
     }
 }

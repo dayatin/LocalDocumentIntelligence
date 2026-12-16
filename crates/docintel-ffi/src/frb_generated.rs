@@ -4260,6 +4260,8 @@ impl SseDecode for crate::api::FfiImageOcrResult {
         let mut var_docxPath = <Option<String>>::sse_decode(deserializer);
         let mut var_jsonPath = <Option<String>>::sse_decode(deserializer);
         let mut var_csvPaths = <Vec<String>>::sse_decode(deserializer);
+        let mut var_tsvPaths = <Vec<String>>::sse_decode(deserializer);
+        let mut var_xlsxPath = <Option<String>>::sse_decode(deserializer);
         let mut var_markdownPath = <Option<String>>::sse_decode(deserializer);
         let mut var_htmlPath = <Option<String>>::sse_decode(deserializer);
         let mut var_extractedFigurePaths = <Vec<String>>::sse_decode(deserializer);
@@ -4274,6 +4276,8 @@ impl SseDecode for crate::api::FfiImageOcrResult {
             docx_path: var_docxPath,
             json_path: var_jsonPath,
             csv_paths: var_csvPaths,
+            tsv_paths: var_tsvPaths,
+            xlsx_path: var_xlsxPath,
             markdown_path: var_markdownPath,
             html_path: var_htmlPath,
             extracted_figure_paths: var_extractedFigurePaths,
@@ -5195,6 +5199,8 @@ impl SseDecode for crate::api::FfiPdfOcrResult {
         let mut var_docxPath = <Option<String>>::sse_decode(deserializer);
         let mut var_jsonPath = <Option<String>>::sse_decode(deserializer);
         let mut var_csvPaths = <Vec<String>>::sse_decode(deserializer);
+        let mut var_tsvPaths = <Vec<String>>::sse_decode(deserializer);
+        let mut var_xlsxPath = <Option<String>>::sse_decode(deserializer);
         let mut var_markdownPath = <Option<String>>::sse_decode(deserializer);
         let mut var_htmlPath = <Option<String>>::sse_decode(deserializer);
         let mut var_combinedText = <String>::sse_decode(deserializer);
@@ -5211,6 +5217,8 @@ impl SseDecode for crate::api::FfiPdfOcrResult {
             docx_path: var_docxPath,
             json_path: var_jsonPath,
             csv_paths: var_csvPaths,
+            tsv_paths: var_tsvPaths,
+            xlsx_path: var_xlsxPath,
             markdown_path: var_markdownPath,
             html_path: var_htmlPath,
             combined_text: var_combinedText,
@@ -7459,6 +7467,8 @@ impl flutter_rust_bridge::IntoDart for crate::api::FfiImageOcrResult {
             self.docx_path.into_into_dart().into_dart(),
             self.json_path.into_into_dart().into_dart(),
             self.csv_paths.into_into_dart().into_dart(),
+            self.tsv_paths.into_into_dart().into_dart(),
+            self.xlsx_path.into_into_dart().into_dart(),
             self.markdown_path.into_into_dart().into_dart(),
             self.html_path.into_into_dart().into_dart(),
             self.extracted_figure_paths.into_into_dart().into_dart(),
@@ -8519,6 +8529,8 @@ impl flutter_rust_bridge::IntoDart for crate::api::FfiPdfOcrResult {
             self.docx_path.into_into_dart().into_dart(),
             self.json_path.into_into_dart().into_dart(),
             self.csv_paths.into_into_dart().into_dart(),
+            self.tsv_paths.into_into_dart().into_dart(),
+            self.xlsx_path.into_into_dart().into_dart(),
             self.markdown_path.into_into_dart().into_dart(),
             self.html_path.into_into_dart().into_dart(),
             self.combined_text.into_into_dart().into_dart(),
@@ -10012,6 +10024,8 @@ impl SseEncode for crate::api::FfiImageOcrResult {
         <Option<String>>::sse_encode(self.docx_path, serializer);
         <Option<String>>::sse_encode(self.json_path, serializer);
         <Vec<String>>::sse_encode(self.csv_paths, serializer);
+        <Vec<String>>::sse_encode(self.tsv_paths, serializer);
+        <Option<String>>::sse_encode(self.xlsx_path, serializer);
         <Option<String>>::sse_encode(self.markdown_path, serializer);
         <Option<String>>::sse_encode(self.html_path, serializer);
         <Vec<String>>::sse_encode(self.extracted_figure_paths, serializer);
@@ -10688,6 +10702,8 @@ impl SseEncode for crate::api::FfiPdfOcrResult {
         <Option<String>>::sse_encode(self.docx_path, serializer);
         <Option<String>>::sse_encode(self.json_path, serializer);
         <Vec<String>>::sse_encode(self.csv_paths, serializer);
+        <Vec<String>>::sse_encode(self.tsv_paths, serializer);
+        <Option<String>>::sse_encode(self.xlsx_path, serializer);
         <Option<String>>::sse_encode(self.markdown_path, serializer);
         <Option<String>>::sse_encode(self.html_path, serializer);
         <String>::sse_encode(self.combined_text, serializer);

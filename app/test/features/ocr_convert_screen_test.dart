@@ -75,6 +75,12 @@ class _FakeOcrConvertFfi extends DocIntelFfiService {
           : null,
       jsonPath: null,
       csvPaths: const <String>[],
+      tsvPaths: additionalExports.contains('tsv')
+          ? <String>['$outputDir/scan_searchable_tables.tsv']
+          : const <String>[],
+      xlsxPath: additionalExports.contains('xlsx')
+          ? '$outputDir/scan_searchable_tables.xlsx'
+          : null,
       markdownPath: null,
       htmlPath: additionalExports.contains('html')
           ? '$outputDir/scan_searchable.html'
@@ -151,6 +157,8 @@ class _FakeOcrConvertFfi extends DocIntelFfiService {
       docxPath: null,
       jsonPath: null,
       csvPaths: const <String>[],
+      tsvPaths: const <String>[],
+      xlsxPath: null,
       markdownPath: null,
       extractedFigurePaths: const <String>[],
       combinedText: 'Multi-image OCR extracted line',
@@ -464,6 +472,14 @@ void main() {
       await tester.tap(find.byKey(const Key('ocr-export-html')));
       await tester.pumpAndSettle();
 
+      await tester.ensureVisible(find.byKey(const Key('ocr-export-xlsx')));
+      await tester.tap(find.byKey(const Key('ocr-export-xlsx')));
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.byKey(const Key('ocr-export-tsv')));
+      await tester.tap(find.byKey(const Key('ocr-export-tsv')));
+      await tester.pumpAndSettle();
+
       await tester.ensureVisible(find.byKey(const Key('ocr-force-all-switch')));
       await tester.tap(find.byKey(const Key('ocr-force-all-switch')));
       await tester.pumpAndSettle();
@@ -491,8 +507,18 @@ void main() {
         fakeFfi.lastProfile!.companionFormats,
         contains(ffi_api.FfiProfileCompanionFormat.html),
       );
-      expect(fakeFfi.lastAdditionalExports, contains('html'));
+      expect(
+        fakeFfi.lastProfile!.companionFormats,
+        contains(ffi_api.FfiProfileCompanionFormat.xlsx),
+      );
+      expect(
+        fakeFfi.lastProfile!.companionFormats,
+        contains(ffi_api.FfiProfileCompanionFormat.tsv),
+      );
+      expect(fakeFfi.lastAdditionalExports, containsAll(<String>['html', 'xlsx', 'tsv']));
       expect(find.text('scan_searchable.html'), findsOneWidget);
+      expect(find.text('scan_searchable_tables.xlsx'), findsOneWidget);
+      expect(find.text('scan_searchable_tables.tsv'), findsOneWidget);
     },
   );
 }

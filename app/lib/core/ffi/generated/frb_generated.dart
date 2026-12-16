@@ -5000,22 +5000,24 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   FfiImageOcrResult dco_decode_ffi_image_ocr_result(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 13)
-      throw Exception('unexpected arr length: expect 13 but see ${arr.length}');
+    if (arr.length != 15)
+      throw Exception('unexpected arr length: expect 15 but see ${arr.length}');
     return FfiImageOcrResult(
       searchablePdfPaths: dco_decode_list_String(arr[0]),
       txtPath: dco_decode_opt_String(arr[1]),
       docxPath: dco_decode_opt_String(arr[2]),
       jsonPath: dco_decode_opt_String(arr[3]),
       csvPaths: dco_decode_list_String(arr[4]),
-      markdownPath: dco_decode_opt_String(arr[5]),
-      htmlPath: dco_decode_opt_String(arr[6]),
-      extractedFigurePaths: dco_decode_list_String(arr[7]),
-      combinedText: dco_decode_String(arr[8]),
-      totalPagesProcessed: dco_decode_u_32(arr[9]),
-      cacheHits: dco_decode_u_32(arr[10]),
-      validationPassed: dco_decode_bool(arr[11]),
-      elapsedMs: dco_decode_f_64(arr[12]),
+      tsvPaths: dco_decode_list_String(arr[5]),
+      xlsxPath: dco_decode_opt_String(arr[6]),
+      markdownPath: dco_decode_opt_String(arr[7]),
+      htmlPath: dco_decode_opt_String(arr[8]),
+      extractedFigurePaths: dco_decode_list_String(arr[9]),
+      combinedText: dco_decode_String(arr[10]),
+      totalPagesProcessed: dco_decode_u_32(arr[11]),
+      cacheHits: dco_decode_u_32(arr[12]),
+      validationPassed: dco_decode_bool(arr[13]),
+      elapsedMs: dco_decode_f_64(arr[14]),
     );
   }
 
@@ -5654,24 +5656,26 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   FfiPdfOcrResult dco_decode_ffi_pdf_ocr_result(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 15)
-      throw Exception('unexpected arr length: expect 15 but see ${arr.length}');
+    if (arr.length != 17)
+      throw Exception('unexpected arr length: expect 17 but see ${arr.length}');
     return FfiPdfOcrResult(
       searchablePdfPath: dco_decode_String(arr[0]),
       txtPath: dco_decode_opt_String(arr[1]),
       docxPath: dco_decode_opt_String(arr[2]),
       jsonPath: dco_decode_opt_String(arr[3]),
       csvPaths: dco_decode_list_String(arr[4]),
-      markdownPath: dco_decode_opt_String(arr[5]),
-      htmlPath: dco_decode_opt_String(arr[6]),
-      combinedText: dco_decode_String(arr[7]),
-      totalSourcePages: dco_decode_u_32(arr[8]),
-      outputPageCount: dco_decode_u_32(arr[9]),
-      digitalPagesSkipped: dco_decode_u_32(arr[10]),
-      scannedPagesOcred: dco_decode_u_32(arr[11]),
-      cacheHits: dco_decode_u_32(arr[12]),
-      validationPassed: dco_decode_bool(arr[13]),
-      elapsedMs: dco_decode_f_64(arr[14]),
+      tsvPaths: dco_decode_list_String(arr[5]),
+      xlsxPath: dco_decode_opt_String(arr[6]),
+      markdownPath: dco_decode_opt_String(arr[7]),
+      htmlPath: dco_decode_opt_String(arr[8]),
+      combinedText: dco_decode_String(arr[9]),
+      totalSourcePages: dco_decode_u_32(arr[10]),
+      outputPageCount: dco_decode_u_32(arr[11]),
+      digitalPagesSkipped: dco_decode_u_32(arr[12]),
+      scannedPagesOcred: dco_decode_u_32(arr[13]),
+      cacheHits: dco_decode_u_32(arr[14]),
+      validationPassed: dco_decode_bool(arr[15]),
+      elapsedMs: dco_decode_f_64(arr[16]),
     );
   }
 
@@ -7512,6 +7516,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_docxPath = sse_decode_opt_String(deserializer);
     var var_jsonPath = sse_decode_opt_String(deserializer);
     var var_csvPaths = sse_decode_list_String(deserializer);
+    var var_tsvPaths = sse_decode_list_String(deserializer);
+    var var_xlsxPath = sse_decode_opt_String(deserializer);
     var var_markdownPath = sse_decode_opt_String(deserializer);
     var var_htmlPath = sse_decode_opt_String(deserializer);
     var var_extractedFigurePaths = sse_decode_list_String(deserializer);
@@ -7526,6 +7532,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       docxPath: var_docxPath,
       jsonPath: var_jsonPath,
       csvPaths: var_csvPaths,
+      tsvPaths: var_tsvPaths,
+      xlsxPath: var_xlsxPath,
       markdownPath: var_markdownPath,
       htmlPath: var_htmlPath,
       extractedFigurePaths: var_extractedFigurePaths,
@@ -8399,6 +8407,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_docxPath = sse_decode_opt_String(deserializer);
     var var_jsonPath = sse_decode_opt_String(deserializer);
     var var_csvPaths = sse_decode_list_String(deserializer);
+    var var_tsvPaths = sse_decode_list_String(deserializer);
+    var var_xlsxPath = sse_decode_opt_String(deserializer);
     var var_markdownPath = sse_decode_opt_String(deserializer);
     var var_htmlPath = sse_decode_opt_String(deserializer);
     var var_combinedText = sse_decode_String(deserializer);
@@ -8415,6 +8425,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       docxPath: var_docxPath,
       jsonPath: var_jsonPath,
       csvPaths: var_csvPaths,
+      tsvPaths: var_tsvPaths,
+      xlsxPath: var_xlsxPath,
       markdownPath: var_markdownPath,
       htmlPath: var_htmlPath,
       combinedText: var_combinedText,
@@ -10609,6 +10621,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_String(self.docxPath, serializer);
     sse_encode_opt_String(self.jsonPath, serializer);
     sse_encode_list_String(self.csvPaths, serializer);
+    sse_encode_list_String(self.tsvPaths, serializer);
+    sse_encode_opt_String(self.xlsxPath, serializer);
     sse_encode_opt_String(self.markdownPath, serializer);
     sse_encode_opt_String(self.htmlPath, serializer);
     sse_encode_list_String(self.extractedFigurePaths, serializer);
@@ -11255,6 +11269,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_String(self.docxPath, serializer);
     sse_encode_opt_String(self.jsonPath, serializer);
     sse_encode_list_String(self.csvPaths, serializer);
+    sse_encode_list_String(self.tsvPaths, serializer);
+    sse_encode_opt_String(self.xlsxPath, serializer);
     sse_encode_opt_String(self.markdownPath, serializer);
     sse_encode_opt_String(self.htmlPath, serializer);
     sse_encode_String(self.combinedText, serializer);

@@ -313,7 +313,7 @@ class BatchOcrCentreController extends Notifier<BatchOcrCentreState> {
   }
 
   Future<void> resumeBatch() async {
-    await retryFailedAndRun();
+    await startAll();
   }
 
   Future<void> cancelBatch() async {

@@ -44,7 +44,8 @@ pub use page_layout::{
 pub use pdf_emitter::{emit_reconstructed_pdf, EmittedPdfArtifact, PdfEmitConfig};
 pub use table_export::{
     column_index_to_excel_letters, export_document_tables_delimited, export_document_tables_xlsx,
-    extract_document_table_sheets, ExtractedTableSheet, TableExportFormat, TableMergeSpan,
+    extract_document_table_sheets, validate_xlsx_archive_safe, ExtractedTableSheet,
+    TableExportFormat, TableMergeSpan,
 };
 pub use text_blocks::{
     extract_block_plain_text, extract_document_outline, is_caption_text, parse_list_marker,
