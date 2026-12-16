@@ -1508,3 +1508,8 @@
 - **Aspect-Preserving Figures, Readable Centered Captions & List Fit (`crates/docintel-reconstruct/src/{page_layout,pdf_emitter}.rs`):** Preserved true figure aspect ratios when drawing PDF XObjects, expanded centered captions to full content width (`geom.content_width_pt`) while keeping `infer_block_alignment` centered for both PDF and DOCX, gave single-column prose/lists modest rightward slack, and accounted for hanging list indent (`hang_pt`) in wrapped-height collision prevention.
 ### Verified
 - `python .agents/skills/qa-perf-verifier/scripts/run_qa_perf_gate.py --suite full` (exit `0`, `2m14s`): `offline_network_isolation` `2/2`, `cargo deny --offline` ok, `cargo fmt --check` ok, `cargo clippy --workspace --all-targets -- -D warnings` `0`, `cargo test --workspace --locked` ok (incl. `visual_roundtrip_qa` and `stage4_351p_book_acceptance`), `flutter analyze` `0`, and `flutter test` `120/120`.
+
+
+## [2.0.2] — Clean Digital Diagram Alignment, Deduplication & Release Alignment (2026-12-16)
+### Changed
+- **Release Manifest & SBOM Alignment (`2.0.2` / `2.0.2+9`):** Aligned `Cargo.toml`, `Cargo.lock`, `crates/docintel-types/src/lib.rs`, `app/pubspec.yaml`, `app_info.dart`, `Runner.rc`, `.github/workflows/{build-platforms,release}.yml`, `scripts/{generate_sbom,prepare_release_assets,verify_platform_matrix}.py`, `SBOM.md`, and `THIRD_PARTY_NOTICES.md` with the Clean Digital diagram alignment, OCR deduplication, caption/list typography, and clean-print filter fixes (`dda9b86`).

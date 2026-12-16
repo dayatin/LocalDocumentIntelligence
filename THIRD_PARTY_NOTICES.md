@@ -4,7 +4,7 @@ This file is automatically synchronized by `scripts/generate_sbom.py` from `Carg
 
 ## Lockfile Inventory Summary
 
-- **Lockfile SHA-256 Fingerprint:** `4ab8fb7031d5deb6c8fd8976c937f7a9db7ef949ed5ec79c5310dc17fff11137`
+- **Lockfile SHA-256 Fingerprint:** `d685f048381aeeea73e088936a71d3d633e2956dd58a1902eb9c0c110b48ace7`
 - **External Rust Crates (`Cargo.lock`):** `254`
 - **Dart / Flutter Packages (`app/pubspec.lock`):** `106`
 - **Pinned Native Binaries (`native_deps.lock.json`):** `12`
