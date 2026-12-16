@@ -15,8 +15,8 @@ use docintel_pdf::ExtractedImageObject;
 use docintel_storage::BlobStore;
 use docintel_types::ir::{BlockIr, BlockKind, DocumentIr, TableCell};
 use docintel_types::{
-    CancelToken, Confidence, DocIntelError, DocIntelResult, NormalizedBBox, PageIndex, Provenance,
-    ResourceLimits,
+    CancelToken, Confidence, DocIntelError, DocIntelResult, NormalizedBBox, PageGeometryTransform,
+    PageIndex, Provenance, ResourceLimits,
 };
 use serde::{Deserialize, Serialize};
 
@@ -410,9 +410,62 @@ pub fn detect_and_crop_page_diagrams_with_hints(
     limits: &ResourceLimits,
     cancel: &CancelToken,
 ) -> DocIntelResult<Vec<PreservedFigure>> {
+    detect_and_crop_page_diagrams_aligned(
+        doc,
+        page_index,
+        page_image,
+        blob_store,
+        layout_hints,
+        None,
+        config,
+        limits,
+        cancel,
+    )
+}
+
+/// Detects, crops, and stores non-text figures/diagrams/charts/signatures strictly in **top-left
+/// normalized `[0.0..1.0]`** pixel coordinates of the exact shadow-flattened raster buffer (`15.1.2`).
+///
+/// When `geometry_transform` is supplied (e.g. `page_image` is `DualStreamPreprocessResult::stream_a_visual`
+/// cropped to `crop_bounds`, while `doc` holds canonical `post_deskew` pre-crop coordinates), existing
+/// blocks and `layout_hints` are projected via `post_deskew_to_crop_norm` prior to masking/cropping and
+/// emitted `BlockKind::Figure` / `PreservedFigure` bounds are mapped back cleanly via
+/// `crop_to_post_deskew_norm` (`0%` body-text bleed into figures; bottom-left PDF conversion happens
+/// solely inside `pdf_emitter`).
+#[allow(clippy::too_many_arguments)]
+pub fn detect_and_crop_page_diagrams_aligned(
+    doc: &mut DocumentIr,
+    page_index: PageIndex,
+    page_image: &ImageBuffer,
+    blob_store: &BlobStore,
+    layout_hints: &[DetectedLayoutRegion],
+    geometry_transform: Option<&PageGeometryTransform>,
+    config: &PreserveMediaConfig,
+    limits: &ResourceLimits,
+    cancel: &CancelToken,
+) -> DocIntelResult<Vec<PreservedFigure>> {
     config.validate()?;
     cancel.check("diagram_detect_start")?;
     limits.validate_image_dimensions(page_image.width, page_image.height)?;
+
+    let to_crop_box = |b: NormalizedBBox| -> NormalizedBBox {
+        match geometry_transform {
+            Some(gt) => {
+                PageGeometryTransform::map_bbox_with_matrix(b, &gt.post_deskew_to_crop_norm)
+                    .unwrap_or(b)
+            }
+            None => b,
+        }
+    };
+    let to_ir_box = |b: NormalizedBBox| -> NormalizedBBox {
+        match geometry_transform {
+            Some(gt) => {
+                PageGeometryTransform::map_bbox_with_matrix(b, &gt.crop_to_post_deskew_norm)
+                    .unwrap_or(b)
+            }
+            None => b,
+        }
+    };
 
     let page = doc
         .pages
@@ -443,35 +496,43 @@ pub fn detect_and_crop_page_diagrams_with_hints(
     let ch = page_image.format.channels();
     let has_color = matches!(page_image.format, PixelFormat::Rgb8 | PixelFormat::Rgba8);
 
-    // Partition page blocks: confirmed prose/captions/lists/tables/formulas stay masked during ink
-    // grouping, whereas short isolated candidate diagram labels (e.g. inside Venn circles or flowchart
-    // nodes) do NOT punch holes inside diagrams and are later absorbed if enclosed in a real Figure.
+    // Partition page blocks in exact `page_image` top-left [0..1] raster coordinates:
+    // confirmed prose/captions/lists/tables/formulas stay masked during ink grouping,
+    // whereas short isolated candidate diagram labels (e.g. Venn circle labels) are
+    // preserved inside the graphic and later absorbed cleanly.
     let mut all_text_boxes: Vec<NormalizedBBox> = Vec::with_capacity(page.blocks.len());
     let mut confirmed_excluded_boxes: Vec<NormalizedBBox> = Vec::with_capacity(page.blocks.len());
     let mut caption_boxes: Vec<NormalizedBBox> = Vec::new();
     let mut short_label_boxes: Vec<NormalizedBBox> = Vec::new();
     for blk in &page.blocks {
-        all_text_boxes.push(blk.bbox);
+        let crop_bbox = to_crop_box(blk.bbox);
+        all_text_boxes.push(crop_bbox);
         let txt = extract_block_text(blk);
         if is_figure_caption_text(&txt) {
-            caption_boxes.push(blk.bbox);
-            confirmed_excluded_boxes.push(blk.bbox);
+            caption_boxes.push(crop_bbox);
+            confirmed_excluded_boxes.push(crop_bbox);
         } else if !is_short_candidate_diagram_label(blk) {
-            confirmed_excluded_boxes.push(blk.bbox);
+            confirmed_excluded_boxes.push(crop_bbox);
         } else {
-            short_label_boxes.push(blk.bbox);
+            short_label_boxes.push(crop_bbox);
         }
     }
 
-    let neural_visual_hints: Vec<&DetectedLayoutRegion> = layout_hints
+    let neural_visual_hints: Vec<(DetectedLayoutRegion, NormalizedBBox)> = layout_hints
         .iter()
-        .filter(|hint| {
-            hint.class_kind.is_visual_asset()
+        .filter_map(|hint| {
+            let mapped_bbox = to_crop_box(hint.bbox);
+            if hint.class_kind.is_visual_asset()
                 && hint.confidence >= 0.45
-                && !is_full_page_scan_bbox(&hint.bbox)
+                && !is_full_page_scan_bbox(&mapped_bbox)
                 && !confirmed_excluded_boxes
                     .iter()
-                    .any(|eb| eb.iou(&hint.bbox) >= config.max_figure_text_overlap_iou)
+                    .any(|eb| eb.iou(&mapped_bbox) >= config.max_figure_text_overlap_iou)
+            {
+                Some((hint.clone(), mapped_bbox))
+            } else {
+                None
+            }
         })
         .collect();
 
@@ -516,11 +577,8 @@ pub fn detect_and_crop_page_diagrams_with_hints(
             let in_caption_corridor = caption_boxes
                 .iter()
                 .any(|cap| cy_norm < cap.y0 && cy_norm >= (cap.y0 - 0.45).max(0.03));
-            let in_neural_visual = neural_visual_hints.iter().any(|hint| {
-                cx_norm >= hint.bbox.x0
-                    && cx_norm <= hint.bbox.x1
-                    && cy_norm >= hint.bbox.y0
-                    && cy_norm <= hint.bbox.y1
+            let in_neural_visual = neural_visual_hints.iter().any(|(_, hb)| {
+                cx_norm >= hb.x0 && cx_norm <= hb.x1 && cy_norm >= hb.y0 && cy_norm <= hb.y1
             });
             let local_ink_thresh = if in_neural_visual {
                 faint_corridor_thresh
@@ -643,10 +701,10 @@ pub fn detect_and_crop_page_diagrams_with_hints(
     // Incorporate optional neural ONNX Figure/Diagram/Chart/Signature detections that overlap
     // genuine Stream-A ink without swallowing confirmed body prose (`12.1.1`).
     let mut neural_hint_boxes: Vec<NormalizedBBox> = Vec::new();
-    for hint in neural_visual_hints {
-        if count_non_text_ink_in_box(&grid, &all_text_mask, gw, gh, &hint.bbox) >= 4 {
-            neural_hint_boxes.push(hint.bbox);
-            raw_boxes.push(hint.bbox);
+    for (_, hb) in &neural_visual_hints {
+        if count_non_text_ink_in_box(&grid, &all_text_mask, gw, gh, hb) >= 4 {
+            neural_hint_boxes.push(*hb);
+            raw_boxes.push(*hb);
         }
     }
 
@@ -721,14 +779,24 @@ pub fn detect_and_crop_page_diagrams_with_hints(
     for raw_bbox in merged_boxes.into_iter().take(config.max_figures_per_page) {
         cancel.check("diagram_crop_item")?;
         let is_caption_fallback = caption_fallback_boxes.contains(&raw_bbox);
-        let raw_area = (raw_bbox.width() * raw_bbox.height()).max(1e-6);
+        // Strictly clamp raw candidate edges out of confirmed prose/caption corridors so zero
+        // neighboring body text lines bleed into cropped figures (`15.1.2`).
+        let trimmed_bbox =
+            clamp_box_away_from_excluded(&raw_bbox, &confirmed_excluded_boxes, &caption_boxes)?;
+        if is_full_page_scan_bbox(&trimmed_bbox)
+            || trimmed_bbox.width() < 0.04
+            || trimmed_bbox.height() < 0.02
+        {
+            continue;
+        }
+        let raw_area = (trimmed_bbox.width() * trimmed_bbox.height()).max(1e-6);
         let max_text_coverage = confirmed_excluded_boxes
             .iter()
             .map(|eb| {
-                let ix0 = raw_bbox.x0.max(eb.x0);
-                let iy0 = raw_bbox.y0.max(eb.y0);
-                let ix1 = raw_bbox.x1.min(eb.x1);
-                let iy1 = raw_bbox.y1.min(eb.y1);
+                let ix0 = trimmed_bbox.x0.max(eb.x0);
+                let iy0 = trimmed_bbox.y0.max(eb.y0);
+                let ix1 = trimmed_bbox.x1.min(eb.x1);
+                let iy1 = trimmed_bbox.y1.min(eb.y1);
                 if ix1 > ix0 && iy1 > iy0 {
                     ((ix1 - ix0) * (iy1 - iy0)) / raw_area
                 } else {
@@ -737,38 +805,39 @@ pub fn detect_and_crop_page_diagrams_with_hints(
             })
             .fold(0.0f32, f32::max);
         let in_prose_band_sliver = !is_caption_fallback
-            && (raw_bbox.height() < 0.09 || raw_bbox.width() < 0.25)
-            && !caption_boxes
-                .iter()
-                .any(|cap| raw_bbox.y1 <= cap.y0 + 0.02 && raw_bbox.y0 >= (cap.y0 - 0.45).max(0.0))
+            && (trimmed_bbox.height() < 0.09 || trimmed_bbox.width() < 0.25)
+            && !caption_boxes.iter().any(|cap| {
+                trimmed_bbox.y1 <= cap.y0 + 0.02 && trimmed_bbox.y0 >= (cap.y0 - 0.45).max(0.0)
+            })
             && confirmed_excluded_boxes.iter().any(|eb| {
-                let y_ov = (raw_bbox.y1.min(eb.y1) - raw_bbox.y0.max(eb.y0)).max(0.0);
-                eb.width() >= 0.45 && y_ov >= raw_bbox.height() * 0.45
+                let y_ov = (trimmed_bbox.y1.min(eb.y1) - trimmed_bbox.y0.max(eb.y0)).max(0.0);
+                eb.width() >= 0.45 && y_ov >= trimmed_bbox.height() * 0.45
             });
-        let is_neural_hint = neural_hint_boxes.iter().any(|hb| hb.iou(&raw_bbox) >= 0.35);
+        let is_neural_hint = neural_hint_boxes
+            .iter()
+            .any(|hb| hb.iou(&trimmed_bbox) >= 0.35);
         let min_ink_cells = if is_neural_hint { 4 } else { 10 };
         let overlapping_prose_blocks = confirmed_excluded_boxes
             .iter()
             .filter(|eb| {
-                let ix0 = raw_bbox.x0.max(eb.x0);
-                let iy0 = raw_bbox.y0.max(eb.y0);
-                let ix1 = raw_bbox.x1.min(eb.x1);
-                let iy1 = raw_bbox.y1.min(eb.y1);
-                ix1 > ix0 && iy1 > iy0 && (((ix1 - ix0) * (iy1 - iy0)) / raw_area) >= 0.08
+                let ix0 = trimmed_bbox.x0.max(eb.x0);
+                let iy0 = trimmed_bbox.y0.max(eb.y0);
+                let ix1 = trimmed_bbox.x1.min(eb.x1);
+                let iy1 = trimmed_bbox.y1.min(eb.y1);
+                ix1 > ix0 && iy1 > iy0 && (((ix1 - ix0) * (iy1 - iy0)) / raw_area) >= 0.04
             })
             .count();
-        if is_full_page_scan_bbox(&raw_bbox)
-            || max_text_coverage >= 0.25
+        if max_text_coverage >= 0.12
             || (!is_caption_fallback
                 && !is_neural_hint
                 && overlapping_prose_blocks >= 2
-                && max_text_coverage >= 0.14)
+                && max_text_coverage >= 0.06)
             || in_prose_band_sliver
             || confirmed_excluded_boxes
                 .iter()
-                .any(|eb| eb.iou(&raw_bbox) >= config.max_figure_text_overlap_iou)
+                .any(|eb| eb.iou(&trimmed_bbox) >= config.max_figure_text_overlap_iou)
             || (!is_caption_fallback
-                && count_non_text_ink_in_box(&grid, &all_text_mask, gw, gh, &raw_bbox)
+                && count_non_text_ink_in_box(&grid, &all_text_mask, gw, gh, &trimmed_bbox)
                     < min_ink_cells)
         {
             continue;
@@ -779,20 +848,22 @@ pub fn detect_and_crop_page_diagrams_with_hints(
         } else {
             config.crop_padding_frac
         };
-        let padded = pad_without_clipping(&raw_bbox, pad_frac, &confirmed_excluded_boxes)?;
-        if is_full_page_scan_bbox(&padded) {
+        let padded_crop = pad_without_clipping(&trimmed_bbox, pad_frac, &confirmed_excluded_boxes)?;
+        if is_full_page_scan_bbox(&padded_crop) {
             continue;
         }
-        let cropped = crop_image_to_bounds(page_image, &padded, cancel)?;
+        // Crop strictly using top-left [0.0..1.0] normalized pixel coordinates on `page_image`.
+        let cropped = crop_image_to_bounds(page_image, &padded_crop, cancel)?;
         let restored = restore_cropped_figure_background(&cropped, cancel)?;
         let png_bytes = encode_image_bytes(&restored, ImageFormatKind::Png, 95)?;
         let stored = blob_store.put_bytes(&png_bytes, limits)?;
         let canonical_ref = format!("sha256:{}", stored.sha256);
 
+        let ir_bbox = to_ir_box(padded_crop);
         let next_ord = u32::try_from(page.blocks.len()).unwrap_or(u32::MAX);
         page.blocks.push(BlockIr {
             reading_order: next_ord,
-            bbox: padded,
+            bbox: ir_bbox,
             confidence: Confidence::new(0.88)?,
             provenance: Provenance::InferredLayout,
             kind: BlockKind::Figure {
@@ -806,7 +877,7 @@ pub fn detect_and_crop_page_diagrams_with_hints(
             sha256: stored.sha256,
             mime_type: "image/png".to_string(),
             page_index,
-            bbox: padded,
+            bbox: ir_bbox,
             width_px: cropped.width,
             height_px: cropped.height,
             cropped_diagram: true,
@@ -1282,6 +1353,46 @@ fn union_boxes(a: &NormalizedBBox, b: &NormalizedBBox) -> DocIntelResult<Normali
     )
 }
 
+fn clamp_box_away_from_excluded(
+    bbox: &NormalizedBBox,
+    excluded: &[NormalizedBBox],
+    captions: &[NormalizedBBox],
+) -> DocIntelResult<NormalizedBBox> {
+    let x0 = bbox.x0;
+    let mut y0 = bbox.y0;
+    let x1 = bbox.x1;
+    let mut y1 = bbox.y1;
+    let yc = (y0 + y1) * 0.5;
+    let gap = 0.003_f32;
+
+    // If the candidate sits inside a figure corridor above a caption, never extend across the
+    // caption or body blocks beneath it (`15.1.2`).
+    for cap in captions {
+        if yc < cap.y0 && y1 > cap.y0 - gap && x1 > cap.x0 - 0.15 && x0 < cap.x1 + 0.15 {
+            y1 = (cap.y0 - gap).max(y0 + 1e-4);
+        }
+    }
+
+    for eb in excluded {
+        let h_ov = x1 > eb.x0 && x0 < eb.x1;
+        let v_ov = y1 > eb.y0 && y0 < eb.y1;
+        if h_ov && v_ov {
+            if eb.y0 > yc && eb.y0 - gap > y0 + 0.02 {
+                y1 = y1.min(eb.y0 - gap);
+            } else if eb.y1 < yc && eb.y1 + gap < y1 - 0.02 {
+                y0 = y0.max(eb.y1 + gap);
+            }
+        }
+    }
+
+    NormalizedBBox::new(
+        x0.clamp(0.0, 0.999),
+        y0.clamp(0.0, 0.999),
+        x1.max(x0 + 1e-4).clamp(1e-4, 1.0),
+        y1.max(y0 + 1e-4).clamp(1e-4, 1.0),
+    )
+}
+
 fn pad_without_clipping(
     bbox: &NormalizedBBox,
     padding: f32,
@@ -1292,21 +1403,22 @@ fn pad_without_clipping(
     let mut x1 = (bbox.x1 + padding).min(1.0);
     let mut y1 = (bbox.y1 + padding).min(1.0);
 
-    // Clamp padded edges away from neighboring text blocks if padding crosses into prose.
+    // Clamp padded edges cleanly away from neighboring text blocks (`0.002` clearance).
+    let clearance = 0.002_f32;
     for eb in excluded {
         let v_overlap = y1 > eb.y0 && y0 < eb.y1;
         let h_overlap = x1 > eb.x0 && x0 < eb.x1;
-        if v_overlap && eb.x1 <= bbox.x0 && x0 < eb.x1 {
-            x0 = eb.x1.min(bbox.x0);
+        if v_overlap && eb.x1 <= bbox.x0 + clearance && x0 < eb.x1 + clearance {
+            x0 = (eb.x1 + clearance).min(bbox.x0);
         }
-        if v_overlap && eb.x0 >= bbox.x1 && x1 > eb.x0 {
-            x1 = eb.x0.max(bbox.x1);
+        if v_overlap && eb.x0 >= bbox.x1 - clearance && x1 > eb.x0 - clearance {
+            x1 = (eb.x0 - clearance).max(bbox.x1);
         }
-        if h_overlap && eb.y1 <= bbox.y0 && y0 < eb.y1 {
-            y0 = eb.y1.min(bbox.y0);
+        if h_overlap && eb.y1 <= bbox.y0 + clearance && y0 < eb.y1 + clearance {
+            y0 = (eb.y1 + clearance).min(bbox.y0);
         }
-        if h_overlap && eb.y0 >= bbox.y1 && y1 > eb.y0 {
-            y1 = eb.y0.max(bbox.y1);
+        if h_overlap && eb.y0 >= bbox.y1 - clearance && y1 > eb.y0 - clearance {
+            y1 = (eb.y0 - clearance).max(bbox.y1);
         }
     }
 
@@ -2409,6 +2521,178 @@ mod tests {
         assert!(
             double_flipped_py0 > (h / 2),
             "reproduced Y-flip offset places crop in lower page half: [{double_flipped_py0}..{double_flipped_py1}]"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn stage_15_1_2_coordinate_unification_crops_top_half_venn_with_zero_prose_bleed_and_iou_ge_085(
+    ) -> DocIntelResult<()> {
+        use docintel_types::ProjectiveMatrix3x3;
+
+        let dir = TempDir::new().map_err(|_| DocIntelError::IoFailure {
+            code: "TEMP_DIR_1512".to_string(),
+        })?;
+        let store = BlobStore::open(dir.path())?;
+        let limits = ResourceLimits::default();
+        let cancel = CancelToken::new();
+
+        // Simulate shadow-flattened cropped Stream A buffer (`560x760`, corresponding to
+        // `crop_bounds = [0.05..0.95, 0.04..0.94]` inside a larger pre-crop `622x844` frame).
+        let w = 560u32;
+        let h = 760u32;
+        let mut rgb = vec![248u8; (w as usize) * (h as usize) * 3];
+
+        // Venn circles drawn in crop-space `[0.24..0.74, 0.07..0.33]` (`px: 134..414, py: 53..251`).
+        for y in 45..256 {
+            for x in 125..425 {
+                let dx = x as f32 - 274.0;
+                let dy = y as f32 - 152.0;
+                let r_o = (dx * dx / (132.0 * 132.0) + dy * dy / (92.0 * 92.0)).sqrt();
+                let r_m = (dx * dx / (96.0 * 96.0) + dy * dy / (64.0 * 64.0)).sqrt();
+                if (r_o - 1.0).abs() < 0.03 || (r_m - 1.0).abs() < 0.04 {
+                    let off = ((y as usize) * (w as usize) + (x as usize)) * 3;
+                    rgb[off] = 65;
+                    rgb[off + 1] = 85;
+                    rgb[off + 2] = 140;
+                }
+            }
+        }
+        // High-contrast body text bars strictly below caption (`py = 310..420`, crop y = 0.408..0.553)
+        // colored pure black [10, 10, 10] to verify zero prose pixels enter Figure 1.1 crop.
+        for py in [312u32, 336, 360, 384] {
+            draw_rgb_rect(&mut rgb, [w, h], [44, py, 516, py + 12], [10, 10, 10]);
+        }
+
+        let stream_a = ImageBuffer::new(w, h, PixelFormat::Rgb8, rgb, None)?;
+        let crop_bounds = NormalizedBBox::new(0.05, 0.04, 0.95, 0.94)?;
+        let crop_to_post = ProjectiveMatrix3x3::from_scale_translate(
+            f64::from(crop_bounds.width()),
+            f64::from(crop_bounds.height()),
+            f64::from(crop_bounds.x0),
+            f64::from(crop_bounds.y0),
+        );
+        let post_to_crop = crop_to_post
+            .invert()
+            .unwrap_or_else(ProjectiveMatrix3x3::identity);
+        let gt = PageGeometryTransform {
+            source_width_px: 622,
+            source_height_px: 844,
+            post_deskew_width_px: 622,
+            post_deskew_height_px: 844,
+            cropped_width_px: w,
+            cropped_height_px: h,
+            coarse_rotation_deg: 0,
+            deskew_angle_deg: 0.0,
+            crop_bounds: Some(crop_bounds),
+            applied_perspective: false,
+            crop_to_post_deskew_norm: crop_to_post,
+            post_deskew_to_crop_norm: post_to_crop,
+            post_deskew_to_source_norm: ProjectiveMatrix3x3::identity(),
+            source_to_post_deskew_norm: ProjectiveMatrix3x3::identity(),
+        };
+
+        // Pre-crop IR blocks mapped via `crop_to_post` (matching real `post_deskew_ocr`).
+        let map_post = |b: NormalizedBBox| {
+            PageGeometryTransform::map_bbox_with_matrix(b, &gt.crop_to_post_deskew_norm)
+                .unwrap_or(b)
+        };
+        let conf = Confidence::new(0.97)?;
+        let mk_p = |text: &str, crop_b: NormalizedBBox, ord: u32| {
+            let pb = map_post(crop_b);
+            BlockIr {
+                reading_order: ord,
+                bbox: pb,
+                confidence: conf,
+                provenance: Provenance::RecoveredOcr,
+                kind: BlockKind::Paragraph {
+                    spans: vec![TextSpan {
+                        text: text.to_string(),
+                        bbox: pb,
+                        confidence: conf,
+                        provenance: Provenance::RecoveredOcr,
+                        is_handwritten: false,
+                    }],
+                },
+                lines: Vec::new(),
+            }
+        };
+
+        let crop_venn_gt = NormalizedBBox::new(0.24, 0.07, 0.74, 0.33)?;
+        let expected_ir_venn = map_post(crop_venn_gt);
+        let mut doc = DocumentIr {
+            schema_version: CURRENT_IR_SCHEMA_VERSION,
+            doc_id: DocumentId("doc-1512-unify".to_string()),
+            metadata: DocumentMetadata::default(),
+            pages: vec![PageIr {
+                index: PageIndex(0),
+                width_pt: 432.0,
+                height_pt: 612.0,
+                rotation_deg: 0,
+                blocks: vec![
+                    mk_p(
+                        "Artificial Intelligence",
+                        NormalizedBBox::new(0.41, 0.11, 0.56, 0.14)?,
+                        0,
+                    ),
+                    mk_p(
+                        "Machine Learning",
+                        NormalizedBBox::new(0.41, 0.17, 0.56, 0.20)?,
+                        1,
+                    ),
+                    mk_p(
+                        "Figure 1.1: The relationship between AI and ML",
+                        NormalizedBBox::new(0.30, 0.355, 0.72, 0.382)?,
+                        2,
+                    ),
+                    mk_p(
+                        "Discriminative models classify data by learning the differences between classes.",
+                        NormalizedBBox::new(0.07, 0.405, 0.93, 0.52)?,
+                        3,
+                    ),
+                ],
+            }],
+        };
+
+        let figs = detect_and_crop_page_diagrams_aligned(
+            &mut doc,
+            PageIndex(0),
+            &stream_a,
+            &store,
+            &[],
+            Some(&gt),
+            &PreserveMediaConfig::default(),
+            &limits,
+            &cancel,
+        )?;
+        assert_eq!(
+            figs.len(),
+            1,
+            "expected 1 aligned Venn Figure, got {figs:?}"
+        );
+        let iou = figs[0].bbox.iou(&expected_ir_venn);
+        assert!(
+            iou >= 0.85,
+            "expected Figure 1.1 IoU >= 0.85 against {:?}, got {:?} (IoU={iou:.4})",
+            expected_ir_venn,
+            figs[0].bbox
+        );
+
+        // Decode actual cropped PNG and verify zero pure-black prose pixels [10,10,10] leaked in!
+        let cropped_png = decode_image_from_bytes(
+            &store.get_bytes(&figs[0].sha256, &limits)?,
+            &ImageDecodeOptions::default(),
+            &limits,
+            &cancel,
+        )?;
+        let cropped_rgb = cropped_png.to_rgb8();
+        let leaked_black_px = cropped_rgb
+            .chunks_exact(3)
+            .filter(|px| px[0] < 25 && px[1] < 25 && px[2] < 25)
+            .count();
+        assert_eq!(
+            leaked_black_px, 0,
+            "expected 0 body-text pixels leaked inside Venn figure crop, got {leaked_black_px}"
         );
         Ok(())
     }

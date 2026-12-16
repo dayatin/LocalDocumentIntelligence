@@ -9,9 +9,9 @@ use std::time::Instant;
 
 use docintel_core::ai::{InferenceRuntime, OrtRuntime, OrtSessionOptions};
 use docintel_core::image::{
-    apply_document_white_balance, correct_uneven_illumination, preprocess_dual_stream,
-    rotate_image_coarse, rotate_image_subpixel, CoarseOrientation, ImageBuffer,
-    OcrPreprocessConfig, ShadowRemovalConfig, WhiteBalanceConfig,
+    apply_document_white_balance, correct_uneven_illumination, dewarp_book_spine,
+    preprocess_dual_stream, rotate_image_coarse, rotate_image_subpixel, BookDewarpConfig,
+    CoarseOrientation, ImageBuffer, OcrPreprocessConfig, ShadowRemovalConfig, WhiteBalanceConfig,
 };
 use docintel_core::ocr::{
     build_class_map_from_labels, build_ocr_pipeline_diagnostics, remap_page_result_to_post_deskew,
@@ -22,7 +22,7 @@ use docintel_core::pdf::{
     extract_page_images, extract_page_text, read_pdf_file_bounded, ExtractedImageObject, PdfEngine,
 };
 use docintel_core::reconstruct::{
-    detect_and_crop_page_diagrams_with_hints, emit_reconstructed_docx, emit_reconstructed_html,
+    detect_and_crop_page_diagrams_aligned, emit_reconstructed_docx, emit_reconstructed_html,
     emit_reconstructed_pdf, estimate_document_typography, export_diff_report_json_pretty,
     extract_block_plain_text, extract_document_table_sheets, is_full_page_scan_bbox,
     normalize_document_tables, preserve_pdf_images_to_blobs, reconstruct_semantic_text,
@@ -75,7 +75,7 @@ fn build_post_deskew_pre_crop_diagram_source(
     )
     .map(|r| r.image)
     .unwrap_or(aligned);
-    Ok(apply_document_white_balance(
+    let wb = apply_document_white_balance(
         &flat,
         &WhiteBalanceConfig {
             target_paper_luma: 250,
@@ -84,7 +84,12 @@ fn build_post_deskew_pre_crop_diagram_source(
         cancel,
     )
     .map(|(wb, _, _)| wb)
-    .unwrap_or(flat))
+    .unwrap_or(flat);
+    Ok(
+        dewarp_book_spine(&wb, &BookDewarpConfig::default(), limits, cancel)
+            .map(|d| d.image)
+            .unwrap_or(wb),
+    )
 }
 
 /// Options controlling offline reconstruction and diff validation.
@@ -325,7 +330,8 @@ pub(crate) fn run_reconstruction_pipeline(
     let mut orig_pdf_bytes: Option<Vec<u8>> = None;
     let mut orig_page_images: Vec<(PageIndex, ImageBuffer)> = Vec::new();
     let mut extracted_page_images: Vec<(PageIndex, Vec<ExtractedImageObject>)> = Vec::new();
-    let mut page_diagram_sources: Vec<(PageIndex, ImageBuffer)> = Vec::new();
+    let mut page_diagram_sources: Vec<(PageIndex, ImageBuffer, Option<PageGeometryTransform>)> =
+        Vec::new();
     let raw_ir: DocumentIr;
 
     if pdf_mode {
@@ -473,13 +479,11 @@ pub(crate) fn run_reconstruction_pipeline(
                                 diagnostics: diag,
                             },
                         );
-                        let aligned_a = if dual.applied_crop_bounds.is_none() {
-                            Some(dual.stream_a_visual)
-                        } else {
-                            drop(dual.stream_a_visual);
-                            None
-                        };
-                        (Some(post_deskew_res), gt, aligned_a)
+                        (
+                            Some(post_deskew_res),
+                            gt.clone(),
+                            Some((dual.stream_a_visual, Some(gt))),
+                        )
                     } else {
                         (
                             None,
@@ -488,22 +492,25 @@ pub(crate) fn run_reconstruction_pipeline(
                         )
                     }
                 };
-                // Keep diagram cropping strictly aligned in the unified post-deskew pre-crop `[0..1]`
-                // space using shadow-flattened Stream A so faint diagrams stand out clearly on
-                // ~250 paper without drifting out of alignment with `post_deskew_ocr` (`10.1.1` + `10.2.1`).
-                let diag_src = match cached_stream_a {
-                    Some(stream_a) => {
+                // Crop diagrams in exact top-left `[0..1]` pixel coordinates on the aligned Stream A
+                // visual buffer (`15.1.2`), projecting `DocumentIr` back via `geometry_transform`
+                // whenever `stream_a_visual` was border-cropped.
+                let (diag_src, diag_gt) = match cached_stream_a {
+                    Some((stream_a, gt_opt)) => {
                         drop(buf);
-                        stream_a
+                        (stream_a, gt_opt)
                     }
-                    None => build_post_deskew_pre_crop_diagram_source(
-                        &buf,
-                        &diag_transform,
-                        &limits,
-                        cancel,
-                    )?,
+                    None => (
+                        build_post_deskew_pre_crop_diagram_source(
+                            &buf,
+                            &diag_transform,
+                            &limits,
+                            cancel,
+                        )?,
+                        None,
+                    ),
                 };
-                page_diagram_sources.push((page_idx, diag_src));
+                page_diagram_sources.push((page_idx, diag_src, diag_gt));
                 if let Some(mut ocr_res) = resolved_ocr {
                     let (out_w_pt, out_h_pt) = match diag_transform.coarse_rotation_deg {
                         90 | 270 => (h_pt, w_pt),
@@ -587,31 +594,25 @@ pub(crate) fn run_reconstruction_pipeline(
                         diagnostics: diag,
                     },
                 );
-                let aligned_a = if dual.applied_crop_bounds.is_none() {
-                    Some(dual.stream_a_visual)
-                } else {
-                    drop(dual.stream_a_visual);
-                    None
-                };
-                (Some(post_deskew_res), gt, aligned_a)
+                (
+                    Some(post_deskew_res),
+                    gt.clone(),
+                    Some((dual.stream_a_visual, Some(gt))),
+                )
             } else {
                 drop(dual.stream_b_ocr);
-                let aligned_a = if dual.applied_crop_bounds.is_none() {
-                    Some(dual.stream_a_visual)
-                } else {
-                    drop(dual.stream_a_visual);
-                    None
-                };
-                (None, dual.geometry_transform, aligned_a)
+                let gt = dual.geometry_transform;
+                (None, gt.clone(), Some((dual.stream_a_visual, Some(gt))))
             }
         };
-        let diag_src = match cached_stream_a {
-            Some(stream_a) => stream_a,
-            None => {
-                build_post_deskew_pre_crop_diagram_source(&img, &diag_transform, &limits, cancel)?
-            }
+        let (diag_src, diag_gt) = match cached_stream_a {
+            Some((stream_a, gt_opt)) => (stream_a, gt_opt),
+            None => (
+                build_post_deskew_pre_crop_diagram_source(&img, &diag_transform, &limits, cancel)?,
+                None,
+            ),
         };
-        page_diagram_sources.push((PageIndex(0), diag_src.clone()));
+        page_diagram_sources.push((PageIndex(0), diag_src.clone(), diag_gt));
         orig_page_images.push((PageIndex(0), diag_src));
         let (out_w_pt, out_h_pt) = match diag_transform.coarse_rotation_deg {
             90 | 270 => (h_pt, w_pt),
@@ -675,9 +676,13 @@ pub(crate) fn run_reconstruction_pipeline(
         )?;
     }
     if !page_diagram_sources.is_empty() && run_cfg.embed_figures {
+        let hint_inputs: Vec<(PageIndex, ImageBuffer)> = page_diagram_sources
+            .iter()
+            .map(|(p, img, _)| (*p, img.clone()))
+            .collect();
         let layout_hints_by_page =
-            try_detect_layout_hints_for_pages(models_dir, &page_diagram_sources, &limits, cancel);
-        for (diag_pidx, diag_img) in &page_diagram_sources {
+            try_detect_layout_hints_for_pages(models_dir, &hint_inputs, &limits, cancel);
+        for (diag_pidx, diag_img, diag_gt_opt) in &page_diagram_sources {
             let has_subpage_figure = sem_doc
                 .pages
                 .iter()
@@ -692,12 +697,13 @@ pub(crate) fn run_reconstruction_pipeline(
                     .get(diag_pidx)
                     .map(Vec::as_slice)
                     .unwrap_or(&[]);
-                let _ = detect_and_crop_page_diagrams_with_hints(
+                let _ = detect_and_crop_page_diagrams_aligned(
                     &mut sem_doc,
                     *diag_pidx,
                     diag_img,
                     &store,
                     page_hints,
+                    diag_gt_opt.as_ref(),
                     &media_cfg,
                     &limits,
                     cancel,
@@ -881,21 +887,13 @@ pub(crate) fn append_reconstructed_figure_and_table_overlays(
                         .get(&PageIndex(page_index))
                         .map(Vec::as_slice)
                         .unwrap_or(&[]);
-                    let mut crop_doc = sem_doc.clone();
-                    for blk in crop_doc.pages.iter_mut().flat_map(|p| p.blocks.iter_mut()) {
-                        if let Ok(mapped) = PageGeometryTransform::map_bbox_with_matrix(
-                            blk.bbox,
-                            &geometry_transform.post_deskew_to_crop_norm,
-                        ) {
-                            blk.bbox = mapped;
-                        }
-                    }
-                    if let Ok(cropped_figs) = detect_and_crop_page_diagrams_with_hints(
-                        &mut crop_doc,
+                    if let Ok(cropped_figs) = detect_and_crop_page_diagrams_aligned(
+                        &mut sem_doc,
                         PageIndex(page_index),
                         stream_a,
                         &store,
                         hints,
+                        Some(geometry_transform),
                         &media_cfg,
                         limits,
                         cancel,
@@ -904,19 +902,14 @@ pub(crate) fn append_reconstructed_figure_and_table_overlays(
                             if is_full_page_scan_bbox(&fig.bbox) {
                                 continue;
                             }
-                            let mapped = PageGeometryTransform::map_bbox_with_matrix(
-                                fig.bbox,
-                                &geometry_transform.crop_to_post_deskew_norm,
-                            )
-                            .unwrap_or(fig.bbox);
                             diag.visual_overlays.push(DiagnosticOverlayBox {
                                 label: format!("Fig {}", fig_idx + 1),
                                 role: "figure".to_string(),
                                 reading_order: u32::try_from(fig_idx).unwrap_or(0),
-                                x0: mapped.x0,
-                                y0: mapped.y0,
-                                x1: mapped.x1,
-                                y1: mapped.y1,
+                                x0: fig.bbox.x0,
+                                y0: fig.bbox.y0,
+                                x1: fig.bbox.x1,
+                                y1: fig.bbox.y1,
                                 confidence: 0.90,
                                 tag: format!("visual_asset {}x{}", fig.width_px, fig.height_px),
                             });

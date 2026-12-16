@@ -197,7 +197,12 @@ pub fn emit_reconstructed_pdf(
         if let Some(store) = blob_store {
             for page in &layout.pages {
                 cancel.check("pdf_emit_collect_images")?;
-                for blk in &page.body_blocks {
+                for blk in page
+                    .header_blocks
+                    .iter()
+                    .chain(page.body_blocks.iter())
+                    .chain(page.footer_blocks.iter())
+                {
                     if let BlockKind::Figure { blob_ref } = &blk.block.kind {
                         if img_objects.contains_key(blob_ref) {
                             continue;
@@ -501,17 +506,8 @@ fn draw_placement_to_pdf_stream<'a>(
                 {
                     page_img_refs.push((prep.resource_name.as_str(), prep.obj_ref));
                 }
-                let box_w = rect.width_pt.max(8.0);
-                let box_h = rect.height_pt.max(8.0);
-                let img_aspect = (prep.width_px.max(1) as f32) / (prep.height_px.max(1) as f32);
-                let box_aspect = box_w / box_h;
-                let (draw_w, draw_h) = if img_aspect > box_aspect {
-                    (box_w, (box_w / img_aspect).max(8.0))
-                } else {
-                    ((box_h * img_aspect).max(8.0), box_h)
-                };
-                let draw_x = llx + (box_w - draw_w) * 0.5;
-                let draw_y = lly + (box_h - draw_h) * 0.5;
+                let [draw_x, draw_y, draw_w, draw_h] =
+                    fit_figure_rect_bottom_up(rect, geom.height_pt, prep.width_px, prep.height_px);
                 content.save_state();
                 content.transform([draw_w, 0.0, 0.0, draw_h, draw_x, draw_y]);
                 content.x_object(Name(prep.resource_name.as_bytes()));
@@ -751,6 +747,30 @@ fn draw_placement_to_pdf_stream<'a>(
             false
         }
     }
+}
+
+/// Converts a top-left layout rectangle into aspect-preserved bottom-left PDF coordinates
+/// (`[draw_x, draw_y, draw_w, draw_h]`) exclusively inside the PDF emitter (`15.1.2`).
+#[must_use]
+pub(crate) fn fit_figure_rect_bottom_up(
+    rect: &crate::page_layout::BlockRectPt,
+    page_height_pt: f32,
+    width_px: u32,
+    height_px: u32,
+) -> [f32; 4] {
+    let [llx, lly, _urx, _ury] = rect.to_pdf_bottom_up(page_height_pt);
+    let box_w = rect.width_pt.max(8.0);
+    let box_h = rect.height_pt.max(8.0);
+    let img_aspect = (width_px.max(1) as f32) / (height_px.max(1) as f32);
+    let box_aspect = box_w / box_h;
+    let (draw_w, draw_h) = if img_aspect > box_aspect {
+        (box_w, (box_w / img_aspect).clamp(8.0, box_h))
+    } else {
+        ((box_h * img_aspect).clamp(8.0, box_w), box_h)
+    };
+    let draw_x = llx + (box_w - draw_w) * 0.5;
+    let draw_y = (lly + (box_h - draw_h) * 0.5).clamp(0.0, (page_height_pt - draw_h).max(0.0));
+    [draw_x, draw_y, draw_w, draw_h]
 }
 
 #[derive(Clone, Copy)]
@@ -1361,7 +1381,7 @@ mod tests {
 
         // Verify live PDFium engine opens, extracts text & bookmarks, and renders blue figure ink!
         let engine = PdfiumEngine::discover()?;
-        let handle = engine.open_bytes(emitted.pdf_bytes, &limits)?;
+        let handle = engine.open_bytes(emitted.pdf_bytes.clone(), &limits)?;
         assert_eq!(handle.bookmarks().len(), 1);
         assert_eq!(handle.bookmarks()[0].title, "Reconstructed Heading");
 
@@ -1496,7 +1516,7 @@ mod tests {
         )?;
 
         let engine = PdfiumEngine::discover()?;
-        let handle = engine.open_bytes(emitted.pdf_bytes, &limits)?;
+        let handle = engine.open_bytes(emitted.pdf_bytes.clone(), &limits)?;
         let extracted = extract_page_text(&engine, &handle, PageIndex(0), &cancel)?;
         assert!(
             extracted.full_text.contains("DocIntel")
@@ -1584,7 +1604,7 @@ mod tests {
             &cancel,
         )?;
         let engine = PdfiumEngine::discover()?;
-        let handle = engine.open_bytes(emitted.pdf_bytes, &limits)?;
+        let handle = engine.open_bytes(emitted.pdf_bytes.clone(), &limits)?;
         let extracted = extract_page_text(&engine, &handle, PageIndex(0), &cancel)?;
         let norm_txt = extracted
             .full_text
@@ -1600,6 +1620,140 @@ mod tests {
         let rendered =
             engine.render_page(&handle, &RenderRequest::at_dpi(PageIndex(0), 72), &cancel)?;
         assert!(rendered.pixels_rgba[0] >= 250 && rendered.pixels_rgba[1] >= 250);
+        Ok(())
+    }
+
+    #[test]
+    fn stage_15_1_2_figure_pdf_emission_preserves_upright_top_to_bottom_pixels_and_iou_ge_085(
+    ) -> DocIntelResult<()> {
+        let dir = TempDir::new().map_err(|_| DocIntelError::IoFailure {
+            code: "TEMP_1512".to_string(),
+        })?;
+        let store = BlobStore::open(dir.path())?;
+        let limits = ResourceLimits::default();
+        let cancel = CancelToken::new();
+
+        // Top half crimson (210, 35, 35), bottom half navy (25, 65, 205).
+        let (dw, dh) = (180u32, 120u32);
+        let mut fig_rgb = vec![255u8; (dw as usize) * (dh as usize) * 3];
+        for y in 0..dh {
+            for x in 0..dw {
+                let off = ((y as usize) * (dw as usize) + (x as usize)) * 3;
+                if y < dh / 2 {
+                    fig_rgb[off] = 210;
+                    fig_rgb[off + 1] = 35;
+                    fig_rgb[off + 2] = 35;
+                } else {
+                    fig_rgb[off] = 25;
+                    fig_rgb[off + 1] = 65;
+                    fig_rgb[off + 2] = 205;
+                }
+            }
+        }
+        let png = encode_image_bytes(
+            &ImageBuffer::new(dw, dh, PixelFormat::Rgb8, fig_rgb, None)?,
+            ImageFormatKind::Png,
+            95,
+        )?;
+        let stored = store.put_bytes(&png, &limits)?;
+        let blob_ref = format!("sha256:{}", stored.sha256);
+
+        let expected_fig = NormalizedBBox::new(0.20, 0.08, 0.80, 0.34)?;
+        let conf = Confidence::new(0.95)?;
+        let doc = DocumentIr {
+            schema_version: CURRENT_IR_SCHEMA_VERSION,
+            doc_id: DocumentId("pdf-fig-flip-check".to_string()),
+            metadata: DocumentMetadata::default(),
+            pages: vec![PageIr {
+                index: PageIndex(0),
+                width_pt: 432.0,
+                height_pt: 612.0,
+                rotation_deg: 0,
+                blocks: vec![
+                    BlockIr {
+                        reading_order: 0,
+                        bbox: expected_fig,
+                        confidence: conf,
+                        provenance: Provenance::InferredLayout,
+                        kind: BlockKind::Figure { blob_ref },
+                        lines: Vec::new(),
+                    },
+                    BlockIr {
+                        reading_order: 1,
+                        bbox: NormalizedBBox::new(0.22, 0.36, 0.78, 0.39)?,
+                        confidence: conf,
+                        provenance: Provenance::RecoveredOcr,
+                        kind: BlockKind::Paragraph {
+                            spans: vec![TextSpan {
+                                text: "Figure 1.1: Asymmetric orientation test".to_string(),
+                                bbox: NormalizedBBox::new(0.22, 0.36, 0.78, 0.39)?,
+                                confidence: conf,
+                                provenance: Provenance::RecoveredOcr,
+                                is_handwritten: false,
+                            }],
+                        },
+                        lines: Vec::new(),
+                    },
+                ],
+            }],
+        };
+
+        let catalog = OflFallbackCatalog::with_builtin_ofl_fallbacks()?;
+        let solved =
+            solve_document_layout(&doc, None, &PageLayoutConfig::default(), &limits, &cancel)?;
+        let emitted = emit_reconstructed_pdf(
+            &solved,
+            None,
+            &catalog,
+            Some(&store),
+            &PdfEmitConfig::default(),
+            &limits,
+            &cancel,
+        )?;
+
+        let engine = PdfiumEngine::discover()?;
+        let handle = engine.open_bytes(emitted.pdf_bytes, &limits)?;
+        // Render before `extract_page_images`: `pdfium-render`'s `get_processed_bitmap` mutates the
+        // pooled in-memory page object matrix on the cached `PdfDocument`.
+        let rendered =
+            engine.render_page(&handle, &RenderRequest::at_dpi(PageIndex(0), 150), &cancel)?;
+        let imgs = docintel_pdf::extract_page_images(&engine, &handle, PageIndex(0), &cancel)?;
+        assert_eq!(imgs.len(), 1);
+        assert!(
+            imgs[0].bbox.y0 < 0.45 && imgs[0].bbox.iou(&expected_fig) >= 0.85,
+            "expected emitted Figure IoU >= 0.85 & top-half y0 < 0.45, got {:?}",
+            imgs[0].bbox
+        );
+
+        let rw = rendered.width as usize;
+        let rh = rendered.height as usize;
+        let top_y = ((imgs[0].bbox.y0 + imgs[0].bbox.height() * 0.25) * rh as f32) as usize;
+        let bot_y = ((imgs[0].bbox.y0 + imgs[0].bbox.height() * 0.75) * rh as f32) as usize;
+        let mid_x = ((imgs[0].bbox.x0 + imgs[0].bbox.x1) * 0.5 * rw as f32) as usize;
+        let top_off = (top_y * rw + mid_x) * 4;
+        let bot_off = (bot_y * rw + mid_x) * 4;
+        let top_px = [
+            rendered.pixels_rgba[top_off],
+            rendered.pixels_rgba[top_off + 1],
+            rendered.pixels_rgba[top_off + 2],
+        ];
+        let bot_px = [
+            rendered.pixels_rgba[bot_off],
+            rendered.pixels_rgba[bot_off + 1],
+            rendered.pixels_rgba[bot_off + 2],
+        ];
+        assert!(
+            top_px[0] > 170 && top_px[2] < 80,
+            "expected crimson at top of emitted PDF Figure (bbox={:?}, rw={rw}, rh={rh}, mid_x={mid_x}, top_y={top_y}), got {:?}",
+            imgs[0].bbox,
+            top_px
+        );
+        assert!(
+            bot_px[2] > 170 && bot_px[0] < 80,
+            "expected navy at bottom of emitted PDF Figure (bbox={:?}, rw={rw}, rh={rh}, mid_x={mid_x}, bot_y={bot_y}), got {:?}",
+            imgs[0].bbox,
+            bot_px
+        );
         Ok(())
     }
 }

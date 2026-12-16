@@ -1354,7 +1354,7 @@ fn stage_15_1_1_audit_page2_layout_box_vs_pixel_crop_and_pdf_emit() -> DocIntelR
         build_searchable_pdf_from_rgb_pages, extract_page_images, SearchableRasterPage,
     };
     use docintel_core::reconstruct::{
-        detect_and_crop_page_diagrams, emit_reconstructed_pdf, reconstruct_semantic_text,
+        detect_and_crop_page_diagrams_aligned, emit_reconstructed_pdf, reconstruct_semantic_text,
         solve_document_layout, DocumentIrBuilder, IrBuildConfig, OflFallbackCatalog, PageIrSource,
         PageLayoutConfig, PdfEmitConfig, PreserveMediaConfig, ReconstructTextConfig,
     };
@@ -1542,11 +1542,13 @@ fn stage_15_1_1_audit_page2_layout_box_vs_pixel_crop_and_pdf_emit() -> DocIntelR
         reconstruct_semantic_text(&raw_ir, &ReconstructTextConfig::default(), &limits, &cancel)?
             .document;
 
-    let figs = detect_and_crop_page_diagrams(
+    let figs = detect_and_crop_page_diagrams_aligned(
         &mut sem_doc,
         PageIndex(0),
         &dual.stream_a_visual,
         &store,
+        &[],
+        Some(&dual.geometry_transform),
         &PreserveMediaConfig::default(),
         &limits,
         &cancel,
@@ -1556,12 +1558,16 @@ fn stage_15_1_1_audit_page2_layout_box_vs_pixel_crop_and_pdf_emit() -> DocIntelR
     let fig = &figs[0];
     let sw = dual.stream_a_visual.width;
     let sh = dual.stream_a_visual.height;
-    let px0 = (fig.bbox.x0 * sw as f32).floor() as u32;
-    let py0 = (fig.bbox.y0 * sh as f32).floor() as u32;
-    let px1 = (fig.bbox.x1 * sw as f32).ceil() as u32;
-    let py1 = (fig.bbox.y1 * sh as f32).ceil() as u32;
+    let crop_fig_box = docintel_types::PageGeometryTransform::map_bbox_with_matrix(
+        fig.bbox,
+        &dual.geometry_transform.post_deskew_to_crop_norm,
+    )?;
+    let px0 = (crop_fig_box.x0 * sw as f32).floor() as u32;
+    let py0 = (crop_fig_box.y0 * sh as f32).floor() as u32;
+    let px1 = (crop_fig_box.x1 * sw as f32).ceil() as u32;
+    let py1 = (crop_fig_box.y1 * sh as f32).ceil() as u32;
 
-    // Decode actual stored PNG pixels and measure vertical centroid / dark ink rows vs layout box.
+    // Decode actual stored PNG pixels and measure Venn arcs vs prose leakage (`0` black prose px).
     let cropped_png = store.get_bytes(&fig.sha256, &limits)?;
     let decoded = decode_image_from_bytes(
         &cropped_png,
@@ -1571,6 +1577,19 @@ fn stage_15_1_1_audit_page2_layout_box_vs_pixel_crop_and_pdf_emit() -> DocIntelR
     )?;
     let gray = decoded.to_gray8();
     let dark_px = gray.iter().filter(|&&v| v < 210).count();
+    let leaked_prose_black_px = gray.iter().filter(|&&v| v < 40).count();
+    assert_eq!(
+        leaked_prose_black_px, 0,
+        "zero [18,18,20] body-text pixels may enter cropped Venn Figure 1.1"
+    );
+    let expected_venn = NormalizedBBox::new(0.24, 0.055, 0.74, 0.315)?;
+    let venn_iou = crop_fig_box.iou(&expected_venn);
+    assert!(
+        venn_iou >= 0.85,
+        "expected Figure 1.1 crop IoU >= 0.85 against {:?}, got {:?} (IoU={venn_iou:.4})",
+        expected_venn,
+        crop_fig_box
+    );
 
     let solved = solve_document_layout(
         &sem_doc,
