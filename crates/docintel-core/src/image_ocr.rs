@@ -112,6 +112,8 @@ pub struct ImageOcrOutputArtifact {
     pub csv_paths: Vec<PathBuf>,
     /// Optional Markdown export path (`.md`).
     pub markdown_path: Option<PathBuf>,
+    /// Optional self-contained offline HTML5 export path (`.html`).
+    pub html_path: Option<PathBuf>,
     /// Optional extracted embedded color photo / figure PNG paths.
     pub extracted_figure_paths: Vec<PathBuf>,
     /// Recognized [`PageOcrResult`]s in exact document page order.
@@ -397,7 +399,8 @@ pub fn run_image_ocr_service(
     let wants_clean_digital_pdf =
         request.synthesis_mode == PdfSynthesisMode::CleanDigitalReconstructed;
     let wants_docx = request.additional_exports.contains(&OcrExportFormat::Docx);
-    let need_synthesis = wants_clean_digital_pdf || wants_docx;
+    let wants_html = request.additional_exports.contains(&OcrExportFormat::Html);
+    let need_synthesis = wants_clean_digital_pdf || wants_docx || wants_html;
     let synth_temp = if need_synthesis {
         Some(
             TempWorkspaceManager::new(std::env::temp_dir().join("docintel_ocr_synth"))?
@@ -602,6 +605,7 @@ pub fn run_image_ocr_service(
                     SynthesisTargets {
                         emit_pdf: true,
                         emit_docx: false,
+                        emit_html: false,
                     },
                     limits,
                     cancel,
@@ -636,6 +640,7 @@ pub fn run_image_ocr_service(
     let SynthesizedArtifacts {
         pdf_bytes: combined_pdf_opt,
         docx_bytes: synthesized_docx_opt,
+        html_bytes: synthesized_html_opt,
     } = if need_synthesis {
         synthesize_reconstructed_pdf_and_docx(
             &format!("img-ocr-{primary_stem}"),
@@ -646,6 +651,7 @@ pub fn run_image_ocr_service(
                 emit_pdf: wants_clean_digital_pdf
                     && request.output_mode == ImageOutputMode::CombinedPdf,
                 emit_docx: wants_docx,
+                emit_html: wants_html,
             },
             limits,
             cancel,
@@ -687,12 +693,13 @@ pub fn run_image_ocr_service(
         searchable_pdf_paths.push(pdf_path);
     }
 
-    // Companion exports: TXT, DOCX, JSON, CSV, Markdown.
+    // Companion exports: TXT, DOCX, JSON, CSV, Markdown, HTML5.
     let mut txt_path = None;
     let mut docx_path = None;
     let mut json_path = None;
     let mut csv_paths = Vec::new();
     let mut markdown_path = None;
+    let mut html_path = None;
 
     for &fmt in &request.additional_exports {
         cancel.check("image_ocr_export")?;
@@ -786,6 +793,21 @@ pub fn run_image_ocr_service(
                     docx_path = Some(out_path);
                 }
             }
+            OcrExportFormat::Html => {
+                if let Some(ref html_bytes) = synthesized_html_opt {
+                    let out_path = request.output_dir.join(format!("{primary_stem}.html"));
+                    write_bytes_atomic(&out_path, html_bytes)?;
+                    if request.validate_outputs {
+                        validate_companion_export_file(
+                            &out_path,
+                            OcrExportFormat::Html,
+                            limits,
+                            cancel,
+                        )?;
+                    }
+                    html_path = Some(out_path);
+                }
+            }
             OcrExportFormat::ExtractedFigures => {}
         }
     }
@@ -797,6 +819,7 @@ pub fn run_image_ocr_service(
         json_path,
         csv_paths,
         markdown_path,
+        html_path,
         extracted_figure_paths,
         pages: all_pages,
         total_pages_processed: global_page_index,
@@ -983,6 +1006,7 @@ mod tests {
             OcrExportFormat::Json,
             OcrExportFormat::Csv,
             OcrExportFormat::Markdown,
+            OcrExportFormat::Html,
             OcrExportFormat::ExtractedFigures,
         ];
 
@@ -1002,6 +1026,7 @@ mod tests {
         assert!(artifact.docx_path.as_ref().is_some_and(|p| p.is_file()));
         assert!(artifact.json_path.as_ref().is_some_and(|p| p.is_file()));
         assert!(artifact.markdown_path.as_ref().is_some_and(|p| p.is_file()));
+        assert!(artifact.html_path.as_ref().is_some_and(|p| p.is_file()));
         assert_eq!(artifact.csv_paths.len(), 1);
         assert_eq!(artifact.extracted_figure_paths.len(), 1);
 

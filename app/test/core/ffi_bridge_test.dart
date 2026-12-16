@@ -1414,6 +1414,20 @@ void main() {
     );
     expect(File(outMd).readAsStringSync(), contains('Financial Summary'));
 
+    final String outHtml =
+        '${tempDir.path}${Platform.pathSeparator}reconstructed.html';
+    await service.exportReconstructedDocument(
+      srcPath: srcPdf,
+      dstPath: outHtml,
+      format: FfiReconstructFormat.html,
+      options: opts,
+    );
+    final String htmlStr = File(outHtml).readAsStringSync();
+    expect(htmlStr, startsWith('<!DOCTYPE html>'));
+    expect(htmlStr, contains('</html>'));
+    expect(htmlStr, contains('Financial Summary'));
+    expect(htmlStr.contains('http://') || htmlStr.contains('https://'), isFalse);
+
     final String outJson =
         '${tempDir.path}${Platform.pathSeparator}reconstructed_diff.json';
     await service.exportReconstructedDocument(

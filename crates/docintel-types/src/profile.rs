@@ -117,6 +117,8 @@ pub enum ProfileCompanionFormat {
     Xlsx,
     /// Semantic GitHub-Flavored Markdown (`.md`).
     Markdown,
+    /// Self-contained responsive offline HTML5 document (`.html`).
+    Html,
     /// Cropped isolated diagrams/figures (`.png`).
     ExtractedFigures,
 }

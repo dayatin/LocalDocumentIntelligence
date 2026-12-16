@@ -76,6 +76,9 @@ class _FakeOcrConvertFfi extends DocIntelFfiService {
       jsonPath: null,
       csvPaths: const <String>[],
       markdownPath: null,
+      htmlPath: additionalExports.contains('html')
+          ? '$outputDir/scan_searchable.html'
+          : null,
       combinedText: 'Recovered Offline Invoice Total 420.00',
       totalSourcePages: 5,
       outputPageCount: selectedPages.isEmpty ? 5 : selectedPages.length,
@@ -457,6 +460,10 @@ void main() {
 
       expect(find.textContaining('Accurate · 300 DPI'), findsOneWidget);
 
+      await tester.ensureVisible(find.byKey(const Key('ocr-export-html')));
+      await tester.tap(find.byKey(const Key('ocr-export-html')));
+      await tester.pumpAndSettle();
+
       await tester.ensureVisible(find.byKey(const Key('ocr-force-all-switch')));
       await tester.tap(find.byKey(const Key('ocr-force-all-switch')));
       await tester.pumpAndSettle();
@@ -480,6 +487,12 @@ void main() {
         fakeFfi.lastProfile!.companionFormats,
         contains(ffi_api.FfiProfileCompanionFormat.docx),
       );
+      expect(
+        fakeFfi.lastProfile!.companionFormats,
+        contains(ffi_api.FfiProfileCompanionFormat.html),
+      );
+      expect(fakeFfi.lastAdditionalExports, contains('html'));
+      expect(find.text('scan_searchable.html'), findsOneWidget);
     },
   );
 }

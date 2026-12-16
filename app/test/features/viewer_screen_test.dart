@@ -1855,6 +1855,11 @@ void main() {
         'annual_report_reconstructed.md',
       ),
       (
+        const Key('reconstruct-export-html-btn'),
+        FfiReconstructFormat.html,
+        'annual_report_reconstructed.html',
+      ),
+      (
         const Key('reconstruct-export-json-btn'),
         FfiReconstructFormat.diffJson,
         'annual_report_diff.json',

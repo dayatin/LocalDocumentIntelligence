@@ -524,6 +524,7 @@ class OcrConvertController extends Notifier<OcrConvertState> {
           if (res.docxPath != null) res.docxPath!,
           if (res.jsonPath != null) res.jsonPath!,
           if (res.markdownPath != null) res.markdownPath!,
+          if (res.htmlPath != null) res.htmlPath!,
           ...res.csvPaths,
         ];
 
@@ -577,6 +578,7 @@ class OcrConvertController extends Notifier<OcrConvertState> {
           if (res.docxPath != null) res.docxPath!,
           if (res.jsonPath != null) res.jsonPath!,
           if (res.markdownPath != null) res.markdownPath!,
+          if (res.htmlPath != null) res.htmlPath!,
           ...res.csvPaths,
           ...res.extractedFigurePaths,
         ];

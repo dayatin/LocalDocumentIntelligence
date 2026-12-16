@@ -4261,6 +4261,7 @@ impl SseDecode for crate::api::FfiImageOcrResult {
         let mut var_jsonPath = <Option<String>>::sse_decode(deserializer);
         let mut var_csvPaths = <Vec<String>>::sse_decode(deserializer);
         let mut var_markdownPath = <Option<String>>::sse_decode(deserializer);
+        let mut var_htmlPath = <Option<String>>::sse_decode(deserializer);
         let mut var_extractedFigurePaths = <Vec<String>>::sse_decode(deserializer);
         let mut var_combinedText = <String>::sse_decode(deserializer);
         let mut var_totalPagesProcessed = <u32>::sse_decode(deserializer);
@@ -4274,6 +4275,7 @@ impl SseDecode for crate::api::FfiImageOcrResult {
             json_path: var_jsonPath,
             csv_paths: var_csvPaths,
             markdown_path: var_markdownPath,
+            html_path: var_htmlPath,
             extracted_figure_paths: var_extractedFigurePaths,
             combined_text: var_combinedText,
             total_pages_processed: var_totalPagesProcessed,
@@ -5194,6 +5196,7 @@ impl SseDecode for crate::api::FfiPdfOcrResult {
         let mut var_jsonPath = <Option<String>>::sse_decode(deserializer);
         let mut var_csvPaths = <Vec<String>>::sse_decode(deserializer);
         let mut var_markdownPath = <Option<String>>::sse_decode(deserializer);
+        let mut var_htmlPath = <Option<String>>::sse_decode(deserializer);
         let mut var_combinedText = <String>::sse_decode(deserializer);
         let mut var_totalSourcePages = <u32>::sse_decode(deserializer);
         let mut var_outputPageCount = <u32>::sse_decode(deserializer);
@@ -5209,6 +5212,7 @@ impl SseDecode for crate::api::FfiPdfOcrResult {
             json_path: var_jsonPath,
             csv_paths: var_csvPaths,
             markdown_path: var_markdownPath,
+            html_path: var_htmlPath,
             combined_text: var_combinedText,
             total_source_pages: var_totalSourcePages,
             output_page_count: var_outputPageCount,
@@ -5432,7 +5436,8 @@ impl SseDecode for crate::api::FfiProfileCompanionFormat {
             4 => crate::api::FfiProfileCompanionFormat::Tsv,
             5 => crate::api::FfiProfileCompanionFormat::Xlsx,
             6 => crate::api::FfiProfileCompanionFormat::Markdown,
-            7 => crate::api::FfiProfileCompanionFormat::ExtractedFigures,
+            7 => crate::api::FfiProfileCompanionFormat::Html,
+            8 => crate::api::FfiProfileCompanionFormat::ExtractedFigures,
             _ => unreachable!("Invalid variant for FfiProfileCompanionFormat: {}", inner),
         };
     }
@@ -5502,10 +5507,11 @@ impl SseDecode for crate::api::FfiReconstructFormat {
             0 => crate::api::FfiReconstructFormat::Docx,
             1 => crate::api::FfiReconstructFormat::ReconstructedPdf,
             2 => crate::api::FfiReconstructFormat::Markdown,
-            3 => crate::api::FfiReconstructFormat::DiffJson,
-            4 => crate::api::FfiReconstructFormat::CsvTables,
-            5 => crate::api::FfiReconstructFormat::TsvTables,
-            6 => crate::api::FfiReconstructFormat::XlsxTables,
+            3 => crate::api::FfiReconstructFormat::Html,
+            4 => crate::api::FfiReconstructFormat::DiffJson,
+            5 => crate::api::FfiReconstructFormat::CsvTables,
+            6 => crate::api::FfiReconstructFormat::TsvTables,
+            7 => crate::api::FfiReconstructFormat::XlsxTables,
             _ => unreachable!("Invalid variant for FfiReconstructFormat: {}", inner),
         };
     }
@@ -7454,6 +7460,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::FfiImageOcrResult {
             self.json_path.into_into_dart().into_dart(),
             self.csv_paths.into_into_dart().into_dart(),
             self.markdown_path.into_into_dart().into_dart(),
+            self.html_path.into_into_dart().into_dart(),
             self.extracted_figure_paths.into_into_dart().into_dart(),
             self.combined_text.into_into_dart().into_dart(),
             self.total_pages_processed.into_into_dart().into_dart(),
@@ -8513,6 +8520,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::FfiPdfOcrResult {
             self.json_path.into_into_dart().into_dart(),
             self.csv_paths.into_into_dart().into_dart(),
             self.markdown_path.into_into_dart().into_dart(),
+            self.html_path.into_into_dart().into_dart(),
             self.combined_text.into_into_dart().into_dart(),
             self.total_source_pages.into_into_dart().into_dart(),
             self.output_page_count.into_into_dart().into_dart(),
@@ -8772,7 +8780,8 @@ impl flutter_rust_bridge::IntoDart for crate::api::FfiProfileCompanionFormat {
             Self::Tsv => 4.into_dart(),
             Self::Xlsx => 5.into_dart(),
             Self::Markdown => 6.into_dart(),
-            Self::ExtractedFigures => 7.into_dart(),
+            Self::Html => 7.into_dart(),
+            Self::ExtractedFigures => 8.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -8885,10 +8894,11 @@ impl flutter_rust_bridge::IntoDart for crate::api::FfiReconstructFormat {
             Self::Docx => 0.into_dart(),
             Self::ReconstructedPdf => 1.into_dart(),
             Self::Markdown => 2.into_dart(),
-            Self::DiffJson => 3.into_dart(),
-            Self::CsvTables => 4.into_dart(),
-            Self::TsvTables => 5.into_dart(),
-            Self::XlsxTables => 6.into_dart(),
+            Self::Html => 3.into_dart(),
+            Self::DiffJson => 4.into_dart(),
+            Self::CsvTables => 5.into_dart(),
+            Self::TsvTables => 6.into_dart(),
+            Self::XlsxTables => 7.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -10003,6 +10013,7 @@ impl SseEncode for crate::api::FfiImageOcrResult {
         <Option<String>>::sse_encode(self.json_path, serializer);
         <Vec<String>>::sse_encode(self.csv_paths, serializer);
         <Option<String>>::sse_encode(self.markdown_path, serializer);
+        <Option<String>>::sse_encode(self.html_path, serializer);
         <Vec<String>>::sse_encode(self.extracted_figure_paths, serializer);
         <String>::sse_encode(self.combined_text, serializer);
         <u32>::sse_encode(self.total_pages_processed, serializer);
@@ -10678,6 +10689,7 @@ impl SseEncode for crate::api::FfiPdfOcrResult {
         <Option<String>>::sse_encode(self.json_path, serializer);
         <Vec<String>>::sse_encode(self.csv_paths, serializer);
         <Option<String>>::sse_encode(self.markdown_path, serializer);
+        <Option<String>>::sse_encode(self.html_path, serializer);
         <String>::sse_encode(self.combined_text, serializer);
         <u32>::sse_encode(self.total_source_pages, serializer);
         <u32>::sse_encode(self.output_page_count, serializer);
@@ -10838,7 +10850,8 @@ impl SseEncode for crate::api::FfiProfileCompanionFormat {
                 crate::api::FfiProfileCompanionFormat::Tsv => 4,
                 crate::api::FfiProfileCompanionFormat::Xlsx => 5,
                 crate::api::FfiProfileCompanionFormat::Markdown => 6,
-                crate::api::FfiProfileCompanionFormat::ExtractedFigures => 7,
+                crate::api::FfiProfileCompanionFormat::Html => 7,
+                crate::api::FfiProfileCompanionFormat::ExtractedFigures => 8,
                 _ => {
                     unimplemented!("");
                 }
@@ -10918,10 +10931,11 @@ impl SseEncode for crate::api::FfiReconstructFormat {
                 crate::api::FfiReconstructFormat::Docx => 0,
                 crate::api::FfiReconstructFormat::ReconstructedPdf => 1,
                 crate::api::FfiReconstructFormat::Markdown => 2,
-                crate::api::FfiReconstructFormat::DiffJson => 3,
-                crate::api::FfiReconstructFormat::CsvTables => 4,
-                crate::api::FfiReconstructFormat::TsvTables => 5,
-                crate::api::FfiReconstructFormat::XlsxTables => 6,
+                crate::api::FfiReconstructFormat::Html => 3,
+                crate::api::FfiReconstructFormat::DiffJson => 4,
+                crate::api::FfiReconstructFormat::CsvTables => 5,
+                crate::api::FfiReconstructFormat::TsvTables => 6,
+                crate::api::FfiReconstructFormat::XlsxTables => 7,
                 _ => {
                     unimplemented!("");
                 }

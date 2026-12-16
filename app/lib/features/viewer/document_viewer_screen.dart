@@ -578,6 +578,7 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
       FfiReconstructFormat.reconstructedPdf =>
         ('_editable.pdf', 'pdf', 'Editable PDF'),
       FfiReconstructFormat.markdown => ('_reconstructed.md', 'md', 'Markdown'),
+      FfiReconstructFormat.html => ('_reconstructed.html', 'html', 'HTML5'),
       FfiReconstructFormat.diffJson => ('_diff.json', 'json', 'Diff JSON'),
       FfiReconstructFormat.csvTables => ('_tables.csv', 'csv', 'CSV Tables'),
       FfiReconstructFormat.tsvTables => ('_tables.tsv', 'tsv', 'TSV Tables'),
@@ -4363,6 +4364,16 @@ class _ReconstructAndDiffPanelState extends State<_ReconstructAndDiffPanel> {
                                   : null,
                               icon: const Icon(Icons.code_outlined, size: 16),
                               label: const Text('Markdown'),
+                            ),
+                            OutlinedButton.icon(
+                              key: const Key('reconstruct-export-html-btn'),
+                              onPressed: canRun && !viewState.isReconstructing
+                                  ? () => widget.onExportFormat(
+                                        FfiReconstructFormat.html,
+                                      )
+                                  : null,
+                              icon: const Icon(Icons.html_outlined, size: 16),
+                              label: const Text('HTML5'),
                             ),
                             OutlinedButton.icon(
                               key: const Key('reconstruct-export-json-btn'),

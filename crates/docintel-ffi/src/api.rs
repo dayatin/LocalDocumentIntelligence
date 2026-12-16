@@ -4618,6 +4618,8 @@ pub enum FfiProfileCompanionFormat {
     Xlsx,
     /// Semantic Markdown (`.md`).
     Markdown,
+    /// Self-contained responsive offline HTML5 document (`.html`).
+    Html,
     /// Isolated cropped diagram images (`.png`).
     ExtractedFigures,
 }
@@ -4632,6 +4634,7 @@ impl From<ProfileCompanionFormat> for FfiProfileCompanionFormat {
             ProfileCompanionFormat::Tsv => Self::Tsv,
             ProfileCompanionFormat::Xlsx => Self::Xlsx,
             ProfileCompanionFormat::Markdown => Self::Markdown,
+            ProfileCompanionFormat::Html => Self::Html,
             ProfileCompanionFormat::ExtractedFigures => Self::ExtractedFigures,
         }
     }
@@ -4647,6 +4650,7 @@ impl From<FfiProfileCompanionFormat> for ProfileCompanionFormat {
             FfiProfileCompanionFormat::Tsv => Self::Tsv,
             FfiProfileCompanionFormat::Xlsx => Self::Xlsx,
             FfiProfileCompanionFormat::Markdown => Self::Markdown,
+            FfiProfileCompanionFormat::Html => Self::Html,
             FfiProfileCompanionFormat::ExtractedFigures => Self::ExtractedFigures,
         }
     }
@@ -6085,6 +6089,8 @@ pub enum FfiReconstructFormat {
     ReconstructedPdf,
     /// Structured reading-order Markdown (`.md`).
     Markdown,
+    /// Self-contained responsive offline HTML5 document (`.html`).
+    Html,
     /// Versioned diff & provenance JSON report (`docintel.reconstruct_diff.v1.json`).
     DiffJson,
     /// Structured table export as RFC-4180 UTF-8 CSV (`.csv`).
@@ -6396,6 +6402,9 @@ pub fn export_reconstructed_document(
             }
             FfiReconstructFormat::Markdown => {
                 ocr_bridge::write_bytes_atomic(dst, exec.markdown_text.as_bytes())?
+            }
+            FfiReconstructFormat::Html => {
+                ocr_bridge::write_bytes_atomic(dst, exec.html_text.as_bytes())?
             }
             FfiReconstructFormat::DiffJson => {
                 ocr_bridge::write_bytes_atomic(dst, exec.json_diff_report.as_bytes())?
@@ -7206,6 +7215,8 @@ pub struct FfiImageOcrResult {
     pub csv_paths: Vec<String>,
     /// Optional Markdown export path.
     pub markdown_path: Option<String>,
+    /// Optional self-contained offline HTML5 export path.
+    pub html_path: Option<String>,
     /// Optional extracted figure PNG paths.
     pub extracted_figure_paths: Vec<String>,
     /// Combined recognized text across all processed pages.
@@ -7235,6 +7246,8 @@ pub struct FfiPdfOcrResult {
     pub csv_paths: Vec<String>,
     /// Optional Markdown export path.
     pub markdown_path: Option<String>,
+    /// Optional self-contained offline HTML5 export path.
+    pub html_path: Option<String>,
     /// Combined recognized/extracted text across all output pages.
     pub combined_text: String,
     /// Total pages in the source PDF.
@@ -7350,6 +7363,7 @@ fn parse_ocr_export_formats(tags: &[String]) -> Vec<docintel_core::OcrExportForm
             "json" => Some(docintel_core::OcrExportFormat::Json),
             "csv" => Some(docintel_core::OcrExportFormat::Csv),
             "md" | "markdown" => Some(docintel_core::OcrExportFormat::Markdown),
+            "html" | "html5" | "htm" => Some(docintel_core::OcrExportFormat::Html),
             "figures" | "images" | "extracted_figures" => {
                 Some(docintel_core::OcrExportFormat::ExtractedFigures)
             }
@@ -7460,6 +7474,7 @@ fn execute_image_ocr_req_ffi(
             .map(|p| p.to_string_lossy().to_string())
             .collect(),
         markdown_path: art.markdown_path.map(|p| p.to_string_lossy().to_string()),
+        html_path: art.html_path.map(|p| p.to_string_lossy().to_string()),
         extracted_figure_paths: art
             .extracted_figure_paths
             .into_iter()
@@ -7613,6 +7628,7 @@ fn execute_pdf_ocr_req_ffi(
             .map(|p| p.to_string_lossy().to_string())
             .collect(),
         markdown_path: art.markdown_path.map(|p| p.to_string_lossy().to_string()),
+        html_path: art.html_path.map(|p| p.to_string_lossy().to_string()),
         combined_text,
         total_source_pages: art.total_source_pages,
         output_page_count: art.output_page_count,
@@ -10185,11 +10201,29 @@ mod tests {
             None,
             None,
             vec!["en".to_string()],
-            opts,
+            opts.clone(),
             FfiDeviceTier::StandardMobileOrLaptop,
         );
         assert!(md_res.is_ok(), "markdown export failed: {md_res:?}");
         assert!(md_out.exists());
+
+        let html_out = dir.join("reconstructed.html");
+        let html_res = export_reconstructed_document(
+            src_pdf.to_string_lossy().to_string(),
+            html_out.to_string_lossy().to_string(),
+            FfiReconstructFormat::Html,
+            None,
+            None,
+            vec!["en".to_string()],
+            opts,
+            FfiDeviceTier::StandardMobileOrLaptop,
+        );
+        assert!(html_res.is_ok(), "html5 export failed: {html_res:?}");
+        assert!(html_out.exists());
+        let html_str = std::fs::read_to_string(&html_out).unwrap_or_default();
+        assert!(html_str.starts_with("<!DOCTYPE html>"));
+        assert!(html_str.contains("</html>"));
+        assert!(!html_str.contains("http://") && !html_str.contains("https://"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

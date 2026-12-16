@@ -16,6 +16,7 @@ const List<({FfiProfileCompanionFormat format, String key, String label})>
   (format: FfiProfileCompanionFormat.txt, key: 'txt', label: 'TXT'),
   (format: FfiProfileCompanionFormat.docx, key: 'docx', label: 'DOCX'),
   (format: FfiProfileCompanionFormat.markdown, key: 'md', label: 'Markdown'),
+  (format: FfiProfileCompanionFormat.html, key: 'html', label: 'HTML5'),
   (format: FfiProfileCompanionFormat.json, key: 'json', label: 'JSON'),
   (format: FfiProfileCompanionFormat.csv, key: 'csv', label: 'CSV Tables'),
   (format: FfiProfileCompanionFormat.tsv, key: 'tsv', label: 'TSV Tables'),
@@ -50,6 +51,7 @@ String companionFormatToKey(FfiProfileCompanionFormat fmt) => switch (fmt) {
       FfiProfileCompanionFormat.tsv => 'tsv',
       FfiProfileCompanionFormat.xlsx => 'xlsx',
       FfiProfileCompanionFormat.markdown => 'md',
+      FfiProfileCompanionFormat.html => 'html',
       FfiProfileCompanionFormat.extractedFigures => 'figures',
     };
 
@@ -62,6 +64,7 @@ FfiProfileCompanionFormat? companionFormatFromKey(String key) =>
       'tsv' => FfiProfileCompanionFormat.tsv,
       'xlsx' => FfiProfileCompanionFormat.xlsx,
       'md' || 'markdown' => FfiProfileCompanionFormat.markdown,
+      'html' || 'html5' || 'htm' => FfiProfileCompanionFormat.html,
       'figures' || 'extracted_figures' =>
         FfiProfileCompanionFormat.extractedFigures,
       _ => null,

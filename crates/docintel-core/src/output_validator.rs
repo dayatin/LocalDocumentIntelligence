@@ -26,6 +26,8 @@ pub enum OcrExportFormat {
     Csv,
     /// Structured Markdown export (`.md`).
     Markdown,
+    /// Self-contained responsive offline HTML5 export (`.html`).
+    Html,
     /// Extracted embedded figures / color photo crops (`.png`).
     ExtractedFigures,
 }
@@ -215,6 +217,31 @@ pub fn validate_companion_export_file(
                 return Err(DocIntelError::invalid_input(
                     "INVALID_FIGURE_PNG",
                     "extracted figure does not have a valid PNG signature",
+                ));
+            }
+        }
+        OcrExportFormat::Html => {
+            let text = std::str::from_utf8(&bytes).map_err(|err| {
+                DocIntelError::invalid_input(
+                    "INVALID_UTF8_HTML_EXPORT",
+                    format!("HTML5 export is not valid UTF-8: {err}"),
+                )
+            })?;
+            let lower = text.to_ascii_lowercase();
+            if !lower.starts_with("<!doctype html>") || !lower.contains("</html>") {
+                return Err(DocIntelError::invalid_input(
+                    "INVALID_HTML5_EXPORT",
+                    "generated HTML5 export is missing DOCTYPE or closing html tag",
+                ));
+            }
+            if lower.contains("src=\"http://")
+                || lower.contains("src=\"https://")
+                || lower.contains("href=\"http://")
+                || lower.contains("href=\"https://")
+            {
+                return Err(DocIntelError::invalid_input(
+                    "HTML5_NETWORK_REFERENCE_FORBIDDEN",
+                    "offline HTML5 export must not reference external http(s) URLs",
                 ));
             }
         }

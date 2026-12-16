@@ -29,10 +29,11 @@ use docintel_pdf::{
 };
 use docintel_reconstruct::{
     absorb_internal_figure_labels, detect_and_crop_page_diagrams, emit_reconstructed_docx,
-    emit_reconstructed_pdf, estimate_document_typography, is_full_page_scan_bbox,
-    normalize_document_tables, preserve_pdf_images_to_blobs, reconstruct_semantic_text,
-    solve_document_layout, DocumentIrBuilder, DocxEmitConfig, IrBuildConfig, OflFallbackCatalog,
-    PageIrSource, PageLayoutConfig, PdfEmitConfig, PreserveMediaConfig, ReconstructTextConfig,
+    emit_reconstructed_html, emit_reconstructed_pdf, estimate_document_typography,
+    is_full_page_scan_bbox, normalize_document_tables, preserve_pdf_images_to_blobs,
+    reconstruct_semantic_text, solve_document_layout, DocumentIrBuilder, DocxEmitConfig,
+    HtmlEmitConfig, IrBuildConfig, OflFallbackCatalog, PageIrSource, PageLayoutConfig,
+    PdfEmitConfig, PreserveMediaConfig, ReconstructTextConfig,
 };
 use docintel_storage::{
     sha256_file, sha256_hex, BlobStore, LocalDatabase, OcrPageCacheEntry, TempWorkspaceManager,
@@ -186,6 +187,8 @@ pub struct PdfOcrOutputArtifact {
     pub csv_paths: Vec<PathBuf>,
     /// Optional Markdown export path (`.md`).
     pub markdown_path: Option<PathBuf>,
+    /// Optional self-contained offline HTML5 export path (`.html`).
+    pub html_path: Option<PathBuf>,
     /// Per-page digital-vs-OCR breakdown.
     pub page_summaries: Vec<PdfPageOcrSummary>,
     /// Structured per-page text/OCR results in output page order.
@@ -492,6 +495,7 @@ pub(crate) enum SynthPageInput {
 pub(crate) struct SynthesizedArtifacts {
     pub pdf_bytes: Option<Vec<u8>>,
     pub docx_bytes: Option<Vec<u8>>,
+    pub html_bytes: Option<Vec<u8>>,
 }
 
 /// Output format toggles for `synthesize_reconstructed_pdf_and_docx`.
@@ -499,6 +503,7 @@ pub(crate) struct SynthesizedArtifacts {
 pub(crate) struct SynthesisTargets {
     pub emit_pdf: bool,
     pub emit_docx: bool,
+    pub emit_html: bool,
 }
 
 /// Crops non-text figures/diagrams from a single in-RAM restored scan image into `store`,
@@ -677,9 +682,27 @@ pub(crate) fn synthesize_reconstructed_pdf_and_docx(
         None
     };
 
+    let html_bytes = if targets.emit_html {
+        Some(
+            emit_reconstructed_html(
+                &solved,
+                Some(&typo),
+                store,
+                &HtmlEmitConfig::default(),
+                limits,
+                cancel,
+            )?
+            .html_text
+            .into_bytes(),
+        )
+    } else {
+        None
+    };
+
     Ok(SynthesizedArtifacts {
         pdf_bytes,
         docx_bytes,
+        html_bytes,
     })
 }
 
@@ -730,7 +753,8 @@ where
     let wants_clean_digital_pdf =
         request.synthesis_mode == PdfSynthesisMode::CleanDigitalReconstructed;
     let wants_docx = request.additional_exports.contains(&OcrExportFormat::Docx);
-    let need_synthesis = wants_clean_digital_pdf || wants_docx;
+    let wants_html = request.additional_exports.contains(&OcrExportFormat::Html);
+    let need_synthesis = wants_clean_digital_pdf || wants_docx || wants_html;
     let synth_temp = if need_synthesis {
         Some(
             TempWorkspaceManager::new(std::env::temp_dir().join("docintel_ocr_synth"))?
@@ -925,6 +949,7 @@ where
     let SynthesizedArtifacts {
         pdf_bytes: synthesized_pdf_opt,
         docx_bytes: synthesized_docx_opt,
+        html_bytes: synthesized_html_opt,
     } = if need_synthesis {
         synthesize_reconstructed_pdf_and_docx(
             &format!("pdf-ocr-{primary_stem}"),
@@ -934,6 +959,7 @@ where
             SynthesisTargets {
                 emit_pdf: wants_clean_digital_pdf,
                 emit_docx: wants_docx,
+                emit_html: wants_html,
             },
             limits,
             cancel,
@@ -996,12 +1022,13 @@ where
         None
     };
 
-    // Companion exports (TXT, DOCX, JSON, CSV, Markdown).
+    // Companion exports (TXT, DOCX, JSON, CSV, Markdown, HTML5).
     let mut txt_path = None;
     let mut docx_path = None;
     let mut json_path = None;
     let mut csv_paths = Vec::new();
     let mut markdown_path = None;
+    let mut html_path = None;
 
     for &fmt in &request.additional_exports {
         cancel.check("pdf_ocr_export")?;
@@ -1094,6 +1121,21 @@ where
                     docx_path = Some(out_path);
                 }
             }
+            OcrExportFormat::Html => {
+                if let Some(ref html_bytes) = synthesized_html_opt {
+                    let out_path = request.output_dir.join(format!("{primary_stem}.html"));
+                    write_bytes_atomic(&out_path, html_bytes)?;
+                    if request.validate_outputs {
+                        validate_companion_export_file(
+                            &out_path,
+                            OcrExportFormat::Html,
+                            limits,
+                            cancel,
+                        )?;
+                    }
+                    html_path = Some(out_path);
+                }
+            }
             OcrExportFormat::ExtractedFigures => {}
         }
     }
@@ -1105,6 +1147,7 @@ where
         json_path,
         csv_paths,
         markdown_path,
+        html_path,
         page_summaries,
         pages: pages_out,
         total_source_pages,
@@ -1287,6 +1330,7 @@ mod tests {
             OcrExportFormat::Docx,
             OcrExportFormat::Json,
             OcrExportFormat::Markdown,
+            OcrExportFormat::Html,
         ];
         let mut progress_events = 0u32;
         let full = run_pdf_ocr_service(&full_req, &ocr, None, &limits, &cancel, |_| {
@@ -1308,6 +1352,7 @@ mod tests {
         assert!(full.docx_path.as_ref().is_some_and(|p| p.is_file()));
         assert!(full.json_path.as_ref().is_some_and(|p| p.is_file()));
         assert!(full.markdown_path.as_ref().is_some_and(|p| p.is_file()));
+        assert!(full.html_path.as_ref().is_some_and(|p| p.is_file()));
 
         // B. SinglePage(1): produces a 1-page searchable PDF for scanned page 2.
         let mut single_req = PdfOcrRequest::new(src_pdf.clone(), dir.path().join("single_out"));

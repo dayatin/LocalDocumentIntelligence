@@ -8,7 +8,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'api.freezed.dart';
 
-// These functions are ignored because they are not marked as `pub`: `apply_restoration_tuning`, `boxes_overlap`, `build_profiles_snapshot`, `build_search_snippet`, `build_tuned_restoration_config`, `canonicalize_best_effort`, `clone_pdf_session`, `dir_bytes_and_files`, `emit_event`, `execute_batch_ocr_cfg_ffi`, `execute_image_ocr_req_ffi`, `execute_pdf_ocr_req_ffi`, `finalize_comparison_and_persist`, `fnv1a_hash`, `format_diff_reason_label`, `format_provenance_label`, `invalidate_cached_pdf_path`, `is_paused`, `map_batch_task_to_ffi`, `new`, `normalize_accent_palette`, `normalize_export_format`, `normalize_preferred_ep`, `normalize_theme_mode`, `now_epoch_secs_i64`, `ocr_block_kind_label`, `open_library_stores`, `open_or_reuse_pdf_for_path`, `open_workspace_db`, `page_ocr_to_ffi`, `parse_execution_provider_pref`, `parse_ocr_export_formats`, `parse_pdf_ocr_mode`, `probed_host_device_tier`, `register`, `resolve_workspace_ep_pref`, `run_streaming_batch_core`, `run_streaming_model_download_core`, `run_streaming_ocr_core`, `set_paused`, `to_ffi_library_doc`, `to_ffi_reconstruct_report`, `to_run_config`, `unix_timestamp_secs`, `verify_offline_subsystems`, `wait_while_paused`, `wake`, `with_pdf_runtime`
+// These functions are ignored because they are not marked as `pub`: `apply_restoration_tuning`, `boxes_overlap`, `build_profiles_snapshot`, `build_search_snippet`, `build_tuned_restoration_config`, `canonicalize_best_effort`, `clone_pdf_session`, `dir_bytes_and_files`, `emit_event`, `execute_batch_ocr_cfg_ffi`, `execute_image_ocr_req_ffi`, `execute_pdf_ocr_req_ffi`, `execute_verified_model_download`, `finalize_comparison_and_persist`, `fnv1a_hash`, `format_diff_reason_label`, `format_provenance_label`, `invalidate_cached_pdf_path`, `is_paused`, `map_batch_task_to_ffi`, `new`, `normalize_accent_palette`, `normalize_export_format`, `normalize_preferred_ep`, `normalize_theme_mode`, `now_epoch_secs_i64`, `ocr_block_kind_label`, `open_library_stores`, `open_or_reuse_pdf_for_path`, `open_workspace_db`, `page_ocr_to_ffi`, `parse_execution_provider_pref`, `parse_ocr_export_formats`, `parse_pdf_ocr_mode`, `probed_host_device_tier`, `register`, `resolve_workspace_ep_pref`, `run_streaming_batch_core`, `run_streaming_model_download_core`, `run_streaming_ocr_core`, `set_paused`, `to_ffi_library_doc`, `to_ffi_reconstruct_report`, `to_run_config`, `unix_timestamp_secs`, `verify_offline_subsystems`, `wait_while_paused`, `wake`, `with_pdf_runtime`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `ActiveBatchControl`, `JobPauseSignal`, `JobRegistrationGuard`, `PdfSessionEntry`, `PdfSessionRuntime`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`
 
@@ -2445,6 +2445,9 @@ class FfiImageOcrResult {
   /// Optional Markdown export path.
   final String? markdownPath;
 
+  /// Optional self-contained offline HTML5 export path.
+  final String? htmlPath;
+
   /// Optional extracted figure PNG paths.
   final List<String> extractedFigurePaths;
 
@@ -2470,6 +2473,7 @@ class FfiImageOcrResult {
     this.jsonPath,
     required this.csvPaths,
     this.markdownPath,
+    this.htmlPath,
     required this.extractedFigurePaths,
     required this.combinedText,
     required this.totalPagesProcessed,
@@ -2486,6 +2490,7 @@ class FfiImageOcrResult {
       jsonPath.hashCode ^
       csvPaths.hashCode ^
       markdownPath.hashCode ^
+      htmlPath.hashCode ^
       extractedFigurePaths.hashCode ^
       combinedText.hashCode ^
       totalPagesProcessed.hashCode ^
@@ -2504,6 +2509,7 @@ class FfiImageOcrResult {
           jsonPath == other.jsonPath &&
           csvPaths == other.csvPaths &&
           markdownPath == other.markdownPath &&
+          htmlPath == other.htmlPath &&
           extractedFigurePaths == other.extractedFigurePaths &&
           combinedText == other.combinedText &&
           totalPagesProcessed == other.totalPagesProcessed &&
@@ -4437,6 +4443,9 @@ class FfiPdfOcrResult {
   /// Optional Markdown export path.
   final String? markdownPath;
 
+  /// Optional self-contained offline HTML5 export path.
+  final String? htmlPath;
+
   /// Combined recognized/extracted text across all output pages.
   final String combinedText;
 
@@ -4468,6 +4477,7 @@ class FfiPdfOcrResult {
     this.jsonPath,
     required this.csvPaths,
     this.markdownPath,
+    this.htmlPath,
     required this.combinedText,
     required this.totalSourcePages,
     required this.outputPageCount,
@@ -4486,6 +4496,7 @@ class FfiPdfOcrResult {
       jsonPath.hashCode ^
       csvPaths.hashCode ^
       markdownPath.hashCode ^
+      htmlPath.hashCode ^
       combinedText.hashCode ^
       totalSourcePages.hashCode ^
       outputPageCount.hashCode ^
@@ -4506,6 +4517,7 @@ class FfiPdfOcrResult {
           jsonPath == other.jsonPath &&
           csvPaths == other.csvPaths &&
           markdownPath == other.markdownPath &&
+          htmlPath == other.htmlPath &&
           combinedText == other.combinedText &&
           totalSourcePages == other.totalSourcePages &&
           outputPageCount == other.outputPageCount &&
@@ -5003,6 +5015,9 @@ enum FfiProfileCompanionFormat {
   /// Semantic Markdown (`.md`).
   markdown,
 
+  /// Self-contained responsive offline HTML5 document (`.html`).
+  html,
+
   /// Isolated cropped diagram images (`.png`).
   extractedFigures,
 }
@@ -5095,6 +5110,9 @@ enum FfiReconstructFormat {
 
   /// Structured reading-order Markdown (`.md`).
   markdown,
+
+  /// Self-contained responsive offline HTML5 document (`.html`).
+  html,
 
   /// Versioned diff & provenance JSON report (`docintel.reconstruct_diff.v1.json`).
   diffJson,

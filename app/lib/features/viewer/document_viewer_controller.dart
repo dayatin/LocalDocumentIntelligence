@@ -2356,6 +2356,7 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
         FfiReconstructFormat.docx => 'DOCX',
         FfiReconstructFormat.reconstructedPdf => 'Editable PDF',
         FfiReconstructFormat.markdown => 'Markdown',
+        FfiReconstructFormat.html => 'HTML5',
         FfiReconstructFormat.diffJson => 'Diff JSON',
         FfiReconstructFormat.csvTables => 'CSV Tables',
         FfiReconstructFormat.tsvTables => 'TSV Tables',

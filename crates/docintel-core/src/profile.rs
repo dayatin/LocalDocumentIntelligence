@@ -136,6 +136,7 @@ pub fn profile_to_companion_exports(profile: &ProcessingProfile) -> Vec<OcrExpor
             ProfileCompanionFormat::Tsv => OcrExportFormat::Csv,
             ProfileCompanionFormat::Xlsx => OcrExportFormat::Markdown,
             ProfileCompanionFormat::Markdown => OcrExportFormat::Markdown,
+            ProfileCompanionFormat::Html => OcrExportFormat::Html,
             ProfileCompanionFormat::ExtractedFigures => OcrExportFormat::ExtractedFigures,
         };
         if !out.contains(&mapped) {

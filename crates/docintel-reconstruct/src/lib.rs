@@ -4,6 +4,7 @@
 
 pub mod diff_validator;
 pub mod docx_emitter;
+pub mod html_emitter;
 pub mod ir_builder;
 pub mod media_tables;
 pub mod page_layout;
@@ -22,6 +23,7 @@ pub use docx_emitter::{
     emit_reconstructed_docx, validate_docx_archive, validate_pkzip_archive_safe,
     write_reconstructed_file_atomic, DocxEmitConfig, DocxValidationReport, EmittedDocxArtifact,
 };
+pub use html_emitter::{emit_reconstructed_html, EmittedHtmlArtifact, HtmlEmitConfig};
 pub use ir_builder::{
     deserialize_document_ir, is_full_page_scan_bbox, serialize_document_ir_pretty,
     summarize_document_provenance, validate_document_ir, DocumentIrBuilder, IrBuildConfig,

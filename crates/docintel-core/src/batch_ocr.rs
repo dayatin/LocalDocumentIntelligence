@@ -470,11 +470,12 @@ fn collect_companion_paths(
     docx_path: Option<PathBuf>,
     json_path: Option<PathBuf>,
     markdown_path: Option<PathBuf>,
+    html_path: Option<PathBuf>,
     csv_paths: Vec<PathBuf>,
     extracted_figure_paths: Vec<PathBuf>,
 ) -> Vec<String> {
     let mut companions = Vec::new();
-    for opt in [txt_path, docx_path, json_path, markdown_path]
+    for opt in [txt_path, docx_path, json_path, markdown_path, html_path]
         .into_iter()
         .flatten()
     {
@@ -515,6 +516,7 @@ fn execute_single_batch_task(
             art.docx_path,
             art.json_path,
             art.markdown_path,
+            art.html_path,
             art.csv_paths,
             Vec::new(),
         );
@@ -538,6 +540,7 @@ fn execute_single_batch_task(
             art.docx_path,
             art.json_path,
             art.markdown_path,
+            art.html_path,
             art.csv_paths,
             art.extracted_figure_paths,
         );
