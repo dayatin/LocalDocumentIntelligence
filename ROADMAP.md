@@ -303,3 +303,23 @@ Derived from the full Rust & Flutter gap audit ([docs/audit/v1.2-universal-ocr-g
 | **Conservative Maximum Time** | `~336 min (~5.6 h)` |
 | **Expected Total Tokens (Est.)** | `~276k (est.)` |
 | **Maximum Hard-Cap Tokens (Est.)** | `~360k (est.)` |
+
+
+---
+
+## 17. `v2.1` Near-Original Fidelity & Coordinate-Exact Reconstruction Plan (`Stages 10` → `14`)
+
+Derived on top of `v2.0.3` (`b8eba37`) to deliver `<2px` coordinate-exact unified space, Dual-Stream Stream A / Stream B preprocessing with zero-clip auto-crop, IoU DBNet NMS + LCS wide-line stitching, atomic `TextLine` `DocumentIr` preservation, hybrid neural/structural layout + lossless Stream A visual assets, page-scale typography & width-aware `Tz`/`Tc` PDF synthesis, 3-mode Viewer (`Original Scan` | `Enhanced Scan` | `Clean Digital`) with projective diagnostic overlays, and automated 8-genre Fidelity QA gates + regression-proof CI/CD. Full per-subphase status, verification outputs, and token actuals are tracked in [SUBPHASE_TRACKER.md](SUBPHASE_TRACKER.md).
+
+| ID | Stage & Phase | Subphase Objective | Deps | Agents | Status |
+|---|---|---|---|---|---|
+| `10.1.1` | `10` / `10.1` | Full pipeline diagnostics (`PageGeometryTransform`, `OcrPipelineDiagnostics`) & unified post-deskew pre-crop `[0..1]` coordinate space (`<2px` error, eliminate `~18%` right-shift) | `v2.0.3` | `rust-ocr-image-engineer` + `principal-architect` | `VERIFIED` |
+| `10.2.1` | `10` / `10.2` | Dual-stream preprocessing (**Stream A** visual/layout vs. **Stream B** OCR text) & zero-clip border-ink auto-crop guards | `10.1.1` | `scan-enhancement` + `rust-ocr-image-engineer` | `VERIFIED` |
+| `11.1.1` | `11` / `11.1` | IoU-based DBNet NMS, overlap-based wide-line LCS stitching, and math/bullet/indent preservation | `10.2.1` | `ocr-research` + `rust-ocr-image-engineer` | `VERIFIED` |
+| `11.2.1` | `11` / `11.2` | Atomic `TextLine` preservation through `DocumentIr` (`ir.rs`, `ir_builder.rs`, `text_blocks.rs`) & deterministic reading order | `11.1.1` | `document-reconstruction` + `ocr-research` | `VERIFIED` |
+| `12.1.1` | `12` / `12.1` | Hybrid neural/heuristic layout engine (`PP-DocLayout`/`DocLayout-YOLO` ONNX) & lossless Stream-A visual asset extraction | `11.2.1` | `document-reconstruction` + `ocr-research` | `VERIFIED` |
+| `12.2.1` | `12` / `12.2` | Multi-level list nesting (`0..=3`), inline emphasis, indentation & multi-format structural parity (`PDF`/`DOCX`/`HTML5`/`XLSX`/`CSV`) | `12.1.1` | `document-reconstruction` | `VERIFIED` |
+| `13.1.1` | `13` / `13.1` | Original typography & margin recovery + width-aware `Tz`/`Tc` coordinate-exact `#FFFFFF` PDF reconstruction | `12.2.1` | `document-reconstruction` | `VERIFIED` |
+| `13.2.1` | `13` / `13.2` | 3-Mode Viewer (`Original Scan` \| `Enhanced Scan` \| `Clean Digital`) & projective `<2px` diagnostic overlays | `13.1.1` | `flutter-config-ui-engineer` + `rust-ocr-image-engineer` | `VERIFIED` |
+| `14.1.1` | `14` / `14.1` | Automated Fidelity QA gates (`line`/`word`/`char`/`IoU`/`<2px`/margin/overflow/`CER`/`SSIM`/`LPIPS-proxy`) & 8-genre `--release` corpus benchmarks | `13.2.1` | `qa-perf-verifier` + `quality-assurance` | `VERIFIED` |
+| `14.2.1` | `14` / `14.2` | Regression-proof CI/CD quality gates (`.github/workflows/ci.yml` + `run_qa_perf_gate.py`), offline scalability audit & `v2.1.0` release sign-off | `14.1.1` | `production-readiness` + `principal-architect` | `VERIFIED` |

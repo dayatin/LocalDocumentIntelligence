@@ -408,3 +408,60 @@ jobs:
             dist/sbom/sbom.spdx.json
             THIRD_PARTY_NOTICES.md
           if-no-files-found: error
+
+  fidelity-qa-gates:
+    name: stage14-fidelity-scalability-gates (linux-x86_64)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Linux system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libsqlite3-dev libfontconfig1
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+
+      - name: Setup pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: '1.100.1'
+
+      - name: Cache Cargo registry and fidelity gate artifacts
+        uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+        with:
+          shared-key: fidelity-gates-linux-x86_64
+
+      - name: Cache verified native libraries
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: native_libs
+          key: native-deps-linux-x86_64-${{ hashFiles('native_deps.lock.json') }}
+
+      - name: Fetch and SHA-256 verify PDFium and ONNX Runtime
+        run: python scripts/fetch_native_deps.py --platform linux-x86_64
+
+      - name: Run Stage 14 multi-genre fidelity, roundtrip, 351-page & batch crash-recovery gates
+        run: |
+          cargo test -p docintel-core --test fidelity_qa_gates --locked
+          cargo test -p docintel-core --test visual_roundtrip_qa --locked
+          cargo test -p docintel-core --test stage4_351p_book_acceptance --locked
+          cargo test -p docintel-core --test crash_recovery_audit --locked
+          cargo test -p docintel-bench --locked
+
+      - name: Run Release 8-genre corpus & multi-core scalability benchmarks
+        run: |
+          cargo run --release --locked -p docintel-bench --example stage14_fidelity_bench
+          cargo run --release --locked -p docintel-bench --example stage8_ocr_pool_bench
+          cargo run --release --locked -p docintel-bench --example stage8_stress_bench
+
+      - name: Verify platform matrix, signing contracts & requirement traceability
+        run: |
+          python -m pip install --no-input pyyaml==6.0.2
+          python scripts/verify_platform_matrix.py
+          python scripts/verify_signing_workflow.py
+          python scripts/verify_requirements_traceability.py
