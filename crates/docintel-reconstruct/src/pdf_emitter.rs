@@ -669,16 +669,26 @@ fn draw_placement_to_pdf_stream<'a>(
             }
             true
         }
-        BlockKind::ListItem { .. } => {
-            if !pres.runs.is_empty() {
+        BlockKind::ListItem { ordered, .. } => {
+            let (resolved_marker, clean_runs, clean_src_lines) = prepare_list_item_runs_and_lines(
+                *ordered,
+                &pres.runs,
+                source_line_runs.as_deref(),
+                pres.list_marker.as_deref(),
+            );
+            if !clean_runs.is_empty() {
                 let (hang_pt, text_x, body_max_w) =
                     safe_list_box_bounds(rect, geom, pres.font_size_pt);
                 let avail_h = (rect.height_pt + 2.0)
                     .min((ury - min_draw_y_pt).max(8.0))
                     .max(pres.font_size_pt * 1.4);
+                let item_fit = TextFitSpec {
+                    source_lines: clean_src_lines.as_deref(),
+                    ..fit_spec
+                };
                 let eff_pt = draw_styled_text_lines(
                     content,
-                    &pres.runs,
+                    &clean_runs,
                     text_x,
                     ury,
                     body_max_w,
@@ -686,11 +696,11 @@ fn draw_placement_to_pdf_stream<'a>(
                     pres.font_size_pt,
                     pres.base_role,
                     TextAlignment::Left,
-                    fit_spec,
+                    item_fit,
                     font_refs,
                     unicode_atlas,
                 );
-                if let Some(marker) = &pres.list_marker {
+                if let Some(marker) = &resolved_marker {
                     let marker_role = pres.base_role.with_style(true, false);
                     let marker_run = [InlineTextRun {
                         text: marker.clone(),
@@ -869,6 +879,85 @@ fn safe_text_box_width(
     rect.width_pt
         .min((page_right_limit - rect.x_pt).max(20.0))
         .max(20.0)
+}
+
+fn strip_leading_bullet_glyphs_from_runs(runs: &mut Vec<InlineTextRun>, strip_dash_bullets: bool) {
+    const UNICODE_BULLETS: &[char] = &[
+        '•', '◦', '▪', '▫', '‣', '⁃', '●', '·', '►', '➤', '➢', '○', '◉',
+    ];
+    while !runs.is_empty() {
+        let mut stripped_any = false;
+        if let Some(first) = runs.first_mut() {
+            let trimmed_start = first.text.trim_start();
+            let mut rest = trimmed_start;
+            while let Some(ch) = rest.chars().next() {
+                if UNICODE_BULLETS.contains(&ch) {
+                    rest = rest[ch.len_utf8()..].trim_start();
+                    stripped_any = true;
+                } else if strip_dash_bullets && matches!(ch, '-' | '*' | '–' | '—') {
+                    let after = &rest[ch.len_utf8()..];
+                    if after.is_empty()
+                        || after.starts_with(char::is_whitespace)
+                        || after
+                            .chars()
+                            .next()
+                            .is_some_and(|n| UNICODE_BULLETS.contains(&n))
+                    {
+                        rest = after.trim_start();
+                        stripped_any = true;
+                    } else {
+                        break;
+                    }
+                } else {
+                    break;
+                }
+            }
+            if rest.is_empty() {
+                runs.remove(0);
+                stripped_any = true;
+            } else if rest.len() != first.text.len() {
+                first.text = rest.to_string();
+            }
+        }
+        if !stripped_any {
+            break;
+        }
+    }
+}
+
+fn prepare_list_item_runs_and_lines(
+    ordered: bool,
+    runs: &[InlineTextRun],
+    source_lines: Option<&[Vec<InlineTextRun>]>,
+    list_marker: Option<&str>,
+) -> (
+    Option<String>,
+    Vec<InlineTextRun>,
+    Option<Vec<Vec<InlineTextRun>>>,
+) {
+    let mut clean_runs = runs.to_vec();
+    strip_leading_bullet_glyphs_from_runs(&mut clean_runs, !ordered);
+
+    let clean_src = source_lines.map(|lines| {
+        let mut out_lines = Vec::with_capacity(lines.len());
+        for (idx, line) in lines.iter().enumerate() {
+            let mut l_runs = line.clone();
+            if idx == 0 {
+                strip_leading_bullet_glyphs_from_runs(&mut l_runs, !ordered);
+            }
+            if !l_runs.is_empty() {
+                out_lines.push(l_runs);
+            }
+        }
+        out_lines
+    });
+
+    let resolved_marker = if ordered {
+        Some(list_marker.unwrap_or("1.").to_string())
+    } else {
+        Some("•".to_string())
+    };
+    (resolved_marker, clean_runs, clean_src)
 }
 
 fn safe_list_box_bounds(
@@ -1179,10 +1268,15 @@ fn fit_page_placements_within_bounds(
         );
         let req_h = ((fit.wrapped.len().max(1) as f32) * fit.leading + 1.5)
             .max(fit.eff_font_size_pt * 1.15);
-        if f.rect_pt.top_pt + req_h > max_page_bottom_pt || req_h > f.rect_pt.height_pt + 0.5 {
-            let max_top = (max_page_bottom_pt - req_h).max(geom.height_pt * 0.85);
-            f.rect_pt.top_pt = f.rect_pt.top_pt.min(max_top);
-            f.rect_pt.height_pt = req_h.min((max_page_bottom_pt - f.rect_pt.top_pt).max(8.0));
+        // Preserve original bottom Y-coordinate (clamped cleanly at `y1 <= 0.98`) rather than shifting downward.
+        let orig_bottom_pt = f.rect_pt.bottom_pt().min(max_page_bottom_pt);
+        if f.rect_pt.bottom_pt() > max_page_bottom_pt
+            || req_h > f.rect_pt.height_pt + 0.5
+            || f.rect_pt.top_pt + req_h > max_page_bottom_pt
+        {
+            let new_top = (orig_bottom_pt - req_h).max(geom.height_pt * 0.78);
+            f.rect_pt.top_pt = new_top;
+            f.rect_pt.height_pt = (orig_bottom_pt - new_top).max(8.0);
         }
     }
 
@@ -1239,20 +1333,31 @@ fn fit_page_placements_within_bounds(
         }
         let pres = resolve_block_ir_presentation(&b.block, bt, col_left_norm, body_pt);
         let src_runs = resolve_block_ir_line_runs(&b.block, &pres);
-        let max_w = match b.block.kind {
-            BlockKind::ListItem { .. } => {
-                safe_list_box_bounds(&b.rect_pt, geom, pres.font_size_pt).2
+        let (meas_runs, meas_src_lines, max_w) = match &b.block.kind {
+            BlockKind::ListItem { ordered, .. } => {
+                let (_m, cr, cs) = prepare_list_item_runs_and_lines(
+                    *ordered,
+                    &pres.runs,
+                    src_runs.as_deref(),
+                    pres.list_marker.as_deref(),
+                );
+                let mw = safe_list_box_bounds(&b.rect_pt, geom, pres.font_size_pt).2;
+                (cr, cs, mw)
             }
-            _ => safe_text_box_width(&b.rect_pt, geom, true),
+            _ => (
+                pres.runs.clone(),
+                src_runs.clone(),
+                safe_text_box_width(&b.rect_pt, geom, true),
+            ),
         };
         let fit = compute_fitted_text_lines(
-            &pres.runs,
+            &meas_runs,
             max_w,
             geom.height_pt,
             pres.font_size_pt,
             pres.base_role,
             TextFitSpec {
-                source_lines: src_runs.as_deref(),
+                source_lines: meas_src_lines.as_deref(),
                 tz_hint_pct: bt.map(|t| t.horizontal_scale_pct).unwrap_or(100.0),
                 tc_hint_pt: bt.map(|t| t.character_spacing_pt.min(0.0)).unwrap_or(0.0),
                 preferred_line_height_pt: bt.map(|t| t.recommended_line_height_pt),
@@ -2409,6 +2514,225 @@ mod tests {
             (fitted.eff_font_size_pt - 10.8).abs() < 0.01,
             "expected locked 10.8 pt font size preserved via Tz, got {}",
             fitted.eff_font_size_pt
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn stage_16_2_2_emits_single_bullets_with_hanging_indent_and_bottom_anchored_footer(
+    ) -> DocIntelResult<()> {
+        let cancel = CancelToken::new();
+        let limits = ResourceLimits::default();
+        let conf = Confidence::new(0.95)?;
+        let page_w = 595.0_f32;
+        let page_h = 842.0_f32;
+        let line_h_pt = 15.0_f32;
+
+        let mk_line_item = |order: u32, txt: &str, x0: f32, y0: f32| -> DocIntelResult<BlockIr> {
+            let b = NormalizedBBox::new(x0, y0, 0.86, y0 + 0.044)?;
+            let s = TextSpan {
+                text: txt.to_string(),
+                bbox: b,
+                confidence: conf,
+                provenance: Provenance::RecoveredOcr,
+                is_handwritten: false,
+            };
+            Ok(BlockIr {
+                reading_order: order,
+                bbox: b,
+                confidence: conf,
+                provenance: Provenance::RecoveredOcr,
+                kind: BlockKind::ListItem {
+                    ordered: false,
+                    spans: vec![s.clone()],
+                },
+                lines: vec![docintel_types::ir::TextLine::new(b, 0, conf, vec![s])],
+            })
+        };
+
+        // Include deliberate raw OCR bullet traps (`• • `, `· `, `- `, plus jittered left x0) across 5 bullets.
+        let b0 = mk_line_item(
+            0,
+            "• • Logistic regression: A linear model predicting the probability of a binary outcome across features.",
+            0.135,
+            0.46,
+        )?;
+        let b1 = mk_line_item(
+            1,
+            "- Support vector machines (SVMs): SVMs find hyperplanes that best separate distinct feature classes.",
+            0.142,
+            0.54,
+        )?;
+        let b2 = mk_line_item(
+            2,
+            "· Decision trees: These models recursively split the dataset into pure subgroups cleanly.",
+            0.138,
+            0.62,
+        )?;
+        let b3 = mk_line_item(
+            3,
+            "• K-nearest neighbors (KNN): A non-parametric method classifying samples by nearest neighbors.",
+            0.144,
+            0.70,
+        )?;
+        let b4 = mk_line_item(
+            4,
+            "Neural networks: These models consist of layered neurons learning weighted representations.",
+            0.140,
+            0.78,
+        )?;
+
+        let ft_bbox = NormalizedBBox::new(0.10, 0.946, 0.58, 0.964)?;
+        let ft_span = TextSpan {
+            text: "2 Chapter 1: Introduction and Overview".to_string(),
+            bbox: ft_bbox,
+            confidence: conf,
+            provenance: Provenance::RecoveredOcr,
+            is_handwritten: false,
+        };
+        let footer = BlockIr {
+            reading_order: 5,
+            bbox: ft_bbox,
+            confidence: conf,
+            provenance: Provenance::RecoveredOcr,
+            kind: BlockKind::HeaderFooter {
+                is_header: false,
+                spans: vec![ft_span.clone()],
+            },
+            lines: vec![docintel_types::ir::TextLine::new(
+                ft_bbox,
+                0,
+                conf,
+                vec![ft_span],
+            )],
+        };
+
+        let body_anchor = NormalizedBBox::new(0.10, 0.40, 0.86, 0.42)?;
+        let body_span = TextSpan {
+            text: "Common algorithms for developing discriminative models include:".to_string(),
+            bbox: body_anchor,
+            confidence: conf,
+            provenance: Provenance::RecoveredOcr,
+            is_handwritten: false,
+        };
+        let intro = BlockIr {
+            reading_order: 0,
+            bbox: body_anchor,
+            confidence: conf,
+            provenance: Provenance::RecoveredOcr,
+            kind: BlockKind::Paragraph {
+                spans: vec![body_span.clone()],
+            },
+            lines: vec![docintel_types::ir::TextLine::new(
+                body_anchor,
+                0,
+                conf,
+                vec![TextSpan {
+                    bbox: NormalizedBBox::new(0.10, 0.40, 0.86, 0.40 + line_h_pt / page_h)?,
+                    ..body_span
+                }],
+            )],
+        };
+
+        let mut all_blocks = vec![intro];
+        for (idx, mut blk) in [b0, b1, b2, b3, b4].into_iter().enumerate() {
+            blk.reading_order = u32::try_from(idx + 1).unwrap_or(0);
+            all_blocks.push(blk);
+        }
+        let mut ft = footer;
+        ft.reading_order = 6;
+        all_blocks.push(ft);
+
+        let doc = DocumentIr {
+            schema_version: CURRENT_IR_SCHEMA_VERSION,
+            doc_id: DocumentId("pdf-16-2-2".to_string()),
+            metadata: DocumentMetadata::default(),
+            pages: vec![PageIr {
+                index: PageIndex(0),
+                width_pt: page_w,
+                height_pt: page_h,
+                rotation_deg: 0,
+                blocks: all_blocks,
+            }],
+        };
+
+        let catalog = OflFallbackCatalog::with_builtin_ofl_fallbacks()?;
+        let typo = estimate_document_typography(&doc, &[], &catalog, &cancel)?;
+        let solved = solve_document_layout(
+            &doc,
+            Some(&typo),
+            &PageLayoutConfig::default(),
+            &limits,
+            &cancel,
+        )?;
+        // Verify footer anchored tightly to original bottom Y (0.964).
+        let solved_ft = &solved.pages[0].footer_blocks[0];
+        assert!(
+            (solved_ft.normalized_bbox.y1 - 0.964).abs() <= 0.004,
+            "footer must anchor near original bottom Y (0.964), got {:?}",
+            solved_ft.normalized_bbox
+        );
+
+        let emitted = emit_reconstructed_pdf(
+            &solved,
+            Some(&typo),
+            &catalog,
+            None,
+            &PdfEmitConfig::default(),
+            &limits,
+            &cancel,
+        )?;
+        let engine = PdfiumEngine::discover()?;
+        let handle = engine.open_bytes(emitted.pdf_bytes, &limits)?;
+        let extracted = extract_page_text(&engine, &handle, PageIndex(0), &cancel)?;
+
+        assert!(
+            !extracted.full_text.contains("• •") && !extracted.full_text.contains("• -"),
+            "double bullets leaked into emitted PDF: {:?}",
+            extracted.full_text
+        );
+        let bullet_hits = extracted.full_text.matches('•').count();
+        assert_eq!(
+            bullet_hits, 5,
+            "expected all 5 ListItem bullets to emit explicit single '• ' glyphs, got {bullet_hits} in {:?}",
+            extracted.full_text
+        );
+        assert!(
+            extracted
+                .full_text
+                .contains("2 Chapter 1: Introduction and Overview"),
+            "footer text missing or truncated: {:?}",
+            extracted.full_text
+        );
+
+        // Verify hanging indent: '•' sits cleanly left of wrapped/body lines for ListItems,
+        // and footer stays anchored at bottom (`y0 >= 0.94`, `y1 <= 0.98`).
+        let bullet_xs: Vec<f32> = extracted
+            .spans
+            .iter()
+            .filter(|s| s.text.trim_start().starts_with('•'))
+            .map(|s| s.bbox.x0)
+            .collect();
+        let nn_body_span = extracted
+            .spans
+            .iter()
+            .find(|s| s.text.contains("Neural networks"))
+            .ok_or_else(|| DocIntelError::invalid_input("TEST", "missing Neural networks span"))?;
+        assert!(
+            !bullet_xs.is_empty() && nn_body_span.bbox.x0 > bullet_xs[0] + 0.008,
+            "expected explicit hanging indent between '•' (x0={:?}) and bullet body text (x0={:.4})",
+            bullet_xs,
+            nn_body_span.bbox.x0
+        );
+        let ft_span_out = extracted
+            .spans
+            .iter()
+            .find(|s| s.text.contains("Introduction and Overview"))
+            .ok_or_else(|| DocIntelError::invalid_input("TEST", "missing footer span"))?;
+        assert!(
+            ft_span_out.bbox.y0 >= 0.94 && ft_span_out.bbox.y1 <= 0.98,
+            "expected footer anchored cleanly at bottom within y <= 0.98, got {:?}",
+            ft_span_out.bbox
         );
         Ok(())
     }

@@ -509,16 +509,18 @@ fn solve_single_page(
     }
 
     // Partition body blocks into vertical zones, then horizontal column corridors inside each zone,
-    // staying strictly clear of running headers above and running footers below.
+    // staying strictly clear of running headers above and running footers anchored at original bottom Y.
     let header_floor_pt = header_blocks
         .iter()
         .map(|h| h.rect_pt.bottom_pt() + config.min_block_vertical_gap_pt * 0.5)
         .reduce(f32::max);
-    let footer_ceiling_pt = footers_raw
+    let anchored_footer_rects: Vec<BlockRectPt> = footers_raw
         .iter()
-        .map(|f| {
-            bbox_to_rect_pt(&f.bbox, eff_w, eff_h).top_pt - config.min_block_vertical_gap_pt * 0.5
-        })
+        .map(|f| anchor_footer_rect_pt(f, eff_w, eff_h))
+        .collect();
+    let footer_ceiling_pt = anchored_footer_rects
+        .iter()
+        .map(|r| r.top_pt - config.min_block_vertical_gap_pt * 0.5)
         .reduce(f32::min);
     let (zones, mut body_blocks) = partition_and_solve_body(
         &body_raw,
@@ -539,11 +541,16 @@ fn solve_single_page(
 
     let footer_offset = body_offset.saturating_add(u32::try_from(body_blocks.len()).unwrap_or(0));
     let mut footer_blocks = Vec::with_capacity(footers_raw.len());
-    for (idx, blk) in footers_raw.into_iter().enumerate() {
-        let rect = bbox_to_rect_pt(&blk.bbox, eff_w, eff_h);
+    for (idx, (blk, rect)) in footers_raw
+        .into_iter()
+        .zip(anchored_footer_rects)
+        .enumerate()
+    {
         let ord = footer_offset.saturating_add(u32::try_from(idx).unwrap_or(0));
         let mut updated = blk.clone();
+        let norm_bbox = rect_pt_to_normalized_bbox(&rect, eff_w, eff_h)?;
         updated.reading_order = ord;
+        updated.bbox = norm_bbox;
         footer_blocks.push(SolvedBlockPlacement {
             source_reading_order: blk.reading_order,
             solved_reading_order: ord,
@@ -552,7 +559,7 @@ fn solve_single_page(
             zone_column_count: 1,
             is_header_or_footer: true,
             rect_pt: rect,
-            normalized_bbox: blk.bbox,
+            normalized_bbox: norm_bbox,
             wrapped_line_count: 1,
             space_before_pt: 0.0,
             was_reflowed: false,
@@ -570,6 +577,30 @@ fn solve_single_page(
         footer_blocks,
         body_collision_pairs,
     })
+}
+
+fn anchor_footer_rect_pt(blk: &BlockIr, eff_w: f32, eff_h: f32) -> BlockRectPt {
+    let raw = bbox_to_rect_pt(&blk.bbox, eff_w, eff_h);
+    let max_bottom_pt = (eff_h * 0.98).max(16.0);
+    // Anchor at the footer's original bottom Y-coordinate (capped cleanly at `y1 <= 0.98`).
+    let anchored_bottom_pt = raw.bottom_pt().min(max_bottom_pt);
+    let page_scale = if eff_w.max(eff_h) > 1050.0 {
+        (eff_h / 842.0).clamp(1.0, 5.0)
+    } else {
+        1.0
+    };
+    let min_footer_h = 12.0 * page_scale;
+    let footer_h = raw
+        .height_pt
+        .max(min_footer_h)
+        .min((anchored_bottom_pt - eff_h * 0.78).max(8.0));
+    let top_pt = (anchored_bottom_pt - footer_h).max(eff_h * 0.78);
+    BlockRectPt {
+        x_pt: raw.x_pt,
+        top_pt,
+        width_pt: raw.width_pt,
+        height_pt: (anchored_bottom_pt - top_pt).max(8.0),
+    }
 }
 
 fn compute_page_geometry(
@@ -755,6 +786,20 @@ fn partition_and_solve_body(
                 prev_zone_bottom_pt
             };
 
+            let track_list_x_pt = {
+                let mut xs: Vec<f32> = track_items
+                    .iter()
+                    .filter(|&&i| matches!(items[i].blk.kind, BlockKind::ListItem { .. }))
+                    .map(|&i| items[i].rect.x_pt)
+                    .collect();
+                if xs.len() >= 2 {
+                    xs.sort_by(f32::total_cmp);
+                    Some(xs[(xs.len() - 1) / 2])
+                } else {
+                    None
+                }
+            };
+
             for (pos_in_col, item_idx) in track_items.into_iter().enumerate() {
                 let it = &items[item_idx];
                 let orig_rect = it.rect;
@@ -800,10 +845,27 @@ fn partition_and_solve_body(
                     && matches!(it.blk.kind, BlockKind::Heading { .. })
                 {
                     (orig_rect.x_pt, col_right_limit_w.min(max_page_w).max(20.0))
-                } else if matches!(
-                    it.blk.kind,
-                    BlockKind::Paragraph { .. } | BlockKind::ListItem { .. }
-                ) {
+                } else if matches!(it.blk.kind, BlockKind::ListItem { .. }) {
+                    // Align sibling bullets onto a clean shared list column while keeping nested indents distinct.
+                    let aligned_x = match track_list_x_pt {
+                        Some(lx) if (orig_rect.x_pt - lx).abs() <= 24.0 => lx,
+                        _ => orig_rect.x_pt,
+                    };
+                    if (aligned_x - orig_rect.x_pt).abs() > 0.5 {
+                        was_reflowed = true;
+                    }
+                    let list_right_limit = if col_cnt == 1 {
+                        (geom.width_pt - geom.margin_right_pt - aligned_x).max(20.0)
+                    } else {
+                        (next_track_limit - aligned_x).max(20.0)
+                    };
+                    let list_max_page_w = ((geom.width_pt - 2.0) - aligned_x).max(20.0);
+                    let w = (orig_rect.width_pt + 14.0)
+                        .min(list_right_limit)
+                        .min(list_max_page_w)
+                        .max(20.0);
+                    (aligned_x, w)
+                } else if matches!(it.blk.kind, BlockKind::Paragraph { .. }) {
                     (
                         orig_rect.x_pt,
                         (orig_rect.width_pt * 1.06)
