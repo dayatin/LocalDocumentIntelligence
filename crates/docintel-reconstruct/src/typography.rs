@@ -10,12 +10,14 @@ use std::path::Path;
 use crate::ir_builder::is_figure_caption_text;
 use crate::text_blocks::{
     extract_block_ir_plain_text, extract_block_lines, extract_block_plain_text,
-    infer_list_nesting_level, is_caption_text, parse_list_marker,
+    infer_list_nesting_level, is_caption_text, parse_list_marker, FontWeight, SpanWeightHint,
 };
+use docintel_image::{ImageBuffer, PixelFormat};
 use docintel_pdf::ExtractedPageText;
 use docintel_types::ir::{BlockIr, BlockKind, DocumentIr, PageIr, TextSpan};
 use docintel_types::{
-    CancelToken, Confidence, DocIntelError, DocIntelResult, PageIndex, Provenance, ResourceLimits,
+    CancelToken, Confidence, DocIntelError, DocIntelResult, NormalizedBBox, PageIndex, Provenance,
+    ResourceLimits,
 };
 use flate2::write::ZlibEncoder;
 use flate2::Compression;
@@ -273,6 +275,19 @@ pub fn resolve_block_ir_line_runs(
         .map(|r| r.color_rgb)
         .unwrap_or([0.08, 0.10, 0.14]);
     let mut out = Vec::with_capacity(blk.lines.len());
+    let mut bold_words_from_pres = Vec::new();
+    {
+        let mut wi = 0usize;
+        for r in &pres.runs {
+            for _w in r.text.split_whitespace() {
+                if r.is_bold {
+                    bold_words_from_pres.push(wi);
+                }
+                wi += 1;
+            }
+        }
+    }
+    let mut line_word_offset = 0usize;
     for (idx, line) in blk.lines.iter().enumerate() {
         let raw = line.plain_text();
         let trimmed = raw.trim();
@@ -294,13 +309,22 @@ pub fn resolve_block_ir_line_runs(
                 }]
             }
             BlockKind::ListItem { .. } => {
-                if idx == 0 {
+                let base_line_runs = if idx == 0 {
                     let body_txt = parse_list_marker(trimmed)
                         .map(|m| m.content_text)
                         .unwrap_or_else(|| trimmed.to_string());
                     split_lead_in_and_math_runs(&body_txt, pres.base_role, ink_body)
                 } else {
                     split_prose_inline_runs(trimmed, pres.base_role, ink_body)
+                };
+                if bold_words_from_pres.is_empty() {
+                    base_line_runs
+                } else {
+                    apply_bold_word_indices_to_runs(
+                        base_line_runs,
+                        &bold_words_from_pres,
+                        line_word_offset,
+                    )
                 }
             }
             BlockKind::Paragraph { .. } => {
@@ -319,7 +343,16 @@ pub fn resolve_block_ir_line_runs(
                         }]
                     }
                 } else {
-                    split_prose_inline_runs(trimmed, pres.base_role, ink_body)
+                    let base_line_runs = split_prose_inline_runs(trimmed, pres.base_role, ink_body);
+                    if bold_words_from_pres.is_empty() {
+                        base_line_runs
+                    } else {
+                        apply_bold_word_indices_to_runs(
+                            base_line_runs,
+                            &bold_words_from_pres,
+                            line_word_offset,
+                        )
+                    }
                 }
             }
             BlockKind::HeaderFooter { .. } => {
@@ -328,6 +361,11 @@ pub fn resolve_block_ir_line_runs(
             _ => Vec::new(),
         };
         if !line_runs.is_empty() {
+            let mut counted = 0usize;
+            for r in &line_runs {
+                counted += r.text.split_whitespace().count();
+            }
+            line_word_offset += counted;
             out.push(line_runs);
         }
     }
@@ -446,7 +484,12 @@ fn resolve_block_presentation_with_text(
             let font_size_pt = typo
                 .map(|t| t.block_style.font_size_pt)
                 .unwrap_or(body_base);
-            let runs = split_lead_in_and_math_runs(&content, body_role, INK_BODY);
+            let bold_indices: &[usize] =
+                typo.map(|t| t.bold_word_indices.as_slice()).unwrap_or(&[]);
+            let mut runs = split_lead_in_and_math_runs(&content, body_role, INK_BODY);
+            if !bold_indices.is_empty() {
+                runs = apply_bold_word_indices_to_runs(runs, bold_indices, 0);
+            }
             ResolvedBlockPresentation {
                 font_size_pt,
                 base_role: body_role,
@@ -480,7 +523,12 @@ fn resolve_block_presentation_with_text(
             let font_size_pt = typo
                 .map(|t| t.block_style.font_size_pt)
                 .unwrap_or(body_base);
-            let runs = split_prose_inline_runs(&plain, base_role, INK_BODY);
+            let bold_indices: &[usize] =
+                typo.map(|t| t.bold_word_indices.as_slice()).unwrap_or(&[]);
+            let mut runs = split_prose_inline_runs(&plain, base_role, INK_BODY);
+            if !bold_indices.is_empty() {
+                runs = apply_bold_word_indices_to_runs(runs, bold_indices, 0);
+            }
             ResolvedBlockPresentation {
                 font_size_pt,
                 base_role,
@@ -1118,12 +1166,393 @@ pub struct ResolvedBlockTypography {
     /// Subtle character spacing (`Tc`, in PDF points) for coordinate-exact line fit (`13.1.1`).
     #[serde(default)]
     pub character_spacing_pt: f32,
-    /// Horizontal glyph scaling (`Tz`, in percent `92.0..=105.0`) preventing overflow/wrapping drift (`13.1.1`).
+    /// Horizontal glyph scaling (`Tz`, in percent `90.0..=100.0`) preventing overflow/wrapping drift (`13.1.1`, `16.1.2`).
     #[serde(default = "default_horizontal_scale_pct")]
     pub horizontal_scale_pct: f32,
     /// Resolved line-height multiplier (`recommended_line_height_pt / block_style.font_size_pt`).
     #[serde(default = "default_line_height_multiplier")]
     pub line_height_multiplier: f32,
+    /// Word indices (`0..`) within the block recovered as `FontWeight::Bold` (`> 1.25x` page median ink density, `16.2.1`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bold_word_indices: Vec<usize>,
+}
+
+/// Page median foreground ink-density multiplier threshold marking a span/word as bold (`16.2.1`).
+pub const SPAN_BOLD_INK_RATIO: f32 = 1.25;
+
+fn apply_bold_word_indices_to_runs(
+    runs: Vec<InlineTextRun>,
+    bold_word_indices: &[usize],
+    word_offset: usize,
+) -> Vec<InlineTextRun> {
+    if bold_word_indices.is_empty() || runs.is_empty() {
+        return runs;
+    }
+    let mut out: Vec<InlineTextRun> = Vec::with_capacity(runs.len());
+    let mut w_idx = word_offset;
+
+    for r in runs {
+        if r.is_bold || r.is_monospace {
+            let count = r.text.split_whitespace().count();
+            w_idx += count;
+            out.push(r);
+            continue;
+        }
+        let s = r.text.as_str();
+        let bytes = s.as_bytes();
+        let mut pos = 0usize;
+        let mut slice_start = 0usize;
+        let mut active_bold: Option<bool> = None;
+
+        while pos < bytes.len() {
+            while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+                pos += 1;
+            }
+            if pos >= bytes.len() {
+                break;
+            }
+            let w_start = pos;
+            while pos < bytes.len() && !bytes[pos].is_ascii_whitespace() {
+                pos += 1;
+            }
+            let word_is_bold = bold_word_indices.contains(&w_idx);
+            w_idx += 1;
+
+            match active_bold {
+                None => {
+                    active_bold = Some(word_is_bold);
+                }
+                Some(prev_b) if prev_b != word_is_bold => {
+                    let seg = &s[slice_start..w_start];
+                    if !seg.is_empty() {
+                        out.push(InlineTextRun {
+                            text: seg.to_string(),
+                            role: r.role.with_style(prev_b, r.is_italic),
+                            is_bold: prev_b,
+                            is_italic: r.is_italic,
+                            is_monospace: r.is_monospace,
+                            is_underline: r.is_underline,
+                            color_rgb: r.color_rgb,
+                        });
+                    }
+                    slice_start = w_start;
+                    active_bold = Some(word_is_bold);
+                }
+                Some(_) => {}
+            }
+        }
+        if slice_start < s.len() {
+            let tail_bold = active_bold.unwrap_or(r.is_bold);
+            out.push(InlineTextRun {
+                text: s[slice_start..].to_string(),
+                role: r.role.with_style(tail_bold, r.is_italic),
+                is_bold: tail_bold,
+                is_italic: r.is_italic,
+                is_monospace: r.is_monospace,
+                is_underline: r.is_underline,
+                color_rgb: r.color_rgb,
+            });
+        }
+    }
+    out
+}
+
+#[inline]
+fn image_luma_at(img: &ImageBuffer, x: usize, y: usize) -> f32 {
+    let w = img.width as usize;
+    let idx = y * w + x;
+    match img.format {
+        PixelFormat::Gray8 => f32::from(img.data.get(idx).copied().unwrap_or(255)),
+        PixelFormat::Rgb8 => {
+            let off = idx * 3;
+            let r = f32::from(img.data.get(off).copied().unwrap_or(255));
+            let g = f32::from(img.data.get(off + 1).copied().unwrap_or(255));
+            let b = f32::from(img.data.get(off + 2).copied().unwrap_or(255));
+            0.299 * r + 0.587 * g + 0.114 * b
+        }
+        PixelFormat::Rgba8 => {
+            let off = idx * 4;
+            let r = f32::from(img.data.get(off).copied().unwrap_or(255));
+            let g = f32::from(img.data.get(off + 1).copied().unwrap_or(255));
+            let b = f32::from(img.data.get(off + 2).copied().unwrap_or(255));
+            let a = f32::from(img.data.get(off + 3).copied().unwrap_or(255)) / 255.0;
+            (0.299 * r + 0.587 * g + 0.114 * b) * a + 255.0 * (1.0 - a)
+        }
+    }
+}
+
+/// Measures local-background-normalized foreground stroke ink density for one span/word box
+/// (`bbox`), using perimeter paper luminance (`75th` percentile ring) so dark shadow patches never
+/// trigger false bold (`16.2.1`). Returns `Some((ink_density, local_bg_luma, is_shadow_compensated))`.
+#[must_use]
+pub fn measure_span_foreground_ink_density(
+    img: &ImageBuffer,
+    bbox: &NormalizedBBox,
+) -> Option<(f32, f32, bool)> {
+    let iw = img.width as usize;
+    let ih = img.height as usize;
+    if iw < 8 || ih < 8 {
+        return None;
+    }
+
+    let px0 = ((bbox.x0 * (iw as f32)).floor() as usize).min(iw.saturating_sub(1));
+    let py0 = ((bbox.y0 * (ih as f32)).floor() as usize).min(ih.saturating_sub(1));
+    let px1 = ((bbox.x1 * (iw as f32)).ceil() as usize).clamp(px0 + 1, iw);
+    let py1 = ((bbox.y1 * (ih as f32)).ceil() as usize).clamp(py0 + 1, ih);
+    let bw = px1 - px0;
+    let bh = py1 - py0;
+    if bw < 3 || bh < 3 {
+        return None;
+    }
+
+    let pad = (bh / 3).clamp(3, 10);
+    let rx0 = px0.saturating_sub(pad);
+    let ry0 = py0.saturating_sub(pad);
+    let rx1 = (px1 + pad).min(iw);
+    let ry1 = (py1 + pad).min(ih);
+
+    let mut ring_lumas = Vec::new();
+    for y in ry0..ry1 {
+        for x in rx0..rx1 {
+            if x < px0 || x >= px1 || y < py0 || y >= py1 {
+                ring_lumas.push(image_luma_at(img, x, y));
+            }
+        }
+    }
+    if ring_lumas.is_empty() {
+        for y in py0..py1 {
+            for x in px0..px1 {
+                ring_lumas.push(image_luma_at(img, x, y));
+            }
+        }
+    }
+    ring_lumas.sort_by(f32::total_cmp);
+    let p75_idx = ((ring_lumas.len().saturating_sub(1)) * 3) / 4;
+    let local_bg_luma = ring_lumas.get(p75_idx).copied().unwrap_or(255.0);
+    let is_shadow_compensated = local_bg_luma < 225.0;
+    let contrast_thresh = (local_bg_luma * 0.16).clamp(18.0, 48.0);
+
+    let mut fg_count = 0usize;
+    let mut min_ix = px1;
+    let mut max_ix = px0;
+    let mut min_iy = py1;
+    let mut max_iy = py0;
+    for y in py0..py1 {
+        for x in px0..px1 {
+            let luma = image_luma_at(img, x, y);
+            if (local_bg_luma - luma) >= contrast_thresh {
+                fg_count += 1;
+                min_ix = min_ix.min(x);
+                max_ix = max_ix.max(x);
+                min_iy = min_iy.min(y);
+                max_iy = max_iy.max(y);
+            }
+        }
+    }
+    if fg_count < 4 || max_ix <= min_ix || max_iy <= min_iy {
+        return None;
+    }
+
+    let tight_area = ((max_ix - min_ix + 1) * (max_iy - min_iy + 1)).max(1);
+    let density = (fg_count as f32) / (tight_area as f32);
+    // Reject solid dark smudges (> 0.78 fill) or blank paper dust (< 0.04).
+    if !(0.04..=0.78).contains(&density) {
+        return None;
+    }
+    Some((density, local_bg_luma, is_shadow_compensated))
+}
+
+fn is_standalone_list_bullet(tok: &str) -> bool {
+    matches!(tok.trim(), "•" | "-" | "*" | "–" | "·" | "◦" | "▪")
+}
+
+fn word_boxes_for_span(sp: &TextSpan) -> Vec<(String, NormalizedBBox)> {
+    let trimmed = sp.text.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let words: Vec<&str> = trimmed
+        .split_whitespace()
+        .filter(|w| !is_standalone_list_bullet(w))
+        .collect();
+    if words.is_empty() {
+        return Vec::new();
+    }
+    if words.len() == 1 {
+        return vec![(words[0].to_string(), sp.bbox)];
+    }
+
+    let span_w = sp.bbox.width().max(1e-4);
+    let total_chars: usize = words
+        .iter()
+        .map(|w| w.chars().count().max(1) + 1)
+        .sum::<usize>()
+        .saturating_sub(1)
+        .max(1);
+    let mut out = Vec::with_capacity(words.len());
+    let mut cur_ch = 0usize;
+    for w in words {
+        let w_len = w.chars().count().max(1);
+        let f0 = (cur_ch as f32) / (total_chars as f32);
+        let f1 = ((cur_ch + w_len) as f32) / (total_chars as f32);
+        let wx0 = (sp.bbox.x0 + span_w * f0).clamp(0.0, 0.998);
+        let wx1 = (sp.bbox.x0 + span_w * f1).clamp(wx0 + 0.001, 1.0);
+        if let Ok(wb) = NormalizedBBox::new(wx0, sp.bbox.y0, wx1, sp.bbox.y1) {
+            out.push((w.to_string(), wb));
+        }
+        cur_ch += w_len + 1;
+    }
+    out
+}
+
+/// Computes foreground ink density per word/span across one page against the page's median ink
+/// density (`> 1.25x = FontWeight::Bold`) rather than block-level averages (`16.2.1`).
+#[must_use]
+pub fn recover_page_span_bold_weights(
+    page: &PageIr,
+    page_image: &ImageBuffer,
+) -> Vec<SpanWeightHint> {
+    struct RawSample {
+        reading_order: u32,
+        word_index: usize,
+        text: String,
+        ink_density: f32,
+        local_bg_luma: f32,
+        is_shadow_compensated: bool,
+        is_body_cluster: bool,
+    }
+
+    let mut samples = Vec::new();
+    let mut body_densities = Vec::new();
+    let mut all_densities = Vec::new();
+
+    for blk in &page.blocks {
+        let is_body_cluster = matches!(
+            blk.kind,
+            BlockKind::Paragraph { .. } | BlockKind::ListItem { .. }
+        );
+        let is_text = is_body_cluster
+            || matches!(
+                blk.kind,
+                BlockKind::Heading { .. } | BlockKind::HeaderFooter { .. }
+            );
+        if !is_text {
+            continue;
+        }
+
+        let source_spans: Vec<&TextSpan> = if !blk.lines.is_empty() {
+            blk.lines.iter().flat_map(|l| l.spans.iter()).collect()
+        } else {
+            block_spans(blk).iter().collect()
+        };
+
+        let mut word_index = 0usize;
+        for sp in source_spans {
+            for (word_txt, wb) in word_boxes_for_span(sp) {
+                let non_ws_chars = word_txt.chars().filter(|c| !c.is_whitespace()).count();
+                if non_ws_chars >= 2 {
+                    if let Some((density, local_bg_luma, is_shadow)) =
+                        measure_span_foreground_ink_density(page_image, &wb)
+                    {
+                        if is_body_cluster {
+                            body_densities.push(density);
+                        }
+                        all_densities.push(density);
+                        samples.push(RawSample {
+                            reading_order: blk.reading_order,
+                            word_index,
+                            text: word_txt,
+                            ink_density: density,
+                            local_bg_luma,
+                            is_shadow_compensated: is_shadow,
+                            is_body_cluster,
+                        });
+                    }
+                }
+                word_index += 1;
+            }
+        }
+    }
+
+    let mut median_pool = if !body_densities.is_empty() {
+        body_densities
+    } else {
+        all_densities
+    };
+    let Some(page_median) = median_f32(&mut median_pool) else {
+        return Vec::new();
+    };
+    let safe_med = page_median.max(0.01);
+
+    samples
+        .into_iter()
+        .map(|s| {
+            let ratio = s.ink_density / safe_med;
+            let _ = s.is_body_cluster;
+            let weight = if ratio > SPAN_BOLD_INK_RATIO {
+                FontWeight::Bold
+            } else {
+                FontWeight::Regular
+            };
+            SpanWeightHint {
+                page_index: page.index,
+                block_reading_order: s.reading_order,
+                word_index: s.word_index,
+                text: s.text,
+                ink_density: s.ink_density,
+                ratio_to_page_median: ratio,
+                weight,
+                local_bg_luma: s.local_bg_luma,
+                is_shadow_compensated: s.is_shadow_compensated,
+            }
+        })
+        .collect()
+}
+
+/// Estimates document typography alongside per-word/span foreground ink-density bold recovery on
+/// page rasters (`> 1.25x` page median = `FontWeight::Bold`), ensuring section headings and lead-ins
+/// bold accurately without turning shadowed body text bold (`16.2.1`).
+pub fn estimate_document_typography_with_rasters(
+    doc: &DocumentIr,
+    native_pages: &[ExtractedPageText],
+    page_rasters: &[(PageIndex, &ImageBuffer)],
+    catalog: &OflFallbackCatalog,
+    cancel: &CancelToken,
+) -> DocIntelResult<DocumentTypographyMap> {
+    let mut map = estimate_document_typography(doc, native_pages, catalog, cancel)?;
+    if page_rasters.is_empty() {
+        return Ok(map);
+    }
+
+    let raster_by_page: HashMap<u32, &ImageBuffer> =
+        page_rasters.iter().map(|(pi, img)| (pi.0, *img)).collect();
+
+    for page in &doc.pages {
+        let Some(&img) = raster_by_page.get(&page.index.0) else {
+            continue;
+        };
+        let hints = recover_page_span_bold_weights(page, img);
+        let mut bold_by_block: HashMap<u32, Vec<usize>> = HashMap::new();
+        for h in hints {
+            if h.weight == FontWeight::Bold {
+                bold_by_block
+                    .entry(h.block_reading_order)
+                    .or_default()
+                    .push(h.word_index);
+            }
+        }
+        for bt in &mut map.blocks {
+            if bt.page_index == page.index {
+                if let Some(mut indices) = bold_by_block.remove(&bt.reading_order) {
+                    indices.sort_unstable();
+                    indices.dedup();
+                    bt.bold_word_indices = indices;
+                }
+            }
+        }
+    }
+
+    Ok(map)
 }
 
 /// Aggregate counters tracking recovered vs inferred typography across a document.
@@ -1352,6 +1781,7 @@ pub fn estimate_document_typography(
                 character_spacing_pt,
                 horizontal_scale_pct,
                 line_height_multiplier,
+                bold_word_indices: Vec::new(),
             });
         }
     }
@@ -3357,6 +3787,258 @@ mod tests {
                 bt.horizontal_scale_pct
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn stage_16_2_1_span_ink_density_recovers_bold_leadins_and_heading_without_shadow_false_bold(
+    ) -> DocIntelResult<()> {
+        let cancel = CancelToken::new();
+        let catalog = OflFallbackCatalog::with_builtin_ofl_fallbacks()?;
+        let conf = Confidence::new(0.95)?;
+        let img_w = 595u32;
+        let img_h = 842u32;
+        let mut rgb = vec![252u8; (img_w * img_h * 3) as usize];
+
+        // Paint a dark uneven cast shadow across the lower-third paragraph region (`y = 0.72..0.90`)
+        // to ensure local background normalization prevents false bold on shadowed body prose.
+        for y in ((0.72 * img_h as f32) as u32)..((0.90 * img_h as f32) as u32) {
+            for x in 0..img_w {
+                let off = ((y * img_w + x) * 3) as usize;
+                rgb[off] = 128;
+                rgb[off + 1] = 126;
+                rgb[off + 2] = 124;
+            }
+        }
+
+        // Paint synthetic glyph stroke patterns inside word bounding boxes:
+        // regular words (`~21%` ink density), bold words (`~44%` ink density, > 1.25x median).
+        let mut paint_strokes = |bbox: &NormalizedBBox, bold: bool, bg: u8| {
+            let x0 = (bbox.x0 * img_w as f32).round() as u32 + 2;
+            let x1 = ((bbox.x1 * img_w as f32).round() as u32).saturating_sub(2);
+            let y0 = (bbox.y0 * img_h as f32).round() as u32 + 2;
+            let y1 = ((bbox.y1 * img_h as f32).round() as u32).saturating_sub(2);
+            let stroke_w = if bold { 3 } else { 1 };
+            let stride_x = 6u32;
+            let ink = bg.saturating_sub(110).max(18);
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let rx = (x - x0) % stride_x;
+                    let ry = y - y0;
+                    let draw_v = rx < stroke_w;
+                    let draw_h = (ry == 0 || ry + 1 == y1 - y0 || (bold && ry == (y1 - y0) / 2))
+                        && rx < stride_x - 1;
+                    if draw_v || draw_h {
+                        let off = ((y * img_w + x) * 3) as usize;
+                        rgb[off] = ink;
+                        rgb[off + 1] = ink;
+                        rgb[off + 2] = ink;
+                    }
+                }
+            }
+        };
+
+        let page_idx = PageIndex(0);
+        let span = |txt: &str, x0: f32, y0: f32, x1: f32, y1: f32| -> DocIntelResult<TextSpan> {
+            Ok(TextSpan {
+                text: txt.to_string(),
+                bbox: NormalizedBBox::new(x0, y0, x1, y1)?,
+                confidence: conf,
+                provenance: Provenance::RecoveredOcr,
+                is_handwritten: false,
+            })
+        };
+
+        let s_hd = span("Discriminative", 0.10, 0.14, 0.30, 0.17)?;
+        paint_strokes(&s_hd.bbox, true, 252);
+
+        let s_li_lead1 = span("Logistic regression:", 0.12, 0.25, 0.34, 0.275)?;
+        let s_li_body1 = span(
+            "A linear model for classification.",
+            0.35,
+            0.25,
+            0.80,
+            0.275,
+        )?;
+        paint_strokes(&s_li_lead1.bbox, true, 252);
+        paint_strokes(&s_li_body1.bbox, false, 252);
+
+        let s_li_lead2 = span("Neural networks:", 0.12, 0.32, 0.32, 0.345)?;
+        let s_li_body2 = span(
+            "These models stack interconnected layers.",
+            0.33,
+            0.32,
+            0.82,
+            0.345,
+        )?;
+        paint_strokes(&s_li_lead2.bbox, true, 252);
+        paint_strokes(&s_li_body2.bbox, false, 252);
+
+        // Plain body paragraph sitting directly inside the dark cast shadow (`bg=128`):
+        let s_shadow_body = span(
+            "Standard shadowed body prose stays regular weight.",
+            0.10,
+            0.76,
+            0.84,
+            0.785,
+        )?;
+        paint_strokes(&s_shadow_body.bbox, false, 126);
+
+        let mk_block =
+            |order: u32, kind: BlockKind, spans: &[TextSpan]| -> DocIntelResult<BlockIr> {
+                let mut x0 = 1.0f32;
+                let mut y0 = 1.0f32;
+                let mut x1 = 0.0f32;
+                let mut y1 = 0.0f32;
+                for s in spans {
+                    x0 = x0.min(s.bbox.x0);
+                    y0 = y0.min(s.bbox.y0);
+                    x1 = x1.max(s.bbox.x1);
+                    y1 = y1.max(s.bbox.y1);
+                }
+                let b = NormalizedBBox::new(x0, y0, x1, y1)?;
+                Ok(BlockIr {
+                    reading_order: order,
+                    bbox: b,
+                    confidence: conf,
+                    provenance: Provenance::RecoveredOcr,
+                    kind,
+                    lines: vec![docintel_types::ir::TextLine::new(
+                        b,
+                        0,
+                        conf,
+                        spans.to_vec(),
+                    )],
+                })
+            };
+
+        let doc = DocumentIr {
+            schema_version: CURRENT_IR_SCHEMA_VERSION,
+            doc_id: DocumentId("typo-16-2-1".to_string()),
+            metadata: DocumentMetadata::default(),
+            pages: vec![PageIr {
+                index: page_idx,
+                width_pt: 595.0,
+                height_pt: 842.0,
+                rotation_deg: 0,
+                blocks: vec![
+                    mk_block(
+                        0,
+                        BlockKind::Heading {
+                            level: 2,
+                            spans: vec![s_hd.clone()],
+                        },
+                        &[s_hd],
+                    )?,
+                    mk_block(
+                        1,
+                        BlockKind::ListItem {
+                            ordered: false,
+                            spans: vec![s_li_lead1.clone(), s_li_body1.clone()],
+                        },
+                        &[s_li_lead1, s_li_body1],
+                    )?,
+                    mk_block(
+                        2,
+                        BlockKind::Paragraph {
+                            spans: vec![s_li_lead2.clone(), s_li_body2.clone()],
+                        },
+                        &[s_li_lead2, s_li_body2],
+                    )?,
+                    mk_block(
+                        3,
+                        BlockKind::Paragraph {
+                            spans: vec![s_shadow_body.clone()],
+                        },
+                        &[s_shadow_body],
+                    )?,
+                ],
+            }],
+        };
+
+        let img_buf = ImageBuffer::new(img_w, img_h, PixelFormat::Rgb8, rgb, None)?;
+        let weights = recover_page_span_bold_weights(&doc.pages[0], &img_buf);
+        // Verify span-level recovery classified bold lead-in words vs regular tail + shadowed body!
+        let nn_words: Vec<_> = weights
+            .iter()
+            .filter(|w| w.block_reading_order == 2)
+            .collect();
+        assert!(
+            nn_words
+                .iter()
+                .filter(|w| w.text == "Neural" || w.text == "networks:")
+                .all(|w| w.weight == FontWeight::Bold && w.ratio_to_page_median > 1.25),
+            "Neural networks: lead-in spans must be > 1.25x median -> Bold: {nn_words:?}"
+        );
+        assert!(
+            nn_words
+                .iter()
+                .filter(|w| w.text == "These" || w.text == "layers.")
+                .all(|w| w.weight == FontWeight::Regular),
+            "tail body words must stay Regular rather than inheriting block-level bold: {nn_words:?}"
+        );
+        assert!(
+            weights
+                .iter()
+                .filter(|w| w.block_reading_order == 3)
+                .all(|w| w.is_shadow_compensated && w.weight == FontWeight::Regular),
+            "shadowed body prose must normalize local background and stay Regular!"
+        );
+
+        let typo_map = estimate_document_typography_with_rasters(
+            &doc,
+            &[],
+            &[(page_idx, &img_buf)],
+            &catalog,
+            &cancel,
+        )?;
+        let hd_pres = resolve_block_ir_presentation(
+            &doc.pages[0].blocks[0],
+            Some(&typo_map.blocks[0]),
+            0.10,
+            typo_map.body_font_size_pt,
+        );
+        let lr_pres = resolve_block_ir_presentation(
+            &doc.pages[0].blocks[1],
+            Some(&typo_map.blocks[1]),
+            0.10,
+            typo_map.body_font_size_pt,
+        );
+        let nn_pres = resolve_block_ir_presentation(
+            &doc.pages[0].blocks[2],
+            Some(&typo_map.blocks[2]),
+            0.10,
+            typo_map.body_font_size_pt,
+        );
+        let sh_pres = resolve_block_ir_presentation(
+            &doc.pages[0].blocks[3],
+            Some(&typo_map.blocks[3]),
+            0.10,
+            typo_map.body_font_size_pt,
+        );
+
+        assert!(hd_pres.runs.iter().all(|r| r.is_bold));
+        assert!(lr_pres
+            .runs
+            .iter()
+            .any(|r| r.is_bold && r.text.contains("Logistic regression:")));
+        assert!(lr_pres
+            .runs
+            .iter()
+            .any(|r| !r.is_bold && r.text.contains("A linear model")));
+        assert!(nn_pres
+            .runs
+            .iter()
+            .any(|r| r.is_bold && r.text.contains("Neural networks:")));
+        assert!(nn_pres
+            .runs
+            .iter()
+            .any(|r| !r.is_bold && r.text.contains("These models")));
+        assert!(
+            sh_pres.runs.iter().all(|r| !r.is_bold),
+            "shadowed body prose runs must all be Regular: {:?}",
+            sh_pres.runs
+        );
         Ok(())
     }
 }

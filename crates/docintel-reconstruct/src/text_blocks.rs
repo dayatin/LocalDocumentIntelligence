@@ -4,7 +4,7 @@
 //! while preserving atomic span provenance (`RecoveredDirect` / `RecoveredOcr`) and stamping structural
 //! groupings with [`Provenance::InferredLayout`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use docintel_types::ir::{BlockIr, BlockKind, DocumentIr, PageIr, TextLine, TextSpan};
 use docintel_types::{
@@ -13,6 +13,38 @@ use docintel_types::{
 use serde::{Deserialize, Serialize};
 
 use crate::ir_builder::{union_text_span_boxes, validate_document_ir};
+
+/// Discrete typographic weight recovered per word/span against page median foreground ink density (`16.2.1`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum FontWeight {
+    /// Standard regular stroke weight (`400`).
+    Regular,
+    /// Heavy bold stroke weight (`> 1.25x` page median foreground ink density, `700`).
+    Bold,
+}
+
+/// Per-word/span foreground ink-density weight cue fed from raster analysis into semantic text and typography (`16.2.1`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SpanWeightHint {
+    /// Zero-based page index.
+    pub page_index: PageIndex,
+    /// Block reading order before reflow.
+    pub block_reading_order: u32,
+    /// Whitespace-delimited word index inside the block (`0..`).
+    pub word_index: usize,
+    /// Normalized trimmed word/span text.
+    pub text: String,
+    /// Local-background-normalized foreground ink coverage (`0.0..=1.0`).
+    pub ink_density: f32,
+    /// Ratio of `ink_density / page_median_ink_density`.
+    pub ratio_to_page_median: f32,
+    /// Assigned weight (`Bold` when `ratio_to_page_median > 1.25`, else `Regular`).
+    pub weight: FontWeight,
+    /// Estimated local paper luminance (`85th` percentile neighborhood).
+    pub local_bg_luma: f32,
+    /// True when evaluated on a darkened shadow patch (`local_bg_luma < 225.0`).
+    pub is_shadow_compensated: bool,
+}
 
 /// Configuration parameters for semantic text reconstruction (`REQ-REC-002`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -412,6 +444,19 @@ pub fn reconstruct_semantic_text(
     limits: &ResourceLimits,
     cancel: &CancelToken,
 ) -> DocIntelResult<ReconstructedTextResult> {
+    reconstruct_semantic_text_with_bold_signals(doc, config, &[], limits, cancel)
+}
+
+/// Refines a validated [`DocumentIr`] alongside span-level ink-density bold signals (`> 1.25x`
+/// page median = `FontWeight::Bold`), enabling bold section-heading promotion and bullet lead-in
+/// preservation even when OCR drops a bullet marker or font metrics match body height (`16.2.1`).
+pub fn reconstruct_semantic_text_with_bold_signals(
+    doc: &DocumentIr,
+    config: &ReconstructTextConfig,
+    span_weights: &[SpanWeightHint],
+    limits: &ResourceLimits,
+    cancel: &CancelToken,
+) -> DocIntelResult<ReconstructedTextResult> {
     config.validate()?;
     validate_document_ir(doc, limits)?;
     cancel.check("semantic_text_start")?;
@@ -421,6 +466,38 @@ pub fn reconstruct_semantic_text(
         pages_processed: u32::try_from(out_doc.pages.len()).unwrap_or(u32::MAX),
         ..SemanticTextStats::default()
     };
+
+    // Index per-(page, reading_order) span bold profiles once before mutating reading orders.
+    let mut by_block: HashMap<(u32, u32), Vec<&SpanWeightHint>> = HashMap::new();
+    for h in span_weights {
+        by_block
+            .entry((h.page_index.0, h.block_reading_order))
+            .or_default()
+            .push(h);
+    }
+    let mut all_bold_blocks: HashSet<(u32, u32)> = HashSet::new();
+    let mut leadin_bold_blocks: HashSet<(u32, u32)> = HashSet::new();
+    for (&key, hints) in &by_block {
+        if hints.is_empty() {
+            continue;
+        }
+        let bold_cnt = hints
+            .iter()
+            .filter(|h| h.weight == FontWeight::Bold)
+            .count();
+        if (bold_cnt as f32) / (hints.len() as f32) >= 0.80 {
+            all_bold_blocks.insert(key);
+        }
+        let has_leading_bold = hints
+            .iter()
+            .any(|h| h.word_index <= 3 && h.weight == FontWeight::Bold);
+        let tail_regular = hints
+            .iter()
+            .any(|h| h.word_index > 3 && h.weight == FontWeight::Regular);
+        if has_leading_bold && (tail_regular || hints.len() <= 4) {
+            leadin_bold_blocks.insert(key);
+        }
+    }
 
     let body_height_pt = estimate_document_body_height_pt(&out_doc);
     let margin_freqs = if config.detect_headers_footers {
@@ -432,12 +509,25 @@ pub fn reconstruct_semantic_text(
     // Pass 1: per-page header/footer detection, list splitting/promotion, paragraph merging, dehyphenation.
     for page in &mut out_doc.pages {
         cancel.check("semantic_text_page")?;
-        reconstruct_page_blocks(page, body_height_pt, config, &margin_freqs, &mut stats)?;
+        reconstruct_page_blocks(
+            page,
+            body_height_pt,
+            config,
+            &margin_freqs,
+            &leadin_bold_blocks,
+            &mut stats,
+        )?;
     }
 
     // Pass 2: document-wide heading classification and H1..H6 hierarchy leveling.
     cancel.check("semantic_text_headings")?;
-    classify_document_headings(&mut out_doc, body_height_pt, config, &mut stats);
+    classify_document_headings(
+        &mut out_doc,
+        body_height_pt,
+        config,
+        &all_bold_blocks,
+        &mut stats,
+    );
 
     // Final sequential reading_order normalization and strict schema validation.
     for page in &mut out_doc.pages {
@@ -458,6 +548,7 @@ fn reconstruct_page_blocks(
     body_height_pt: f32,
     config: &ReconstructTextConfig,
     margin_freqs: &HashMap<String, usize>,
+    leadin_bold_blocks: &HashSet<(u32, u32)>,
     stats: &mut SemanticTextStats,
 ) -> DocIntelResult<()> {
     let mut blocks = std::mem::take(&mut page.blocks);
@@ -548,6 +639,47 @@ fn reconstruct_page_blocks(
                 after_lists[idx].kind = BlockKind::Paragraph { spans: cloned };
                 stats.list_items_reconstructed = stats.list_items_reconstructed.saturating_sub(1);
             }
+        }
+    }
+
+    // Step 2b: Promote bullet-less definition items (`"Neural networks: These models consist..."`)
+    // that directly continue an unordered bullet list in the same column corridor (`16.2.1`).
+    let mut prev_unordered_list: Option<(f32, f32)> = None;
+    for blk in &mut after_lists {
+        let mut reset_list = true;
+        if let BlockKind::ListItem { ordered: false, .. } = &blk.kind {
+            prev_unordered_list = Some((blk.bbox.x0, blk.bbox.y1));
+            reset_list = false;
+        } else if let BlockKind::Paragraph { spans } = &blk.kind {
+            if let Some((list_x0, prev_y1)) = prev_unordered_list {
+                let txt = extract_block_ir_plain_text(blk);
+                let has_leadin_bold =
+                    leadin_bold_blocks.contains(&(page.index.0, blk.reading_order));
+                let gap = blk.bbox.y0 - prev_y1;
+                let same_list_col =
+                    blk.bbox.x0 >= list_x0 - 0.025 && blk.bbox.x0 <= list_x0 + 0.065;
+                if gap <= 0.06
+                    && same_list_col
+                    && (starts_with_list_definition_lead_in(&txt)
+                        || (has_leadin_bold && txt.contains(": ")))
+                {
+                    let cloned = spans.clone();
+                    blk.kind = BlockKind::ListItem {
+                        ordered: false,
+                        spans: cloned,
+                    };
+                    if config.mark_inferred_layout_blocks {
+                        blk.provenance = Provenance::InferredLayout;
+                    }
+                    stats.list_items_reconstructed =
+                        stats.list_items_reconstructed.saturating_add(1);
+                    prev_unordered_list = Some((blk.bbox.x0, blk.bbox.y1));
+                    reset_list = false;
+                }
+            }
+        }
+        if reset_list {
+            prev_unordered_list = None;
         }
     }
 
@@ -1177,6 +1309,7 @@ fn classify_document_headings(
     doc: &mut DocumentIr,
     body_height_pt: f32,
     config: &ReconstructTextConfig,
+    all_bold_blocks: &HashSet<(u32, u32)>,
     stats: &mut SemanticTextStats,
 ) {
     // First pass: collect candidate blocks (both existing Headings and short Paragraph promotions),
@@ -1202,6 +1335,7 @@ fn classify_document_headings(
             let lines = extract_block_lines(blk);
             let text = join_lines_plain_text(&lines);
             let h_pt = representative_span_height_pt(spans, page.height_pt);
+            let is_all_bold = all_bold_blocks.contains(&(page.index.0, blk.reading_order));
 
             let promote = if is_existing_heading {
                 true
@@ -1212,6 +1346,7 @@ fn classify_document_headings(
                     h_pt,
                     body_height_pt,
                     prev_is_list || next_is_list,
+                    is_all_bold,
                     config,
                 )
             };
@@ -1256,6 +1391,7 @@ fn classify_document_headings(
             let lines = extract_block_lines(blk);
             let text = join_lines_plain_text(&lines);
             let h_pt = representative_span_height_pt(&spans_ref, page.height_pt);
+            let is_all_bold = all_bold_blocks.contains(&(page.index.0, blk.reading_order));
             let promote = is_existing_heading
                 || is_heading_candidate(
                     &text,
@@ -1263,6 +1399,7 @@ fn classify_document_headings(
                     h_pt,
                     body_height_pt,
                     list_neighbor[b_idx],
+                    is_all_bold,
                     config,
                 );
 
@@ -1277,6 +1414,9 @@ fn classify_document_headings(
                 &size_tiers,
                 p_idx == 0 && b_idx == 0 && total_pages >= 1,
             );
+            if is_all_bold && level > 3 {
+                level = 3;
+            }
             if config.smooth_heading_hierarchy
                 && dotted_section_depth(&text).is_none()
                 && level > prev_level.saturating_add(1)
@@ -1298,12 +1438,43 @@ fn classify_document_headings(
     }
 }
 
+fn starts_with_list_definition_lead_in(text: &str) -> bool {
+    let trimmed = text.trim();
+    let Some(colon_idx) = trimmed.find(':') else {
+        return false;
+    };
+    let prefix = trimmed[..colon_idx].trim();
+    let rest = &trimmed[colon_idx + 1..];
+    if !rest.starts_with(' ') || rest.split_whitespace().count() < 2 {
+        return false;
+    }
+    if prefix.is_empty()
+        || prefix.chars().count() > 48
+        || prefix.contains('.')
+        || prefix.contains("http")
+        || is_caption_text(trimmed)
+        || matches!(
+            prefix,
+            "Note" | "Tip" | "Warning" | "Important" | "Caution" | "Example"
+        )
+    {
+        return false;
+    }
+    let words: Vec<&str> = prefix.split_whitespace().collect();
+    (1..=4).contains(&words.len())
+        && words
+            .first()
+            .and_then(|w| w.chars().next())
+            .is_some_and(|c| c.is_uppercase())
+}
+
 fn is_heading_candidate(
     text: &str,
     line_count: usize,
     h_pt: f32,
     body_height_pt: f32,
     has_list_neighbor: bool,
+    is_all_bold: bool,
     config: &ReconstructTextConfig,
 ) -> bool {
     let trimmed = text.trim();
@@ -1356,16 +1527,16 @@ fn is_heading_candidate(
     }
 
     // Promote compact standalone mixed-case section titles (`"GenAI overview"`, `"Discriminative"`)
-    // that lack terminal sentence punctuation and sit clear of list items.
-    if !has_list_neighbor
-        && line_count == 1
-        && words.len() <= 5
-        && trimmed.chars().count() <= 48
+    // backed by either isolated standalone position or per-span ink-density bold weight (`> 1.25x`).
+    if line_count == 1
+        && words.len() <= 6
+        && trimmed.chars().count() <= 54
         && !ends_with_sentence_terminal(trimmed)
         && !matches!(trimmed.chars().last(), Some(',' | ';' | ':' | ')'))
-        && ratio >= 0.96
         && trimmed.chars().next().is_some_and(|c| c.is_uppercase())
         && trimmed.chars().any(|c| c.is_lowercase())
+        && ((!has_list_neighbor && words.len() <= 5 && ratio >= 0.96)
+            || (is_all_bold && ratio >= 0.88))
     {
         return true;
     }
@@ -2624,6 +2795,162 @@ mod tests {
         assert_eq!(blocks[2].lines.len(), 1);
         assert_eq!(blocks[1].lines[0].plain_text(), "• First bullet item");
         assert_eq!(blocks[2].lines[0].plain_text(), "• Second bullet item");
+        Ok(())
+    }
+
+    #[test]
+    fn stage_16_2_1_bold_weight_signals_promote_section_heading_and_missed_bullet_leadin(
+    ) -> DocIntelResult<()> {
+        let limits = ResourceLimits::default();
+        let cancel = CancelToken::new();
+        let conf = Confidence::new(0.95)?;
+        let page_idx = PageIndex(0);
+
+        let mk_blk = |order: u32,
+                      text: &str,
+                      x0: f32,
+                      y0: f32,
+                      x1: f32,
+                      y1: f32|
+         -> DocIntelResult<BlockIr> {
+            let b = NormalizedBBox::new(x0, y0, x1, y1)?;
+            let sp = TextSpan {
+                text: text.to_string(),
+                bbox: b,
+                confidence: conf,
+                provenance: Provenance::RecoveredOcr,
+                is_handwritten: false,
+            };
+            Ok(BlockIr {
+                reading_order: order,
+                bbox: b,
+                confidence: conf,
+                provenance: Provenance::RecoveredOcr,
+                kind: BlockKind::Paragraph {
+                    spans: vec![sp.clone()],
+                },
+                lines: vec![TextLine::new(b, 0, conf, vec![sp])],
+            })
+        };
+
+        let doc = DocumentIr {
+            schema_version: CURRENT_IR_SCHEMA_VERSION,
+            doc_id: DocumentId("tb-16-2-1".to_string()),
+            metadata: DocumentMetadata::default(),
+            pages: vec![PageIr {
+                index: page_idx,
+                width_pt: 595.0,
+                height_pt: 842.0,
+                rotation_deg: 0,
+                blocks: vec![
+                    // Body-height bold section subheading near a list (`15 pt` height == body).
+                    mk_blk(0, "Discriminative", 0.10, 0.25, 0.30, 0.268)?,
+                    mk_blk(
+                        1,
+                        "Discriminative models classify data based on conditional features.",
+                        0.10,
+                        0.30,
+                        0.88,
+                        0.319,
+                    )?,
+                    mk_blk(
+                        2,
+                        "• Logistic regression: A linear model predicting outcome probability.",
+                        0.12,
+                        0.38,
+                        0.88,
+                        0.398,
+                    )?,
+                    // Dropped bullet symbol before lead-in `"Neural networks:"`:
+                    mk_blk(
+                        3,
+                        "Neural networks: These models consist of layers of interconnected neurons.",
+                        0.14,
+                        0.44,
+                        0.88,
+                        0.458,
+                    )?,
+                ],
+            }],
+        };
+
+        let signals = vec![
+            SpanWeightHint {
+                page_index: page_idx,
+                block_reading_order: 0,
+                word_index: 0,
+                text: "Discriminative".to_string(),
+                ink_density: 0.42,
+                ratio_to_page_median: 1.45,
+                weight: FontWeight::Bold,
+                local_bg_luma: 250.0,
+                is_shadow_compensated: false,
+            },
+            SpanWeightHint {
+                page_index: page_idx,
+                block_reading_order: 3,
+                word_index: 0,
+                text: "Neural".to_string(),
+                ink_density: 0.41,
+                ratio_to_page_median: 1.41,
+                weight: FontWeight::Bold,
+                local_bg_luma: 128.0,
+                is_shadow_compensated: true,
+            },
+            SpanWeightHint {
+                page_index: page_idx,
+                block_reading_order: 3,
+                word_index: 1,
+                text: "networks:".to_string(),
+                ink_density: 0.41,
+                ratio_to_page_median: 1.41,
+                weight: FontWeight::Bold,
+                local_bg_luma: 128.0,
+                is_shadow_compensated: true,
+            },
+            SpanWeightHint {
+                page_index: page_idx,
+                block_reading_order: 3,
+                word_index: 2,
+                text: "These".to_string(),
+                ink_density: 0.29,
+                ratio_to_page_median: 1.00,
+                weight: FontWeight::Regular,
+                local_bg_luma: 128.0,
+                is_shadow_compensated: true,
+            },
+        ];
+
+        let res = reconstruct_semantic_text_with_bold_signals(
+            &doc,
+            &ReconstructTextConfig::default(),
+            &signals,
+            &limits,
+            &cancel,
+        )?;
+        let out_blocks = &res.document.pages[0].blocks;
+        assert!(
+            matches!(out_blocks[0].kind, BlockKind::Heading { .. }),
+            "all-bold section title must promote to Heading: {:?}",
+            out_blocks[0].kind
+        );
+        assert!(
+            matches!(out_blocks[1].kind, BlockKind::Paragraph { .. }),
+            "body prose must stay Paragraph: {:?}",
+            out_blocks[1].kind
+        );
+        assert!(matches!(
+            out_blocks[2].kind,
+            BlockKind::ListItem { ordered: false, .. }
+        ));
+        assert!(
+            matches!(
+                out_blocks[3].kind,
+                BlockKind::ListItem { ordered: false, .. }
+            ),
+            "missed-bullet definition lead-in following list must recover as ListItem: {:?}",
+            out_blocks[3].kind
+        );
         Ok(())
     }
 }
