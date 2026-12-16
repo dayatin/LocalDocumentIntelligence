@@ -15,8 +15,8 @@ use docintel_core::image::{
 };
 use docintel_core::ocr::{
     build_class_map_from_labels, build_ocr_pipeline_diagnostics, remap_page_result_to_post_deskew,
-    remap_page_result_to_source, DetectedLayoutRegion, LayoutDetectorConfig, OcrEngine, OcrOptions,
-    OnnxLayoutDetector,
+    remap_page_result_to_source, DetectedLayoutRegion, DiagnosticOverlayBox, LayoutDetectorConfig,
+    OcrEngine, OcrOptions, OcrPipelineDiagnostics, OnnxLayoutDetector, PageOcrResult,
 };
 use docintel_core::pdf::{
     extract_page_images, extract_page_text, read_pdf_file_bounded, ExtractedImageObject, PdfEngine,
@@ -812,6 +812,140 @@ pub(crate) fn run_reconstruction_pipeline(
         json_diff_report,
         elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
     })
+}
+
+/// Appends reconstructed sub-page `figure` and `table` overlays into `diag.visual_overlays` in
+/// unified `post_deskew_pre_crop_norm` coordinates for Viewer diagnostic overlay inspection (`13.2.1`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn append_reconstructed_figure_and_table_overlays(
+    diag: &mut OcrPipelineDiagnostics,
+    page_index: u32,
+    w_pt: f64,
+    h_pt: f64,
+    post_deskew_ocr: &PageOcrResult,
+    stream_a_visual: Option<&ImageBuffer>,
+    geometry_transform: &PageGeometryTransform,
+    models_dir: Option<&str>,
+    limits: &ResourceLimits,
+    cancel: &CancelToken,
+) {
+    let mut builder = match DocumentIrBuilder::new(
+        DocumentId("diag-overlay".to_string()),
+        DocumentMetadata::default(),
+        IrBuildConfig::default(),
+        *limits,
+    ) {
+        Ok(b) => b,
+        Err(_) => return,
+    };
+    let (out_w, out_h) = match geometry_transform.coarse_rotation_deg {
+        90 | 270 => (h_pt, w_pt),
+        _ => (w_pt, h_pt),
+    };
+    if builder
+        .add_page(PageIrSource::OcrScan {
+            page_index: PageIndex(page_index),
+            width_pt: out_w.max(64.0) as f32,
+            height_pt: out_h.max(64.0) as f32,
+            rotation_deg: 0,
+            ocr: post_deskew_ocr.clone(),
+        })
+        .is_err()
+    {
+        return;
+    }
+    let Ok(raw_ir) = builder.build(cancel) else {
+        return;
+    };
+    let Ok(mut sem_doc) =
+        reconstruct_semantic_text(&raw_ir, &ReconstructTextConfig::default(), limits, cancel)
+            .map(|r| r.document)
+    else {
+        return;
+    };
+
+    let media_cfg = PreserveMediaConfig::default();
+    let _ = normalize_document_tables(&mut sem_doc, &media_cfg, cancel);
+
+    if let Some(stream_a) = stream_a_visual {
+        if let Ok(temp_mgr) =
+            TempWorkspaceManager::new(std::env::temp_dir().join("docintel_diag_tmp"))
+        {
+            if let Ok(temp_dir) = temp_mgr.create_workspace("diag") {
+                let blob_dir = temp_dir.path().join("blobs");
+                if let Ok(store) = BlobStore::open(&blob_dir) {
+                    let sources = vec![(PageIndex(page_index), stream_a.clone())];
+                    let hints_map =
+                        try_detect_layout_hints_for_pages(models_dir, &sources, limits, cancel);
+                    let hints = hints_map
+                        .get(&PageIndex(page_index))
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[]);
+                    let mut crop_doc = sem_doc.clone();
+                    for blk in crop_doc.pages.iter_mut().flat_map(|p| p.blocks.iter_mut()) {
+                        if let Ok(mapped) = PageGeometryTransform::map_bbox_with_matrix(
+                            blk.bbox,
+                            &geometry_transform.post_deskew_to_crop_norm,
+                        ) {
+                            blk.bbox = mapped;
+                        }
+                    }
+                    if let Ok(cropped_figs) = detect_and_crop_page_diagrams_with_hints(
+                        &mut crop_doc,
+                        PageIndex(page_index),
+                        stream_a,
+                        &store,
+                        hints,
+                        &media_cfg,
+                        limits,
+                        cancel,
+                    ) {
+                        for (fig_idx, fig) in cropped_figs.iter().enumerate() {
+                            if is_full_page_scan_bbox(&fig.bbox) {
+                                continue;
+                            }
+                            let mapped = PageGeometryTransform::map_bbox_with_matrix(
+                                fig.bbox,
+                                &geometry_transform.crop_to_post_deskew_norm,
+                            )
+                            .unwrap_or(fig.bbox);
+                            diag.visual_overlays.push(DiagnosticOverlayBox {
+                                label: format!("Fig {}", fig_idx + 1),
+                                role: "figure".to_string(),
+                                reading_order: u32::try_from(fig_idx).unwrap_or(0),
+                                x0: mapped.x0,
+                                y0: mapped.y0,
+                                x1: mapped.x1,
+                                y1: mapped.y1,
+                                confidence: 0.90,
+                                tag: format!("visual_asset {}x{}", fig.width_px, fig.height_px),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(page) = sem_doc.pages.first() {
+        let mut tbl_idx = 0u32;
+        for blk in &page.blocks {
+            if let BlockKind::Table { rows, cols, .. } = &blk.kind {
+                tbl_idx = tbl_idx.saturating_add(1);
+                diag.visual_overlays.push(DiagnosticOverlayBox {
+                    label: format!("T{tbl_idx}"),
+                    role: "table".to_string(),
+                    reading_order: blk.reading_order,
+                    x0: blk.bbox.x0,
+                    y0: blk.bbox.y0,
+                    x1: blk.bbox.x1,
+                    y1: blk.bbox.y1,
+                    confidence: blk.confidence.value(),
+                    tag: format!("{rows}x{cols} table"),
+                });
+            }
+        }
+    }
 }
 
 #[cfg(test)]

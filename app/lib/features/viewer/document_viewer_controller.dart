@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -40,6 +42,265 @@ enum ViewerAnnotationTool {
   ink,
   box,
   redact,
+}
+
+/// Active canvas display mode in [DocumentViewerScreen] (`Stage 13.2.1`).
+enum ViewerCanvasMode {
+  originalScan,
+  enhancedScan,
+  cleanDigital,
+}
+
+/// Row-major 3x3 projective matrix mapping `[0..1]` page coordinates (`Stage 13.2.1`).
+class ViewerProjectiveMatrix {
+  const ViewerProjectiveMatrix(this.entries);
+
+  final List<double> entries;
+
+  static const ViewerProjectiveMatrix identity = ViewerProjectiveMatrix(<double>[
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+  ]);
+
+  static ViewerProjectiveMatrix? fromJson(Object? raw) {
+    if (raw is Map<String, dynamic>) {
+      final Object? rawEntries = raw['entries'];
+      if (rawEntries is List<dynamic> && rawEntries.length == 9) {
+        final List<double> parsed = rawEntries
+            .map((Object? e) => e is num ? e.toDouble() : double.nan)
+            .toList(growable: false);
+        if (parsed.every((double v) => v.isFinite)) {
+          return ViewerProjectiveMatrix(parsed);
+        }
+      }
+    }
+    return null;
+  }
+
+  ui.Offset transformPoint(double x, double y) {
+    if (entries.length != 9) {
+      return ui.Offset(x.clamp(0.0, 1.0), y.clamp(0.0, 1.0));
+    }
+    final double w = entries[6] * x + entries[7] * y + entries[8];
+    if (!w.isFinite || w.abs() < 1e-9) {
+      return ui.Offset(x.clamp(0.0, 1.0), y.clamp(0.0, 1.0));
+    }
+    final double px = (entries[0] * x + entries[1] * y + entries[2]) / w;
+    final double py = (entries[3] * x + entries[4] * y + entries[5]) / w;
+    return ui.Offset(
+      px.isFinite ? px.clamp(0.0, 1.0) : x.clamp(0.0, 1.0),
+      py.isFinite ? py.clamp(0.0, 1.0) : y.clamp(0.0, 1.0),
+    );
+  }
+
+  /// Maps an axis-aligned normalized `[0..1]` box across coordinate spaces.
+  ui.Rect projectNormBox({
+    required double x0,
+    required double y0,
+    required double x1,
+    required double y1,
+  }) {
+    final List<ui.Offset> corners = <ui.Offset>[
+      transformPoint(x0, y0),
+      transformPoint(x1, y0),
+      transformPoint(x0, y1),
+      transformPoint(x1, y1),
+    ];
+    double minX = corners.first.dx;
+    double maxX = corners.first.dx;
+    double minY = corners.first.dy;
+    double maxY = corners.first.dy;
+    for (final ui.Offset pt in corners.skip(1)) {
+      minX = math.min(minX, pt.dx);
+      maxX = math.max(maxX, pt.dx);
+      minY = math.min(minY, pt.dy);
+      maxY = math.max(maxY, pt.dy);
+    }
+    return ui.Rect.fromLTRB(
+      minX.clamp(0.0, 1.0),
+      minY.clamp(0.0, 1.0),
+      math.max(minX, maxX).clamp(0.0, 1.0),
+      math.max(minY, maxY).clamp(0.0, 1.0),
+    );
+  }
+}
+
+/// Normalized `[0..1]` diagnostic overlay box returned by Rust OCR/layout diagnostics.
+class ViewerDiagnosticOverlay {
+  const ViewerDiagnosticOverlay({
+    required this.label,
+    required this.role,
+    required this.readingOrder,
+    required this.x0,
+    required this.y0,
+    required this.x1,
+    required this.y1,
+    required this.confidence,
+    required this.tag,
+  });
+
+  final String label;
+  final String role;
+  final int readingOrder;
+  final double x0;
+  final double y0;
+  final double x1;
+  final double y1;
+  final double confidence;
+  final String tag;
+
+  bool get isOcrLineRole => role == 'ocr_line' || role == 'dbnet_polygon';
+  bool get isLayoutRegionRole => role == 'layout_block';
+  bool get isFigureRole => role == 'figure';
+  bool get isTableRole => role == 'table';
+
+  static ViewerDiagnosticOverlay? fromJson(Object? raw) {
+    if (raw is! Map<String, dynamic>) {
+      return null;
+    }
+    final num? x0 = raw['x0'] as num?;
+    final num? y0 = raw['y0'] as num?;
+    final num? x1 = raw['x1'] as num?;
+    final num? y1 = raw['y1'] as num?;
+    if (x0 == null || y0 == null || x1 == null || y1 == null) {
+      return null;
+    }
+    return ViewerDiagnosticOverlay(
+      label: (raw['label'] as String?) ?? '',
+      role: (raw['role'] as String?) ?? 'ocr_line',
+      readingOrder: (raw['reading_order'] as num?)?.toInt() ?? 0,
+      x0: x0.toDouble(),
+      y0: y0.toDouble(),
+      x1: x1.toDouble(),
+      y1: y1.toDouble(),
+      confidence: (raw['confidence'] as num?)?.toDouble() ?? 1.0,
+      tag: (raw['tag'] as String?) ?? '',
+    );
+  }
+}
+
+/// Parsed page-level OCR, layout, visual, and projective coordinate diagnostics.
+class ViewerOcrDiagnostics {
+  const ViewerOcrDiagnostics({
+    required this.pageIndex,
+    required this.coordinateSpace,
+    required this.roundTripMaxErrorPx,
+    required this.coarseRotationDeg,
+    required this.deskewAngleDeg,
+    required this.stagesExecuted,
+    this.cropBounds,
+    this.postDeskewToCrop,
+    this.postDeskewToSource,
+    this.overlays = const <ViewerDiagnosticOverlay>[],
+  });
+
+  final int pageIndex;
+  final String coordinateSpace;
+  final double roundTripMaxErrorPx;
+  final int coarseRotationDeg;
+  final double deskewAngleDeg;
+  final List<String> stagesExecuted;
+  final FfiNormalizedBox? cropBounds;
+  final ViewerProjectiveMatrix? postDeskewToCrop;
+  final ViewerProjectiveMatrix? postDeskewToSource;
+  final List<ViewerDiagnosticOverlay> overlays;
+
+  /// Projects a diagnostic box (already in `post_deskew_pre_crop_norm`) into [mode] space.
+  ui.Rect projectBoxForMode(
+    ViewerDiagnosticOverlay overlay,
+    ViewerCanvasMode mode,
+  ) {
+    final ViewerProjectiveMatrix matrix = switch (mode) {
+      ViewerCanvasMode.originalScan =>
+        postDeskewToSource ?? ViewerProjectiveMatrix.identity,
+      ViewerCanvasMode.enhancedScan || ViewerCanvasMode.cleanDigital =>
+        postDeskewToCrop ?? ViewerProjectiveMatrix.identity,
+    };
+    return matrix.projectNormBox(
+      x0: overlay.x0,
+      y0: overlay.y0,
+      x1: overlay.x1,
+      y1: overlay.y1,
+    );
+  }
+
+  static ViewerOcrDiagnostics? tryParseJson(
+    String rawJson, {
+    required int fallbackPageIndex,
+  }) {
+    final String trimmed = rawJson.trim();
+    if (trimmed.isEmpty || trimmed == '{}') {
+      return null;
+    }
+    try {
+      final Object? decoded = jsonDecode(trimmed);
+      if (decoded is! Map<String, dynamic>) {
+        return null;
+      }
+      final Map<String, dynamic>? geom =
+          decoded['geometry_transform'] as Map<String, dynamic>?;
+      final Map<String, dynamic>? cropJson =
+          geom?['crop_bounds'] as Map<String, dynamic>?;
+      FfiNormalizedBox? cropBounds;
+      if (cropJson != null &&
+          cropJson['x0'] is num &&
+          cropJson['y0'] is num &&
+          cropJson['x1'] is num &&
+          cropJson['y1'] is num) {
+        cropBounds = FfiNormalizedBox(
+          x0: (cropJson['x0'] as num).toDouble(),
+          y0: (cropJson['y0'] as num).toDouble(),
+          x1: (cropJson['x1'] as num).toDouble(),
+          y1: (cropJson['y1'] as num).toDouble(),
+        );
+      }
+      final List<ViewerDiagnosticOverlay> overlays = <ViewerDiagnosticOverlay>[];
+      final Object? rawOverlays = decoded['visual_overlays'];
+      if (rawOverlays is List<dynamic>) {
+        for (final Object? item in rawOverlays) {
+          final ViewerDiagnosticOverlay? parsed =
+              ViewerDiagnosticOverlay.fromJson(item);
+          if (parsed != null) {
+            overlays.add(parsed);
+          }
+        }
+      }
+      final List<String> stages = <String>[];
+      final Object? rawStages = decoded['preprocessing_stages'];
+      if (rawStages is List<dynamic>) {
+        for (final Object? item in rawStages) {
+          if (item is String && item.isNotEmpty) {
+            stages.add(item);
+          }
+        }
+      }
+      return ViewerOcrDiagnostics(
+        pageIndex: (decoded['page_index'] as num?)?.toInt() ?? fallbackPageIndex,
+        coordinateSpace:
+            (decoded['coordinate_space'] as String?) ?? 'post_deskew_pre_crop_norm',
+        roundTripMaxErrorPx:
+            (decoded['round_trip_max_error_px'] as num?)?.toDouble() ?? 0.0,
+        coarseRotationDeg: (geom?['coarse_rotation_deg'] as num?)?.toInt() ?? 0,
+        deskewAngleDeg: (geom?['deskew_angle_deg'] as num?)?.toDouble() ?? 0.0,
+        stagesExecuted: stages,
+        cropBounds: cropBounds,
+        postDeskewToCrop:
+            ViewerProjectiveMatrix.fromJson(geom?['post_deskew_to_crop_norm']),
+        postDeskewToSource:
+            ViewerProjectiveMatrix.fromJson(geom?['post_deskew_to_source_norm']),
+        overlays: overlays,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
 }
 
 /// Abstract backend interface decouples [DocumentViewerController] for FFI and unit testing.
@@ -115,6 +376,29 @@ abstract class PdfViewerBackend {
     required String path,
     required int pageIndex,
   });
+  Future<String> inspectOcrPipelineDiagnostics({
+    required String path,
+    String? workspaceDir,
+    required String modelsDir,
+    required int pageIndex,
+    List<String> languages = const <String>['en'],
+    int dpi = 150,
+    bool includeDocumentIrSnapshot = false,
+  }) async =>
+      '{}';
+  Future<FfiEnhancedScanPageResult?> renderEnhancedScanPage({
+    required String path,
+    String? workspaceDir,
+    String? modelsDir,
+    required int pageIndex,
+    List<String> languages = const <String>['en'],
+    int dpi = 150,
+    int maxWidthPx = 1240,
+    int maxHeightPx = 2200,
+    bool runOcrIfMissing = false,
+    String? dstSearchablePdfPath,
+  }) async =>
+      null;
   Future<FfiOcrEngineStatus> getOcrEngineStatus({
     required String modelsDir,
   });
@@ -496,6 +780,52 @@ class FfiPdfViewerBackend implements PdfViewerBackend {
       );
 
   @override
+  Future<String> inspectOcrPipelineDiagnostics({
+    required String path,
+    String? workspaceDir,
+    required String modelsDir,
+    required int pageIndex,
+    List<String> languages = const <String>['en'],
+    int dpi = 150,
+    bool includeDocumentIrSnapshot = false,
+  }) =>
+      _ffi.inspectOcrPipelineDiagnostics(
+        path: path,
+        workspaceDir: workspaceDir,
+        modelsDir: modelsDir,
+        pageIndex: pageIndex,
+        languages: languages,
+        dpi: dpi,
+        includeDocumentIrSnapshot: includeDocumentIrSnapshot,
+      );
+
+  @override
+  Future<FfiEnhancedScanPageResult?> renderEnhancedScanPage({
+    required String path,
+    String? workspaceDir,
+    String? modelsDir,
+    required int pageIndex,
+    List<String> languages = const <String>['en'],
+    int dpi = 150,
+    int maxWidthPx = 1240,
+    int maxHeightPx = 2200,
+    bool runOcrIfMissing = false,
+    String? dstSearchablePdfPath,
+  }) =>
+      _ffi.renderEnhancedScanPage(
+        path: path,
+        workspaceDir: workspaceDir,
+        modelsDir: modelsDir,
+        pageIndex: pageIndex,
+        languages: languages,
+        dpi: dpi,
+        maxWidthPx: maxWidthPx,
+        maxHeightPx: maxHeightPx,
+        runOcrIfMissing: runOcrIfMissing,
+        dstSearchablePdfPath: dstSearchablePdfPath,
+      );
+
+  @override
   Future<FfiPdfRedactionResult> applyPdfRedactions({
     required String srcPath,
     required String dstPath,
@@ -844,6 +1174,17 @@ class DocumentViewerState {
     this.showCleanDigitalView = false,
     this.cleanDigitalPageImage,
     this.cleanDigitalPageIndex,
+    this.canvasMode = ViewerCanvasMode.originalScan,
+    this.enhancedScanPageImage,
+    this.enhancedScanPageIndex,
+    this.enhancedScanMeta,
+    this.pipelineDiagnostics,
+    this.isLoadingDiagnostics = false,
+    this.showDiagOcrLines = false,
+    this.showDiagLayoutRegions = false,
+    this.showDiagFigures = false,
+    this.showDiagTables = false,
+    this.showDiagTransformHud = false,
     this.localAiReport,
     this.localAiStatusMessage,
     this.localAiTranslateSource,
@@ -911,11 +1252,33 @@ class DocumentViewerState {
   final bool showCleanDigitalView;
   final ui.Image? cleanDigitalPageImage;
   final int? cleanDigitalPageIndex;
+  final ViewerCanvasMode canvasMode;
+  final ui.Image? enhancedScanPageImage;
+  final int? enhancedScanPageIndex;
+  final FfiEnhancedScanPageResult? enhancedScanMeta;
+  final ViewerOcrDiagnostics? pipelineDiagnostics;
+  final bool isLoadingDiagnostics;
+  final bool showDiagOcrLines;
+  final bool showDiagLayoutRegions;
+  final bool showDiagFigures;
+  final bool showDiagTables;
+  final bool showDiagTransformHud;
 
   bool get hasActiveCleanDigitalPage =>
-      showCleanDigitalView &&
+      (canvasMode == ViewerCanvasMode.cleanDigital || showCleanDigitalView) &&
       cleanDigitalPageImage != null &&
       cleanDigitalPageIndex == currentPageIndex;
+
+  bool get hasActiveEnhancedScanPage =>
+      canvasMode == ViewerCanvasMode.enhancedScan &&
+      enhancedScanPageImage != null &&
+      enhancedScanPageIndex == currentPageIndex;
+
+  bool get hasAnyDiagOverlayEnabled =>
+      showDiagOcrLines ||
+      showDiagLayoutRegions ||
+      showDiagFigures ||
+      showDiagTables;
   final FfiLocalAiReport? localAiReport;
   final String? localAiStatusMessage;
   final String? localAiTranslateSource;
@@ -1036,6 +1399,19 @@ class DocumentViewerState {
     ui.Image? cleanDigitalPageImage,
     int? cleanDigitalPageIndex,
     bool clearCleanDigitalPage = false,
+    ViewerCanvasMode? canvasMode,
+    ui.Image? enhancedScanPageImage,
+    int? enhancedScanPageIndex,
+    bool clearEnhancedScanPage = false,
+    FfiEnhancedScanPageResult? enhancedScanMeta,
+    ViewerOcrDiagnostics? pipelineDiagnostics,
+    bool clearPipelineDiagnostics = false,
+    bool? isLoadingDiagnostics,
+    bool? showDiagOcrLines,
+    bool? showDiagLayoutRegions,
+    bool? showDiagFigures,
+    bool? showDiagTables,
+    bool? showDiagTransformHud,
     FfiLocalAiReport? localAiReport,
     bool clearLocalAiReport = false,
     String? localAiStatusMessage,
@@ -1133,6 +1509,25 @@ class DocumentViewerState {
       cleanDigitalPageIndex: clearCleanDigitalPage
           ? null
           : (cleanDigitalPageIndex ?? this.cleanDigitalPageIndex),
+      canvasMode: canvasMode ?? this.canvasMode,
+      enhancedScanPageImage: clearEnhancedScanPage
+          ? null
+          : (enhancedScanPageImage ?? this.enhancedScanPageImage),
+      enhancedScanPageIndex: clearEnhancedScanPage
+          ? null
+          : (enhancedScanPageIndex ?? this.enhancedScanPageIndex),
+      enhancedScanMeta: clearEnhancedScanPage
+          ? null
+          : (enhancedScanMeta ?? this.enhancedScanMeta),
+      pipelineDiagnostics: clearPipelineDiagnostics
+          ? null
+          : (pipelineDiagnostics ?? this.pipelineDiagnostics),
+      isLoadingDiagnostics: isLoadingDiagnostics ?? this.isLoadingDiagnostics,
+      showDiagOcrLines: showDiagOcrLines ?? this.showDiagOcrLines,
+      showDiagLayoutRegions: showDiagLayoutRegions ?? this.showDiagLayoutRegions,
+      showDiagFigures: showDiagFigures ?? this.showDiagFigures,
+      showDiagTables: showDiagTables ?? this.showDiagTables,
+      showDiagTransformHud: showDiagTransformHud ?? this.showDiagTransformHud,
       localAiReport:
           clearLocalAiReport ? null : (localAiReport ?? this.localAiReport),
       localAiStatusMessage: clearLocalAiStatusMessage
@@ -1431,6 +1826,9 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
           clearLocalAiStatusMessage: true,
           showCleanDigitalView: false,
           clearCleanDigitalPage: true,
+          canvasMode: ViewerCanvasMode.originalScan,
+          clearEnhancedScanPage: true,
+          clearPipelineDiagnostics: true,
           clearError: true,
         );
       } catch (err) {
@@ -1510,19 +1908,47 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
       return;
     }
     final int epoch = ++_renderEpoch;
+    final ViewerCanvasMode activeMode = state.canvasMode;
+    // Release inactive & stale page bitmaps on page navigation while keeping
+    // previewImage onscreen until the new page swaps in (zero blackout).
     _releaseImage(state.cleanDigitalPageImage);
+    _releaseImage(state.enhancedScanPageImage);
     state = state.copyWith(
       currentPageIndex: pageIndex,
       isRenderingPage: true,
-      showCleanDigitalView: false,
+      showCleanDigitalView: activeMode == ViewerCanvasMode.cleanDigital,
       clearCleanDigitalPage: true,
+      clearEnhancedScanPage: true,
+      clearPipelineDiagnostics: true,
       clearError: true,
       clearInspection: true,
       clearHighlightedBlock: true,
     );
     await _renderActivePage(epoch);
+    if (epoch == _renderEpoch && activeMode == ViewerCanvasMode.enhancedScan) {
+      await _refreshEnhancedScanPageImage(
+        epoch: epoch,
+        pageIndex: pageIndex,
+        modelsDir: _lastReconstructModelsDir,
+        languages: _lastReconstructLanguages,
+        activateView: true,
+      );
+    } else if (epoch == _renderEpoch &&
+        activeMode == ViewerCanvasMode.cleanDigital) {
+      await _refreshCleanDigitalPageImage(
+        epoch: epoch,
+        pageIndex: pageIndex,
+        modelsDir: _lastReconstructModelsDir,
+        languages: _lastReconstructLanguages,
+        activateView: true,
+      );
+    }
     if (epoch == _renderEpoch && state.showInspector) {
       await refreshPageInspection();
+    }
+    if (epoch == _renderEpoch &&
+        (state.hasAnyDiagOverlayEnabled || state.showDiagTransformHud)) {
+      await refreshPipelineDiagnostics(modelsDir: _lastReconstructModelsDir ?? '');
     }
     if (epoch == _renderEpoch && state.showSplitDiffCanvas) {
       await _refreshSplitDiffAfterImage();
@@ -2079,36 +2505,170 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
     _releaseImage(prev);
   }
 
+  /// Switches the viewer canvas across Original Scan, Enhanced Scan (#FFFFFF Stream A),
+  /// and Clean Digital (#FFFFFF reconstructed) without canvas blackout (`Stage 13.2.1`).
+  Future<void> setCanvasMode(
+    ViewerCanvasMode mode, {
+    String? modelsDir,
+    List<String> languages = const <String>['en'],
+    int dpi = 150,
+    bool runOcrIfMissing = false,
+  }) async {
+    if (modelsDir != null && modelsDir.trim().isNotEmpty) {
+      _lastReconstructModelsDir = modelsDir;
+    }
+    if (languages.isNotEmpty) {
+      _lastReconstructLanguages = List<String>.from(languages);
+    }
+    switch (mode) {
+      case ViewerCanvasMode.originalScan:
+        state = state.copyWith(
+          canvasMode: ViewerCanvasMode.originalScan,
+          showCleanDigitalView: false,
+        );
+        return;
+      case ViewerCanvasMode.enhancedScan:
+        if (state.enhancedScanPageImage != null &&
+            state.enhancedScanPageIndex == state.currentPageIndex) {
+          state = state.copyWith(
+            canvasMode: ViewerCanvasMode.enhancedScan,
+            showCleanDigitalView: false,
+            showSplitDiffCanvas: false,
+          );
+          return;
+        }
+        state = state.copyWith(
+          canvasMode: ViewerCanvasMode.enhancedScan,
+          showCleanDigitalView: false,
+          showSplitDiffCanvas: false,
+        );
+        await _refreshEnhancedScanPageImage(
+          epoch: _renderEpoch,
+          pageIndex: state.currentPageIndex,
+          modelsDir: _lastReconstructModelsDir,
+          languages: _lastReconstructLanguages,
+          dpi: dpi,
+          runOcrIfMissing: runOcrIfMissing,
+          activateView: true,
+        );
+        return;
+      case ViewerCanvasMode.cleanDigital:
+        if (state.cleanDigitalPageImage != null &&
+            state.cleanDigitalPageIndex == state.currentPageIndex) {
+          state = state.copyWith(
+            canvasMode: ViewerCanvasMode.cleanDigital,
+            showCleanDigitalView: true,
+            showSplitDiffCanvas: false,
+          );
+          return;
+        }
+        state = state.copyWith(
+          canvasMode: ViewerCanvasMode.cleanDigital,
+          showCleanDigitalView: true,
+          showSplitDiffCanvas: false,
+        );
+        await _refreshCleanDigitalPageImage(
+          epoch: _renderEpoch,
+          pageIndex: state.currentPageIndex,
+          modelsDir: _lastReconstructModelsDir,
+          languages: _lastReconstructLanguages,
+          activateView: true,
+        );
+        return;
+    }
+  }
+
   /// Switches between the clean #FFFFFF reconstructed digital page view and original scan.
   Future<void> toggleCleanDigitalView({
     bool? enabled,
     String? modelsDir,
     List<String> languages = const <String>['en'],
   }) async {
-    final bool next = enabled ?? !state.showCleanDigitalView;
-    if (!next) {
-      state = state.copyWith(showCleanDigitalView: false);
-      return;
-    }
-    if (state.cleanDigitalPageImage != null &&
-        state.cleanDigitalPageIndex == state.currentPageIndex) {
-      state = state.copyWith(
-        showCleanDigitalView: true,
-        showSplitDiffCanvas: false,
-      );
-      return;
-    }
-    final String? effectiveModelsDir =
-        (modelsDir != null && modelsDir.trim().isNotEmpty)
-            ? modelsDir
-            : _lastReconstructModelsDir;
-    await _refreshCleanDigitalPageImage(
-      epoch: _renderEpoch,
-      pageIndex: state.currentPageIndex,
-      modelsDir: effectiveModelsDir,
+    final bool next = enabled ??
+        !(state.canvasMode == ViewerCanvasMode.cleanDigital ||
+            state.showCleanDigitalView);
+    await setCanvasMode(
+      next ? ViewerCanvasMode.cleanDigital : ViewerCanvasMode.originalScan,
+      modelsDir: modelsDir,
       languages: languages,
-      activateView: true,
     );
+  }
+
+  Future<void> _refreshEnhancedScanPageImage({
+    required int epoch,
+    required int pageIndex,
+    String? modelsDir,
+    List<String> languages = const <String>['en'],
+    int dpi = 150,
+    bool runOcrIfMissing = false,
+    String? dstSearchablePdfPath,
+    bool activateView = true,
+  }) async {
+    final String? srcPath = state.filePath;
+    if (srcPath == null || epoch != _renderEpoch) {
+      return;
+    }
+    state = state.copyWith(isRenderingPage: true);
+    ui.Image? enhancedBitmap;
+    FfiEnhancedScanPageResult? result;
+    try {
+      final FfiPdfPageSizePt sizePt = state.currentPageSizePt;
+      final double aspect =
+          sizePt.heightPt > 0 ? sizePt.widthPt / sizePt.heightPt : 595.0 / 842.0;
+      const int targetW = 1240;
+      final int targetH = (targetW / aspect).round().clamp(320, 2200);
+      result = await _backend.renderEnhancedScanPage(
+        path: srcPath,
+        workspaceDir: state.workspaceDirPath,
+        modelsDir: modelsDir,
+        pageIndex: pageIndex,
+        languages: languages.isNotEmpty ? languages : const <String>['en'],
+        dpi: dpi.clamp(72, 300),
+        maxWidthPx: targetW,
+        maxHeightPx: targetH,
+        runOcrIfMissing: runOcrIfMissing,
+        dstSearchablePdfPath: dstSearchablePdfPath,
+      );
+      if (result != null &&
+          result.width > 0 &&
+          result.height > 0 &&
+          epoch == _renderEpoch) {
+        enhancedBitmap = _trackImage(
+          await _decodeImage(result.rgbaBytes, result.width, result.height),
+        );
+      }
+    } catch (_) {
+      // Fall back cleanly to previewImage if Stream A decode fails.
+    }
+
+    if (epoch != _renderEpoch) {
+      _releaseImage(enhancedBitmap);
+      return;
+    }
+
+    if (enhancedBitmap == null || result == null) {
+      state = state.copyWith(isRenderingPage: false);
+      return;
+    }
+
+    final ui.Image? prevEnhanced = state.enhancedScanPageImage;
+    final String? baseStatus = state.ocrStatusMessage;
+    final String enhancedBadge = result.hasSelectableTextLayer
+        ? 'Enhanced #FFFFFF Scan ready (${result.selectableWords.length} selectable words).'
+        : 'Enhanced #FFFFFF Scan ready (Stream A deskewed).';
+    state = state.copyWith(
+      isRenderingPage: false,
+      enhancedScanPageImage: enhancedBitmap,
+      enhancedScanPageIndex: pageIndex,
+      enhancedScanMeta: result,
+      canvasMode:
+          activateView ? ViewerCanvasMode.enhancedScan : state.canvasMode,
+      showCleanDigitalView: activateView ? false : state.showCleanDigitalView,
+      showSplitDiffCanvas: activateView ? false : state.showSplitDiffCanvas,
+      ocrStatusMessage:
+          (baseStatus == null || baseStatus.isEmpty) ? enhancedBadge : baseStatus,
+    );
+    _releaseImage(prevEnhanced);
   }
 
   Future<void> _refreshCleanDigitalPageImage({
@@ -2211,6 +2771,8 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
       isRenderingPage: false,
       cleanDigitalPageImage: cleanBitmap,
       cleanDigitalPageIndex: pageIndex,
+      canvasMode:
+          activateView ? ViewerCanvasMode.cleanDigital : state.canvasMode,
       showCleanDigitalView: activateView ? true : state.showCleanDigitalView,
       showSplitDiffCanvas: activateView ? false : state.showSplitDiffCanvas,
       ocrStatusMessage: nextStatus,
@@ -2389,6 +2951,136 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
     }
   }
 
+  /// Toggles diagnostic overlay layers and lazily loads page transform + OCR/layout/figure/table boxes (`Stage 13.2.1`).
+  Future<void> toggleDiagnosticOverlay({
+    bool? ocrLines,
+    bool? layoutRegions,
+    bool? figures,
+    bool? tables,
+    bool? transformHud,
+    String? modelsDir,
+    List<String> languages = const <String>['en'],
+    int dpi = 150,
+  }) async {
+    if (modelsDir != null && modelsDir.trim().isNotEmpty) {
+      _lastReconstructModelsDir = modelsDir;
+    }
+    state = state.copyWith(
+      showDiagOcrLines: ocrLines ?? state.showDiagOcrLines,
+      showDiagLayoutRegions: layoutRegions ?? state.showDiagLayoutRegions,
+      showDiagFigures: figures ?? state.showDiagFigures,
+      showDiagTables: tables ?? state.showDiagTables,
+      showDiagTransformHud: transformHud ?? state.showDiagTransformHud,
+    );
+    final bool needsDiagnostics = state.hasAnyDiagOverlayEnabled ||
+        state.showDiagTransformHud;
+    if (needsDiagnostics &&
+        state.pipelineDiagnostics?.pageIndex != state.currentPageIndex) {
+      await refreshPipelineDiagnostics(
+        modelsDir: _lastReconstructModelsDir ?? '',
+        languages: languages,
+        dpi: dpi,
+      );
+    }
+  }
+
+  /// Loads `OcrPipelineDiagnostics` JSON for the active page from Rust FFI (`Stage 13.2.1`).
+  Future<ViewerOcrDiagnostics?> refreshPipelineDiagnostics({
+    String modelsDir = '',
+    List<String> languages = const <String>['en'],
+    int dpi = 150,
+  }) async {
+    final String? path = state.filePath;
+    if (path == null || (state.document == null && !state.isImageDocument)) {
+      return null;
+    }
+    if (modelsDir.trim().isNotEmpty) {
+      _lastReconstructModelsDir = modelsDir;
+    }
+    final int targetPage = state.currentPageIndex;
+    state = state.copyWith(isLoadingDiagnostics: true);
+    try {
+      final String rawJson = await _backend.inspectOcrPipelineDiagnostics(
+        path: path,
+        workspaceDir: state.workspaceDirPath,
+        modelsDir: modelsDir.isNotEmpty
+            ? modelsDir
+            : (_lastReconstructModelsDir ?? ''),
+        pageIndex: targetPage,
+        languages: languages.isNotEmpty ? languages : _lastReconstructLanguages,
+        dpi: dpi,
+        includeDocumentIrSnapshot: false,
+      );
+      if (state.filePath != path || state.currentPageIndex != targetPage) {
+        return null;
+      }
+      final ViewerOcrDiagnostics? parsed = ViewerOcrDiagnostics.tryParseJson(
+        rawJson,
+        fallbackPageIndex: targetPage,
+      );
+      state = state.copyWith(
+        isLoadingDiagnostics: false,
+        pipelineDiagnostics: parsed,
+      );
+      return parsed;
+    } catch (_) {
+      if (state.filePath == path && state.currentPageIndex == targetPage) {
+        state = state.copyWith(isLoadingDiagnostics: false);
+      }
+      return null;
+    }
+  }
+
+  /// Exports the active page as an Enhanced Scan #FFFFFF 1-page Searchable `3 Tr` PDF (`Stage 13.2.1`).
+  Future<FfiEnhancedScanPageResult?> exportEnhancedScanSearchablePdf({
+    required String dstPath,
+    String? modelsDir,
+    List<String> languages = const <String>['en'],
+    int dpi = 150,
+  }) async {
+    final String? srcPath = state.filePath;
+    if (srcPath == null || (state.document == null && !state.isImageDocument)) {
+      return null;
+    }
+    final int targetPage = state.currentPageIndex;
+    state = state.copyWith(
+      isRunningOcr: true,
+      clearError: true,
+      clearOcrStatusMessage: true,
+    );
+    try {
+      final FfiEnhancedScanPageResult? res =
+          await _backend.renderEnhancedScanPage(
+        path: srcPath,
+        workspaceDir: state.workspaceDirPath,
+        modelsDir: (modelsDir != null && modelsDir.trim().isNotEmpty)
+            ? modelsDir
+            : _lastReconstructModelsDir,
+        pageIndex: targetPage,
+        languages: languages,
+        dpi: dpi.clamp(72, 300),
+        maxWidthPx: 1240,
+        maxHeightPx: 2200,
+        runOcrIfMissing: true,
+        dstSearchablePdfPath: dstPath,
+      );
+      state = state.copyWith(
+        isRunningOcr: false,
+        enhancedScanMeta: res ?? state.enhancedScanMeta,
+        ocrStatusMessage: res?.searchablePdfPath != null
+            ? 'Exported Enhanced #FFFFFF 3 Tr Searchable PDF (${res!.selectableWords.length} word spans).'
+            : 'Enhanced PDF export completed.',
+      );
+      return res;
+    } catch (err) {
+      state = state.copyWith(
+        isRunningOcr: false,
+        ocrStatusMessage: 'Enhanced PDF export failed: $err',
+      );
+      return null;
+    }
+  }
+
   /// Toggles reading-order badge badges on inspector bounding-box overlays.
   void setShowReadingOrderOverlay(bool show) {
     state = state.copyWith(showReadingOrderOverlay: show);
@@ -2518,6 +3210,14 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
           modelsDir: modelsDir,
           languages: _lastReconstructLanguages,
           activateView: true,
+        );
+      }
+      if (completedEpoch == _renderEpoch &&
+          (state.hasAnyDiagOverlayEnabled || state.showDiagTransformHud)) {
+        await refreshPipelineDiagnostics(
+          modelsDir: modelsDir,
+          languages: languages,
+          dpi: dpi,
         );
       }
       return res;

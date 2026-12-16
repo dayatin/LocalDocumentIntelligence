@@ -25,6 +25,8 @@ export 'generated/api.dart'
         FfiCuratedStarterPack,
         FfiDeviceTier,
         FfiDocumentSearchHit,
+        FfiEnhancedScanPageResult,
+        FfiEnhancedWordOverlay,
         FfiEpBenchmarkEntry,
         FfiEpBenchmarkReport,
         FfiExportedFile,
@@ -878,6 +880,58 @@ class DocIntelFfiService {
     return ffi_api.inspectPdfPageProcessing(
       path: path,
       pageIndex: pageIndex,
+      tier: tier ?? effectiveDeviceTier,
+    );
+  }
+
+  Future<String> inspectOcrPipelineDiagnostics({
+    required String path,
+    String? workspaceDir,
+    required String modelsDir,
+    required int pageIndex,
+    List<String> languages = const <String>['en'],
+    int dpi = 150,
+    bool includeDocumentIrSnapshot = false,
+    ffi_api.FfiDeviceTier? tier,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.inspectOcrPipelineDiagnostics(
+      path: path,
+      workspaceDir: workspaceDir,
+      modelsDir: modelsDir,
+      pageIndex: pageIndex,
+      languages: languages,
+      dpi: dpi,
+      includeDocumentIrSnapshot: includeDocumentIrSnapshot,
+      tier: tier ?? effectiveDeviceTier,
+    );
+  }
+
+  Future<ffi_api.FfiEnhancedScanPageResult> renderEnhancedScanPage({
+    required String path,
+    String? workspaceDir,
+    String? modelsDir,
+    required int pageIndex,
+    List<String> languages = const <String>['en'],
+    int dpi = 150,
+    int maxWidthPx = 1240,
+    int maxHeightPx = 2200,
+    bool runOcrIfMissing = false,
+    String? dstSearchablePdfPath,
+    ffi_api.FfiDeviceTier? tier,
+  }) async {
+    await ensureInitialized();
+    return ffi_api.renderEnhancedScanPage(
+      path: path,
+      workspaceDir: workspaceDir,
+      modelsDir: modelsDir,
+      pageIndex: pageIndex,
+      languages: languages,
+      dpi: dpi,
+      maxWidthPx: maxWidthPx,
+      maxHeightPx: maxHeightPx,
+      runOcrIfMissing: runOcrIfMissing,
+      dstSearchablePdfPath: dstSearchablePdfPath,
       tier: tier ?? effectiveDeviceTier,
     );
   }

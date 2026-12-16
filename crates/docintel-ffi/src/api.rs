@@ -11,12 +11,14 @@ use docintel_core::image::{
     restore_document_image, run_batch_restoration, scale_document_image, BatchImageItem,
     BatchItemOutcome, BatchRestorationConfig, ComparisonQualityMetrics, ImageBuffer,
     ImageDecodeOptions, ImageFormatKind, OcrPreprocessConfig, PageQuad, PixelFormat, Point2f,
-    RestorationConfig, RestorationPreset, RestorationResult, ScalingConfig, StageTimingsReport,
+    RestorationConfig, RestorationPreset, RestorationResult, ScalingConfig, ScalingKernel,
+    StageTimingsReport,
 };
 use docintel_core::ocr::{
     build_ocr_pipeline_diagnostics, inspect_image_handwriting_regions,
     remap_page_result_to_post_deskew, remap_page_result_to_source, HandwritingConfig,
-    OcrBackendKind, OcrBlockKind, OcrOptions, UncertaintyReason, UncertaintyReport,
+    OcrBackendKind, OcrBlock, OcrBlockKind, OcrLine, OcrOptions, OcrWord, PageOcrResult,
+    UncertaintyReason, UncertaintyReport,
 };
 use docintel_core::pdf::{
     apply_pdf_redactions as core_apply_pdf_redactions, build_searchable_pdf_from_rgb_pages,
@@ -49,9 +51,9 @@ use docintel_models::{
 };
 use docintel_types::{
     BlockKind, CancelToken, DeviceTier, DocIntelError, DocumentId, DocumentMetadata, JobId,
-    NormalizedBBox, PageIndex, ProcessingAccuracyTier, ProcessingPresetKind, ProcessingProfile,
-    ProfileCompanionFormat, ProfileCompressionKind, ProfileEpPreference, ProfileOutputMode,
-    Provenance, ResourceLimits,
+    NormalizedBBox, PageGeometryTransform, PageIndex, ProcessingAccuracyTier, ProcessingPresetKind,
+    ProcessingProfile, ProfileCompanionFormat, ProfileCompressionKind, ProfileEpPreference,
+    ProfileOutputMode, Provenance, ResourceLimits,
 };
 
 use crate::frb_generated::StreamSink;
@@ -5296,7 +5298,7 @@ pub fn ocr_pdf_page(
             &cancel,
         )?;
         drop(img);
-        drop(dual.stream_a_visual);
+        let stream_a = dual.stream_a_visual;
         let opts = OcrOptions {
             languages: langs,
             backend: OcrBackendKind::Auto,
@@ -5314,7 +5316,7 @@ pub fn ocr_pdf_page(
         remap_page_result_to_source(&mut page_res, &dual.geometry_transform)?;
         page_res.page_index = PageIndex(page_index);
 
-        let diag = build_ocr_pipeline_diagnostics(
+        let mut diag = build_ocr_pipeline_diagnostics(
             &post_deskew_res,
             &raw_regions,
             Some(&dual.geometry_transform.crop_to_post_deskew_norm),
@@ -5323,6 +5325,19 @@ pub fn ocr_pdf_page(
             "post_deskew_pre_crop_norm",
             None,
         );
+        crate::reconstruct_bridge::append_reconstructed_figure_and_table_overlays(
+            &mut diag,
+            page_index,
+            w_pt,
+            h_pt,
+            &post_deskew_res,
+            Some(&stream_a),
+            &dual.geometry_transform,
+            Some(&models_dir),
+            &limits,
+            &cancel,
+        );
+        drop(stream_a);
         ocr_bridge::put_cached_page_artifacts(
             src_path,
             page_index,
@@ -5462,8 +5477,9 @@ pub fn inspect_ocr_pipeline_diagnostics(
         }
 
         let ep_pref = resolve_workspace_ep_pref(workspace_dir.as_deref());
-        let ocr_engine =
-            ocr_bridge::build_local_ocr_engine_with_ep(&models_dir, &langs, device_tier, ep_pref)?;
+        let ocr_engine_opt =
+            ocr_bridge::build_local_ocr_engine_with_ep(&models_dir, &langs, device_tier, ep_pref)
+                .ok();
         let is_pdf = ocr_bridge::path_looks_like_pdf(src_path)?;
         let (img, w_pt, h_pt) = if is_pdf {
             let (pdf_engine, handle) = open_or_reuse_pdf_for_path(src_path, &limits)?;
@@ -5499,23 +5515,93 @@ pub fn inspect_ocr_pipeline_diagnostics(
             &cancel,
         )?;
         drop(img);
-        drop(dual.stream_a_visual);
+        let stream_a = dual.stream_a_visual;
         let opts = OcrOptions {
             languages: langs.clone(),
             backend: OcrBackendKind::Auto,
             ep_pref,
             ..OcrOptions::default()
         };
-        let (raw_page_res, raw_regions) =
-            ocr_engine.recognize_page_with_regions(&dual.stream_b_ocr, &opts, &cancel)?;
+        let (post_deskew_res, source_res, raw_regions) = if let Some(ref ocr_engine) =
+            ocr_engine_opt
+        {
+            let (raw_page_res, raw_regions) =
+                ocr_engine.recognize_page_with_regions(&dual.stream_b_ocr, &opts, &cancel)?;
+            let mut post_res = raw_page_res.clone();
+            remap_page_result_to_post_deskew(&mut post_res, &dual.geometry_transform)?;
+            post_res.page_index = PageIndex(page_index);
+            let mut src_res = raw_page_res;
+            remap_page_result_to_source(&mut src_res, &dual.geometry_transform)?;
+            src_res.page_index = PageIndex(page_index);
+            (post_res, src_res, raw_regions)
+        } else {
+            // Even before an OCR model bundle is installed, preserve Stream A geometry,
+            // visual figure/table regions, and embedded PDF text spans mapped into canonical space.
+            let mut post_blocks = Vec::new();
+            let mut src_blocks = Vec::new();
+            let mut full_text_parts = Vec::new();
+            if is_pdf {
+                if let Ok((pdf_engine, handle)) = open_or_reuse_pdf_for_path(src_path, &limits) {
+                    if let Ok(np) =
+                        extract_page_text(&pdf_engine, &handle, PageIndex(page_index), &cancel)
+                    {
+                        for (idx, sp) in np.spans.iter().enumerate() {
+                            let mapped = PageGeometryTransform::map_bbox_with_matrix(
+                                sp.bbox,
+                                &dual.geometry_transform.source_to_post_deskew_norm,
+                            )
+                            .unwrap_or(sp.bbox);
+                            full_text_parts.push(sp.text.clone());
+                            let conf = docintel_types::Confidence::new(0.99)?;
+                            let mk_block = |b| OcrBlock {
+                                block_id: format!("embedded_{page_index}_{idx}"),
+                                kind: OcrBlockKind::Text,
+                                bbox: b,
+                                confidence: conf,
+                                reading_order: idx as u32,
+                                column_index: 0,
+                                lines: vec![OcrLine {
+                                    bbox: b,
+                                    text: sp.text.clone(),
+                                    confidence: conf,
+                                    reading_order: idx as u32,
+                                    uncertain: false,
+                                    words: vec![OcrWord {
+                                        text: sp.text.clone(),
+                                        bbox: b,
+                                        confidence: conf,
+                                        uncertain: false,
+                                        handwriting_suspected: false,
+                                        provenance: Provenance::RecoveredDirect,
+                                    }],
+                                }],
+                            };
+                            post_blocks.push(mk_block(mapped));
+                            src_blocks.push(mk_block(sp.bbox));
+                        }
+                    }
+                }
+            }
+            let default_conf = docintel_types::Confidence::new(0.99)?;
+            let joined = full_text_parts.join(" ");
+            let mk_page = |blocks| PageOcrResult {
+                page_index: PageIndex(page_index),
+                engine_id: "embedded_pdf_geom".to_string(),
+                languages_applied: langs.clone(),
+                full_text: joined.clone(),
+                blocks,
+                tables: Vec::new(),
+                formulas: Vec::new(),
+                mean_confidence: default_conf,
+                uncertain_word_count: 0,
+                handwritten_word_count: 0,
+                uncertainty_report: UncertaintyReport::default(),
+                elapsed_ms: 0.0,
+                provenance: Provenance::RecoveredDirect,
+            };
+            (mk_page(post_blocks), mk_page(src_blocks), Vec::new())
+        };
         drop(dual.stream_b_ocr);
-        let mut post_deskew_res = raw_page_res.clone();
-        remap_page_result_to_post_deskew(&mut post_deskew_res, &dual.geometry_transform)?;
-        post_deskew_res.page_index = PageIndex(page_index);
-
-        let mut source_res = raw_page_res;
-        remap_page_result_to_source(&mut source_res, &dual.geometry_transform)?;
-        source_res.page_index = PageIndex(page_index);
 
         let (out_w, out_h) = match dual.geometry_transform.coarse_rotation_deg {
             90 | 270 => (h_pt, w_pt),
@@ -5531,7 +5617,7 @@ pub fn inspect_ocr_pipeline_diagnostics(
         } else {
             None
         };
-        let diag = build_ocr_pipeline_diagnostics(
+        let mut diag = build_ocr_pipeline_diagnostics(
             &post_deskew_res,
             &raw_regions,
             Some(&dual.geometry_transform.crop_to_post_deskew_norm),
@@ -5540,6 +5626,19 @@ pub fn inspect_ocr_pipeline_diagnostics(
             "post_deskew_pre_crop_norm",
             ir_json,
         );
+        crate::reconstruct_bridge::append_reconstructed_figure_and_table_overlays(
+            &mut diag,
+            page_index,
+            w_pt,
+            h_pt,
+            &post_deskew_res,
+            Some(&stream_a),
+            &dual.geometry_transform,
+            Some(&models_dir),
+            &limits,
+            &cancel,
+        );
+        drop(stream_a);
         let json_out = diag.to_json_pretty()?;
         ocr_bridge::put_cached_page_artifacts(
             src_path,
@@ -5554,6 +5653,379 @@ pub fn inspect_ocr_pipeline_diagnostics(
         );
         Ok(json_out)
     })
+}
+
+/// Selectable word overlay aligned inside Enhanced Scan (`Stream A`) normalized coordinates (`13.2.1`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FfiEnhancedWordOverlay {
+    /// Recognized or extracted UTF-8 word text.
+    pub text: String,
+    /// Normalized left bound in Stream A `[0..1]` coordinates.
+    pub x0: f32,
+    /// Normalized top bound in Stream A `[0..1]` coordinates.
+    pub y0: f32,
+    /// Normalized right bound in Stream A `[0..1]` coordinates.
+    pub x1: f32,
+    /// Normalized bottom bound in Stream A `[0..1]` coordinates.
+    pub y1: f32,
+    /// Calibrated word confidence (`0.0..=1.0`).
+    pub confidence: f32,
+}
+
+/// Stream A shadow-flattened, deskewed `#FFFFFF` Enhanced Scan page preview + `3 Tr` metadata (`13.2.1`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FfiEnhancedScanPageResult {
+    /// Zero-based page index.
+    pub page_index: u32,
+    /// Scaled preview pixel width.
+    pub width: u32,
+    /// Scaled preview pixel height.
+    pub height: u32,
+    /// Tightly packed RGBA8888 pixels of Stream A shadow-flattened `#FFFFFF` scan.
+    pub rgba_bytes: Vec<u8>,
+    /// True when selectable OCR/native text spans are available for `3 Tr` selection/export.
+    pub has_selectable_text_layer: bool,
+    /// Coarse clockwise orientation rotation applied (`0`, `90`, `180`, `270`).
+    pub coarse_rotation_deg: u16,
+    /// Fine estimated skew angle in degrees.
+    pub deskew_angle_deg: f64,
+    /// Worst-case pixel round-trip error across forward/inverse transforms (`< 2.0 px`).
+    pub round_trip_max_error_px: f64,
+    /// Ordered preprocessing stages executed to synthesize Stream A.
+    pub stages_executed: Vec<String>,
+    /// Normalized crop bounds in post-deskew space (`None` if full frame preserved).
+    pub crop_bounds: Option<FfiNormalizedBox>,
+    /// Selectable text spans aligned to the Enhanced Scan frame (`< 2 px` error).
+    pub selectable_words: Vec<FfiEnhancedWordOverlay>,
+    /// Optional generated 1-page Enhanced Searchable (`3 Tr` + Stream A) PDF path when requested.
+    pub searchable_pdf_path: Option<String>,
+}
+
+/// Renders an Enhanced Scan (`Stream A`: shadow-flattened, deskewed `#FFFFFF`) page bitmap plus
+/// `<2px`-aligned selectable word boxes and optional 1-page `3 Tr` searchable PDF output (`13.2.1`).
+#[allow(clippy::too_many_arguments)]
+pub fn render_enhanced_scan_page(
+    path: String,
+    workspace_dir: Option<String>,
+    models_dir: Option<String>,
+    page_index: u32,
+    languages: Vec<String>,
+    dpi: u32,
+    max_width_px: u32,
+    max_height_px: u32,
+    run_ocr_if_missing: bool,
+    dst_searchable_pdf_path: Option<String>,
+    tier: FfiDeviceTier,
+) -> Result<FfiEnhancedScanPageResult, String> {
+    ffi_boundary("ocr", || {
+        let trimmed_path = path.trim();
+        if trimmed_path.is_empty() {
+            return Err(DocIntelError::invalid_input(
+                "EMPTY_ENHANCED_SCAN_PATH",
+                "target path for Enhanced Scan must not be empty",
+            ));
+        }
+        let src_path = Path::new(trimmed_path);
+        let device_tier: DeviceTier = tier.into();
+        let limits = ResourceLimits::for_tier(device_tier);
+        let cancel = CancelToken::new();
+        let eff_dpi = dpi.clamp(72, 300);
+        let langs = ocr_bridge::normalize_ocr_languages(&languages);
+
+        let is_pdf = ocr_bridge::path_looks_like_pdf(src_path)?;
+        let (img, w_pt, h_pt) = if is_pdf {
+            let (pdf_engine, handle) = open_or_reuse_pdf_for_path(src_path, &limits)?;
+            let total_pages = pdf_engine.page_count(&handle)?;
+            if page_index >= total_pages {
+                return Err(DocIntelError::invalid_input(
+                    "PAGE_INDEX_OUT_OF_RANGE",
+                    format!("page_index {page_index} exceeds page count {total_pages}"),
+                ));
+            }
+            ocr_bridge::render_pdf_page_for_ocr(
+                &pdf_engine,
+                &handle,
+                page_index,
+                eff_dpi,
+                &limits,
+                &cancel,
+            )?
+        } else {
+            if page_index != 0 {
+                return Err(DocIntelError::invalid_input(
+                    "PAGE_INDEX_OUT_OF_RANGE",
+                    "raster image documents only contain page 0",
+                ));
+            }
+            ocr_bridge::decode_image_page_for_ocr(src_path, &limits, &cancel)?
+        };
+
+        let dual = preprocess_dual_stream(
+            &img,
+            &OcrPreprocessConfig::restoration_defaults(),
+            &limits,
+            &cancel,
+        )?;
+        drop(img);
+        let stream_a = dual.stream_a_visual;
+        let geom_tf = dual.geometry_transform;
+
+        let mut selectable_words: Vec<FfiEnhancedWordOverlay> = Vec::new();
+        let mut pdf_words: Vec<docintel_core::pdf::InvisibleTextSpan> = Vec::new();
+
+        if let Some(cached) = ocr_bridge::get_cached_page_artifacts(src_path, page_index, &langs) {
+            for blk in &cached.post_deskew_ocr.blocks {
+                for line in &blk.lines {
+                    for w in &line.words {
+                        let mapped = PageGeometryTransform::map_bbox_with_matrix(
+                            w.bbox,
+                            &geom_tf.post_deskew_to_crop_norm,
+                        )
+                        .unwrap_or(w.bbox);
+                        pdf_words.push(docintel_core::pdf::InvisibleTextSpan {
+                            text: w.text.clone(),
+                            bbox: mapped,
+                        });
+                        selectable_words.push(FfiEnhancedWordOverlay {
+                            text: w.text.clone(),
+                            x0: mapped.x0,
+                            y0: mapped.y0,
+                            x1: mapped.x1,
+                            y1: mapped.y1,
+                            confidence: w.confidence.value(),
+                        });
+                    }
+                }
+            }
+            drop(dual.stream_b_ocr);
+        } else if run_ocr_if_missing {
+            if let Some(mdir) = models_dir
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let ep_pref = resolve_workspace_ep_pref(workspace_dir.as_deref());
+                if let Ok(ocr_engine) =
+                    ocr_bridge::build_local_ocr_engine_with_ep(mdir, &langs, device_tier, ep_pref)
+                {
+                    let opts = OcrOptions {
+                        languages: langs.clone(),
+                        backend: OcrBackendKind::Auto,
+                        ep_pref,
+                        ..OcrOptions::default()
+                    };
+                    if let Ok((raw_page_res, raw_regions)) =
+                        ocr_engine.recognize_page_with_regions(&dual.stream_b_ocr, &opts, &cancel)
+                    {
+                        for blk in &raw_page_res.blocks {
+                            for line in &blk.lines {
+                                for w in &line.words {
+                                    pdf_words.push(docintel_core::pdf::InvisibleTextSpan {
+                                        text: w.text.clone(),
+                                        bbox: w.bbox,
+                                    });
+                                    selectable_words.push(FfiEnhancedWordOverlay {
+                                        text: w.text.clone(),
+                                        x0: w.bbox.x0,
+                                        y0: w.bbox.y0,
+                                        x1: w.bbox.x1,
+                                        y1: w.bbox.y1,
+                                        confidence: w.confidence.value(),
+                                    });
+                                }
+                            }
+                        }
+                        let mut post_deskew_res = raw_page_res.clone();
+                        if remap_page_result_to_post_deskew(&mut post_deskew_res, &geom_tf).is_ok()
+                        {
+                            post_deskew_res.page_index = PageIndex(page_index);
+                            let mut source_res = raw_page_res;
+                            let _ = remap_page_result_to_source(&mut source_res, &geom_tf);
+                            source_res.page_index = PageIndex(page_index);
+                            let mut diag = build_ocr_pipeline_diagnostics(
+                                &post_deskew_res,
+                                &raw_regions,
+                                Some(&geom_tf.crop_to_post_deskew_norm),
+                                Some(&geom_tf),
+                                &dual.stages_executed,
+                                "post_deskew_pre_crop_norm",
+                                None,
+                            );
+                            crate::reconstruct_bridge::append_reconstructed_figure_and_table_overlays(
+                                &mut diag,
+                                page_index,
+                                w_pt,
+                                h_pt,
+                                &post_deskew_res,
+                                Some(&stream_a),
+                                &geom_tf,
+                                Some(mdir),
+                                &limits,
+                                &cancel,
+                            );
+                            ocr_bridge::put_cached_page_artifacts(
+                                src_path,
+                                page_index,
+                                &langs,
+                                ocr_bridge::CachedOcrArtifacts {
+                                    source_ocr: source_res,
+                                    post_deskew_ocr: post_deskew_res,
+                                    geometry_transform: geom_tf.clone(),
+                                    diagnostics: diag,
+                                },
+                            );
+                        }
+                    }
+                }
+            }
+            drop(dual.stream_b_ocr);
+        } else {
+            drop(dual.stream_b_ocr);
+        }
+
+        // Fall back to existing embedded PDF text spans projected into Stream A crop coordinates.
+        if selectable_words.is_empty() && is_pdf {
+            if let Ok((pdf_engine, handle)) = open_or_reuse_pdf_for_path(src_path, &limits) {
+                if let Ok(np) =
+                    extract_page_text(&pdf_engine, &handle, PageIndex(page_index), &cancel)
+                {
+                    let src_to_crop = geom_tf.source_to_crop_norm();
+                    for sp in &np.spans {
+                        let mapped =
+                            PageGeometryTransform::map_bbox_with_matrix(sp.bbox, &src_to_crop)
+                                .unwrap_or(sp.bbox);
+                        pdf_words.push(docintel_core::pdf::InvisibleTextSpan {
+                            text: sp.text.clone(),
+                            bbox: mapped,
+                        });
+                        selectable_words.push(FfiEnhancedWordOverlay {
+                            text: sp.text.clone(),
+                            x0: mapped.x0,
+                            y0: mapped.y0,
+                            x1: mapped.x1,
+                            y1: mapped.y1,
+                            confidence: 0.99,
+                        });
+                    }
+                }
+            }
+        }
+
+        let searchable_pdf_path = if let Some(dst_str) = dst_searchable_pdf_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let rgb_bytes = image_buffer_to_rgb8(&stream_a);
+            let pdf_bytes = build_searchable_pdf_from_rgb_pages(
+                &[SearchableRasterPage {
+                    rgb_bytes: &rgb_bytes,
+                    width_px: stream_a.width,
+                    height_px: stream_a.height,
+                    dpi: eff_dpi as f32,
+                    words: &pdf_words,
+                }],
+                &cancel,
+            )?;
+            let dst = Path::new(dst_str);
+            persist_validated_pdf_atomic(&pdf_bytes, dst, &limits)?;
+            Some(dst.to_string_lossy().into_owned())
+        } else {
+            None
+        };
+
+        // Scale Stream A to fit requested viewer dimensions cleanly and pack RGBA8.
+        let src_w = stream_a.width.max(1);
+        let src_h = stream_a.height.max(1);
+        let max_w = max_width_px.max(64);
+        let max_h = max_height_px.max(64);
+        let scale = f32::min(max_w as f32 / src_w as f32, max_h as f32 / src_h as f32).min(1.0);
+        let dst_w = ((src_w as f32 * scale).round() as u32).clamp(1, max_w);
+        let dst_h = ((src_h as f32 * scale).round() as u32).clamp(1, max_h);
+        limits.validate_image_dimensions(dst_w, dst_h)?;
+        let preview_buf = if dst_w == src_w && dst_h == src_h {
+            stream_a
+        } else {
+            scale_document_image(
+                &stream_a,
+                &ScalingConfig {
+                    target_width: dst_w,
+                    target_height: dst_h,
+                    kernel: ScalingKernel::Bilinear,
+                },
+                &limits,
+                &cancel,
+            )?
+            .image
+        };
+        let width = preview_buf.width;
+        let height = preview_buf.height;
+        let rgba_bytes = image_buffer_to_rgba8(&preview_buf);
+
+        Ok(FfiEnhancedScanPageResult {
+            page_index,
+            width,
+            height,
+            rgba_bytes,
+            has_selectable_text_layer: !selectable_words.is_empty(),
+            coarse_rotation_deg: geom_tf.coarse_rotation_deg,
+            deskew_angle_deg: f64::from(geom_tf.deskew_angle_deg),
+            round_trip_max_error_px: geom_tf.round_trip_max_error_px(),
+            stages_executed: dual
+                .stages_executed
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect(),
+            crop_bounds: geom_tf.crop_bounds.map(|b| FfiNormalizedBox {
+                x0: b.x0,
+                y0: b.y0,
+                x1: b.x1,
+                y1: b.y1,
+            }),
+            selectable_words,
+            searchable_pdf_path,
+        })
+    })
+}
+
+fn image_buffer_to_rgb8(img: &ImageBuffer) -> Vec<u8> {
+    let n = (img.width as usize) * (img.height as usize);
+    match img.format {
+        PixelFormat::Rgb8 => img.data.clone(),
+        PixelFormat::Gray8 => {
+            let mut rgb = Vec::with_capacity(n * 3);
+            for &g in &img.data {
+                rgb.extend_from_slice(&[g, g, g]);
+            }
+            rgb
+        }
+        PixelFormat::Rgba8 => {
+            let mut rgb = Vec::with_capacity(n * 3);
+            for px in img.data.chunks_exact(4) {
+                rgb.extend_from_slice(&[px[0], px[1], px[2]]);
+            }
+            rgb
+        }
+    }
+}
+
+fn image_buffer_to_rgba8(img: &ImageBuffer) -> Vec<u8> {
+    let n = (img.width as usize) * (img.height as usize);
+    let mut rgba = Vec::with_capacity(n * 4);
+    match img.format {
+        PixelFormat::Rgba8 => return img.data.clone(),
+        PixelFormat::Rgb8 => {
+            for px in img.data.chunks_exact(3) {
+                rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
+            }
+        }
+        PixelFormat::Gray8 => {
+            for &g in &img.data {
+                rgba.extend_from_slice(&[g, g, g, 255]);
+            }
+        }
+    }
+    rgba
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -11935,6 +12407,103 @@ mod tests {
             assert!(json_str.contains("\"warnings\": []"));
         }
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stage_13_2_1_enhanced_scan_page_and_rich_diagnostics_work_end_to_end() {
+        let mut dir = std::env::temp_dir();
+        dir.push(format!("docintel_enhanced_13_2_1_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let pdf_p = dir.join("scan_src.pdf");
+        let out_pdf = dir.join("enhanced_3tr.pdf");
+
+        let (w, h) = (320u32, 420u32);
+        let mut rgb = vec![0u8; (w * h * 3) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let off = ((y * w + x) * 3) as usize;
+                // Warm shaded paper with dark chart circle + high-contrast dark header pixels.
+                let is_box = (80..220).contains(&x) && (220..340).contains(&y);
+                let px = if is_box {
+                    [35, 95, 190]
+                } else {
+                    [218, 196, 165]
+                };
+                rgb[off] = px[0];
+                rgb[off + 1] = px[1];
+                rgb[off + 2] = px[2];
+            }
+        }
+        let span_bbox = NormalizedBBox::new(0.12, 0.10, 0.72, 0.16).ok();
+        let mut pdf_words = Vec::new();
+        if let Some(bbox) = span_bbox {
+            pdf_words.push(docintel_core::pdf::InvisibleTextSpan {
+                text: "EnhancedSelectable3Tr".to_string(),
+                bbox,
+            });
+        }
+        let bytes = build_searchable_pdf_from_rgb_pages(
+            &[SearchableRasterPage {
+                rgb_bytes: &rgb,
+                width_px: w,
+                height_px: h,
+                dpi: 150.0,
+                words: &pdf_words,
+            }],
+            &CancelToken::new(),
+        )
+        .unwrap_or_default();
+        assert!(std::fs::write(&pdf_p, bytes).is_ok());
+
+        let res = render_enhanced_scan_page(
+            pdf_p.to_string_lossy().to_string(),
+            None,
+            None,
+            0,
+            vec!["en".to_string()],
+            150,
+            640,
+            840,
+            false,
+            Some(out_pdf.to_string_lossy().to_string()),
+            FfiDeviceTier::HighSpecDesktop,
+        );
+        assert!(res.is_ok(), "render_enhanced_scan_page failed: {res:?}");
+        if let Ok(enhanced) = res {
+            assert!(enhanced.width > 0 && enhanced.height > 0);
+            assert_eq!(
+                enhanced.rgba_bytes.len(),
+                (enhanced.width as usize) * (enhanced.height as usize) * 4
+            );
+            assert!(enhanced.round_trip_max_error_px < 2.0);
+            assert!(enhanced.has_selectable_text_layer);
+            assert!(enhanced
+                .selectable_words
+                .iter()
+                .any(|w| w.text.contains("EnhancedSelectable3Tr")));
+            assert_eq!(
+                enhanced.searchable_pdf_path.as_deref(),
+                Some(out_pdf.to_string_lossy().as_ref())
+            );
+            // Corner pixel on Enhanced Scan Stream A must be whitened near #FFFFFF.
+            assert!(enhanced.rgba_bytes[0] >= 235 && enhanced.rgba_bytes[1] >= 235);
+            // Verify emitted 3 Tr Enhanced PDF reopens cleanly via PDFium with selectable text.
+            let engine = PdfiumEngine::discover();
+            assert!(engine.is_ok());
+            if let Ok(pe) = engine {
+                let opened = pe.open(&out_pdf, &ResourceLimits::default());
+                assert!(opened.is_ok());
+                if let Ok(handle) = opened {
+                    let extracted =
+                        extract_page_text(&pe, &handle, PageIndex(0), &CancelToken::new());
+                    assert!(extracted.is_ok());
+                    if let Ok(txt) = extracted {
+                        assert!(txt.full_text.contains("EnhancedSelectable3Tr"));
+                    }
+                }
+            }
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

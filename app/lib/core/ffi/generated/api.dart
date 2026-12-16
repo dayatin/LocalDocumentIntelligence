@@ -8,9 +8,9 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'api.freezed.dart';
 
-// These functions are ignored because they are not marked as `pub`: `apply_restoration_tuning`, `boxes_overlap`, `build_profiles_snapshot`, `build_search_snippet`, `build_tuned_restoration_config`, `canonicalize_best_effort`, `clone_pdf_session`, `dir_bytes_and_files`, `emit_event`, `execute_batch_ocr_cfg_ffi`, `execute_image_ocr_req_ffi`, `execute_pdf_ocr_req_ffi`, `execute_verified_model_download`, `finalize_comparison_and_persist`, `fnv1a_hash`, `format_diff_reason_label`, `format_provenance_label`, `invalidate_cached_pdf_path`, `is_paused`, `map_batch_task_to_ffi`, `new`, `normalize_accent_palette`, `normalize_export_format`, `normalize_preferred_ep`, `normalize_theme_mode`, `now_epoch_secs_i64`, `ocr_block_kind_label`, `open_library_stores`, `open_or_reuse_pdf_for_path`, `open_workspace_db`, `page_ocr_to_ffi`, `parse_execution_provider_pref`, `parse_ocr_export_formats`, `parse_pdf_ocr_mode`, `probed_host_device_tier`, `register`, `resolve_workspace_ep_pref`, `run_streaming_batch_core`, `run_streaming_model_download_core`, `run_streaming_ocr_core`, `set_paused`, `to_ffi_library_doc`, `to_ffi_reconstruct_report`, `to_run_config`, `unix_timestamp_secs`, `verify_offline_subsystems`, `wait_while_paused`, `wake`, `with_pdf_runtime`
+// These functions are ignored because they are not marked as `pub`: `apply_restoration_tuning`, `boxes_overlap`, `build_profiles_snapshot`, `build_search_snippet`, `build_tuned_restoration_config`, `canonicalize_best_effort`, `clone_pdf_session`, `dir_bytes_and_files`, `emit_event`, `execute_batch_ocr_cfg_ffi`, `execute_image_ocr_req_ffi`, `execute_pdf_ocr_req_ffi`, `execute_verified_model_download`, `finalize_comparison_and_persist`, `fnv1a_hash`, `format_diff_reason_label`, `format_provenance_label`, `image_buffer_to_rgb8`, `image_buffer_to_rgba8`, `invalidate_cached_pdf_path`, `is_paused`, `map_batch_task_to_ffi`, `new`, `normalize_accent_palette`, `normalize_export_format`, `normalize_preferred_ep`, `normalize_theme_mode`, `now_epoch_secs_i64`, `ocr_block_kind_label`, `open_library_stores`, `open_or_reuse_pdf_for_path`, `open_workspace_db`, `page_ocr_to_ffi`, `parse_execution_provider_pref`, `parse_ocr_export_formats`, `parse_pdf_ocr_mode`, `probed_host_device_tier`, `register`, `resolve_workspace_ep_pref`, `run_streaming_batch_core`, `run_streaming_model_download_core`, `run_streaming_ocr_core`, `set_paused`, `to_ffi_library_doc`, `to_ffi_reconstruct_report`, `to_run_config`, `unix_timestamp_secs`, `verify_offline_subsystems`, `wait_while_paused`, `wake`, `with_pdf_runtime`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `ActiveBatchControl`, `JobPauseSignal`, `JobRegistrationGuard`, `PdfSessionEntry`, `PdfSessionRuntime`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`
 
 /// Returns workspace runtime topology confirming offline isolation outside `docintel-models`.
 Future<List<FfiSubsystemInfo>> getRuntimeTopology() =>
@@ -691,6 +691,34 @@ Future<String> inspectOcrPipelineDiagnostics({
   languages: languages,
   dpi: dpi,
   includeDocumentIrSnapshot: includeDocumentIrSnapshot,
+  tier: tier,
+);
+
+/// Renders an Enhanced Scan (`Stream A`: shadow-flattened, deskewed `#FFFFFF`) page bitmap plus
+/// `<2px`-aligned selectable word boxes and optional 1-page `3 Tr` searchable PDF output (`13.2.1`).
+Future<FfiEnhancedScanPageResult> renderEnhancedScanPage({
+  required String path,
+  String? workspaceDir,
+  String? modelsDir,
+  required int pageIndex,
+  required List<String> languages,
+  required int dpi,
+  required int maxWidthPx,
+  required int maxHeightPx,
+  required bool runOcrIfMissing,
+  String? dstSearchablePdfPath,
+  required FfiDeviceTier tier,
+}) => RustLib.instance.api.crateApiRenderEnhancedScanPage(
+  path: path,
+  workspaceDir: workspaceDir,
+  modelsDir: modelsDir,
+  pageIndex: pageIndex,
+  languages: languages,
+  dpi: dpi,
+  maxWidthPx: maxWidthPx,
+  maxHeightPx: maxHeightPx,
+  runOcrIfMissing: runOcrIfMissing,
+  dstSearchablePdfPath: dstSearchablePdfPath,
   tier: tier,
 );
 
@@ -1960,6 +1988,144 @@ class FfiDocumentSearchHit {
           pageIndex == other.pageIndex &&
           matchCount == other.matchCount &&
           snippet == other.snippet;
+}
+
+/// Stream A shadow-flattened, deskewed `#FFFFFF` Enhanced Scan page preview + `3 Tr` metadata (`13.2.1`).
+class FfiEnhancedScanPageResult {
+  /// Zero-based page index.
+  final int pageIndex;
+
+  /// Scaled preview pixel width.
+  final int width;
+
+  /// Scaled preview pixel height.
+  final int height;
+
+  /// Tightly packed RGBA8888 pixels of Stream A shadow-flattened `#FFFFFF` scan.
+  final Uint8List rgbaBytes;
+
+  /// True when selectable OCR/native text spans are available for `3 Tr` selection/export.
+  final bool hasSelectableTextLayer;
+
+  /// Coarse clockwise orientation rotation applied (`0`, `90`, `180`, `270`).
+  final int coarseRotationDeg;
+
+  /// Fine estimated skew angle in degrees.
+  final double deskewAngleDeg;
+
+  /// Worst-case pixel round-trip error across forward/inverse transforms (`< 2.0 px`).
+  final double roundTripMaxErrorPx;
+
+  /// Ordered preprocessing stages executed to synthesize Stream A.
+  final List<String> stagesExecuted;
+
+  /// Normalized crop bounds in post-deskew space (`None` if full frame preserved).
+  final FfiNormalizedBox? cropBounds;
+
+  /// Selectable text spans aligned to the Enhanced Scan frame (`< 2 px` error).
+  final List<FfiEnhancedWordOverlay> selectableWords;
+
+  /// Optional generated 1-page Enhanced Searchable (`3 Tr` + Stream A) PDF path when requested.
+  final String? searchablePdfPath;
+
+  const FfiEnhancedScanPageResult({
+    required this.pageIndex,
+    required this.width,
+    required this.height,
+    required this.rgbaBytes,
+    required this.hasSelectableTextLayer,
+    required this.coarseRotationDeg,
+    required this.deskewAngleDeg,
+    required this.roundTripMaxErrorPx,
+    required this.stagesExecuted,
+    this.cropBounds,
+    required this.selectableWords,
+    this.searchablePdfPath,
+  });
+
+  @override
+  int get hashCode =>
+      pageIndex.hashCode ^
+      width.hashCode ^
+      height.hashCode ^
+      rgbaBytes.hashCode ^
+      hasSelectableTextLayer.hashCode ^
+      coarseRotationDeg.hashCode ^
+      deskewAngleDeg.hashCode ^
+      roundTripMaxErrorPx.hashCode ^
+      stagesExecuted.hashCode ^
+      cropBounds.hashCode ^
+      selectableWords.hashCode ^
+      searchablePdfPath.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiEnhancedScanPageResult &&
+          runtimeType == other.runtimeType &&
+          pageIndex == other.pageIndex &&
+          width == other.width &&
+          height == other.height &&
+          rgbaBytes == other.rgbaBytes &&
+          hasSelectableTextLayer == other.hasSelectableTextLayer &&
+          coarseRotationDeg == other.coarseRotationDeg &&
+          deskewAngleDeg == other.deskewAngleDeg &&
+          roundTripMaxErrorPx == other.roundTripMaxErrorPx &&
+          stagesExecuted == other.stagesExecuted &&
+          cropBounds == other.cropBounds &&
+          selectableWords == other.selectableWords &&
+          searchablePdfPath == other.searchablePdfPath;
+}
+
+/// Selectable word overlay aligned inside Enhanced Scan (`Stream A`) normalized coordinates (`13.2.1`).
+class FfiEnhancedWordOverlay {
+  /// Recognized or extracted UTF-8 word text.
+  final String text;
+
+  /// Normalized left bound in Stream A `[0..1]` coordinates.
+  final double x0;
+
+  /// Normalized top bound in Stream A `[0..1]` coordinates.
+  final double y0;
+
+  /// Normalized right bound in Stream A `[0..1]` coordinates.
+  final double x1;
+
+  /// Normalized bottom bound in Stream A `[0..1]` coordinates.
+  final double y1;
+
+  /// Calibrated word confidence (`0.0..=1.0`).
+  final double confidence;
+
+  const FfiEnhancedWordOverlay({
+    required this.text,
+    required this.x0,
+    required this.y0,
+    required this.x1,
+    required this.y1,
+    required this.confidence,
+  });
+
+  @override
+  int get hashCode =>
+      text.hashCode ^
+      x0.hashCode ^
+      y0.hashCode ^
+      x1.hashCode ^
+      y1.hashCode ^
+      confidence.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FfiEnhancedWordOverlay &&
+          runtimeType == other.runtimeType &&
+          text == other.text &&
+          x0 == other.x0 &&
+          y0 == other.y0 &&
+          x1 == other.x1 &&
+          y1 == other.y1 &&
+          confidence == other.confidence;
 }
 
 /// FFI-safe per-provider measurement from the 1-second hardware EP micro-benchmark (`v1.1-2.3.1`).

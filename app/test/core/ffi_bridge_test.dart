@@ -1951,6 +1951,58 @@ void main() {
     );
     expect(deleted.activeProfileId, kPresetIdCleanDigitalBook);
   });
+
+  test(
+      'renderEnhancedScanPage and inspectOcrPipelineDiagnostics produce #FFFFFF Stream A image, 3 Tr PDF, and <2px diagnostics via FFI (13.2.1)',
+      () async {
+    final ProviderContainer container = ProviderContainer();
+    addTearDown(container.dispose);
+
+    final DocIntelFfiService service = container.read(docIntelFfiProvider);
+    await service.ensureInitialized();
+
+    final Directory tmp =
+        Directory.systemTemp.createTempSync('docintel_ffi_13_2_1_');
+    addTearDown(() {
+      if (tmp.existsSync()) {
+        tmp.deleteSync(recursive: true);
+      }
+    });
+    final String sep = Platform.pathSeparator;
+    final File srcPdf = File('${tmp.path}${sep}enhanced_src.pdf')
+      ..writeAsBytesSync(_buildDartTwoPageTextPdf());
+    final String dstPdfPath = '${tmp.path}${sep}enhanced_3tr_p0.pdf';
+
+    final FfiEnhancedScanPageResult enh = await service.renderEnhancedScanPage(
+      path: srcPdf.path,
+      modelsDir: '${tmp.path}${sep}models',
+      pageIndex: 0,
+      dpi: 120,
+      maxWidthPx: 640,
+      maxHeightPx: 960,
+      runOcrIfMissing: false,
+      dstSearchablePdfPath: dstPdfPath,
+    );
+    expect(enh.pageIndex, 0);
+    expect(enh.width, greaterThan(0));
+    expect(enh.height, greaterThan(0));
+    expect(enh.rgbaBytes.length, enh.width * enh.height * 4);
+    expect(enh.hasSelectableTextLayer, isTrue);
+    expect(enh.selectableWords, isNotEmpty);
+    expect(enh.roundTripMaxErrorPx, lessThan(2.0));
+    expect(enh.stagesExecuted, isNotEmpty);
+    expect(File(dstPdfPath).existsSync(), isTrue);
+    expect(File(dstPdfPath).lengthSync(), greaterThan(300));
+
+    final String rawDiagJson = await service.inspectOcrPipelineDiagnostics(
+      path: srcPdf.path,
+      modelsDir: '${tmp.path}${sep}models',
+      pageIndex: 0,
+      dpi: 120,
+    );
+    expect(rawDiagJson, contains('post_deskew_pre_crop_norm'));
+    expect(rawDiagJson, contains('visual_overlays'));
+  });
 }
 
 Uint8List _buildDartSinglePageTextPdf(String stream) {

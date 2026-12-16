@@ -76,6 +76,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  FfiNormalizedBox dco_decode_box_autoadd_ffi_normalized_box(dynamic raw);
+
+  @protected
   FfiNormalizedQuad dco_decode_box_autoadd_ffi_normalized_quad(dynamic raw);
 
   @protected
@@ -192,6 +195,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FfiDocumentSearchHit dco_decode_ffi_document_search_hit(dynamic raw);
+
+  @protected
+  FfiEnhancedScanPageResult dco_decode_ffi_enhanced_scan_page_result(
+    dynamic raw,
+  );
+
+  @protected
+  FfiEnhancedWordOverlay dco_decode_ffi_enhanced_word_overlay(dynamic raw);
 
   @protected
   FfiEpBenchmarkEntry dco_decode_ffi_ep_benchmark_entry(dynamic raw);
@@ -507,6 +518,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<FfiEnhancedWordOverlay> dco_decode_list_ffi_enhanced_word_overlay(
+    dynamic raw,
+  );
+
+  @protected
   List<FfiEpBenchmarkEntry> dco_decode_list_ffi_ep_benchmark_entry(dynamic raw);
 
   @protected
@@ -627,6 +643,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   dco_decode_opt_box_autoadd_ffi_comparison_quality_metrics(dynamic raw);
 
   @protected
+  FfiNormalizedBox? dco_decode_opt_box_autoadd_ffi_normalized_box(dynamic raw);
+
+  @protected
   FfiNormalizedQuad? dco_decode_opt_box_autoadd_ffi_normalized_quad(
     dynamic raw,
   );
@@ -736,6 +755,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FfiInstalledModelRecord sse_decode_box_autoadd_ffi_installed_model_record(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiNormalizedBox sse_decode_box_autoadd_ffi_normalized_box(
     SseDeserializer deserializer,
   );
 
@@ -876,6 +900,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FfiDocumentSearchHit sse_decode_ffi_document_search_hit(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiEnhancedScanPageResult sse_decode_ffi_enhanced_scan_page_result(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  FfiEnhancedWordOverlay sse_decode_ffi_enhanced_word_overlay(
     SseDeserializer deserializer,
   );
 
@@ -1319,6 +1353,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<FfiEnhancedWordOverlay> sse_decode_list_ffi_enhanced_word_overlay(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<FfiEpBenchmarkEntry> sse_decode_list_ffi_ep_benchmark_entry(
     SseDeserializer deserializer,
   );
@@ -1473,6 +1512,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  FfiNormalizedBox? sse_decode_opt_box_autoadd_ffi_normalized_box(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   FfiNormalizedQuad? sse_decode_opt_box_autoadd_ffi_normalized_quad(
     SseDeserializer deserializer,
   );
@@ -1594,6 +1638,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_ffi_installed_model_record(
     FfiInstalledModelRecord self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_ffi_normalized_box(
+    FfiNormalizedBox self,
     SseSerializer serializer,
   );
 
@@ -1765,6 +1815,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_ffi_document_search_hit(
     FfiDocumentSearchHit self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_enhanced_scan_page_result(
+    FfiEnhancedScanPageResult self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ffi_enhanced_word_overlay(
+    FfiEnhancedWordOverlay self,
     SseSerializer serializer,
   );
 
@@ -2321,6 +2383,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_ffi_enhanced_word_overlay(
+    List<FfiEnhancedWordOverlay> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_ffi_ep_benchmark_entry(
     List<FfiEpBenchmarkEntry> self,
     SseSerializer serializer,
@@ -2512,6 +2580,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_ffi_comparison_quality_metrics(
     FfiComparisonQualityMetrics? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_ffi_normalized_box(
+    FfiNormalizedBox? self,
     SseSerializer serializer,
   );
 

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -72,6 +73,10 @@ class _TestPdfViewerBackend extends PdfViewerBackend {
   (String, String, List<FfiPdfRedactionBox>, int?)? lastRedactionCall;
   Completer<void>? highResTileGate;
   List<FfiOcrBlock> ocrBlocksOverride = const <FfiOcrBlock>[];
+  int enhancedRenderCalls = 0;
+  int diagInspectCalls = 0;
+  String? lastEnhancedDstPdfPath;
+  bool? lastEnhancedRunOcrIfMissing;
 
   @override
   Future<FfiPdfRedactionResult> applyPdfRedactions({
@@ -900,6 +905,162 @@ class _TestPdfViewerBackend extends PdfViewerBackend {
       ];
     }
     return const <FfiDocumentSearchHit>[];
+  }
+
+  @override
+  Future<String> inspectOcrPipelineDiagnostics({
+    required String path,
+    String? workspaceDir,
+    required String modelsDir,
+    required int pageIndex,
+    List<String> languages = const <String>['en'],
+    int dpi = 150,
+    bool includeDocumentIrSnapshot = false,
+  }) async {
+    diagInspectCalls += 1;
+    // Projective scale+offset matrix simulating a 5% crop on each side:
+    // post_deskew [0.05..0.95] -> crop [0..1]: x' = (x - 0.05) / 0.90 = 1.1111*x - 0.05556
+    return jsonEncode(<String, Object?>{
+      'page_index': pageIndex,
+      'coordinate_space': 'post_deskew_pre_crop_norm',
+      'round_trip_max_error_px': 0.42,
+      'preprocessing_stages': <String>[
+        'exif_auto_orient',
+        'projection_deskew',
+        'van_herk_shadow_removal',
+        'sauvola_stream_b_ocr',
+      ],
+      'geometry_transform': <String, Object?>{
+        'coarse_rotation_deg': 0,
+        'deskew_angle_deg': -0.85,
+        'crop_bounds': <String, double>{
+          'x0': 0.05,
+          'y0': 0.05,
+          'x1': 0.95,
+          'y1': 0.95,
+        },
+        'post_deskew_to_source_norm': <String, Object?>{
+          'entries': <double>[1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+        },
+        'post_deskew_to_crop_norm': <String, Object?>{
+          'entries': <double>[
+            1.1111111111,
+            0.0,
+            -0.0555555556,
+            0.0,
+            1.1111111111,
+            -0.0555555556,
+            0.0,
+            0.0,
+            1.0,
+          ],
+        },
+      },
+      'visual_overlays': <Map<String, Object?>>[
+        <String, Object?>{
+          'label': 'Invoice Total Line',
+          'role': 'ocr_line',
+          'reading_order': 0,
+          'x0': 0.14,
+          'y0': 0.14,
+          'x1': 0.50,
+          'y1': 0.23,
+          'confidence': 0.97,
+          'tag': 'OCR #1',
+        },
+        <String, Object?>{
+          'label': 'Summary Heading',
+          'role': 'layout_block',
+          'reading_order': 1,
+          'x0': 0.14,
+          'y0': 0.275,
+          'x1': 0.77,
+          'y1': 0.41,
+          'confidence': 0.94,
+          'tag': 'Heading',
+        },
+        <String, Object?>{
+          'label': 'Architecture Diagram',
+          'role': 'figure',
+          'reading_order': 2,
+          'x0': 0.14,
+          'y0': 0.455,
+          'x1': 0.59,
+          'y1': 0.68,
+          'confidence': 0.91,
+          'tag': 'Figure',
+        },
+        <String, Object?>{
+          'label': 'Cost Table',
+          'role': 'table',
+          'reading_order': 3,
+          'x0': 0.14,
+          'y0': 0.725,
+          'x1': 0.86,
+          'y1': 0.905,
+          'confidence': 0.93,
+          'tag': 'Table',
+        },
+      ],
+    });
+  }
+
+  @override
+  Future<FfiEnhancedScanPageResult?> renderEnhancedScanPage({
+    required String path,
+    String? workspaceDir,
+    String? modelsDir,
+    required int pageIndex,
+    List<String> languages = const <String>['en'],
+    int dpi = 150,
+    int maxWidthPx = 1240,
+    int maxHeightPx = 2200,
+    bool runOcrIfMissing = false,
+    String? dstSearchablePdfPath,
+  }) async {
+    enhancedRenderCalls += 1;
+    lastEnhancedDstPdfPath = dstSearchablePdfPath;
+    lastEnhancedRunOcrIfMissing = runOcrIfMissing;
+    const int w = 64;
+    const int h = 90;
+    final Uint8List whiteRgba = Uint8List.fromList(
+      List<int>.filled(w * h * 4, 255),
+    );
+    return FfiEnhancedScanPageResult(
+      pageIndex: pageIndex,
+      width: w,
+      height: h,
+      rgbaBytes: whiteRgba,
+      hasSelectableTextLayer: true,
+      coarseRotationDeg: 0,
+      deskewAngleDeg: -0.85,
+      roundTripMaxErrorPx: 0.42,
+      stagesExecuted: const <String>[
+        'exif_auto_orient',
+        'projection_deskew',
+        'van_herk_shadow_removal',
+      ],
+      cropBounds: const FfiNormalizedBox(x0: 0.05, y0: 0.05, x1: 0.95, y1: 0.95),
+      selectableWords: const <FfiEnhancedWordOverlay>[
+        FfiEnhancedWordOverlay(
+          text: 'EnhancedWordAlpha',
+          x0: 0.10,
+          y0: 0.12,
+          x1: 0.35,
+          y1: 0.16,
+          confidence: 0.98,
+        ),
+        FfiEnhancedWordOverlay(
+          text: 'EnhancedWordBeta',
+          x0: 0.38,
+          y0: 0.12,
+          x1: 0.62,
+          y1: 0.16,
+          confidence: 0.96,
+        ),
+      ],
+      searchablePdfPath: dstSearchablePdfPath,
+    );
   }
 }
 
@@ -1734,6 +1895,7 @@ void main() {
 
     // Missing OCR model diagnostic surfaces cleanly when engine not ready.
     backend.ocrEngineReady = false;
+    await tester.ensureVisible(ocrPageBtn);
     await tester.tap(ocrPageBtn);
     await tester.pumpAndSettle();
     expect(
@@ -2720,6 +2882,206 @@ void main() {
     expect(paperRect.overlaps(viewportRect), isTrue);
     expect(viewportRect.contains(viewportRect.center), isTrue);
     expect(paperRect.contains(viewportRect.center), isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'DocumentViewerScreen 3-mode viewer (Original/Enhanced/Clean), 3 Tr selectable words, inactive bitmap disposal on page switch, and Enhanced 3 Tr PDF export (13.2.1)',
+      (WidgetTester tester) async {
+    final _TestPdfViewerBackend backend = _TestPdfViewerBackend()
+      ..ocrEngineReady = true
+      ..simulateScannedPendingOcr = true;
+    final _FakeFilePickerService fakePicker = _FakeFilePickerService(
+      const <SelectedDocumentFile>[],
+      savePath: 'C:/tmp/out_enhanced_p1.pdf',
+    );
+    tester.view.physicalSize = const Size(1440, 960);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    late WidgetRef containerRef;
+    await tester.pumpWidget(
+      ProviderScope(
+        key: const ValueKey<String>('viewer-stage-13-2-1-modes'),
+        overrides: [
+          pdfViewerBackendProvider.overrideWithValue(backend),
+          filePickerServiceProvider.overrideWithValue(fakePicker),
+          rgbaImageDecoderProvider.overrideWithValue(_testSyncImageDecoder),
+          libraryWorkspaceDirOverrideProvider.overrideWithValue('C:/tmp/ws'),
+          modelsDirOverrideProvider.overrideWithValue('C:/tmp/models'),
+        ],
+        child: Consumer(
+          builder: (BuildContext context, WidgetRef ref, Widget? _) {
+            containerRef = ref;
+            return const MaterialApp(
+              home: Scaffold(
+                body: DocumentViewerScreen(
+                  filePath: 'C:/docs/scanned_3mode.pdf',
+                  displayName: 'scanned_3mode.pdf',
+                  docId: 'doc-3mode-1',
+                  workspaceDirPath: 'C:/tmp/ws',
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // All 3 viewer mode chips visible immediately on page 1.
+    expect(find.byKey(const Key('viewer-canvas-mode-original')), findsOneWidget);
+    expect(find.byKey(const Key('viewer-canvas-mode-enhanced')), findsOneWidget);
+    expect(find.byKey(const Key('viewer-canvas-mode-clean')), findsOneWidget);
+
+    // Switch to Enhanced Scan -> renders Stream A white raster + 3 Tr selectable word overlay.
+    await tester.tap(find.byKey(const Key('viewer-canvas-mode-enhanced')));
+    await tester.pumpAndSettle();
+    expect(backend.enhancedRenderCalls, 1);
+    expect(
+      find.byKey(const Key('viewer-enhanced-scan-page-image')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const Key('viewer-enhanced-3tr-text-layer')),
+      findsOneWidget,
+    );
+    expect(find.text('EnhancedWordAlpha'), findsOneWidget);
+    expect(find.text('EnhancedWordBeta'), findsOneWidget);
+    expect(
+      find.text('Enhanced #FFFFFF Scan · Deskewed Stream A (3 Tr)'),
+      findsOneWidget,
+    );
+
+    // Switch to Clean Digital -> renders Clean Digital view; also test page transition cleanup.
+    await tester.tap(find.byKey(const Key('viewer-canvas-mode-clean')));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const Key('viewer-clean-digital-page-image')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const Key('viewer-enhanced-scan-page-image')),
+      findsNothing,
+    );
+
+    final DocumentViewerState beforePageChange =
+        containerRef.read(documentViewerProvider);
+    expect(beforePageChange.enhancedScanPageImage, isNotNull);
+    expect(beforePageChange.cleanDigitalPageImage, isNotNull);
+
+    // Page navigation while in Clean Digital releases the inactive Enhanced Scan bitmap
+    // immediately and re-renders page 2 cleanly without blackout.
+    await tester.tap(find.byKey(const Key('viewer-next-page-button')));
+    await tester.pumpAndSettle();
+    final DocumentViewerState afterPageChange =
+        containerRef.read(documentViewerProvider);
+    expect(afterPageChange.currentPageIndex, 1);
+    expect(afterPageChange.previewImage, isNotNull);
+    expect(afterPageChange.enhancedScanPageImage, isNull);
+    expect(afterPageChange.cleanDigitalPageImage, isNotNull);
+    expect(afterPageChange.cleanDigitalPageIndex, 1);
+
+    // Export Enhanced 3 Tr PDF from Processing Inspector.
+    await tester.tap(find.byKey(const Key('viewer-toggle-inspector-button')));
+    await tester.pumpAndSettle();
+    final Finder exportEnhBtn =
+        find.byKey(const Key('inspector-export-enhanced-button'));
+    await tester.ensureVisible(exportEnhBtn);
+    await tester.tap(exportEnhBtn);
+    await tester.pumpAndSettle();
+    expect(backend.lastEnhancedDstPdfPath, 'C:/tmp/out_enhanced_p1.pdf');
+    expect(backend.lastEnhancedRunOcrIfMissing, isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'DocumentViewerScreen diagnostic overlays (OCR lines, layout, figures, tables, HUD) project accurately (<2px) across canvas modes (13.2.1)',
+      (WidgetTester tester) async {
+    final _TestPdfViewerBackend backend = _TestPdfViewerBackend();
+    tester.view.physicalSize = const Size(1440, 960);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        key: const ValueKey<String>('viewer-stage-13-2-1-diagnostics'),
+        overrides: [
+          pdfViewerBackendProvider.overrideWithValue(backend),
+          rgbaImageDecoderProvider.overrideWithValue(_testSyncImageDecoder),
+          libraryWorkspaceDirOverrideProvider.overrideWithValue('C:/tmp/ws'),
+          modelsDirOverrideProvider.overrideWithValue('C:/tmp/models'),
+        ],
+        child: const MaterialApp(
+          home: Scaffold(
+            body: DocumentViewerScreen(
+              filePath: 'C:/docs/diag_test.pdf',
+              displayName: 'diag_test.pdf',
+              docId: 'doc-diag-1',
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('viewer-toggle-inspector-button')));
+    await tester.pumpAndSettle();
+
+    for (final Key toggleKey in <Key>[
+      const Key('inspector-diag-ocr-lines-toggle'),
+      const Key('inspector-diag-layout-toggle'),
+      const Key('inspector-diag-figures-toggle'),
+      const Key('inspector-diag-tables-toggle'),
+      const Key('inspector-diag-transform-toggle'),
+    ]) {
+      final Finder sw = find.byKey(toggleKey);
+      await tester.ensureVisible(sw);
+      await tester.tap(sw);
+      await tester.pumpAndSettle();
+    }
+
+    expect(backend.diagInspectCalls, greaterThanOrEqualTo(1));
+    expect(find.byKey(const Key('viewer-diag-transform-hud')), findsOneWidget);
+    expect(find.textContaining('Rot 0° · Deskew -0.85° · RT err 0.42px'), findsOneWidget);
+
+    final Finder ocrBox = find.byKey(const Key('viewer-diag-overlay-ocr_line-0'));
+    final Finder layoutBox =
+        find.byKey(const Key('viewer-diag-overlay-layout_block-1'));
+    final Finder figureBox = find.byKey(const Key('viewer-diag-overlay-figure-2'));
+    final Finder tableBox = find.byKey(const Key('viewer-diag-overlay-table-3'));
+    expect(ocrBox, findsOneWidget);
+    expect(layoutBox, findsOneWidget);
+    expect(figureBox, findsOneWidget);
+    expect(tableBox, findsOneWidget);
+
+    final Rect paperOrig =
+        tester.getRect(find.byKey(const Key('viewer-page-paper')));
+    final Rect figureOrig = tester.getRect(figureBox);
+    // In Original Scan (identity to source), x0=0.14 -> left offset ~ 0.14 * paperWidth.
+    final double expectedOrigLeftPx = paperOrig.left + 0.14 * paperOrig.width;
+    expect((figureOrig.left - expectedOrigLeftPx).abs(), lessThan(2.0));
+
+    // Switch to Enhanced Scan -> projective matrix maps crop x0=0.05..0.95 to 0..1:
+    // (0.14 - 0.05) / 0.90 = 0.10 -> verify on-screen pixel error < 2.0 px!
+    await tester.tap(find.byKey(const Key('viewer-canvas-mode-enhanced')));
+    await tester.pumpAndSettle();
+
+    final Rect paperEnh =
+        tester.getRect(find.byKey(const Key('viewer-page-paper')));
+    final Rect figureEnh = tester.getRect(figureBox);
+    final double expectedEnhLeftPx = paperEnh.left + 0.10 * paperEnh.width;
+    expect((figureEnh.left - expectedEnhLeftPx).abs(), lessThan(2.0));
+
+    // Switch back to Original Scan & disable HUD toggle cleanly.
+    await tester.tap(find.byKey(const Key('viewer-canvas-mode-original')));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(
+      find.byKey(const Key('inspector-diag-transform-toggle')),
+    );
+    await tester.tap(find.byKey(const Key('inspector-diag-transform-toggle')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('viewer-diag-transform-hud')), findsNothing);
     expect(tester.takeException(), isNull);
   });
 }
