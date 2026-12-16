@@ -21,6 +21,7 @@ use crate::ctc::{
     classify_crop_orientations_180, decode_ctc_batch, extract_rec_crops_with_splits,
     group_indices_into_width_buckets_capped, merge_split_rec_chunks, pack_rec_crops_into_tensor,
     prepare_cls_batch_tensor, prepare_rec_batch_tensor, should_flip_page_180, CtcConfig,
+    CtcDecodedLine,
 };
 use crate::dbnet::{extract_dbnet_regions, DbNetConfig, DetectedTextRegion};
 use crate::handwriting::{
@@ -29,7 +30,7 @@ use crate::handwriting::{
 };
 use crate::languages::{
     detect_dominant_script, normalize_ocr_unicode, primary_script_for_languages,
-    reorder_visual_rtl_line_to_logical,
+    reorder_visual_rtl_line_to_logical, OcrScriptFamily,
 };
 use crate::layout::{analyze_page_layout, LayoutConfig};
 use crate::math::{
@@ -40,7 +41,7 @@ use crate::table::{
     detect_ruled_table_grids, extract_tables_from_page, suppress_ruled_lines_for_detection,
     TableConfig,
 };
-use crate::types::{OcrBlockKind, OcrLine, OcrOptions, PageOcrResult};
+use crate::types::{OcrBlockKind, OcrLine, OcrOptions, OcrWord, PageOcrResult};
 
 /// Unified local OCR engine interface implemented across PaddleOCR ONNX (`4.1+`) and optional Tesseract (`4.2+`).
 pub trait OcrEngine: Send + Sync {
@@ -635,51 +636,229 @@ pub fn remap_page_result_crop_and_rotation(
     Ok(())
 }
 
-/// Suppresses redundant overlapping or nested DBNet text-line boxes for the same physical line
-/// (which otherwise interleave into doubled words like `"models models can can be be used used"`).
-fn deduplicate_overlapping_ocr_lines(ocr_lines: &mut Vec<OcrLine>) {
+fn looks_like_math_expression(text: &str) -> bool {
+    text.contains('=')
+        || text.contains('|')
+        || text.contains("\\frac")
+        || text.contains("\\sum")
+        || text.chars().any(|c| {
+            matches!(
+                c,
+                '±' | '×'
+                    | '÷'
+                    | '≤'
+                    | '≥'
+                    | '≠'
+                    | '≈'
+                    | '∑'
+                    | '∫'
+                    | '√'
+                    | '∞'
+                    | '→'
+                    | '∈'
+                    | '∉'
+                    | '⊂'
+                    | '⊆'
+                    | '∪'
+                    | '∩'
+                    | '∀'
+                    | '∃'
+                    | '∂'
+                    | '∇'
+            )
+        })
+}
+
+fn ocr_line_to_ctc_chunk(line: &OcrLine) -> CtcDecodedLine {
+    if !line.words.is_empty() || line.text.trim().is_empty() {
+        return CtcDecodedLine {
+            text: line.text.clone(),
+            words: line.words.clone(),
+            confidence: line.confidence,
+            uncertain: line.uncertain,
+        };
+    }
+
+    let tokens: Vec<&str> = line.text.split_whitespace().collect();
+    if tokens.is_empty() {
+        return CtcDecodedLine {
+            text: line.text.clone(),
+            words: Vec::new(),
+            confidence: line.confidence,
+            uncertain: line.uncertain,
+        };
+    }
+
+    let total_chars: usize = tokens
+        .iter()
+        .map(|t| t.chars().count().max(1))
+        .sum::<usize>()
+        + tokens.len().saturating_sub(1);
+    let span = line.bbox.width().max(1e-4);
+    let mut cursor_chars = 0usize;
+    let mut words = Vec::with_capacity(tokens.len());
+    for tok in tokens {
+        let len = tok.chars().count().max(1);
+        let x0 = (line.bbox.x0 + span * (cursor_chars as f32 / total_chars.max(1) as f32))
+            .clamp(0.0, 1.0);
+        let x1 = (line.bbox.x0 + span * ((cursor_chars + len) as f32 / total_chars.max(1) as f32))
+            .clamp((x0 + 1e-4).min(1.0), 1.0);
+        if let Ok(bbox) = NormalizedBBox::new(x0, line.bbox.y0, x1, line.bbox.y1) {
+            words.push(OcrWord {
+                text: tok.to_string(),
+                bbox,
+                confidence: line.confidence,
+                uncertain: line.uncertain,
+                handwriting_suspected: false,
+                provenance: Provenance::RecoveredOcr,
+            });
+        }
+        cursor_chars += len + 1;
+    }
+
+    CtcDecodedLine {
+        text: line.text.clone(),
+        words,
+        confidence: line.confidence,
+        uncertain: line.uncertain,
+    }
+}
+
+fn ocr_lines_same_baseline(a: &OcrLine, b: &OcrLine) -> Option<f32> {
+    let y_ov = (a.bbox.y1.min(b.bbox.y1) - a.bbox.y0.max(b.bbox.y0)).max(0.0);
+    let min_h = a.bbox.height().min(b.bbox.height()).max(1e-4);
+    let max_h = a.bbox.height().max(b.bbox.height()).max(1e-4);
+    let cy_a = (a.bbox.y0 + a.bbox.y1) * 0.5;
+    let cy_b = (b.bbox.y0 + b.bbox.y1) * 0.5;
+    if y_ov / min_h >= 0.50 && (cy_a - cy_b).abs() <= min_h * 0.45 && min_h / max_h >= 0.58 {
+        Some(y_ov)
+    } else {
+        None
+    }
+}
+
+/// Stitches horizontally staggered overlapping/touching DBNet detections on the same baseline
+/// via overlap-zone LCS (`merge_split_rec_chunks`) so right-edge words are never truncated and
+/// overlapping spans are never doubled, while suppressing true duplicate detections (`11.1.1`).
+fn stitch_and_deduplicate_ocr_lines(ocr_lines: &mut Vec<OcrLine>, script: OcrScriptFamily) {
     if ocr_lines.len() < 2 {
         return;
     }
+
     let mut dropped = vec![false; ocr_lines.len()];
-    for i in 0..ocr_lines.len() {
-        if dropped[i] {
-            continue;
+    let max_passes = ocr_lines.len().saturating_mul(2).max(2);
+    for _pass in 0..max_passes {
+        let mut changed = false;
+        let len = ocr_lines.len();
+        for i in 0..len {
+            if dropped[i] {
+                continue;
+            }
+            for j in (i + 1)..len {
+                if dropped[j] {
+                    continue;
+                }
+                let Some(y_ov) = ocr_lines_same_baseline(&ocr_lines[i], &ocr_lines[j]) else {
+                    continue;
+                };
+
+                let (left_idx, right_idx) = if ocr_lines[i].bbox.x0 <= ocr_lines[j].bbox.x0 {
+                    (i, j)
+                } else {
+                    (j, i)
+                };
+                let left = &ocr_lines[left_idx];
+                let right = &ocr_lines[right_idx];
+
+                let x_ov =
+                    (left.bbox.x1.min(right.bbox.x1) - left.bbox.x0.max(right.bbox.x0)).max(0.0);
+                let x_gap = right.bbox.x0 - left.bbox.x1;
+                let min_h = left.bbox.height().min(right.bbox.height()).max(1e-4);
+                let max_h = left.bbox.height().max(right.bbox.height()).max(1e-4);
+                let min_w = left.bbox.width().min(right.bbox.width()).max(1e-4);
+                let area_l = (left.bbox.width() * left.bbox.height()).max(0.0);
+                let area_r = (right.bbox.width() * right.bbox.height()).max(0.0);
+                let inter_area = x_ov * y_ov;
+                let union_area = (area_l + area_r - inter_area).max(1e-6);
+                let iou = inter_area / union_area;
+
+                let right_contained =
+                    right.bbox.x0 >= left.bbox.x0 - 0.010 && right.bbox.x1 <= left.bbox.x1 + 0.015;
+                let left_contained =
+                    left.bbox.x0 >= right.bbox.x0 - 0.010 && left.bbox.x1 <= right.bbox.x1 + 0.015;
+                let heavy_dup = iou >= 0.55
+                    || (x_ov / min_w >= 0.85
+                        && y_ov / min_h >= 0.65
+                        && (right_contained || left_contained));
+
+                if heavy_dup {
+                    let a = &ocr_lines[i];
+                    let b = &ocr_lines[j];
+                    let a_chars = a.text.trim().chars().count();
+                    let b_chars = b.text.trim().chars().count();
+                    let keep_i = if a_chars != b_chars {
+                        a_chars > b_chars
+                    } else if (a.bbox.width() - b.bbox.width()).abs() > 0.01 {
+                        a.bbox.width() > b.bbox.width()
+                    } else {
+                        a.confidence.value() >= b.confidence.value()
+                    };
+                    if keep_i {
+                        dropped[j] = true;
+                    } else {
+                        dropped[i] = true;
+                    }
+                    changed = true;
+                    break;
+                }
+
+                // Horizontally staggered same-row fragments (overlapping OR sub-space split <= 0.4%
+                // page width, never merging across multi-column or table gutters).
+                let staggered_same_line = x_ov > 0.0 || (x_gap <= 0.004 && min_h / max_h >= 0.72);
+                let distinct_bullet_item =
+                    right.text.trim_start().starts_with('•') && x_gap > -0.002;
+                if staggered_same_line && !distinct_bullet_item {
+                    let Ok(union_box) = NormalizedBBox::new(
+                        left.bbox.x0.min(right.bbox.x0),
+                        left.bbox.y0.min(right.bbox.y0),
+                        left.bbox.x1.max(right.bbox.x1),
+                        left.bbox.y1.max(right.bbox.y1),
+                    ) else {
+                        continue;
+                    };
+                    let left_chunk = ocr_line_to_ctc_chunk(left);
+                    let right_chunk = ocr_line_to_ctc_chunk(right);
+                    if let Ok(merged) =
+                        merge_split_rec_chunks(&[left_chunk, right_chunk], union_box)
+                    {
+                        let normalized_text = if merged.text.is_empty() {
+                            String::new()
+                        } else {
+                            normalize_ocr_unicode(&merged.text, script)
+                        };
+                        let min_order = ocr_lines[left_idx]
+                            .reading_order
+                            .min(ocr_lines[right_idx].reading_order);
+                        ocr_lines[left_idx].text = normalized_text;
+                        ocr_lines[left_idx].words = merged.words;
+                        ocr_lines[left_idx].bbox = union_box;
+                        ocr_lines[left_idx].confidence = merged.confidence;
+                        ocr_lines[left_idx].uncertain = merged.uncertain;
+                        ocr_lines[left_idx].reading_order = min_order;
+                        dropped[right_idx] = true;
+                        changed = true;
+                        if dropped[i] {
+                            break;
+                        }
+                    }
+                }
+            }
         }
-        for j in (i + 1)..ocr_lines.len() {
-            if dropped[j] {
-                continue;
-            }
-            let a = &ocr_lines[i];
-            let b = &ocr_lines[j];
-            let y_ov = (a.bbox.y1.min(b.bbox.y1) - a.bbox.y0.max(b.bbox.y0)).max(0.0);
-            let min_h = a.bbox.height().min(b.bbox.height()).max(1e-4);
-            if y_ov / min_h < 0.55 {
-                continue;
-            }
-            let x_ov = (a.bbox.x1.min(b.bbox.x1) - a.bbox.x0.max(b.bbox.x0)).max(0.0);
-            let min_w = a.bbox.width().min(b.bbox.width()).max(1e-4);
-            if x_ov / min_w < 0.50 {
-                continue;
-            }
-            // Prefer the line with more decoded characters, then wider bbox, then higher confidence.
-            let a_chars = a.text.trim().chars().count();
-            let b_chars = b.text.trim().chars().count();
-            let keep_a = if a_chars != b_chars {
-                a_chars > b_chars
-            } else if (a.bbox.width() - b.bbox.width()).abs() > 0.01 {
-                a.bbox.width() > b.bbox.width()
-            } else {
-                a.confidence.value() >= b.confidence.value()
-            };
-            if keep_a {
-                dropped[j] = true;
-            } else {
-                dropped[i] = true;
-                break;
-            }
+        if !changed {
+            break;
         }
     }
+
     if dropped.iter().any(|&d| d) {
         let mut idx = 0usize;
         ocr_lines.retain(|_| {
@@ -736,6 +915,12 @@ fn coalesce_bullet_markers_and_normalize_prefixes(ocr_lines: &mut Vec<OcrLine>) 
             }
         }
         if let Some((target_idx, _)) = best_target {
+            let speck_trim = ocr_lines[i].text.trim();
+            if matches!(speck_trim, "-" | "*" | ":" | ".")
+                && looks_like_math_expression(&ocr_lines[target_idx].text)
+            {
+                continue;
+            }
             let trimmed = ocr_lines[target_idx].text.trim_start().to_string();
             if !trimmed.starts_with('•') && !trimmed.starts_with("- ") && !trimmed.starts_with("* ")
             {
@@ -779,9 +964,12 @@ fn coalesce_bullet_markers_and_normalize_prefixes(ocr_lines: &mut Vec<OcrLine>) 
     }
 
     // Normalize leading `:Capital` or `.Capital` OCR bullet confusions (`•` -> `:` or `.`)
-    // back to canonical `"• Capital"` list items.
+    // back to canonical `"• Capital"` list items, while never mutating math formulas (`=`, `|`).
     for line in ocr_lines.iter_mut() {
         let trimmed = line.text.trim_start();
+        if looks_like_math_expression(trimmed) {
+            continue;
+        }
         let rest_opt = if let Some(after) = trimmed.strip_prefix(':') {
             after.strip_prefix(' ').or(Some(after))
         } else if let Some(after) = trimmed.strip_prefix('.') {
@@ -795,11 +983,14 @@ fn coalesce_bullet_markers_and_normalize_prefixes(ocr_lines: &mut Vec<OcrLine>) 
         };
         if let Some(rest) = rest_opt {
             let rest_t = rest.trim_start();
+            let looks_like_fn_notation =
+                rest_t.contains('(') && !rest_t.split('(').next().unwrap_or("").contains(' ');
             if rest_t
                 .chars()
                 .next()
                 .is_some_and(|c| c.is_ascii_uppercase())
                 && rest_t.len() >= 3
+                && !looks_like_fn_notation
             {
                 line.text = format!("• {rest_t}");
                 if let Some(fw) = line.words.first_mut() {
@@ -1072,7 +1263,7 @@ impl PaddleOcrEngine {
             }
         }
 
-        deduplicate_overlapping_ocr_lines(&mut ocr_lines);
+        stitch_and_deduplicate_ocr_lines(&mut ocr_lines, script);
         coalesce_bullet_markers_and_normalize_prefixes(&mut ocr_lines);
 
         let uncertainty_report = if ocr_lines.is_empty() {
@@ -3682,6 +3873,109 @@ mod tests {
         let res =
             engine.recognize_page(&upside_down, &OcrOptions::default(), &CancelToken::new())?;
         assert_eq!(res.full_text, "Doc 2026\n206");
+        Ok(())
+    }
+
+    #[test]
+    fn stitch_and_deduplicate_preserves_right_edge_words_and_math_bullets_11_1_1(
+    ) -> DocIntelResult<()> {
+        let conf = Confidence::new(0.96)?;
+        let mk_word = |text: &str, x0: f32, x1: f32| -> DocIntelResult<OcrWord> {
+            Ok(OcrWord {
+                text: text.to_string(),
+                bbox: NormalizedBBox::new(x0, 0.30, x1, 0.33)?,
+                confidence: conf,
+                uncertain: false,
+                handwriting_suspected: false,
+                provenance: Provenance::RecoveredOcr,
+            })
+        };
+
+        // Case 1: Staggered same-baseline DBNet pair where left covers 65% and right covers
+        // the right-edge continuation `"conditional probabilities, P(Y | X),"` -> must stitch
+        // seamlessly with 0 doubled words and 0 right-edge truncation.
+        let left_line = OcrLine {
+            text: "Formally, they learn the".to_string(),
+            words: vec![
+                mk_word("Formally,", 0.10, 0.22)?,
+                mk_word("they", 0.23, 0.29)?,
+                mk_word("learn", 0.30, 0.37)?,
+                mk_word("the", 0.38, 0.43)?,
+            ],
+            bbox: NormalizedBBox::new(0.10, 0.30, 0.56, 0.33)?,
+            confidence: conf,
+            reading_order: 0,
+            uncertain: false,
+        };
+        let right_line = OcrLine {
+            text: "learn the conditional probabilities, P(Y | X),".to_string(),
+            words: vec![
+                mk_word("learn", 0.30, 0.37)?,
+                mk_word("the", 0.38, 0.43)?,
+                mk_word("conditional", 0.44, 0.58)?,
+                mk_word("probabilities,", 0.59, 0.74)?,
+                mk_word("P(Y", 0.75, 0.80)?,
+                mk_word("|", 0.81, 0.82)?,
+                mk_word("X),", 0.83, 0.88)?,
+            ],
+            bbox: NormalizedBBox::new(0.29, 0.30, 0.88, 0.33)?,
+            confidence: conf,
+            reading_order: 1,
+            uncertain: false,
+        };
+
+        // Case 2: Math line `P(Y | X) = 0.85` and hanging-indent bullet dot + text.
+        let math_line = OcrLine {
+            text: ":P(Y | X) = 0.85".to_string(),
+            words: Vec::new(),
+            bbox: NormalizedBBox::new(0.15, 0.40, 0.48, 0.43)?,
+            confidence: conf,
+            reading_order: 2,
+            uncertain: false,
+        };
+        let bullet_dot = OcrLine {
+            text: "•".to_string(),
+            words: Vec::new(),
+            bbox: NormalizedBBox::new(0.12, 0.50, 0.135, 0.52)?,
+            confidence: conf,
+            reading_order: 3,
+            uncertain: false,
+        };
+        let bullet_text = OcrLine {
+            text: "Discriminative models classify input features".to_string(),
+            words: vec![OcrWord {
+                text: "Discriminative".to_string(),
+                bbox: NormalizedBBox::new(0.15, 0.50, 0.32, 0.53)?,
+                confidence: conf,
+                uncertain: false,
+                handwriting_suspected: false,
+                provenance: Provenance::RecoveredOcr,
+            }],
+            bbox: NormalizedBBox::new(0.15, 0.50, 0.72, 0.53)?,
+            confidence: conf,
+            reading_order: 4,
+            uncertain: false,
+        };
+
+        let mut lines = vec![left_line, right_line, math_line, bullet_dot, bullet_text];
+        stitch_and_deduplicate_ocr_lines(&mut lines, OcrScriptFamily::Latin);
+        coalesce_bullet_markers_and_normalize_prefixes(&mut lines);
+
+        assert_eq!(lines.len(), 3);
+        assert_eq!(
+            lines[0].text,
+            "Formally, they learn the conditional probabilities, P(Y | X),"
+        );
+        assert!(lines[0].bbox.x1 >= 0.87);
+        // Math expression must not be rewritten into a bullet list item.
+        assert_eq!(lines[1].text, ":P(Y | X) = 0.85");
+        // Coalesced bullet covers the left dot while preserving the hanging indent on `words[0].bbox.x0`.
+        assert_eq!(
+            lines[2].text,
+            "• Discriminative models classify input features"
+        );
+        assert!((lines[2].bbox.x0 - 0.12).abs() < 1e-4);
+        assert!((lines[2].words[0].bbox.x0 - 0.15).abs() < 1e-4);
         Ok(())
     }
 }

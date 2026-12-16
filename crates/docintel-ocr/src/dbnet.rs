@@ -17,6 +17,9 @@ pub struct DbNetConfig {
     pub unclip_ratio: f32,
     /// Minimum bounding-box shorter side length in probability-map pixels (`default 3`).
     pub min_box_side_px: u32,
+    /// IoU suppression threshold `[0.05..=0.95]` used by non-maximum suppression (`default 0.45`)
+    /// so redundant overlapping boxes collapse while partial horizontal line halves stay intact (`11.1.1`).
+    pub nms_iou_threshold: f32,
     /// Maximum candidate regions emitted per page to defend against noisy-page DoS (`default 1000`).
     pub max_candidates: usize,
 }
@@ -28,6 +31,7 @@ impl Default for DbNetConfig {
             box_thresh: 0.50,
             unclip_ratio: 1.65,
             min_box_side_px: 3,
+            nms_iou_threshold: 0.45,
             max_candidates: 1_000,
         }
     }
@@ -52,6 +56,18 @@ impl DbNetConfig {
             return Err(DocIntelError::invalid_input(
                 "INVALID_DBNET_UNCLIP",
                 "unclip_ratio must be within 1.0..=4.0",
+            ));
+        }
+        if !self.min_box_side_px.gt(&0) {
+            return Err(DocIntelError::invalid_input(
+                "INVALID_DBNET_MIN_SIDE",
+                "min_box_side_px must be >= 1",
+            ));
+        }
+        if !self.nms_iou_threshold.is_finite() || !(0.05..=0.95).contains(&self.nms_iou_threshold) {
+            return Err(DocIntelError::invalid_input(
+                "INVALID_DBNET_NMS_IOU",
+                "nms_iou_threshold must be finite and within 0.05..=0.95",
             ));
         }
         if self.max_candidates == 0 || self.max_candidates > 10_000 {
@@ -273,6 +289,8 @@ pub fn extract_dbnet_regions(
         }
     }
 
+    regions = apply_dbnet_iou_nms(regions, config.nms_iou_threshold);
+
     // Sort top-to-bottom in reading bands, left-to-right within the same line band.
     regions.sort_by(|a, b| {
         let ay = (a.bbox.y0 + a.bbox.y1) * 0.5;
@@ -288,6 +306,70 @@ pub fn extract_dbnet_regions(
         regions.truncate(config.max_candidates);
     }
     Ok(regions)
+}
+
+/// Applies non-maximum suppression over DBNet candidate regions using bounding-box `IoU`
+/// (`iou >= iou_thresh`) and strict near-total interior containment (`>= 0.90` area inside a
+/// higher-scoring enclosing region), while preserving staggered partial-overlap line halves
+/// (`IoU < iou_thresh`) for downstream LCS word stitching (`11.1.1`).
+#[must_use]
+pub fn apply_dbnet_iou_nms(
+    regions: Vec<DetectedTextRegion>,
+    iou_thresh: f32,
+) -> Vec<DetectedTextRegion> {
+    if regions.len() < 2 {
+        return regions;
+    }
+    let thresh = if iou_thresh.is_finite() {
+        iou_thresh.clamp(0.05, 0.95)
+    } else {
+        0.45
+    };
+
+    let area_of = |b: &NormalizedBBox| -> f32 { (b.width() * b.height()).max(1e-8) };
+    let mut order: Vec<usize> = (0..regions.len()).collect();
+    order.sort_by(|&ia, &ib| {
+        let sa = regions[ia].score;
+        let sb = regions[ib].score;
+        let score_cmp = if (sa - sb).abs() > 0.04 {
+            sb.total_cmp(&sa)
+        } else {
+            area_of(&regions[ib].bbox).total_cmp(&area_of(&regions[ia].bbox))
+        };
+        score_cmp
+            .then_with(|| sb.total_cmp(&sa))
+            .then_with(|| ia.cmp(&ib))
+    });
+
+    let mut kept_indices: Vec<usize> = Vec::with_capacity(regions.len());
+    for cand_idx in order {
+        let cand = &regions[cand_idx];
+        let cand_area = area_of(&cand.bbox);
+        let suppressed = kept_indices.iter().any(|&kept_idx| {
+            let kept = &regions[kept_idx];
+            if cand.bbox.iou(&kept.bbox) >= thresh {
+                return true;
+            }
+            // Only suppress a redundant interior sub-fragment strictly swallowed inside a
+            // higher-priority enclosing box on the same line (never staggered line extensions).
+            let ix0 = cand.bbox.x0.max(kept.bbox.x0);
+            let iy0 = cand.bbox.y0.max(kept.bbox.y0);
+            let ix1 = cand.bbox.x1.min(kept.bbox.x1);
+            let iy1 = cand.bbox.y1.min(kept.bbox.y1);
+            if ix1 <= ix0 || iy1 <= iy0 {
+                return false;
+            }
+            let inter_area = (ix1 - ix0) * (iy1 - iy0);
+            let min_h = cand.bbox.height().min(kept.bbox.height()).max(1e-5);
+            let y_ov_ratio = (iy1 - iy0) / min_h;
+            (inter_area / cand_area) >= 0.90 && y_ov_ratio >= 0.70
+        });
+        if !suppressed {
+            kept_indices.push(cand_idx);
+        }
+    }
+
+    kept_indices.into_iter().map(|idx| regions[idx]).collect()
 }
 
 struct OrientedRect {
@@ -421,4 +503,49 @@ fn minimum_area_rect(
     }
 
     best
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_region(
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        score: f32,
+    ) -> DocIntelResult<DetectedTextRegion> {
+        let bbox = NormalizedBBox::new(x0, y0, x1, y1)?;
+        Ok(DetectedTextRegion {
+            bbox,
+            quad: [
+                Point2f { x: x0, y: y0 },
+                Point2f { x: x1, y: y0 },
+                Point2f { x: x1, y: y1 },
+                Point2f { x: x0, y: y1 },
+            ],
+            score,
+            angle_deg: 0.0,
+        })
+    }
+
+    #[test]
+    fn dbnet_iou_nms_suppresses_duplicates_while_preserving_staggered_line_halves(
+    ) -> DocIntelResult<()> {
+        let left_half = mk_region(0.08, 0.20, 0.60, 0.24, 0.92)?;
+        let dup_left = mk_region(0.09, 0.201, 0.58, 0.239, 0.85)?; // IoU > 0.88 -> suppressed
+        let nested_core = mk_region(0.18, 0.205, 0.36, 0.235, 0.80)?; // 100% inside left_half -> suppressed
+        let right_half = mk_region(0.45, 0.20, 0.92, 0.24, 0.90)?; // Staggered extension (IoU ~ 0.18) -> preserved!
+
+        let out = apply_dbnet_iou_nms(vec![dup_left, left_half, nested_core, right_half], 0.45);
+        assert_eq!(
+            out.len(),
+            2,
+            "expected left_half + right_half kept, got {out:?}"
+        );
+        assert!(out.iter().any(|r| (r.bbox.x0 - 0.08).abs() < 1e-4));
+        assert!(out.iter().any(|r| (r.bbox.x1 - 0.92).abs() < 1e-4));
+        Ok(())
+    }
 }

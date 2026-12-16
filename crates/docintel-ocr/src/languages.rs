@@ -434,7 +434,8 @@ pub fn normalize_ocr_unicode(text: &str, _script: OcrScriptFamily) -> String {
 }
 
 /// Inserts missing spaces after `,`, `;`, `:`, or sentence-ending `.` without corrupting
-/// numeric decimals (`1.1`), thousands separators (`1,000`), URLs (`https://`), or initialisms (`e.g.`).
+/// numeric decimals (`1.1`), thousands separators (`1,000`), URLs (`https://`), math ratios
+/// (`a:b`, `P(Y | X)`), symbols, or initialisms (`e.g.`).
 pub fn normalize_punctuation_spacing(line: &str) -> String {
     if line.is_empty() {
         return String::new();
@@ -454,15 +455,37 @@ pub fn normalize_punctuation_spacing(line: &str) -> String {
         let prev2 = i.checked_sub(2).and_then(|j| chars.get(j).copied());
 
         match c {
+            '•' => {
+                // Restore space after a leading bullet symbol (`•Logistic` -> `• Logistic`)
+                // without touching infix middle dots.
+                if i == 0 && (next.is_alphabetic() || next.is_ascii_digit()) {
+                    out.push(' ');
+                }
+            }
             ',' | ';' => {
-                if next.is_ascii_alphabetic() {
+                // Preserve compact math tuple notation like `P(x,y)` when single-char tokens are
+                // inside parentheses, while restoring missing space in prose (`Formally,they`).
+                let compact_math_tuple = prev.is_some_and(|p| p.is_ascii_alphabetic())
+                    && !prev2.is_some_and(|p| p.is_ascii_alphabetic())
+                    && next.is_ascii_alphabetic()
+                    && !next2.is_some_and(|n2| n2.is_ascii_alphabetic())
+                    && i >= 2
+                    && chars[..i].contains(&'(')
+                    && chars[i + 1..].contains(&')');
+                if next.is_ascii_alphabetic() && !compact_math_tuple {
                     out.push(' ');
                 }
             }
             ':' => {
                 let not_scheme = !(next == '/' && next2 == Some('/'));
+                let word_stem_left = prev.is_some_and(|p| p.is_ascii_alphabetic())
+                    && prev2.is_some_and(|p| p.is_ascii_alphabetic());
+                let word_right =
+                    next.is_ascii_alphabetic() && next2.is_some_and(|n2| n2.is_ascii_alphabetic());
+                let ratio_or_slice =
+                    prev.is_some_and(|p| p.is_ascii_alphabetic()) && !word_stem_left && !word_right;
                 let left_ok = prev.is_some_and(|p| p.is_ascii_alphabetic() || p == ')');
-                if not_scheme && left_ok && next.is_ascii_alphabetic() {
+                if not_scheme && left_ok && next.is_ascii_alphabetic() && !ratio_or_slice {
                     out.push(' ');
                 }
             }
@@ -636,6 +659,17 @@ mod tests {
         assert_eq!(
             normalize_punctuation_spacing("Neural networks:These models cost $1,000 in v1.1 (e.g. https://docintel.local:8080/a.html)."),
             "Neural networks: These models cost $1,000 in v1.1 (e.g. https://docintel.local:8080/a.html)."
+        );
+        assert_eq!(
+            normalize_ocr_unicode(
+                "•Logistic regression: P(Y | X) ≤ 0.5, a:b ∈ ℝ ± 1",
+                OcrScriptFamily::Latin
+            ),
+            "• Logistic regression: P(Y | X) ≤ 0.5, a:b ∈ ℝ ± 1"
+        );
+        assert_eq!(
+            normalize_ocr_unicode("f(x,y) = ∑ x_i → y", OcrScriptFamily::Latin),
+            "f(x,y) = ∑ x_i → y"
         );
     }
 }

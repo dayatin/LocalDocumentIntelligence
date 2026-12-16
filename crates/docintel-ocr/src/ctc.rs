@@ -204,13 +204,13 @@ pub fn extract_rec_crops_with_splits(
             continue;
         }
 
-        // Ultra-wide line (> rec_max_width at target_h): slice horizontally with ~15% overlap
-        // so CTC sequence length stays uncompressed for every segment.
+        // Ultra-wide line (> rec_max_width at target_h): slice horizontally with ~22% overlap
+        // so every seam spans 2-4 words for reliable DP LCS boundary merging (`11.1.1`).
         let src_chunk_w =
             (((f64::from(config.rec_max_width) * f64::from(ch)) / f64::from(target_h)).floor()
                 as u32)
                 .clamp(16, cw);
-        let stride_px = ((f64::from(src_chunk_w) * 0.85).floor() as u32).max(8);
+        let stride_px = ((f64::from(src_chunk_w) * 0.78).floor() as u32).max(8);
         let mut ranges: Vec<(u32, u32)> = Vec::new();
         let mut sx = 0u32;
         while sx < cw {
@@ -366,8 +366,313 @@ pub fn group_indices_into_width_buckets_capped(
     buckets
 }
 
+fn token_stem_for_lcs(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let stripped = trimmed
+        .trim_matches(|c: char| matches!(c, ',' | ';' | ':' | '.' | '!' | '?'))
+        .to_ascii_lowercase();
+    if stripped.is_empty() {
+        trimmed.to_ascii_lowercase()
+    } else {
+        stripped
+    }
+}
+
+fn char_lcs_len(a: &[char], b: &[char]) -> usize {
+    let n = b.len();
+    let mut prev = vec![0usize; n + 1];
+    let mut curr = vec![0usize; n + 1];
+    for &ca in a {
+        for (j, &cb) in b.iter().enumerate() {
+            curr[j + 1] = if ca == cb {
+                prev[j] + 1
+            } else {
+                prev[j + 1].max(curr[j])
+            };
+        }
+        std::mem::swap(&mut prev, &mut curr);
+        curr.fill(0);
+    }
+    prev[n]
+}
+
+fn tokens_lcs_compatible(a_raw: &str, b_raw: &str) -> bool {
+    let a = token_stem_for_lcs(a_raw);
+    let b = token_stem_for_lcs(b_raw);
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    if a == b {
+        return true;
+    }
+    let ac: Vec<char> = a.chars().collect();
+    let bc: Vec<char> = b.chars().collect();
+    let min_len = ac.len().min(bc.len());
+    let max_len = ac.len().max(bc.len());
+    if min_len < 3 {
+        return false;
+    }
+    // Truncated chunk-boundary match (`"condit"` vs `"conditional"`, `"probabilit"` vs `"probabilities"`)
+    // or small 1-char OCR jitter inside the overlap seam.
+    if (b.starts_with(&a) || a.ends_with(&b) || a.starts_with(&b) || b.ends_with(&a))
+        && min_len >= 4
+    {
+        return true;
+    }
+    let lcs = char_lcs_len(&ac, &bc);
+    lcs * 100 >= max_len * 72
+}
+
+fn stitch_seam_split_tokens(left_raw: &str, right_raw: &str) -> Option<String> {
+    let a = left_raw.trim();
+    let b = right_raw.trim();
+    let ac: Vec<char> = a.chars().collect();
+    let bc: Vec<char> = b.chars().collect();
+    if ac.len() < 3 || bc.len() < 3 {
+        return None;
+    }
+    let max_k = ac.len().min(bc.len());
+    // 1. Overlapping suffix of `left` == prefix of `right` (e.g. `"condit"` + `"ditional"` -> `"conditional"`).
+    for k in (3..=max_k).rev() {
+        let suf: String = ac[ac.len() - k..].iter().collect();
+        let pre: String = bc[..k].iter().collect();
+        if suf.eq_ignore_ascii_case(&pre) {
+            let prefix_keep: String = ac[..ac.len() - k].iter().collect();
+            return Some(format!("{prefix_keep}{b}"));
+        }
+    }
+    None
+}
+
+fn union_word_bbox(a: NormalizedBBox, b: NormalizedBBox) -> NormalizedBBox {
+    NormalizedBBox::new(
+        a.x0.min(b.x0),
+        a.y0.min(b.y0),
+        a.x1.max(b.x1),
+        a.y1.max(b.y1),
+    )
+    .unwrap_or(a)
+}
+
+fn choose_cleaner_anchor_word(lw: &OcrWord, rw: &OcrWord) -> OcrWord {
+    let lt = lw.text.trim();
+    let rt = rw.text.trim();
+    let l_len = lt.chars().count();
+    let r_len = rt.chars().count();
+    let picked = if l_len != r_len
+        && (token_stem_for_lcs(lt).contains(&token_stem_for_lcs(rt))
+            || token_stem_for_lcs(rt).contains(&token_stem_for_lcs(lt)))
+    {
+        if r_len > l_len {
+            rw.clone()
+        } else {
+            lw.clone()
+        }
+    } else if rw.confidence.value() > lw.confidence.value() + 0.02 {
+        rw.clone()
+    } else {
+        lw.clone()
+    };
+    let mut out = picked;
+    out.bbox = union_word_bbox(lw.bbox, rw.bbox);
+    out.uncertain = lw.uncertain && rw.uncertain;
+    out
+}
+
+fn merge_two_word_lists(left: Vec<OcrWord>, right: &[OcrWord]) -> Vec<OcrWord> {
+    if right.is_empty() {
+        return left;
+    }
+    if left.is_empty() {
+        return right.to_vec();
+    }
+
+    let r0_x0 = right.first().map(|w| w.bbox.x0).unwrap_or(0.0);
+    let l_last_x1 = left.last().map(|w| w.bbox.x1).unwrap_or(1.0);
+    let has_spatial_overlap = l_last_x1 >= r0_x0 - 0.025;
+
+    let l_off = if has_spatial_overlap {
+        left.iter()
+            .position(|w| w.bbox.x1 >= r0_x0 - 0.025)
+            .unwrap_or_else(|| left.len().saturating_sub(8))
+            .max(left.len().saturating_sub(14))
+    } else {
+        left.len().saturating_sub(6)
+    };
+    let r_end = if has_spatial_overlap {
+        right
+            .iter()
+            .rposition(|w| w.bbox.x0 <= l_last_x1 + 0.025)
+            .map(|i| (i + 1).min(right.len()))
+            .unwrap_or(1)
+            .min(14)
+    } else {
+        right.len().min(6)
+    };
+
+    let l_tail = &left[l_off..];
+    let r_head = &right[..r_end];
+    let m = l_tail.len();
+    let n = r_head.len();
+
+    // Exact DP Longest Common Subsequence over the overlap zone.
+    let mut dp = vec![vec![0usize; n + 1]; m + 1];
+    for i in (0..m).rev() {
+        for j in (0..n).rev() {
+            dp[i][j] = if tokens_lcs_compatible(&l_tail[i].text, &r_head[j].text) {
+                dp[i + 1][j + 1] + 1
+            } else {
+                dp[i + 1][j].max(dp[i][j + 1])
+            };
+        }
+    }
+
+    let mut anchors: Vec<(usize, usize)> = Vec::new();
+    let (mut i, mut j) = (0usize, 0usize);
+    while i < m && j < n {
+        if tokens_lcs_compatible(&l_tail[i].text, &r_head[j].text)
+            && dp[i][j] == dp[i + 1][j + 1] + 1
+        {
+            anchors.push((i, j));
+            i += 1;
+            j += 1;
+        } else if dp[i + 1][j] >= dp[i][j + 1] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+
+    if anchors.is_empty() {
+        let mut out = left;
+        if let (Some(lw), Some(rw)) = (out.last().cloned(), right.first()) {
+            let x_gap = rw.bbox.x0 - lw.bbox.x1;
+            if x_gap <= 0.02 {
+                if let Some(stitched) = stitch_seam_split_tokens(&lw.text, &rw.text) {
+                    let mut fused = lw.clone();
+                    fused.text = stitched;
+                    fused.bbox = union_word_bbox(lw.bbox, rw.bbox);
+                    fused.uncertain = lw.uncertain && rw.uncertain;
+                    if let Some(last_mut) = out.last_mut() {
+                        *last_mut = fused;
+                    }
+                    out.extend(right[1..].iter().cloned());
+                    return out;
+                }
+            }
+        }
+        // Fallback when slices barely touch with non-overlapping tokens: skip only spatial/stem duplicates.
+        for rw in right {
+            let rt = token_stem_for_lcs(&rw.text);
+            let dup = !rt.is_empty()
+                && out.iter().any(|prev| {
+                    let x_ov =
+                        (prev.bbox.x1.min(rw.bbox.x1) - prev.bbox.x0.max(rw.bbox.x0)).max(0.0);
+                    let min_w = prev.bbox.width().min(rw.bbox.width()).max(1e-4);
+                    (x_ov / min_w) >= 0.72 && tokens_lcs_compatible(&prev.text, &rw.text)
+                });
+            if !dup {
+                out.push(rw.clone());
+            }
+        }
+        return out;
+    }
+
+    let mut out: Vec<OcrWord> = Vec::with_capacity(left.len() + right.len());
+    out.extend(left[..l_off].iter().cloned());
+
+    let (first_l, first_r) = anchors[0];
+    // Preserve left words before the first LCS anchor unless they are tiny clipped seam fragments
+    // duplicated by the first right anchor.
+    for lw in &l_tail[..first_l] {
+        let lt = token_stem_for_lcs(&lw.text);
+        let first_rt = token_stem_for_lcs(&r_head[first_r].text);
+        let clipped_into_anchor = lt.len() <= 3
+            && (lw.bbox.x1 >= r_head[first_r].bbox.x0 - 0.01)
+            && first_rt.starts_with(&lt);
+        if !clipped_into_anchor {
+            out.push(lw.clone());
+        }
+    }
+
+    for k in 0..anchors.len() {
+        let (li, rj) = anchors[k];
+        out.push(choose_cleaner_anchor_word(&l_tail[li], &r_head[rj]));
+
+        let next_li = if k + 1 < anchors.len() {
+            anchors[k + 1].0
+        } else {
+            l_tail.len()
+        };
+        let next_rj = if k + 1 < anchors.len() {
+            anchors[k + 1].1
+        } else {
+            r_head.len()
+        };
+
+        if k + 1 < anchors.len() {
+            // Interleave any unanchored tokens strictly between consecutive LCS anchors in x0 order,
+            // filtering short clipped stubs of neighboring tokens.
+            let mut between: Vec<OcrWord> = Vec::new();
+            for lw in &l_tail[(li + 1)..next_li] {
+                let lt = token_stem_for_lcs(&lw.text);
+                let redundant_stub = lt.len() <= 3
+                    && r_head[(rj + 1)..next_rj].iter().any(|rw| {
+                        let rt = token_stem_for_lcs(&rw.text);
+                        rt.starts_with(&lt) && lw.bbox.x1 >= rw.bbox.x0 - 0.01
+                    });
+                if !redundant_stub {
+                    between.push(lw.clone());
+                }
+            }
+            for rw in &r_head[(rj + 1)..next_rj] {
+                let rt = token_stem_for_lcs(&rw.text);
+                let covered_by_left = between.iter().any(|lw| {
+                    let x_ov = (lw.bbox.x1.min(rw.bbox.x1) - lw.bbox.x0.max(rw.bbox.x0)).max(0.0);
+                    let min_w = lw.bbox.width().min(rw.bbox.width()).max(1e-4);
+                    x_ov / min_w >= 0.45 || token_stem_for_lcs(&lw.text) == rt
+                });
+                if !covered_by_left {
+                    between.push(rw.clone());
+                }
+            }
+            between.sort_by(|a, b| a.bbox.x0.total_cmp(&b.bbox.x0));
+            out.extend(between);
+        }
+    }
+
+    let (last_l, last_r) = anchors[anchors.len() - 1];
+    let right_tail_x0 = r_head
+        .get(last_r + 1)
+        .or_else(|| right.get(r_end))
+        .map(|w| w.bbox.x0)
+        .unwrap_or(f32::INFINITY);
+
+    // Keep right-chunk continuation cleanly from `last_r + 1` onward, while preserving any genuine
+    // left-chunk trailing token only if the right chunk had nothing at/past its x-span.
+    let mut tail_words: Vec<OcrWord> = Vec::with_capacity(right.len().saturating_sub(last_r + 1));
+    tail_words.extend(r_head[(last_r + 1)..].iter().cloned());
+    tail_words.extend(right[r_end..].iter().cloned());
+
+    for lw in &l_tail[(last_l + 1)..] {
+        let lt = token_stem_for_lcs(&lw.text);
+        let overlaps_right_tail = lw.bbox.x1 >= right_tail_x0 - 0.015
+            || tail_words.iter().any(|rw| {
+                let rt = token_stem_for_lcs(&rw.text);
+                let x_ov = (lw.bbox.x1.min(rw.bbox.x1) - lw.bbox.x0.max(rw.bbox.x0)).max(0.0);
+                let min_w = lw.bbox.width().min(rw.bbox.width()).max(1e-4);
+                (x_ov / min_w >= 0.30) || (!lt.is_empty() && lt.len() <= 3 && rt.starts_with(&lt))
+            });
+        if !overlaps_right_tail {
+            out.push(lw.clone());
+        }
+    }
+    out.extend(tail_words);
+    out
+}
+
 /// Merges horizontally split overlapping CTC recognition results for one line back into a single
-/// [`CtcDecodedLine`], deduplicating overlapped boundary words.
+/// [`CtcDecodedLine`] using overlap-zone DP LCS + seam split-word stitching (`11.1.1`).
 pub fn merge_split_rec_chunks(
     chunks: &[CtcDecodedLine],
     full_line_box: NormalizedBBox,
@@ -387,42 +692,7 @@ pub fn merge_split_rec_chunks(
 
     let mut merged_words: Vec<OcrWord> = chunks[0].words.clone();
     for next in &chunks[1..] {
-        if next.words.is_empty() {
-            continue;
-        }
-        if merged_words.is_empty() {
-            merged_words.extend(next.words.iter().cloned());
-            continue;
-        }
-        let max_k = merged_words.len().min(next.words.len()).min(6);
-        let mut overlap = 0usize;
-        for k in (1..=max_k).rev() {
-            let tail = &merged_words[merged_words.len() - k..];
-            let head = &next.words[..k];
-            let all_match = tail.iter().zip(head.iter()).all(|(a, b)| {
-                a.text.trim().eq_ignore_ascii_case(b.text.trim()) && !a.text.trim().is_empty()
-            });
-            if all_match {
-                overlap = k;
-                break;
-            }
-        }
-        for w in &next.words[overlap..] {
-            let wt = w.text.trim().to_ascii_lowercase();
-            let overlaps_existing = !wt.is_empty()
-                && merged_words.iter().any(|prev| {
-                    let x_ov = (prev.bbox.x1.min(w.bbox.x1) - prev.bbox.x0.max(w.bbox.x0)).max(0.0);
-                    let min_w = prev.bbox.width().min(w.bbox.width()).max(1e-4);
-                    if x_ov / min_w < 0.50 {
-                        return false;
-                    }
-                    let pt = prev.text.trim().to_ascii_lowercase();
-                    pt == wt || (wt.len() >= 3 && (pt.contains(&wt) || wt.contains(&pt)))
-                });
-            if !overlaps_existing {
-                merged_words.push(w.clone());
-            }
-        }
+        merged_words = merge_two_word_lists(merged_words, &next.words);
     }
 
     if merged_words.is_empty() {
@@ -1101,6 +1371,92 @@ mod tests {
         assert_eq!(
             merged.text,
             "Support vector machines find classes in feature space"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn wide_line_lcs_stitching_prevents_word_loss_truncation_and_doubling() -> DocIntelResult<()> {
+        let mk_w = |txt: &str, x0: f32, x1: f32| -> DocIntelResult<OcrWord> {
+            Ok(OcrWord {
+                text: txt.to_string(),
+                bbox: NormalizedBBox::new(x0, 0.1, x1, 0.15)?,
+                confidence: Confidence::new(0.95)?,
+                uncertain: false,
+                handwriting_suspected: false,
+                provenance: Provenance::RecoveredOcr,
+            })
+        };
+
+        // 1. Mid-word split `"condit"` + `"ditional"` + short `"in"` + `"P(Y | X)"` + `"classification"`.
+        let c1 = CtcDecodedLine {
+            text: "Formally they learn the condit".to_string(),
+            words: vec![
+                mk_w("Formally", 0.05, 0.18)?,
+                mk_w("they", 0.19, 0.27)?,
+                mk_w("learn", 0.28, 0.37)?,
+                mk_w("the", 0.38, 0.44)?,
+                mk_w("condit", 0.45, 0.54)?,
+            ],
+            confidence: Confidence::new(0.94)?,
+            uncertain: false,
+        };
+        let c2 = CtcDecodedLine {
+            text: "ditional probabilities P(Y | X) in input features for classification"
+                .to_string(),
+            words: vec![
+                mk_w("ditional", 0.51, 0.61)?,
+                mk_w("probabilities", 0.62, 0.74)?,
+                mk_w("P(Y", 0.75, 0.79)?,
+                mk_w("|", 0.80, 0.81)?,
+                mk_w("X)", 0.82, 0.85)?,
+                mk_w("in", 0.86, 0.88)?,
+                mk_w("input", 0.89, 0.93)?,
+                mk_w("features", 0.94, 0.96)?,
+                mk_w("for", 0.96, 0.98)?,
+                mk_w("classification", 0.98, 1.0)?,
+            ],
+            confidence: Confidence::new(0.96)?,
+            uncertain: false,
+        };
+        let full = NormalizedBBox::new(0.05, 0.1, 1.0, 0.15)?;
+        let merged = merge_split_rec_chunks(&[c1, c2], full)?;
+        assert_eq!(
+            merged.text,
+            "Formally they learn the conditional probabilities P(Y | X) in input features for classification"
+        );
+
+        // 2. Truncated tail + multi-word LCS anchor across seam with zero doubled words.
+        let s1 = CtcDecodedLine {
+            text: "Discriminative models classify in input feat".to_string(),
+            words: vec![
+                mk_w("Discriminative", 0.06, 0.22)?,
+                mk_w("models", 0.23, 0.32)?,
+                mk_w("classify", 0.33, 0.43)?,
+                mk_w("in", 0.44, 0.47)?,
+                mk_w("input", 0.48, 0.55)?,
+                mk_w("feat", 0.56, 0.61)?,
+            ],
+            confidence: Confidence::new(0.92)?,
+            uncertain: false,
+        };
+        let s2 = CtcDecodedLine {
+            text: "in input features for binary classification".to_string(),
+            words: vec![
+                mk_w("in", 0.44, 0.47)?,
+                mk_w("input", 0.48, 0.55)?,
+                mk_w("features", 0.56, 0.66)?,
+                mk_w("for", 0.67, 0.72)?,
+                mk_w("binary", 0.73, 0.82)?,
+                mk_w("classification", 0.83, 0.96)?,
+            ],
+            confidence: Confidence::new(0.96)?,
+            uncertain: false,
+        };
+        let merged2 = merge_split_rec_chunks(&[s1, s2], full)?;
+        assert_eq!(
+            merged2.text,
+            "Discriminative models classify in input features for binary classification"
         );
         Ok(())
     }
