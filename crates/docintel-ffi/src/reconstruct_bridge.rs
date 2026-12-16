@@ -8,7 +8,8 @@ use std::path::Path;
 use std::time::Instant;
 
 use docintel_core::image::{
-    preprocess_for_ocr, rotate_image_coarse, CoarseOrientation, ImageBuffer, OcrPreprocessConfig,
+    correct_uneven_illumination, preprocess_for_ocr, rotate_image_coarse, CoarseOrientation,
+    ImageBuffer, OcrPreprocessConfig, ShadowRemovalConfig,
 };
 use docintel_core::ocr::{OcrEngine, OcrOptions};
 use docintel_core::pdf::{
@@ -318,9 +319,19 @@ pub(crate) fn run_reconstruction_pipeline(
                     cancel,
                 )?;
                 // Keep diagram cropping strictly aligned to the uncropped, un-warped, bleed-preserved
-                // source page `buf` so faint Venn circles/diagrams are never erased by bleed/Sauvola
-                // preprocessing and never drift out of alignment with remapped `ocr_res` boxes.
-                page_diagram_sources.push((page_idx, buf.clone()));
+                // source page `buf` with shadow-flattening only so faint gray Venn circles stand out
+                // cleanly against uniform ~250 paper without drifting out of alignment with `ocr_res`.
+                let diag_src = correct_uneven_illumination(
+                    &buf,
+                    &ShadowRemovalConfig {
+                        target_paper_luma: 250,
+                        ..ShadowRemovalConfig::default()
+                    },
+                    cancel,
+                )
+                .map(|r| r.image)
+                .unwrap_or_else(|_| buf.clone());
+                page_diagram_sources.push((page_idx, diag_src));
                 let resolved_ocr = if let Some(cached_ocr) =
                     get_cached_page_ocr(src_path, src_pidx, &ocr_opts.languages)
                 {

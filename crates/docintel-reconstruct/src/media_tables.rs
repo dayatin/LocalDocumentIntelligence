@@ -448,6 +448,7 @@ pub fn detect_and_crop_page_diagrams_with_hints(
     let mut all_text_boxes: Vec<NormalizedBBox> = Vec::with_capacity(page.blocks.len());
     let mut confirmed_excluded_boxes: Vec<NormalizedBBox> = Vec::with_capacity(page.blocks.len());
     let mut caption_boxes: Vec<NormalizedBBox> = Vec::new();
+    let mut short_label_boxes: Vec<NormalizedBBox> = Vec::new();
     for blk in &page.blocks {
         all_text_boxes.push(blk.bbox);
         let txt = extract_block_text(blk);
@@ -456,6 +457,8 @@ pub fn detect_and_crop_page_diagrams_with_hints(
             confirmed_excluded_boxes.push(blk.bbox);
         } else if !is_short_candidate_diagram_label(blk) {
             confirmed_excluded_boxes.push(blk.bbox);
+        } else {
+            short_label_boxes.push(blk.bbox);
         }
     }
 
@@ -629,9 +632,66 @@ pub fn detect_and_crop_page_diagrams_with_hints(
         config,
     )?;
 
+    // Caption-corridor label-anchored fallback: when a `Figure X.Y` caption has `>= 2` short
+    // isolated diagram labels floating in the open corridor directly above it (e.g. faint gray
+    // Venn circles whose 1px lines fall below global ink threshold), synthesize the enclosing
+    // corridor bbox around those labels so the intact diagram is cropped and labels absorbed.
+    let mut caption_fallback_boxes: Vec<NormalizedBBox> = Vec::new();
+    for cap in &caption_boxes {
+        let already_covered = merged_boxes.iter().any(|b| {
+            b.y1 <= cap.y0 + 0.03
+                && b.y0 >= (cap.y0 - 0.55).max(0.0)
+                && b.width() >= 0.15
+                && b.height() >= 0.08
+        });
+        if already_covered {
+            continue;
+        }
+        let corridor_top = confirmed_excluded_boxes
+            .iter()
+            .filter(|eb| eb.y1 <= cap.y0 - 0.03)
+            .map(|eb| eb.y1)
+            .fold(0.03f32, f32::max);
+        let corridor_labels: Vec<NormalizedBBox> = short_label_boxes
+            .iter()
+            .copied()
+            .filter(|lb| lb.y0 >= corridor_top && lb.y1 <= cap.y0)
+            .collect();
+        if corridor_labels.len() >= 2 {
+            let mut ux0 = 1.0f32;
+            let mut uy0 = 1.0f32;
+            let mut ux1 = 0.0f32;
+            let mut uy1 = 0.0f32;
+            for lb in &corridor_labels {
+                ux0 = ux0.min(lb.x0);
+                uy0 = uy0.min(lb.y0);
+                ux1 = ux1.max(lb.x1);
+                uy1 = uy1.max(lb.y1);
+            }
+            let pad_x = ((ux1 - ux0) * 0.45).clamp(0.08, 0.18);
+            let pad_y_top = ((uy1 - uy0) * 0.25).clamp(0.03, 0.07);
+            let pad_y_bot = ((uy1 - uy0) * 0.40).clamp(0.04, 0.12);
+            let bx0 = (ux0 - pad_x).clamp(0.06, 0.90);
+            let bx1 = (ux1 + pad_x).clamp(bx0 + 0.15, 0.94);
+            let by0 = (uy0 - pad_y_top)
+                .max(corridor_top + 0.005)
+                .clamp(0.03, 0.90);
+            let by1 = (uy1 + pad_y_bot).min(cap.y0 - 0.006).max(by0 + 0.08);
+            if by1 > by0 + 0.06 && bx1 > bx0 + 0.12 {
+                if let Ok(fb) = NormalizedBBox::new(bx0, by0, bx1, by1) {
+                    if !is_full_page_scan_bbox(&fb) {
+                        caption_fallback_boxes.push(fb);
+                        merged_boxes.push(fb);
+                    }
+                }
+            }
+        }
+    }
+
     let mut preserved = Vec::new();
     for raw_bbox in merged_boxes.into_iter().take(config.max_figures_per_page) {
         cancel.check("diagram_crop_item")?;
+        let is_caption_fallback = caption_fallback_boxes.contains(&raw_bbox);
         let raw_area = (raw_bbox.width() * raw_bbox.height()).max(1e-6);
         let max_text_coverage = confirmed_excluded_boxes
             .iter()
@@ -647,7 +707,8 @@ pub fn detect_and_crop_page_diagrams_with_hints(
                 }
             })
             .fold(0.0f32, f32::max);
-        let in_prose_band_sliver = (raw_bbox.height() < 0.09 || raw_bbox.width() < 0.25)
+        let in_prose_band_sliver = !is_caption_fallback
+            && (raw_bbox.height() < 0.09 || raw_bbox.width() < 0.25)
             && !caption_boxes
                 .iter()
                 .any(|cap| raw_bbox.y1 <= cap.y0 + 0.02 && raw_bbox.y0 >= (cap.y0 - 0.45).max(0.0))
@@ -661,7 +722,8 @@ pub fn detect_and_crop_page_diagrams_with_hints(
             || confirmed_excluded_boxes
                 .iter()
                 .any(|eb| eb.iou(&raw_bbox) >= config.max_figure_text_overlap_iou)
-            || count_non_text_ink_in_box(&grid, &all_text_mask, gw, gh, &raw_bbox) < 10
+            || (!is_caption_fallback
+                && count_non_text_ink_in_box(&grid, &all_text_mask, gw, gh, &raw_bbox) < 10)
         {
             continue;
         }

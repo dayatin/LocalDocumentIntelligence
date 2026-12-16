@@ -1308,20 +1308,27 @@ fn group_spans_into_lines(spans: &[TextSpan]) -> Vec<Vec<TextSpan>> {
 
     let mut lines: Vec<Vec<TextSpan>> = Vec::new();
     for sp in remaining {
+        let sp_cy = (sp.bbox.y0 + sp.bbox.y1) * 0.5;
+        let sp_h = sp.bbox.height().max(1e-4);
         if let Some(cur_line) = lines.last_mut() {
-            let line_y0 = cur_line
+            let cur_mean_cy = cur_line
                 .iter()
-                .map(|s| s.bbox.y0)
-                .reduce(f32::min)
-                .unwrap_or(0.0);
-            let line_y1 = cur_line
-                .iter()
-                .map(|s| s.bbox.y1)
-                .reduce(f32::max)
-                .unwrap_or(0.0);
-            let min_h = (line_y1 - line_y0).min(sp.bbox.height()).max(1e-4);
-            let overlap = (line_y1.min(sp.bbox.y1) - line_y0.max(sp.bbox.y0)).max(0.0);
-            if overlap / min_h >= 0.35 {
+                .map(|s| (s.bbox.y0 + s.bbox.y1) * 0.5)
+                .sum::<f32>()
+                / (cur_line.len() as f32);
+            let cur_mean_h = (cur_line.iter().map(|s| s.bbox.height()).sum::<f32>()
+                / (cur_line.len() as f32))
+                .max(1e-4);
+            let ref_h = cur_mean_h.min(sp_h);
+            // Prevent snowball chaining on tilted book scans and never interleave two stacked
+            // physical lines whose spans occupy the same horizontal x-range.
+            let x_collides_different_text = cur_line.iter().any(|existing| {
+                let x_ov =
+                    (existing.bbox.x1.min(sp.bbox.x1) - existing.bbox.x0.max(sp.bbox.x0)).max(0.0);
+                let min_w = existing.bbox.width().min(sp.bbox.width()).max(1e-4);
+                x_ov / min_w >= 0.35
+            });
+            if (sp_cy - cur_mean_cy).abs() <= ref_h * 0.48 && !x_collides_different_text {
                 cur_line.push(sp);
                 continue;
             }
@@ -1331,6 +1338,43 @@ fn group_spans_into_lines(spans: &[TextSpan]) -> Vec<Vec<TextSpan>> {
 
     for ln in &mut lines {
         ln.sort_by(|a, b| a.bbox.x0.total_cmp(&b.bbox.x0));
+        // Drop overlapping duplicate OCR words within the same line (`"Discriminative ninative"`).
+        let mut deduped: Vec<TextSpan> = Vec::with_capacity(ln.len());
+        for sp in std::mem::take(ln) {
+            let sp_t = sp.text.trim().to_ascii_lowercase();
+            let dup = deduped.iter().any(|prev| {
+                let x_ov = (prev.bbox.x1.min(sp.bbox.x1) - prev.bbox.x0.max(sp.bbox.x0)).max(0.0);
+                let min_w = prev.bbox.width().min(sp.bbox.width()).max(1e-4);
+                if x_ov / min_w < 0.45 {
+                    return false;
+                }
+                let pt = prev.text.trim().to_ascii_lowercase();
+                pt == sp_t || (sp_t.len() >= 3 && (pt.contains(&sp_t) || sp_t.contains(&pt)))
+            });
+            if !dup {
+                deduped.push(sp);
+            }
+        }
+        *ln = deduped;
+        // Drop overlapping duplicate OCR words within the same line (`"Discriminative ninative"`).
+        let mut deduped: Vec<TextSpan> = Vec::with_capacity(ln.len());
+        for sp in std::mem::take(ln) {
+            let sp_t = sp.text.trim().to_ascii_lowercase();
+            let dup = deduped.iter().any(|prev| {
+                let x_ov =
+                    (prev.bbox.x1.min(sp.bbox.x1) - prev.bbox.x0.max(sp.bbox.x0)).max(0.0);
+                let min_w = prev.bbox.width().min(sp.bbox.width()).max(1e-4);
+                if x_ov / min_w < 0.45 {
+                    return false;
+                }
+                let pt = prev.text.trim().to_ascii_lowercase();
+                pt == sp_t || (sp_t.len() >= 3 && (pt.contains(&sp_t) || sp_t.contains(&pt)))
+            });
+            if !dup {
+                deduped.push(sp);
+            }
+        }
+        *ln = deduped;
     }
     lines.sort_by(|a, b| {
         let ay = a.iter().map(|s| s.bbox.y0).reduce(f32::min).unwrap_or(0.0);

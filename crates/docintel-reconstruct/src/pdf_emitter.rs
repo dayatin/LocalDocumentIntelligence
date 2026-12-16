@@ -628,7 +628,9 @@ fn draw_placement_to_pdf_stream<'a>(
         }
         BlockKind::ListItem { .. } => {
             if !pres.runs.is_empty() {
-                let hang_pt = 14.0f32.min((rect.width_pt * 0.25).max(8.0));
+                let hang_pt = (pres.font_size_pt * 1.25)
+                    .clamp(10.0, 32.0)
+                    .min((rect.width_pt * 0.25).max(8.0));
                 let body_max_w = (rect.width_pt - hang_pt).max(20.0);
                 let avail_h = (rect.height_pt + 2.0).max(pres.font_size_pt * 1.4);
                 let eff_pt = draw_styled_text_lines(

@@ -241,7 +241,7 @@ pub fn resolve_block_presentation(
     let mut base_role = typo
         .map(|t| t.block_style.fallback_role)
         .unwrap_or(default_role);
-    let body_base = body_pt.clamp(8.5, 16.0);
+    let body_base = body_pt.clamp(8.5, 48.0);
 
     match kind {
         BlockKind::Heading { level, .. } => {
@@ -306,7 +306,7 @@ pub fn resolve_block_presentation(
         BlockKind::Paragraph { .. } => {
             let plain = extract_block_plain_text(kind);
             if is_caption_text(&plain) {
-                let caption_pt = (body_base * 0.88).clamp(8.5, 10.0);
+                let caption_pt = (body_base * 0.90).clamp(8.5, (body_base * 0.96).max(10.0));
                 let runs = split_caption_runs(&plain, base_role, INK_CAPTION);
                 return ResolvedBlockPresentation {
                     font_size_pt: caption_pt,
@@ -331,8 +331,12 @@ pub fn resolve_block_presentation(
         BlockKind::HeaderFooter { .. } => {
             let plain = extract_block_plain_text(kind);
             let font_size_pt = typo
-                .map(|t| t.block_style.font_size_pt.clamp(8.0, 9.5))
-                .unwrap_or(8.8);
+                .map(|t| {
+                    t.block_style
+                        .font_size_pt
+                        .clamp(8.0, (body_base * 0.92).max(9.5))
+                })
+                .unwrap_or((body_base * 0.86).clamp(8.5, 36.0));
             let runs = split_margin_bar_runs(&plain, base_role, INK_MARGIN);
             ResolvedBlockPresentation {
                 font_size_pt,
@@ -1081,6 +1085,7 @@ fn resolve_block_style(
                 (true, 600)
             }
         }
+        BlockKind::Paragraph { .. } | BlockKind::ListItem { .. } => (false, 400),
         _ => {
             let scaled_bold = size_pt >= body_font_size_pt * 1.18;
             (scaled_bold, if scaled_bold { 700 } else { 400 })

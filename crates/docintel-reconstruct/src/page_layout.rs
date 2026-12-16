@@ -786,7 +786,7 @@ fn partition_and_solve_body(
                             };
                             let lines_w = estimate_greedy_wrap_line_count(
                                 trimmed,
-                                it.measured_width_pt,
+                                it.measured_width_pt * 1.06,
                                 effective_w,
                             );
                             (lines_w as f32) * it.line_height_pt.max(8.0)

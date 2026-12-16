@@ -610,10 +610,17 @@ fn group_lines_into_blocks(
                 || vertical_gap >= median_line_h * 0.30
                 || prev_width < col_width * 0.78);
 
+        // New bullet item whose leading `•` dot was missed by DBNet still starts with a
+        // `"Term (Abbr): "` lead-in right after a sentence-terminated list item.
+        let curr_is_leadin_bullet = prev_ended_sentence
+            && (block_started_as_list || curr.bbox.x0 > col_left + 0.012)
+            && looks_like_bullet_leadin_line(&curr.text);
+
         let should_split = large_vertical_break
             || (prev_is_heading != curr_is_heading)
             || heading_scale_change
             || curr_is_list
+            || curr_is_leadin_bullet
             || list_returned_to_prose
             || curr_is_caption
             || (prev_is_formula != curr_is_formula)
@@ -634,6 +641,25 @@ fn group_lines_into_blocks(
         groups.push(current);
     }
     groups
+}
+
+fn looks_like_bullet_leadin_line(text: &str) -> bool {
+    let trimmed = text.trim();
+    if starts_with_list_marker(trimmed) || starts_with_caption_prefix(trimmed) {
+        return false;
+    }
+    let Some(colon_idx) = trimmed.find(": ") else {
+        return false;
+    };
+    let prefix = trimmed[..colon_idx].trim();
+    let words = prefix.split_whitespace().count();
+    (1..=6).contains(&words)
+        && prefix.len() <= 52
+        && prefix
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_uppercase())
+        && !prefix.contains('.')
 }
 
 fn looks_like_standalone_subheading(line: &OcrLine, col_width: f32, median_h: f32) -> bool {
