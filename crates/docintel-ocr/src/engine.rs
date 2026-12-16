@@ -383,6 +383,18 @@ impl PaddleOcrEngine {
     }
 }
 
+fn effective_rec_ctc_config(dbnet: &DbNetConfig, mut ctc: CtcConfig) -> CtcConfig {
+    if dbnet.unclip_ratio <= 1.001 {
+        ctc.line_pad_bps = 0;
+    } else {
+        let db_pad_bps = ((dbnet.line_pad_x_ratio.max(dbnet.line_pad_y_ratio) * 10_000.0).round()
+            as u16)
+            .min(2_500);
+        ctc.line_pad_bps = ctc.line_pad_bps.max(db_pad_bps).min(2_500);
+    }
+    ctc
+}
+
 impl OcrEngine for PaddleOcrEngine {
     fn engine_id(&self) -> &'static str {
         "paddle_ort_v1"
@@ -1102,8 +1114,9 @@ impl PaddleOcrEngine {
 
         if !regions.is_empty() {
             cancel.check("ocr_before_rec")?;
+            let rec_ctc_cfg = effective_rec_ctc_config(&self.dbnet, self.ctc);
             let slices =
-                extract_rec_crops_with_splits(img, &regions, &self.ctc, &self.limits, cancel)?;
+                extract_rec_crops_with_splits(img, &regions, &rec_ctc_cfg, &self.limits, cancel)?;
             let slice_regions: Vec<usize> = slices.iter().map(|s| s.region_idx).collect();
             let slice_boxes: Vec<NormalizedBBox> = slices.iter().map(|s| s.slice_bbox).collect();
             let valid_widths: Vec<u32> = slices.iter().map(|s| s.valid_width).collect();
@@ -1404,8 +1417,9 @@ impl PaddleOcrEngine {
             });
         }
 
+        let rec_ctc_cfg = effective_rec_ctc_config(&self.dbnet, self.ctc);
         let (batch_tensor, valid_widths, batch_width_px) =
-            prepare_rec_batch_tensor(img, &formula_regions, &self.ctc, &self.limits, cancel)?;
+            prepare_rec_batch_tensor(img, &formula_regions, &rec_ctc_cfg, &self.limits, cancel)?;
         let mut inputs = TensorMap::new();
         inputs.insert(self.math_input_name.clone(), batch_tensor);
 

@@ -11,7 +11,7 @@ use docintel_types::{
     ResourceLimits,
 };
 
-use crate::dbnet::DetectedTextRegion;
+use crate::dbnet::{pad_dbnet_regions_adaptive, DetectedTextRegion};
 use crate::types::{OcrOptions, OcrWord};
 
 /// Configuration for batched PaddleOCR recognizer preprocessing and CTC decoding.
@@ -32,6 +32,9 @@ pub struct CtcConfig {
     /// Minimum probability in basis points (`0..=10_000`, default `9_000` = `0.90`) for the
     /// optional `cls_session` to rotate a text crop by `180°`.
     pub cls_threshold_bps: u16,
+    /// Neighbor-safe adaptive vertical & horizontal line-crop padding in basis points (`0..=2_500`,
+    /// default `1_000` = `10%`, within `8%–12%`) applied before SVTR/CTC decoding (`17.1.1`).
+    pub line_pad_bps: u16,
 }
 
 impl Default for CtcConfig {
@@ -44,6 +47,7 @@ impl Default for CtcConfig {
             min_blank_gap_for_split: 2,
             max_rec_batch_size: 8,
             cls_threshold_bps: 9_000,
+            line_pad_bps: 1_000,
         }
     }
 }
@@ -79,6 +83,12 @@ impl CtcConfig {
             return Err(DocIntelError::invalid_input(
                 "INVALID_CLS_THRESHOLD",
                 "cls_threshold_bps must be within 1..=10000",
+            ));
+        }
+        if self.line_pad_bps > 2_500 {
+            return Err(DocIntelError::invalid_input(
+                "INVALID_LINE_PAD_BPS",
+                "line_pad_bps must be within 0..=2500",
             ));
         }
         Ok(())
@@ -176,11 +186,13 @@ pub fn extract_rec_crops_with_splits(
         ));
     }
 
+    let pad_ratio = f32::from(config.line_pad_bps) / 10_000.0;
+    let padded_regions = pad_dbnet_regions_adaptive(regions, pad_ratio, pad_ratio);
     let target_h = config.rec_image_height;
     let align = config.width_align_multiple;
-    let mut slices = Vec::with_capacity(regions.len());
+    let mut slices = Vec::with_capacity(padded_regions.len());
 
-    for (region_idx, region) in regions.iter().enumerate() {
+    for (region_idx, region) in padded_regions.iter().enumerate() {
         if region_idx % 16 == 0 {
             cancel.check("rec_prep_crop")?;
         }
@@ -282,12 +294,14 @@ pub fn extract_rec_crops(
         ));
     }
 
+    let pad_ratio = f32::from(config.line_pad_bps) / 10_000.0;
+    let padded_regions = pad_dbnet_regions_adaptive(regions, pad_ratio, pad_ratio);
     let target_h = config.rec_image_height;
     let align = config.width_align_multiple;
-    let mut scaled_crops: Vec<ImageBuffer> = Vec::with_capacity(regions.len());
-    let mut valid_widths: Vec<u32> = Vec::with_capacity(regions.len());
+    let mut scaled_crops: Vec<ImageBuffer> = Vec::with_capacity(padded_regions.len());
+    let mut valid_widths: Vec<u32> = Vec::with_capacity(padded_regions.len());
 
-    for (idx, region) in regions.iter().enumerate() {
+    for (idx, region) in padded_regions.iter().enumerate() {
         if idx % 16 == 0 {
             cancel.check("rec_prep_crop")?;
         }
@@ -1458,6 +1472,127 @@ mod tests {
             merged2.text,
             "Discriminative models classify in input features for binary classification"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn stage_17_1_1_adaptive_line_crop_padding_recovers_non_parametric_and_classifies_a_sample(
+    ) -> DocIntelResult<()> {
+        // Construct a clean 600x200 raster with three lines:
+        // - Neighbor Line 0 (`y = 32..56`): distraction ink bar that must NOT bleed into Line 1.
+        // - Line 1 (`y = 70..94`): `"non-parametric"` whose trailing `'c'` & top ascenders extend 2px past raw DBNet box.
+        // - Line 2 (`y = 120..144`): `"classifies a sample"` whose edges extend 2px past raw DBNet box.
+        let iw = 600u32;
+        let ih = 200u32;
+        let mut rgb = vec![252u8; (iw * ih * 3) as usize];
+        let mut fill_dark = |x0: u32, y0: u32, x1: u32, y1: u32| {
+            for y in y0.min(ih)..y1.min(ih) {
+                for x in x0.min(iw)..x1.min(iw) {
+                    let off = ((y * iw + x) * 3) as usize;
+                    rgb[off] = 20;
+                    rgb[off + 1] = 20;
+                    rgb[off + 2] = 20;
+                }
+            }
+        };
+        // Neighbor line 0 ink (`y = 32..56`):
+        fill_dark(60, 32, 360, 56);
+        // Line 1 clipped ascender tip (`y = 68`) & clipped trailing 'c' stroke (`x = 240..244`):
+        fill_dark(80, 68, 244, 94);
+        // Line 2 outer ascender & trailing strokes (`y = 118..146`, `x = 76..264`):
+        fill_dark(76, 118, 264, 146);
+
+        let img = ImageBuffer::new(iw, ih, docintel_image::PixelFormat::Rgb8, rgb, None)?;
+        let mk_reg = |x0: u32, y0: u32, x1: u32, y1: u32| -> DocIntelResult<DetectedTextRegion> {
+            let b = NormalizedBBox::new(
+                x0 as f32 / iw as f32,
+                y0 as f32 / ih as f32,
+                x1 as f32 / iw as f32,
+                y1 as f32 / ih as f32,
+            )?;
+            Ok(DetectedTextRegion {
+                bbox: b,
+                quad: [
+                    docintel_image::Point2f { x: b.x0, y: b.y0 },
+                    docintel_image::Point2f { x: b.x1, y: b.y0 },
+                    docintel_image::Point2f { x: b.x1, y: b.y1 },
+                    docintel_image::Point2f { x: b.x0, y: b.y1 },
+                ],
+                score: 0.95,
+                angle_deg: 0.0,
+            })
+        };
+        let r0 = mk_reg(60, 32, 360, 56)?;
+        // Slightly tight DBNet boxes that clip outer border pixels before 10% adaptive padding:
+        let r1 = mk_reg(82, 70, 239, 94)?;
+        let r2 = mk_reg(79, 120, 261, 144)?;
+
+        let cfg = CtcConfig::default();
+        assert_eq!(cfg.line_pad_bps, 1_000);
+        let slices = extract_rec_crops_with_splits(
+            &img,
+            &[r0, r1, r2],
+            &cfg,
+            &ResourceLimits::default(),
+            &CancelToken::new(),
+        )?;
+        assert_eq!(slices.len(), 3);
+        // Line 1 & Line 2 padded crops must expand by 8%..12% vertically & horizontally,
+        // capture previously clipped `'c'` & ascenders cleanly inside margins, AND stay clear of r0 (`y >= 0.30`).
+        assert!(slices[1].slice_bbox.y0 > r0.bbox.y1);
+        assert!(slices[1].slice_bbox.x1 >= 244.0 / 600.0);
+        assert!(slices[2].slice_bbox.x0 <= 76.0 / 600.0);
+        assert!(slices[2].slice_bbox.x1 >= 264.0 / 600.0);
+
+        // Verify CTC batch decoder decodes `"non-parametric"` and `"classifies a sample"` cleanly from logits.
+        let mut dict: Vec<String> = Vec::new();
+        for ch in [
+            'a', 'c', 'e', 'f', 'i', 'l', 'm', 'n', 'o', 'p', 'r', 's', 't', '-',
+        ] {
+            dict.push(ch.to_string());
+        }
+        let char_idx = |c: char| -> usize {
+            dict.iter()
+                .position(|s| s == &c.to_string())
+                .map(|i| i + 1)
+                .unwrap_or(0)
+        };
+        let line1_target = "non-parametric";
+        let line2_target = "classifies a sample";
+        let vocab_c = dict.len() + 2; // +blank(0) +trailing space
+        let space_idx = dict.len() + 1;
+        let t_steps = 44usize;
+        let mut logits = vec![-20.0f32; 2 * t_steps * vocab_c];
+        let mut encode_seq = |batch_i: usize, txt: &str| {
+            let mut t = 1usize;
+            for ch in txt.chars() {
+                if ch == ' ' {
+                    logits[(batch_i * t_steps + t) * vocab_c + space_idx] = 12.0;
+                    t += 2;
+                    continue;
+                }
+                let ci = char_idx(ch);
+                logits[(batch_i * t_steps + t) * vocab_c + ci] = 12.0;
+                t += 2;
+            }
+        };
+        encode_seq(0, line1_target);
+        encode_seq(1, line2_target);
+
+        let tensor = TensorValue::from_f32(&[2, t_steps, vocab_c], logits)?;
+        let valid_ws = [slices[1].valid_width, slices[2].valid_width];
+        let batch_w = valid_ws.iter().copied().max().unwrap_or(320);
+        let decoded = decode_ctc_batch(
+            &tensor,
+            &dict,
+            &valid_ws,
+            batch_w,
+            &[slices[1].slice_bbox, slices[2].slice_bbox],
+            &OcrOptions::default(),
+            &cfg,
+        )?;
+        assert_eq!(decoded[0].text, "non-parametric");
+        assert_eq!(decoded[1].text, "classifies a sample");
         Ok(())
     }
 }

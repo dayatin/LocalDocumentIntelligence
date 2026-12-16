@@ -20,6 +20,10 @@ pub struct DbNetConfig {
     /// IoU suppression threshold `[0.05..=0.95]` used by non-maximum suppression (`default 0.45`)
     /// so redundant overlapping boxes collapse while partial horizontal line halves stay intact (`11.1.1`).
     pub nms_iou_threshold: f32,
+    /// Adaptive horizontal padding ratio around text crops (`0.08..=0.12`, default `0.10`) (`17.1.1`).
+    pub line_pad_x_ratio: f32,
+    /// Adaptive vertical padding ratio around text crops (`0.08..=0.12`, default `0.10`) (`17.1.1`).
+    pub line_pad_y_ratio: f32,
     /// Maximum candidate regions emitted per page to defend against noisy-page DoS (`default 1000`).
     pub max_candidates: usize,
 }
@@ -32,6 +36,8 @@ impl Default for DbNetConfig {
             unclip_ratio: 1.65,
             min_box_side_px: 3,
             nms_iou_threshold: 0.45,
+            line_pad_x_ratio: 0.10,
+            line_pad_y_ratio: 0.10,
             max_candidates: 1_000,
         }
     }
@@ -68,6 +74,18 @@ impl DbNetConfig {
             return Err(DocIntelError::invalid_input(
                 "INVALID_DBNET_NMS_IOU",
                 "nms_iou_threshold must be finite and within 0.05..=0.95",
+            ));
+        }
+        if !self.line_pad_x_ratio.is_finite() || !(0.0..=0.25).contains(&self.line_pad_x_ratio) {
+            return Err(DocIntelError::invalid_input(
+                "INVALID_DBNET_PAD_X",
+                "line_pad_x_ratio must be within 0.0..=0.25",
+            ));
+        }
+        if !self.line_pad_y_ratio.is_finite() || !(0.0..=0.25).contains(&self.line_pad_y_ratio) {
+            return Err(DocIntelError::invalid_input(
+                "INVALID_DBNET_PAD_Y",
+                "line_pad_y_ratio must be within 0.0..=0.25",
             ));
         }
         if self.max_candidates == 0 || self.max_candidates > 10_000 {
@@ -372,6 +390,137 @@ pub fn apply_dbnet_iou_nms(
     kept_indices.into_iter().map(|idx| regions[idx]).collect()
 }
 
+/// Applies neighbor-safe adaptive padding (`8%..=12%`, bounded by surrounding line corridors)
+/// around DBNet line boxes and quads prior to SVTR/CTC cropping so ascenders, descenders,
+/// and outer characters (`"non-parametric"`, `"classifies a sample"`) are preserved without pulling
+/// neighboring line ink into adjacent tight lines (`17.1.1`).
+#[must_use]
+pub fn pad_dbnet_regions_adaptive(
+    regions: &[DetectedTextRegion],
+    pad_x_ratio: f32,
+    pad_y_ratio: f32,
+) -> Vec<DetectedTextRegion> {
+    if regions.is_empty() {
+        return Vec::new();
+    }
+    let px_ratio = if pad_x_ratio.is_finite() {
+        pad_x_ratio.clamp(0.0, 0.25)
+    } else {
+        0.10
+    };
+    let py_ratio = if pad_y_ratio.is_finite() {
+        pad_y_ratio.clamp(0.0, 0.25)
+    } else {
+        0.10
+    };
+    if px_ratio <= 1e-5 && py_ratio <= 1e-5 {
+        return regions.to_vec();
+    }
+
+    let mut out = Vec::with_capacity(regions.len());
+    for (idx, cand) in regions.iter().enumerate() {
+        let w = cand.bbox.width().max(1e-5);
+        let h = cand.bbox.height().max(1e-5);
+
+        let target_y = h * py_ratio;
+        // Pad horizontally in proportion to line height (`px_ratio * 2` ~ 2-4px, capped by 12% of width)
+        // so short words get full 8%-12% outer clearance without bridging wide horizontal word gaps.
+        let target_x =
+            (w * px_ratio).clamp(h * px_ratio * 0.5, (h * px_ratio * 2.0).max(h * px_ratio));
+
+        let mut pad_top = target_y;
+        let mut pad_bot = target_y;
+        let mut pad_left = target_x;
+        let mut pad_right = target_x;
+
+        for (other_idx, other) in regions.iter().enumerate() {
+            if other_idx == idx {
+                continue;
+            }
+            let ow = other.bbox.width().max(1e-5);
+            let oh = other.bbox.height().max(1e-5);
+
+            let x_ov = (cand.bbox.x1.min(other.bbox.x1) - cand.bbox.x0.max(other.bbox.x0)).max(0.0);
+            if x_ov / w.min(ow) >= 0.12 {
+                if other.bbox.y1 <= cand.bbox.y0 + h * 0.20 {
+                    let gap_top = (cand.bbox.y0 - other.bbox.y1).max(0.0);
+                    let safe_top = if gap_top < h * 0.25 {
+                        0.0
+                    } else {
+                        gap_top * 0.28
+                    };
+                    pad_top = pad_top.min(safe_top);
+                }
+                if other.bbox.y0 >= cand.bbox.y1 - h * 0.20 {
+                    let gap_bot = (other.bbox.y0 - cand.bbox.y1).max(0.0);
+                    let safe_bot = if gap_bot < h * 0.25 {
+                        0.0
+                    } else {
+                        gap_bot * 0.28
+                    };
+                    pad_bot = pad_bot.min(safe_bot);
+                }
+            }
+
+            let y_ov = (cand.bbox.y1.min(other.bbox.y1) - cand.bbox.y0.max(other.bbox.y0)).max(0.0);
+            if y_ov / h.min(oh) >= 0.30 {
+                if other.bbox.x1 <= cand.bbox.x0 + w * 0.10 {
+                    let gap_left = (cand.bbox.x0 - other.bbox.x1).max(0.0);
+                    pad_left = pad_left.min(gap_left * 0.30);
+                }
+                if other.bbox.x0 >= cand.bbox.x1 - w * 0.10 {
+                    let gap_right = (other.bbox.x0 - cand.bbox.x1).max(0.0);
+                    pad_right = pad_right.min(gap_right * 0.30);
+                }
+            }
+        }
+
+        let nx0 = (cand.bbox.x0 - pad_left).clamp(0.0, 0.999);
+        let ny0 = (cand.bbox.y0 - pad_top).clamp(0.0, 0.999);
+        let nx1 = (cand.bbox.x1 + pad_right).clamp(nx0 + 1e-4, 1.0);
+        let ny1 = (cand.bbox.y1 + pad_bot).clamp(ny0 + 1e-4, 1.0);
+        let padded_bbox = NormalizedBBox::new(nx0, ny0, nx1, ny1).unwrap_or(cand.bbox);
+
+        // Expand quad corners outward along local axis directions preserving skew angle.
+        let mut padded_quad = cand.quad;
+        let ux = (padded_quad[1].x - padded_quad[0].x) as f64;
+        let uy = (padded_quad[1].y - padded_quad[0].y) as f64;
+        let u_len = ux.hypot(uy);
+        let vx = (padded_quad[3].x - padded_quad[0].x) as f64;
+        let vy = (padded_quad[3].y - padded_quad[0].y) as f64;
+        let v_len = vx.hypot(vy);
+        if u_len > 1e-6 && v_len > 1e-6 {
+            let (uxn, uyn) = (ux / u_len, uy / u_len);
+            let (vxn, vyn) = (vx / v_len, vy / v_len);
+            let deltas = [
+                (-f64::from(pad_left), -f64::from(pad_top)),
+                (f64::from(pad_right), -f64::from(pad_top)),
+                (f64::from(pad_right), f64::from(pad_bot)),
+                (-f64::from(pad_left), f64::from(pad_bot)),
+            ];
+            for (c, (du, dv)) in padded_quad.iter_mut().zip(deltas) {
+                c.x = ((f64::from(c.x) + du * uxn + dv * vxn).clamp(0.0, 1.0)) as f32;
+                c.y = ((f64::from(c.y) + du * uyn + dv * vyn).clamp(0.0, 1.0)) as f32;
+            }
+        } else {
+            padded_quad = [
+                Point2f { x: nx0, y: ny0 },
+                Point2f { x: nx1, y: ny0 },
+                Point2f { x: nx1, y: ny1 },
+                Point2f { x: nx0, y: ny1 },
+            ];
+        }
+
+        out.push(DetectedTextRegion {
+            bbox: padded_bbox,
+            quad: padded_quad,
+            score: cand.score,
+            angle_deg: cand.angle_deg,
+        });
+    }
+    out
+}
+
 struct OrientedRect {
     cx: f64,
     cy: f64,
@@ -546,6 +695,45 @@ mod tests {
         );
         assert!(out.iter().any(|r| (r.bbox.x0 - 0.08).abs() < 1e-4));
         assert!(out.iter().any(|r| (r.bbox.x1 - 0.92).abs() < 1e-4));
+        Ok(())
+    }
+
+    #[test]
+    fn stage_17_1_1_adaptive_line_padding_expands_8_to_12pct_while_shielding_tight_neighbors(
+    ) -> DocIntelResult<()> {
+        // Isolated short line ("non-parametric") expands cleanly ~10% vertically and horizontally.
+        let isolated = mk_region(0.20, 0.20, 0.40, 0.24, 0.95)?;
+        let padded_iso = pad_dbnet_regions_adaptive(&[isolated], 0.10, 0.10);
+        let p0 = &padded_iso[0].bbox;
+        assert!(
+            p0.y0 < 0.20 && p0.y1 > 0.24 && (p0.height() / 0.04 - 1.20).abs() < 0.02,
+            "expected ~10% top/bottom pad (1.20x total h), got height={}",
+            p0.height()
+        );
+        assert!(
+            p0.x0 < 0.20 && p0.x1 > 0.40 && p0.width() >= 0.215 && p0.width() <= 0.245,
+            "expected ~8%-12% adaptive horizontal expansion on short line, got width={}",
+            p0.width()
+        );
+
+        // Two tightly stacked lines with a small gap (`0.006` < `0.25 * h`): padding must NOT invade neighbor!
+        let top_line = mk_region(0.10, 0.50, 0.80, 0.530, 0.95)?;
+        let bot_line = mk_region(0.10, 0.536, 0.80, 0.566, 0.95)?;
+        let padded_pair = pad_dbnet_regions_adaptive(&[top_line, bot_line], 0.10, 0.10);
+        assert!(
+            padded_pair[0].bbox.y1 <= bot_line.bbox.y0,
+            "top line padding must stay clear of tight bottom line: {:?}",
+            padded_pair
+        );
+        assert!(
+            padded_pair[1].bbox.y0 >= top_line.bbox.y1,
+            "bottom line padding must stay clear of tight top line: {:?}",
+            padded_pair
+        );
+        assert!(
+            padded_pair[0].bbox.y1 <= padded_pair[1].bbox.y0,
+            "padded crops must never overlap vertically across tight lines!"
+        );
         Ok(())
     }
 }

@@ -23,7 +23,10 @@ pub use ctc::{
     prepare_cls_batch_tensor, prepare_rec_batch_tensor, should_flip_page_180, CtcConfig,
     CtcDecodedLine, RecCropSlice,
 };
-pub use dbnet::{apply_dbnet_iou_nms, extract_dbnet_regions, DbNetConfig, DetectedTextRegion};
+pub use dbnet::{
+    apply_dbnet_iou_nms, extract_dbnet_regions, pad_dbnet_regions_adaptive, DbNetConfig,
+    DetectedTextRegion,
+};
 pub use engine::{
     align_det_dimensions, build_ocr_pipeline_diagnostics, image_to_imagenet_nchw,
     normalize_cache_models_dir, remap_page_result_by_matrix, remap_page_result_crop_and_rotation,
