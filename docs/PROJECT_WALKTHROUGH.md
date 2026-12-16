@@ -1,6 +1,6 @@
 # Comprehensive Project Walkthrough — Local-First Cross-Platform Document Intelligence Platform (`DocIntel`)
 
-**Version / Release:** `v2.0.0` (`main`; prior tags `v1.0.0`..`v1.3.2`)  
+**Version / Release:** `v2.0.3` (`main`; prior tags `v1.0.0`..`v2.0.2`)  
 **License:** [Apache License 2.0](../LICENSE.md)  
 **Target Platforms:** Android (`arm64-v8a`, `x86_64`), iOS/iPadOS (`arm64`), Windows (`x86_64`), Linux (`x86_64`), macOS (`arm64`/universal)
 
@@ -92,7 +92,7 @@ Unified configuration lives in [profile.rs](../crates/docintel-types/src/profile
   2. Auto-detect coarse `0°/90°/180°/270°`, fine projection deskew, border crop / gutter flattening, van Herk shadow removal, and `#FFFFFF` white-balance/contrast synthesis while masking color photographs/diagrams (`ocr_preprocess.rs`).
   3. Run `PaddleOcrEngine` (`DBNet` + `180° cls` + width-bucketed `CTC` decoding) or local Tesseract fallback, followed by total-order Y-sorted horizontal-band clustering (`layout.rs`, `table.rs`) and `ocr_page_cache` + FTS5 indexing.
   4. Construct `DocumentIr` (`ir_builder.rs`) masking recognized text before isolating real figures/diagrams/charts (`media_tables.rs`), solve overlap-free multi-column layout (`page_layout.rs`), and synthesize a **clean `#FFFFFF` digital reconstructed PDF** ([pdf_emitter.rs](../crates/docintel-reconstruct/src/pdf_emitter.rs)) by default (or overlay invisible OCR text onto the original scan when `"Preserve Original Scan"` is selected).
-  5. **Viewer Single-Page Clean View & Multi-Core Acceleration (`v2.0.0`):** Clicking **`OCR Page`** in `DocumentViewerScreen` runs single-flight cached OCR once, synthesizes and rasterizes the clean `#FFFFFF` digital page into `_PageViewportCanvas` (retaining active zoom/tile bitmaps without canvas blackout), updates Inspector metrics live, and lets users toggle `[Clean Digital | Original Scan]`; `PdfOcrService` / `ImageOcrService` / `ActiveSessionPool` parallelize pages across bounded workers (`3.90x` speedup on 24p A4 at `51.16 MB` peak RSS).
+  5. **Viewer Single-Page Clean View, Real-Scan Fidelity & Multi-Core Acceleration (`v2.0.0`–`v2.0.3`):** Clicking **`OCR Page`** in `DocumentViewerScreen` runs single-flight cached OCR once, synthesizes and rasterizes the clean `#FFFFFF` digital page into `_PageViewportCanvas` (retaining active zoom/tile bitmaps without canvas blackout and hiding raw-scan `#1/#2/#3` overlays on `Clean Digital` view), updates Inspector metrics live, and lets users toggle `[Clean Digital | Original Scan]`; `v2.0.1`–`v2.0.3` added camera-scan light-paper crop/orientation guards (`trims_light_paper`, interior `[8%..92%]` orientation bands), crop/rotation coordinate remapping, overlapping DBNet line & intra-line duplicate word suppression, clean-print handwriting filtering, bullet lead-in splitting, non-bold prose/list typography scaled to page dimensions (`8.5..=48.0pt`), and shadow-flattened caption-corridor Venn diagram capture. `PdfOcrService` / `ImageOcrService` / `ActiveSessionPool` parallelize pages across bounded workers (`3.90x` speedup on 24p A4 at `51.16 MB` peak RSS).
 
 ---
 
@@ -160,7 +160,7 @@ All prebuilt native dependencies are version-pinned and SHA-256 verified (includ
 
 ---
 
-## 7. Governance, Empirical Performance & `v2.0.0` Quality Status
+## 7. Governance, Empirical Performance & `v2.0.3` Quality Status
 
 - **Governance & Antigravity Environment:** [AGENTS.md](../AGENTS.md), [GEMINI.md](../GEMINI.md), [AGENT_GUIDE.md](../AGENT_GUIDE.md), [ROADMAP.md](../ROADMAP.md), [PROJECT_STATUS.md](../PROJECT_STATUS.md), [SUBPHASE_TRACKER.md](../SUBPHASE_TRACKER.md) (Stages `5`–`9` verified), [REQUIREMENTS.md](../REQUIREMENTS.md), append-only [TODO.md](../TODO.md) & [CHANGELOG.md](../CHANGELOG.md), `.agents/rules/*.md`, and `.agents/skills/*/SKILL.md` skills.
 - **Empirical Release Benchmarks ([PERFORMANCE.md](../PERFORMANCE.md)):**
@@ -168,12 +168,12 @@ All prebuilt native dependencies are version-pinned and SHA-256 verified (includ
   - A4 `150 DPI` pure-Rust restoration pipeline (incl. cylindrical dewarp, bleed suppression & variance-gated deblur) in `206.13 ms <= 250 ms` (`34.72 MB` RSS, `0.000°` residual deskew, `98.9%` `#FFFFFF` background `254.68 / 255`, `SSIM 0.9895`, `PSNR 5.29 -> 33.37 dB`, live ONNX OCR `CER < 0.015`).
   - **Multi-Threaded Page OCR & ORT Session Pool (`stage8_ocr_pool_bench` `--release`, 24 A4 150 DPI pages):** Sequential `5121.65 ms` -> Parallel pooled `1312.09 ms` (**`3.90x` speedup**, `18.29 pages/s`, warm cache `1120.69 ms`, **`51.16 MB` peak RSS <= 450 MB Tier A cap**).
   - `stage4_351p_book_acceptance` & `visual_roundtrip_qa`: Full `351/351`-page Clean Digital Book PDF + HTML5 + DOCX streaming (`0` full-page `#1 Figure` leaks, clean `#FFFFFF` visual parity, PDFium stroke-contour readability guard, and optional live `PP-OCRv4` `re-OCR` `CER < 0.05`).
-- **Verified `v2.0.0` QA & Security Matrix (2026-12-16):**
+- **Verified `v2.0.3` QA & Security Matrix (2026-12-16):**
   - **Full QA Gate (`python .agents/skills/qa-perf-verifier/scripts/run_qa_perf_gate.py --suite full`):**
     - `offline_network_isolation`: `2/2` passed
     - `cargo deny --offline check`: `advisories ok, bans ok, licenses ok, sources ok`
     - `cargo fmt --all -- --check` & `cargo clippy --workspace --all-targets -- -D warnings`: `0` issues
-    - `cargo test --workspace --locked`: `299` passed across `32` workspace outputs (`301` total Rust incl. `offline_network_isolation`, `0` failed, `0` ignored)
+    - `cargo test --workspace --locked`: passed across all workspace crates & integration suites (`0` failed)
     - `flutter analyze`: `0` issues
     - `flutter test --timeout 30s`: `120/120` passed
-  - **SBOM & Release Matrix (`v2.0.0`):** `384` CycloneDX components / `385` SPDX packages / `685` relationships (`0` policy violations), `verify_signing_workflow.py` ok, `verify_requirements_traceability.py` `87/87` (`100%`), `audit_drift.py --scan-stubs` `0` stubs, and `verify_platform_matrix.py` `5/5` passed.
+  - **SBOM & Release Matrix (`v2.0.3`):** `384` CycloneDX components / `385` SPDX packages / `685` relationships (`0` policy violations), `verify_signing_workflow.py` ok, `verify_platform_matrix.py` `5/5` passed, `docintel-types` `13/13` passed, and [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) synchronized.

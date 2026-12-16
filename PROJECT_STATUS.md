@@ -6,10 +6,10 @@
 
 ## Current State
 
-- **Active Stage:** Stage `9` (`v2.0` Automated Visual QA & Cross-Platform Release) — Phase `9.2` Complete (`9.2.1` Verified; All Stages `0`–`9` Complete — `v2.0.0` Ready)
-- **Active Phase:** Phase `9.2` (`9.2.1` Verified — `v2.0.0` GA Sign-Off Complete)
-- **Latest Completed Subphase:** `9.2.1` (`[x] Completed` — Cross-Platform Production Readiness, SBOM/Notices & `v2.0.0` Release Sign-Off)
-- **Next Approved Subphase Candidate:** None — Stage `9` / `v2.0.0` complete (`12/12` `SUBPHASE_TRACKER.md` rows `[x]`)
+- **Active Stage:** Stage `10` (`v2.1` Near-Original Fidelity & Coordinate-Exact Reconstruction Plan — Stages `10`–`14` Tracked in `SUBPHASE_TRACKER.md`)
+- **Active Phase:** Phase `10.1` (`10.1.1` Ready — Awaiting `PROCEED TO 10.1.1`)
+- **Latest Completed Subphase:** `9.2.1` (`[x] Completed` — `v2.0.0` GA Sign-Off; hotfix releases `v2.0.1`..`v2.0.3` shipped on `main` at `b8eba37`)
+- **Next Approved Subphase Candidate:** `10.1.1` (Stage 10 / Phase 10.1 — Full Pipeline Diagnostics & Unified Post-Deskew Pre-Crop `[0..1]` Coordinate Space, `<2px` Round-Trip Error & Fix `~18%` Right-Shift)
 - **Latest Hotfix (`[Unreleased]`):** Post-`v2.0.0` real-scan OCR & Clean Digital Reconstruction fixes across `docintel-image`, `docintel-ocr`, `docintel-reconstruct`, `docintel-ffi`, `docintel-core/tests/visual_roundtrip_qa.rs`, and `app/lib/features/viewer/document_viewer_screen.dart` (camera shading crop/orientation guards, crop/rotation coord remapping, `OCR_ENGINE_CACHE=1` / ORT limit `12`, false handwriting/abstention & borderless table fixes, flush-left paragraph/subheading/overlap/diagram-whitening fixes, Clean Digital overlay hide, `repro_real_book_scan_ppocrv4_page1_page2` live `PP-OCRv4` regression test). Verified via `run_qa_perf_gate.py --suite full` (exit `0`), `flutter test` (`120/120`), and `cargo build -p docintel-ffi --release` (exit `0`).
 - **Repository Baseline:** Local Git on `main` (`v2.0.0` tagged locally); `9.2.1` verified (`run_qa_perf_gate.py --suite full` exit `0`: `offline_network_isolation` `2/2`, `cargo deny --offline` ok, `cargo fmt --check` ok, `clippy -D warnings` `0`, `cargo test --workspace --locked` `299/299` across `32` outputs (`301/301` incl. isolated `offline_network_isolation`), `flutter analyze` `0`, `flutter test` `120/120`, `docintel-ffi` debug + release built at `2.0.0`, `generate_sbom.py --check-policy --check-notices` `384` components / `0` violations, `verify_platform_matrix.py` `5/5`, `verify_signing_workflow.py` ok, `verify_requirements_traceability.py` `87/87`, `verify_release_install.py --test-local-clean-env` ok, `audit_drift.py --scan-stubs` `0` hits).
 
