@@ -317,25 +317,10 @@ pub(crate) fn run_reconstruction_pipeline(
                     &limits,
                     cancel,
                 )?;
-                let pre = preprocess_for_ocr(
-                    &buf,
-                    &OcrPreprocessConfig::restoration_defaults(),
-                    &limits,
-                    cancel,
-                )?;
-                let diag_source_img = if pre.applied_crop_bounds.is_some()
-                    || pre.applied_coarse_rotation != CoarseOrientation::Deg0
-                {
-                    let mut no_geom_cfg = OcrPreprocessConfig::restoration_defaults();
-                    no_geom_cfg.auto_orient_90 = false;
-                    no_geom_cfg.auto_crop_page = false;
-                    no_geom_cfg.remove_dark_margins = false;
-                    no_geom_cfg.rectify_perspective = false;
-                    preprocess_for_ocr(&buf, &no_geom_cfg, &limits, cancel)?.image
-                } else {
-                    pre.image.clone()
-                };
-                page_diagram_sources.push((page_idx, diag_source_img));
+                // Keep diagram cropping strictly aligned to the uncropped, un-warped, bleed-preserved
+                // source page `buf` so faint Venn circles/diagrams are never erased by bleed/Sauvola
+                // preprocessing and never drift out of alignment with remapped `ocr_res` boxes.
+                page_diagram_sources.push((page_idx, buf.clone()));
                 let resolved_ocr = if let Some(cached_ocr) =
                     get_cached_page_ocr(src_path, src_pidx, &ocr_opts.languages)
                 {
@@ -345,6 +330,12 @@ pub(crate) fn run_reconstruction_pipeline(
                         ocr_engine = try_build_optional_ocr_engine(models_dir, languages, tier);
                     }
                     if let Some(ref ocr) = ocr_engine {
+                        let pre = preprocess_for_ocr(
+                            &buf,
+                            &OcrPreprocessConfig::restoration_defaults(),
+                            &limits,
+                            cancel,
+                        )?;
                         let mut ocr_res = ocr.recognize_page(&pre.image, &ocr_opts, cancel)?;
                         docintel_core::ocr::remap_page_result_crop_and_rotation(
                             &mut ocr_res,
@@ -398,8 +389,8 @@ pub(crate) fn run_reconstruction_pipeline(
         } else {
             rotate_image_coarse(&img, pre.applied_coarse_rotation)?
         };
+        page_diagram_sources.push((PageIndex(0), baseline_orig.clone()));
         orig_page_images.push((PageIndex(0), baseline_orig));
-        page_diagram_sources.push((PageIndex(0), pre.image.clone()));
         let (out_w_pt, out_h_pt) = match pre.applied_coarse_rotation {
             CoarseOrientation::Deg90Cw | CoarseOrientation::Deg270Cw => (h_pt, w_pt),
             CoarseOrientation::Deg0 | CoarseOrientation::Deg180 => (w_pt, h_pt),

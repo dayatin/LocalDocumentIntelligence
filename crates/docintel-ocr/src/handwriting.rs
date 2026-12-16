@@ -308,6 +308,21 @@ pub fn assess_page_handwriting_and_uncertainty(
     config.validate()?;
 
     let has_multi_lines = lines.len() >= 3;
+    let total_word_count: usize = lines.iter().map(|l| l.words.len()).sum();
+    let high_conf_word_count: usize = lines
+        .iter()
+        .flat_map(|l| l.words.iter())
+        .filter(|w| w.confidence.value() >= 0.85)
+        .count();
+    let page_mean_conf: f32 = if lines.is_empty() {
+        0.0
+    } else {
+        lines.iter().map(|l| l.confidence.value()).sum::<f32>() / (lines.len() as f32)
+    };
+    let clean_printed_page = lines.len() >= 5
+        && total_word_count >= 20
+        && page_mean_conf >= 0.90
+        && (high_conf_word_count * 100) / total_word_count.max(1) >= 85;
     let mut report = UncertaintyReport::default();
 
     for (line_idx, line) in lines.iter_mut().enumerate() {
@@ -383,9 +398,15 @@ pub fn assess_page_handwriting_and_uncertainty(
             } else {
                 config.handwriting_score_threshold
             };
-            let suspected_hw = opts.flag_handwriting
-                && (hw_score >= word_hw_thresh
-                    || (low_conf && hw_score >= config.handwriting_score_threshold * 0.72));
+            let suspected_hw = if clean_printed_page {
+                opts.flag_handwriting
+                    && word.confidence.value() < 0.78
+                    && hw_score >= (config.handwriting_score_threshold + 0.30).clamp(0.84, 0.94)
+            } else {
+                opts.flag_handwriting
+                    && (hw_score >= word_hw_thresh
+                        || (low_conf && hw_score >= config.handwriting_score_threshold * 0.72))
+            };
 
             word.uncertain = low_conf;
             word.handwriting_suspected = suspected_hw;

@@ -431,6 +431,61 @@ pub fn remap_page_result_crop_and_rotation(
     Ok(())
 }
 
+/// Suppresses redundant overlapping or nested DBNet text-line boxes for the same physical line
+/// (which otherwise interleave into doubled words like `"models models can can be be used used"`).
+fn deduplicate_overlapping_ocr_lines(ocr_lines: &mut Vec<OcrLine>) {
+    if ocr_lines.len() < 2 {
+        return;
+    }
+    let mut dropped = vec![false; ocr_lines.len()];
+    for i in 0..ocr_lines.len() {
+        if dropped[i] {
+            continue;
+        }
+        for j in (i + 1)..ocr_lines.len() {
+            if dropped[j] {
+                continue;
+            }
+            let a = &ocr_lines[i];
+            let b = &ocr_lines[j];
+            let y_ov = (a.bbox.y1.min(b.bbox.y1) - a.bbox.y0.max(b.bbox.y0)).max(0.0);
+            let min_h = a.bbox.height().min(b.bbox.height()).max(1e-4);
+            if y_ov / min_h < 0.55 {
+                continue;
+            }
+            let x_ov = (a.bbox.x1.min(b.bbox.x1) - a.bbox.x0.max(b.bbox.x0)).max(0.0);
+            let min_w = a.bbox.width().min(b.bbox.width()).max(1e-4);
+            if x_ov / min_w < 0.50 {
+                continue;
+            }
+            // Prefer the line with more decoded characters, then wider bbox, then higher confidence.
+            let a_chars = a.text.trim().chars().count();
+            let b_chars = b.text.trim().chars().count();
+            let keep_a = if a_chars != b_chars {
+                a_chars > b_chars
+            } else if (a.bbox.width() - b.bbox.width()).abs() > 0.01 {
+                a.bbox.width() > b.bbox.width()
+            } else {
+                a.confidence.value() >= b.confidence.value()
+            };
+            if keep_a {
+                dropped[j] = true;
+            } else {
+                dropped[i] = true;
+                break;
+            }
+        }
+    }
+    if dropped.iter().any(|&d| d) {
+        let mut idx = 0usize;
+        ocr_lines.retain(|_| {
+            let keep = !dropped[idx];
+            idx += 1;
+            keep
+        });
+    }
+}
+
 /// Coalesces tiny isolated left-margin bullet dots (`•`) into their right-hand text line
 /// and normalizes ASCII bullet confusions (`:Discriminative` / `.Support vector...`) emitted
 /// when OCR charset lacks Unicode `•` (`U+2022`).
@@ -802,6 +857,7 @@ impl PaddleOcrEngine {
             }
         }
 
+        deduplicate_overlapping_ocr_lines(&mut ocr_lines);
         coalesce_bullet_markers_and_normalize_prefixes(&mut ocr_lines);
 
         let uncertainty_report = if ocr_lines.is_empty() {

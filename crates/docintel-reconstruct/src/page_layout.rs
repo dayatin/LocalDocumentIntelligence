@@ -205,7 +205,7 @@ pub fn infer_block_alignment(
 
     let plain = extract_block_plain_text(&placement.block.kind);
     let trimmed = plain.trim();
-    if is_caption_text(trimmed) && placement.rect_pt.width_pt < geom.content_width_pt * 0.92 {
+    if is_caption_text(trimmed) {
         let center_x = placement.rect_pt.x_pt + placement.rect_pt.width_pt * 0.5;
         let page_mid = geom.margin_left_pt + geom.content_width_pt * 0.5;
         if (center_x - page_mid).abs() <= geom.content_width_pt * 0.16 {
@@ -739,18 +739,35 @@ fn partition_and_solve_body(
                     space_before_pt = (placed_top - cursor_y).max(0.0);
                 }
 
-                // Expand single-column flush-left Headings rightward cleanly up to the page margin
-                // so headings ("Introduction and Overview", "GenAI overview") stay single-line
-                // instead of wrapping prematurely at a tight OCR crop edge.
+                // Expand single-column flush-left Headings and centered Figure/Table captions
+                // cleanly so headings stay single-line and captions never shrink to 4pt inside
+                // tight OCR boxes; give single-column prose/lists modest slack for font metrics.
                 let col_right_limit_w =
                     (geom.width_pt - geom.margin_right_pt - orig_rect.x_pt).max(orig_rect.width_pt);
-                let placed_w = if col_cnt == 1
+                let is_caption_blk = matches!(it.blk.kind, BlockKind::Paragraph { .. })
+                    && crate::is_caption_text(&extract_block_plain_text(&it.blk.kind));
+                let (placed_x, placed_w) = if col_cnt == 1 && is_caption_blk {
+                    (geom.margin_left_pt, geom.content_width_pt.max(20.0))
+                } else if col_cnt == 1
                     && orig_rect.x_pt < geom.width_pt * 0.45
                     && matches!(it.blk.kind, BlockKind::Heading { .. })
                 {
-                    col_right_limit_w.max(20.0)
+                    (orig_rect.x_pt, col_right_limit_w.max(20.0))
+                } else if col_cnt == 1
+                    && matches!(
+                        it.blk.kind,
+                        BlockKind::Paragraph { .. } | BlockKind::ListItem { .. }
+                    )
+                {
+                    (
+                        orig_rect.x_pt,
+                        (orig_rect.width_pt * 1.06)
+                            .min(col_right_limit_w)
+                            .max(orig_rect.width_pt)
+                            .max(2.0),
+                    )
                 } else {
-                    orig_rect.width_pt.max(2.0)
+                    (orig_rect.x_pt, orig_rect.width_pt.max(2.0))
                 };
                 let required_wrap_lines = match &it.blk.kind {
                     BlockKind::Heading { .. }
@@ -761,10 +778,16 @@ fn partition_and_solve_body(
                         if trimmed.is_empty() {
                             0.0
                         } else {
+                            let effective_w = if matches!(it.blk.kind, BlockKind::ListItem { .. }) {
+                                let hang_pt = 14.0f32.min((placed_w * 0.25).max(8.0));
+                                (placed_w - hang_pt).max(20.0)
+                            } else {
+                                placed_w
+                            };
                             let lines_w = estimate_greedy_wrap_line_count(
                                 trimmed,
                                 it.measured_width_pt,
-                                placed_w,
+                                effective_w,
                             );
                             (lines_w as f32) * it.line_height_pt.max(8.0)
                         }
@@ -777,7 +800,7 @@ fn partition_and_solve_body(
                 let placed_h = desired_h.min((max_bottom - placed_top).max(2.0)).max(2.0);
 
                 let final_rect = BlockRectPt {
-                    x_pt: orig_rect.x_pt,
+                    x_pt: placed_x,
                     top_pt: placed_top,
                     width_pt: placed_w,
                     height_pt: placed_h,

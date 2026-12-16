@@ -437,6 +437,8 @@ pub fn detect_and_crop_page_diagrams_with_hints(
     let gray = page_image.to_gray8();
     let paper_luma = estimate_paper_luma(&gray);
     let ink_thresh = paper_luma.saturating_sub(config.diagram_ink_margin_luma);
+    let corridor_ink_thresh =
+        paper_luma.saturating_sub((config.diagram_ink_margin_luma / 2).max(10));
     let ch = page_image.format.channels();
     let has_color = matches!(page_image.format, PixelFormat::Rgb8 | PixelFormat::Rgba8);
 
@@ -490,12 +492,20 @@ pub fn detect_and_crop_page_diagrams_with_hints(
             let px1 = ((gx + 1) * img_w / gw).max(px0 + 1).min(img_w);
             let mut dark_hits = 0usize;
             let mut total_samples = 0usize;
+            let in_caption_corridor = caption_boxes
+                .iter()
+                .any(|cap| cy_norm < cap.y0 && cy_norm >= (cap.y0 - 0.45).max(0.03));
+            let local_ink_thresh = if in_caption_corridor {
+                corridor_ink_thresh
+            } else {
+                ink_thresh
+            };
             for py in py0..py1 {
                 let row_off = py * img_w;
                 for px in px0..px1 {
                     total_samples += 1;
                     let idx = row_off + px;
-                    let is_dark = gray[idx] < ink_thresh;
+                    let is_dark = gray[idx] < local_ink_thresh;
                     let is_chromatic = if has_color {
                         let c = idx * ch;
                         let r = page_image.data[c];
@@ -622,7 +632,32 @@ pub fn detect_and_crop_page_diagrams_with_hints(
     let mut preserved = Vec::new();
     for raw_bbox in merged_boxes.into_iter().take(config.max_figures_per_page) {
         cancel.check("diagram_crop_item")?;
+        let raw_area = (raw_bbox.width() * raw_bbox.height()).max(1e-6);
+        let max_text_coverage = confirmed_excluded_boxes
+            .iter()
+            .map(|eb| {
+                let ix0 = raw_bbox.x0.max(eb.x0);
+                let iy0 = raw_bbox.y0.max(eb.y0);
+                let ix1 = raw_bbox.x1.min(eb.x1);
+                let iy1 = raw_bbox.y1.min(eb.y1);
+                if ix1 > ix0 && iy1 > iy0 {
+                    ((ix1 - ix0) * (iy1 - iy0)) / raw_area
+                } else {
+                    0.0
+                }
+            })
+            .fold(0.0f32, f32::max);
+        let in_prose_band_sliver = (raw_bbox.height() < 0.09 || raw_bbox.width() < 0.25)
+            && !caption_boxes
+                .iter()
+                .any(|cap| raw_bbox.y1 <= cap.y0 + 0.02 && raw_bbox.y0 >= (cap.y0 - 0.45).max(0.0))
+            && confirmed_excluded_boxes.iter().any(|eb| {
+                let y_ov = (raw_bbox.y1.min(eb.y1) - raw_bbox.y0.max(eb.y0)).max(0.0);
+                eb.width() >= 0.45 && y_ov >= raw_bbox.height() * 0.45
+            });
         if is_full_page_scan_bbox(&raw_bbox)
+            || max_text_coverage >= 0.25
+            || in_prose_band_sliver
             || confirmed_excluded_boxes
                 .iter()
                 .any(|eb| eb.iou(&raw_bbox) >= config.max_figure_text_overlap_iou)

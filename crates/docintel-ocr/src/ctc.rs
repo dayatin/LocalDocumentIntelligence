@@ -407,7 +407,22 @@ pub fn merge_split_rec_chunks(
                 break;
             }
         }
-        merged_words.extend(next.words[overlap..].iter().cloned());
+        for w in &next.words[overlap..] {
+            let wt = w.text.trim().to_ascii_lowercase();
+            let overlaps_existing = !wt.is_empty()
+                && merged_words.iter().any(|prev| {
+                    let x_ov = (prev.bbox.x1.min(w.bbox.x1) - prev.bbox.x0.max(w.bbox.x0)).max(0.0);
+                    let min_w = prev.bbox.width().min(w.bbox.width()).max(1e-4);
+                    if x_ov / min_w < 0.50 {
+                        return false;
+                    }
+                    let pt = prev.text.trim().to_ascii_lowercase();
+                    pt == wt || (wt.len() >= 3 && (pt.contains(&wt) || wt.contains(&pt)))
+                });
+            if !overlaps_existing {
+                merged_words.push(w.clone());
+            }
+        }
     }
 
     if merged_words.is_empty() {

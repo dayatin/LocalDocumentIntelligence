@@ -658,7 +658,7 @@ fn looks_like_standalone_subheading(line: &OcrLine, col_width: f32, median_h: f3
         return false;
     }
     trimmed.chars().next().is_some_and(|c| c.is_uppercase())
-        && line.bbox.height() >= median_h * 0.90
+        && line.bbox.height() >= median_h * 0.72
 }
 
 fn compute_median_line_height(lines: &[OcrLine]) -> f32 {
@@ -674,7 +674,13 @@ fn is_heading_line(line: &OcrLine, median_h: f32, config: &LayoutConfig) -> bool
     let h = line.bbox.height();
     let word_count = line.text.split_whitespace().count();
     let trimmed = line.text.trim();
-    if trimmed.is_empty() || word_count > 12 {
+    if trimmed.is_empty()
+        || word_count > 12
+        || starts_with_list_marker(trimmed)
+        || starts_with_caption_prefix(trimmed)
+        || (word_count >= 5 && trimmed.contains(": "))
+        || matches!(trimmed.chars().last(), Some('.' | ',' | ';' | ')'))
+    {
         return false;
     }
     h >= median_h * config.heading_height_ratio

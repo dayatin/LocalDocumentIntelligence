@@ -481,15 +481,19 @@ fn draw_placement_to_pdf_stream<'a>(
                 {
                     page_img_refs.push((prep.resource_name.as_str(), prep.obj_ref));
                 }
+                let box_w = rect.width_pt.max(8.0);
+                let box_h = rect.height_pt.max(8.0);
+                let img_aspect = (prep.width_px.max(1) as f32) / (prep.height_px.max(1) as f32);
+                let box_aspect = box_w / box_h;
+                let (draw_w, draw_h) = if img_aspect > box_aspect {
+                    (box_w, (box_w / img_aspect).max(8.0))
+                } else {
+                    ((box_h * img_aspect).max(8.0), box_h)
+                };
+                let draw_x = llx + (box_w - draw_w) * 0.5;
+                let draw_y = lly + (box_h - draw_h) * 0.5;
                 content.save_state();
-                content.transform([
-                    rect.width_pt.max(8.0),
-                    0.0,
-                    0.0,
-                    rect.height_pt.max(8.0),
-                    llx,
-                    lly,
-                ]);
+                content.transform([draw_w, 0.0, 0.0, draw_h, draw_x, draw_y]);
                 content.x_object(Name(prep.resource_name.as_bytes()));
                 content.restore_state();
             }

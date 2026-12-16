@@ -1090,8 +1090,15 @@ fn is_heading_candidate(
     let dotted = dotted_section_depth(trimmed);
     let all_caps = is_short_all_caps_heading(trimmed, words.len());
 
-    // Sentences ending in period/question/exclamation (unless dotted section header) are prose.
-    if ends_with_sentence_terminal(trimmed) && dotted.is_none() && ratio < 1.35 {
+    // Sentences ending in period/question/exclamation (unless dotted section header) are prose,
+    // and multi-word `"Term: Description..."` lead-ins (especially near list items) are never headings.
+    if (ends_with_sentence_terminal(trimmed)
+        && dotted.is_none()
+        && (ratio < 1.50 || words.len() > 8))
+        || (words.len() >= 6 && trimmed.contains(": "))
+        || (has_list_neighbor
+            && (words.len() >= 6 || trimmed.contains(": ") || trimmed.ends_with('.')))
+    {
         return false;
     }
 
