@@ -126,11 +126,11 @@ fn crop_detected_region(
     limits: &ResourceLimits,
     cancel: &CancelToken,
 ) -> DocIntelResult<ImageBuffer> {
-    if region.angle_deg.abs() > 0.35 {
+    if region.angle_deg.abs() > 1.2 && region.bbox.width() > region.bbox.height() * 2.5 {
         if let Ok(warped) = PageQuad::from_points(region.quad)
             .and_then(|q| rectify_perspective(img, &q, limits, cancel))
         {
-            if warped.width >= 2 && warped.height >= 2 {
+            if warped.width >= 2 && warped.height >= 2 && warped.width > warped.height {
                 return Ok(warped);
             }
         }

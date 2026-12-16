@@ -68,11 +68,11 @@ fn build_rich_scanned_page_rgb(w: u32, h: u32) -> Vec<u8> {
     }
     // Left binding dark margin (~4% width).
     paint_rect(&mut rgb, (w, h), [0, 0, w / 25, h], [28, 25, 22]);
-    // Localized diagram box (x: 24%..74%, y: 38%..55%) in vibrant cobalt + amber so figure cropping preserves it.
-    let dx0 = (w * 24) / 100;
-    let dx1 = (w * 74) / 100;
-    let dy0 = (h * 38) / 100;
-    let dy1 = (h * 55) / 100;
+    // Localized diagram box (x: 26%..72%, y: 39%..53%) in vibrant cobalt + amber so figure cropping preserves it.
+    let dx0 = (w * 26) / 100;
+    let dx1 = (w * 72) / 100;
+    let dy0 = (h * 39) / 100;
+    let dy1 = (h * 53) / 100;
     paint_rect(&mut rgb, (w, h), [dx0, dy0, dx1, dy1], [52, 130, 214]);
     paint_rect(
         &mut rgb,
@@ -122,12 +122,12 @@ impl OcrEngine for RichVisualQaOcrEngine {
     ) -> DocIntelResult<PageOcrResult> {
         cancel.check("visual_qa_ocr")?;
         let conf = Confidence::new(0.96)?;
-        let h_box = NormalizedBBox::new(0.10, 0.08, 0.85, 0.12)?;
-        let p_box = NormalizedBBox::new(0.10, 0.16, 0.88, 0.21)?;
-        let l1_box = NormalizedBBox::new(0.12, 0.23, 0.86, 0.27)?;
-        let l2_box = NormalizedBBox::new(0.12, 0.28, 0.86, 0.32)?;
-        let cap_box = NormalizedBBox::new(0.24, 0.58, 0.76, 0.62)?;
-        let ftr_box = NormalizedBBox::new(0.10, 0.90, 0.80, 0.93)?;
+        let h_box = NormalizedBBox::new(0.10, 0.08, 0.85, 0.11)?;
+        let p_box = NormalizedBBox::new(0.10, 0.15, 0.88, 0.174)?;
+        let l1_box = NormalizedBBox::new(0.12, 0.22, 0.86, 0.242)?;
+        let l2_box = NormalizedBBox::new(0.12, 0.27, 0.86, 0.292)?;
+        let cap_box = NormalizedBBox::new(0.24, 0.58, 0.76, 0.605)?;
+        let ftr_box = NormalizedBBox::new(0.10, 0.90, 0.80, 0.922)?;
 
         let h_txt = "Chapter 1: Offline Architecture";
         let p_txt = "Clean PDF synthesis preserves readable glyphs and figures locally.";
@@ -630,4 +630,411 @@ fn visual_roundtrip_detector_immediately_rejects_solid_black_box_glyph_blocks() 
         score < 8.0,
         "black-box negative control unexpectedly passed transition gate with score={score:.2}"
     );
+}
+
+#[test]
+fn repro_real_book_scan_ppocrv4_page1_page2() -> DocIntelResult<()> {
+    let Some(pkg_dir) = try_discover_local_paddle_pack() else {
+        eprintln!("[SKIP] local PP-OCRv4 pack not installed");
+        return Ok(());
+    };
+    let Some(ort_path) = OrtRuntime::locate_library(None) else {
+        eprintln!("[SKIP] onnxruntime not found");
+        return Ok(());
+    };
+
+    let cancel = CancelToken::new();
+    let limits = ResourceLimits::desktop_default();
+    let dir = tempdir().map_err(|_| DocIntelError::IoFailure {
+        code: "TEMPDIR".into(),
+    })?;
+
+    // Synthesize a clean digital 2-page book PDF matching the user's Page 1 & Page 2 structure,
+    // render via PDFium at 200 DPI, and convert to warm camera-photographed book raster pages!
+    let sha = |name: &str| -> DocIntelResult<String> {
+        let bytes = fs::read(pkg_dir.join(name)).map_err(|_| DocIntelError::IoFailure {
+            code: "READ_PACK".to_owned(),
+        })?;
+        Ok(sha256_hex(&bytes))
+    };
+    let mut artifacts = vec![
+        OcrModelArtifact {
+            role: OcrModelRole::TextDetection,
+            model_id: "det".to_owned(),
+            version: "4.0.0".to_owned(),
+            license: "Apache-2.0".to_owned(),
+            onnx_sha256: sha("det.onnx")?,
+            onnx_rel_path: "det.onnx".to_owned(),
+            charset_rel_path: None,
+            charset_sha256: None,
+            languages: vec!["en".to_owned()],
+            model_tier: Some("standard".to_owned()),
+        },
+        OcrModelArtifact {
+            role: OcrModelRole::TextRecognition,
+            model_id: "rec".to_owned(),
+            version: "4.0.0".to_owned(),
+            license: "Apache-2.0".to_owned(),
+            onnx_sha256: sha("rec.onnx")?,
+            onnx_rel_path: "rec.onnx".to_owned(),
+            charset_rel_path: Some("dict.txt".to_owned()),
+            charset_sha256: Some(sha("dict.txt")?),
+            languages: vec!["en".to_owned()],
+            model_tier: Some("standard".to_owned()),
+        },
+    ];
+    if pkg_dir.join("cls.onnx").is_file() {
+        artifacts.push(OcrModelArtifact {
+            role: OcrModelRole::AngleClassifier,
+            model_id: "cls".to_owned(),
+            version: "4.0.0".to_owned(),
+            license: "Apache-2.0".to_owned(),
+            onnx_sha256: sha("cls.onnx")?,
+            onnx_rel_path: "cls.onnx".to_owned(),
+            charset_rel_path: None,
+            charset_sha256: None,
+            languages: vec!["en".to_owned()],
+            model_tier: Some("standard".to_owned()),
+        });
+    }
+    let reg = LocalOcrModelRegistry::new();
+    reg.register_manifest(
+        &pkg_dir,
+        OcrModelManifest {
+            schema_version: 1,
+            pack_id: "ppocr-v4-en-standard".to_owned(),
+            artifacts,
+        },
+    )?;
+    let ort = Arc::new(OrtRuntime::from_library_path(
+        &ort_path,
+        OrtSessionOptions::default(),
+    )?);
+    let link = Arc::new(PaddleOrtRuntimeLink::from_registry(
+        ort,
+        &reg,
+        "ppocr-v4-en-standard",
+        &["en".to_owned()],
+        ExecutionProviderPref::Auto,
+    )?);
+    let ocr = PaddleOcrEngine::new(link, "x", "x", limits)?;
+
+    // Build synthetic Ground-Truth 2-page book PDF with embedded vector fonts + Venn diagram figure.
+    let direct_conf = Confidence::new(1.0)?;
+    let span_from_text = |txt: &str, bbox: NormalizedBBox| docintel_types::ir::TextSpan {
+        text: txt.to_owned(),
+        bbox,
+        confidence: direct_conf,
+        provenance: Provenance::RecoveredDirect,
+        is_handwritten: false,
+    };
+    let make_blk = |ord: u32, bbox: NormalizedBBox, kind: docintel_types::ir::BlockKind| {
+        docintel_types::ir::BlockIr {
+            reading_order: ord,
+            bbox,
+            confidence: direct_conf,
+            provenance: Provenance::RecoveredDirect,
+            kind,
+        }
+    };
+
+    // Draw Page 2 Venn diagram PNG buffer (circles + labels).
+    let (dw, dh) = (520_u32, 320_u32);
+    let mut diag_rgb = vec![235_u8; (dw * dh * 3) as usize];
+    for y in 0..dh {
+        for x in 0..dw {
+            let dx = x as f32 - 260.0;
+            let dy = y as f32 - 160.0;
+            let r_outer = (dx * dx / (220.0 * 220.0) + dy * dy / (135.0 * 135.0)).sqrt();
+            let d_ml = (((x as f32 - 260.0).powi(2)) / (155.0 * 155.0)
+                + ((y as f32 - 180.0).powi(2)) / (95.0 * 95.0))
+                .sqrt();
+            let d_disc = (((x as f32 - 200.0).powi(2)) / (60.0 * 60.0)
+                + ((y as f32 - 205.0).powi(2)) / (45.0 * 45.0))
+                .sqrt();
+            let d_gen = (((x as f32 - 320.0).powi(2)) / (60.0 * 60.0)
+                + ((y as f32 - 205.0).powi(2)) / (45.0 * 45.0))
+                .sqrt();
+            let off = ((y * dw + x) * 3) as usize;
+            if (r_outer - 1.0).abs() < 0.015
+                || (d_ml - 1.0).abs() < 0.02
+                || (d_disc - 1.0).abs() < 0.03
+                || (d_gen - 1.0).abs() < 0.03
+            {
+                diag_rgb[off] = 45;
+                diag_rgb[off + 1] = 45;
+                diag_rgb[off + 2] = 45;
+            }
+        }
+    }
+    let store = docintel_core::storage::BlobStore::open(dir.path().join("blobs"))?;
+    let diag_png = docintel_core::image::encode_image_bytes(
+        &ImageBuffer::new(dw, dh, PixelFormat::Rgb8, diag_rgb, None)?,
+        docintel_core::image::ImageFormatKind::Png,
+        95,
+    )?;
+    let stored_diag = store.put_bytes(&diag_png, &limits)?;
+    let diag_ref = format!("sha256:{}", stored_diag.sha256);
+
+    use docintel_types::ir::{
+        BlockKind, DocumentId, DocumentIr, DocumentMetadata, PageIr, CURRENT_IR_SCHEMA_VERSION,
+    };
+    let mut gt_doc = DocumentIr {
+        schema_version: CURRENT_IR_SCHEMA_VERSION,
+        doc_id: DocumentId("book-sample".into()),
+        metadata: DocumentMetadata {
+            title: Some("GenAI System Design".into()),
+            author: None,
+            language: Some("en".into()),
+        },
+        pages: vec![
+            PageIr {
+                index: PageIndex(0),
+                width_pt: 432.0,
+                height_pt: 612.0,
+                rotation_deg: 0,
+                blocks: vec![
+                    make_blk(0, NormalizedBBox::new(0.84, 0.08, 0.90, 0.13)?, BlockKind::Heading { level: 1, spans: vec![span_from_text("1", NormalizedBBox::new(0.84, 0.08, 0.90, 0.13)?)] }),
+                    make_blk(1, NormalizedBBox::new(0.09, 0.14, 0.85, 0.21)?, BlockKind::Heading { level: 1, spans: vec![span_from_text("Introduction and Overview", NormalizedBBox::new(0.09, 0.14, 0.85, 0.21)?)] }),
+                    make_blk(2, NormalizedBBox::new(0.09, 0.27, 0.90, 0.44)?, BlockKind::Paragraph { spans: vec![span_from_text("This book is designed to help machine learning (ML) engineers and data scientists succeed in ML system design interviews, with a focus on generative AI (GenAI). It complements the earlier book, which covers conventional yet fundamental topics, such as search and recommendation systems.", NormalizedBBox::new(0.09, 0.27, 0.90, 0.44)?)] }),
+                    make_blk(3, NormalizedBBox::new(0.09, 0.46, 0.90, 0.56)?, BlockKind::Paragraph { spans: vec![span_from_text("This chapter explores two key topics. First, it provides an overview of GenAI, delving into its fundamental concepts and applications. Then, it introduces a comprehensive framework.", NormalizedBBox::new(0.09, 0.46, 0.90, 0.56)?)] }),
+                    make_blk(4, NormalizedBBox::new(0.09, 0.58, 0.35, 0.61)?, BlockKind::Paragraph { spans: vec![span_from_text("Let's dive in.", NormalizedBBox::new(0.09, 0.58, 0.35, 0.61)?)] }),
+                    make_blk(5, NormalizedBBox::new(0.09, 0.63, 0.55, 0.67)?, BlockKind::Heading { level: 2, spans: vec![span_from_text("GenAI overview", NormalizedBBox::new(0.09, 0.63, 0.55, 0.67)?)] }),
+                    make_blk(6, NormalizedBBox::new(0.09, 0.68, 0.90, 0.85)?, BlockKind::Paragraph { spans: vec![span_from_text("Artificial intelligence (AI) is a branch of computer science focused on creating systems that can perform tasks that typically require human intelligence, such as reasoning, planning, and problem-solving. ML is a subset of AI that uses algorithms to learn from data rather than relying on predefined rules. These algorithms analyze data, identify patterns, and make predictions or generate new content based on the learned patterns. Applications such as recommendation systems, fraud detection, autonomous vehicles, and chatbots are generally powered by ML models.", NormalizedBBox::new(0.09, 0.68, 0.90, 0.85)?)] }),
+                    make_blk(7, NormalizedBBox::new(0.09, 0.855, 0.70, 0.885)?, BlockKind::Paragraph { spans: vec![span_from_text("ML models generally fall into two categories:", NormalizedBBox::new(0.09, 0.855, 0.70, 0.885)?)] }),
+                    make_blk(8, NormalizedBBox::new(0.11, 0.89, 0.45, 0.915)?, BlockKind::ListItem { ordered: false, spans: vec![span_from_text("• Discriminative", NormalizedBBox::new(0.11, 0.89, 0.45, 0.915)?)] }),
+                    make_blk(9, NormalizedBBox::new(0.11, 0.92, 0.45, 0.945)?, BlockKind::ListItem { ordered: false, spans: vec![span_from_text("• Generative", NormalizedBBox::new(0.11, 0.92, 0.45, 0.945)?)] }),
+                ],
+            },
+            PageIr {
+                index: PageIndex(1),
+                width_pt: 432.0,
+                height_pt: 612.0,
+                rotation_deg: 0,
+                blocks: vec![
+                    make_blk(0, NormalizedBBox::new(0.20, 0.05, 0.80, 0.30)?, BlockKind::Figure { blob_ref: diag_ref }),
+                    make_blk(1, NormalizedBBox::new(0.22, 0.31, 0.78, 0.34)?, BlockKind::Paragraph { spans: vec![span_from_text("Figure 1.1: The relationship between AI and ML", NormalizedBBox::new(0.22, 0.31, 0.78, 0.34)?)] }),
+                    make_blk(2, NormalizedBBox::new(0.09, 0.36, 0.40, 0.39)?, BlockKind::Heading { level: 3, spans: vec![span_from_text("Discriminative", NormalizedBBox::new(0.09, 0.36, 0.40, 0.39)?)] }),
+                    make_blk(3, NormalizedBBox::new(0.09, 0.40, 0.90, 0.48)?, BlockKind::Paragraph { spans: vec![span_from_text("Discriminative models classify data by learning the differences between classes based on input features. Formally, they learn the conditional probabilities, P(Y|X), where Y represents the target variable and X represents the input features.", NormalizedBBox::new(0.09, 0.40, 0.90, 0.48)?)] }),
+                    make_blk(4, NormalizedBBox::new(0.09, 0.49, 0.90, 0.63)?, BlockKind::Paragraph { spans: vec![span_from_text("Discriminative models can be used for both classification, where the goal is to determine the class to which an input belongs, and regression, where the goal is to predict a continuous value. For example, in fraud detection, a discriminative model might classify transactions as either legitimate or fraudulent.", NormalizedBBox::new(0.09, 0.49, 0.90, 0.63)?)] }),
+                    make_blk(5, NormalizedBBox::new(0.09, 0.65, 0.75, 0.68)?, BlockKind::Paragraph { spans: vec![span_from_text("Common algorithms for developing discriminative models include:", NormalizedBBox::new(0.09, 0.65, 0.75, 0.68)?)] }),
+                    make_blk(6, NormalizedBBox::new(0.11, 0.69, 0.90, 0.75)?, BlockKind::ListItem { ordered: false, spans: vec![span_from_text("• Logistic regression: A linear model that predicts the probability of a binary outcome based on input features.", NormalizedBBox::new(0.11, 0.69, 0.90, 0.75)?)] }),
+                    make_blk(7, NormalizedBBox::new(0.11, 0.76, 0.90, 0.83)?, BlockKind::ListItem { ordered: false, spans: vec![span_from_text("• Support vector machines (SVMs): SVMs find the hyperplanes that best separate classes in the feature space.", NormalizedBBox::new(0.11, 0.76, 0.90, 0.83)?)] }),
+                    make_blk(8, NormalizedBBox::new(0.09, 0.92, 0.55, 0.955)?, BlockKind::HeaderFooter { is_header: false, spans: vec![span_from_text("2 | Chapter 1. Introduction and Overview", NormalizedBBox::new(0.09, 0.92, 0.55, 0.955)?)] }),
+                ],
+            },
+        ],
+    };
+
+    let sem = docintel_core::reconstruct::reconstruct_semantic_text(
+        &gt_doc,
+        &docintel_core::reconstruct::ReconstructTextConfig::default(),
+        &limits,
+        &cancel,
+    )?;
+    gt_doc = sem.document;
+    let catalog = docintel_core::reconstruct::OflFallbackCatalog::with_builtin_ofl_fallbacks()?;
+    let layout = docintel_core::reconstruct::solve_document_layout(
+        &gt_doc,
+        None,
+        &docintel_core::reconstruct::PageLayoutConfig::default(),
+        &limits,
+        &cancel,
+    )?;
+    let gt_pdf = docintel_core::reconstruct::emit_reconstructed_pdf(
+        &layout,
+        None,
+        &catalog,
+        Some(&store),
+        &docintel_core::reconstruct::PdfEmitConfig::default(),
+        &limits,
+        &cancel,
+    )?;
+    let gt_path = dir.path().join("gt.pdf");
+    fs::write(&gt_path, &gt_pdf.pdf_bytes).map_err(|_| DocIntelError::IoFailure {
+        code: "WRITE_GT_PDF".into(),
+    })?;
+
+    let pdf_engine = PdfiumEngine::discover()?;
+    let gt_handle = pdf_engine.open(&gt_path, &limits)?;
+    let mut scan_pages_rgb: Vec<(Vec<u8>, u32, u32)> = Vec::new();
+    for p in 0..2 {
+        let bmp = pdf_engine.render_page(
+            &gt_handle,
+            &RenderRequest::at_dpi(PageIndex(p), 150),
+            &cancel,
+        )?;
+        let w = bmp.width;
+        let h = bmp.height;
+        let mut rgb = vec![0_u8; (w * h * 3) as usize];
+        for y in 0..h {
+            let yf = y as f32 / h as f32;
+            for x in 0..w {
+                let xf = x as f32 / w as f32;
+                let soff = ((y * w + x) * 4) as usize;
+                let doff = ((y * w + x) * 3) as usize;
+                // Simulate camera-photographed book page: outer dark bezels (~2.5%),
+                // curved right-side shadow + top-to-bottom illumination gradient (50-luma swing).
+                let is_bezel = x < w / 42 || x > w - w / 42 || y < h / 56 || y > h - h / 56;
+                if is_bezel {
+                    rgb[doff] = 34;
+                    rgb[doff + 1] = 32;
+                    rgb[doff + 2] = 30;
+                } else {
+                    let (sr, sg, sb) = (
+                        bmp.pixels_rgba[soff],
+                        bmp.pixels_rgba[soff + 1],
+                        bmp.pixels_rgba[soff + 2],
+                    );
+                    let top_shade = ((1.0 - yf) * 24.0) as u8;
+                    let right_curve_shade = if xf > 0.72 {
+                        ((xf - 0.72) / 0.28 * 38.0) as u8
+                    } else {
+                        0
+                    };
+                    let spine_shade = if xf < 0.14 {
+                        ((0.14 - xf) / 0.14 * 28.0) as u8
+                    } else {
+                        0
+                    };
+                    let shade = top_shade + right_curve_shade + spine_shade;
+                    rgb[doff] = sr.saturating_sub(20 + shade);
+                    rgb[doff + 1] = sg.saturating_sub(24 + shade);
+                    rgb[doff + 2] = sb.saturating_sub(32 + shade);
+                }
+            }
+        }
+        scan_pages_rgb.push((rgb, w, h));
+    }
+
+    let scan_pdf_bytes = build_searchable_pdf_from_rgb_pages(
+        &[
+            SearchableRasterPage {
+                rgb_bytes: &scan_pages_rgb[0].0,
+                width_px: scan_pages_rgb[0].1,
+                height_px: scan_pages_rgb[0].2,
+                dpi: 150.0,
+                words: &[],
+            },
+            SearchableRasterPage {
+                rgb_bytes: &scan_pages_rgb[1].0,
+                width_px: scan_pages_rgb[1].1,
+                height_px: scan_pages_rgb[1].2,
+                dpi: 150.0,
+                words: &[],
+            },
+        ],
+        &cancel,
+    )?;
+    let scan_pdf_path = dir.path().join("book_scan.pdf");
+    fs::write(&scan_pdf_path, &scan_pdf_bytes).map_err(|_| DocIntelError::IoFailure {
+        code: "WRITE_SCAN_PDF".into(),
+    })?;
+
+    // Verify PaddleOcrEngine accuracy, zero false tables, zero false abstentions, and upright orientation.
+    for (p, (page_rgb, pw, ph)) in scan_pages_rgb.iter().enumerate() {
+        let img = ImageBuffer::new(*pw, *ph, PixelFormat::Rgb8, page_rgb.clone(), None)?;
+        let orient = docintel_core::image::estimate_coarse_orientation(&img);
+        assert_eq!(
+            orient.recommended_rotation,
+            docintel_core::image::CoarseOrientation::Deg0,
+            "upright camera page {} was falsely rotated",
+            p + 1
+        );
+        let pre = docintel_core::image::preprocess_for_ocr(
+            &img,
+            &docintel_core::image::OcrPreprocessConfig::restoration_defaults(),
+            &limits,
+            &cancel,
+        )?;
+        let res = ocr.recognize_page(&pre.image, &OcrOptions::default(), &cancel)?;
+        if res.uncertainty_report.abstained_line_count > 0 {
+            eprintln!(
+                "[PAGE {} ABSTAIN] indicators={:?}",
+                p + 1,
+                res.uncertainty_report.indicators
+            );
+        }
+        assert_eq!(
+            res.tables.len(),
+            0,
+            "book prose page {} produced false table",
+            p + 1
+        );
+        assert_eq!(
+            res.uncertainty_report.abstained_line_count,
+            0,
+            "book scan page {} produced false abstention",
+            p + 1,
+        );
+        assert!(
+            res.handwritten_word_count <= 5,
+            "printed book scan page {} triggered false handwriting ({})",
+            p + 1,
+            res.handwritten_word_count
+        );
+        assert!(res.mean_confidence.value() >= 0.95);
+    }
+
+    // Also run full run_pdf_ocr_service CleanDigitalBook and inspect emitted IR/PDF!
+    let mut profile = ProcessingProfile::clean_digital_book();
+    profile.render_dpi = 200;
+    let mut req = PdfOcrRequest::new(scan_pdf_path, dir.path().join("repro_out"))
+        .with_processing_profile(&profile);
+    req.mode = PdfOcrMode::FullDocument;
+    let db = LocalDatabase::open_in_memory()?;
+    let art = run_pdf_ocr_service(&req, &ocr, Some(&db), &limits, &cancel, |_| {})?;
+    let recon_handle = pdf_engine.open(&art.searchable_pdf_path, &limits)?;
+    let ext0 = extract_page_text(&pdf_engine, &recon_handle, PageIndex(0), &cancel)?;
+    let norm0 = ext0
+        .full_text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    for expected in [
+        "Introduction and Overview",
+        "recommendation systems.",
+        "comprehensive framework.",
+        "Let's dive in.",
+        "focused on creating systems that",
+        "require human intelligence",
+        "uses algorithms to learn from data",
+        "based on the learned patterns.",
+        "Discriminative",
+        "Generative",
+    ] {
+        assert!(
+            norm0.contains(expected),
+            "Reconstructed Page 1 missing {expected:?} in {norm0:?}"
+        );
+    }
+
+    let ext1 = extract_page_text(&pdf_engine, &recon_handle, PageIndex(1), &cancel)?;
+    let imgs1 =
+        docintel_core::pdf::extract_page_images(&pdf_engine, &recon_handle, PageIndex(1), &cancel)?;
+    assert!(
+        !imgs1.is_empty(),
+        "Reconstructed Page 2 dropped Figure 1.1 Venn diagram"
+    );
+    let norm1 = ext1
+        .full_text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    for expected in [
+        "Figure 1.1:",
+        "Discriminative",
+        "conditional probabilities",
+        "represents the input features.",
+        "Logistic regression:",
+        "Support vector machines (SVMs):",
+        "Chapter 1. Introduction and Overview",
+    ] {
+        assert!(
+            norm1.contains(expected),
+            "Reconstructed Page 2 missing {expected:?} in {norm1:?}"
+        );
+    }
+
+    Ok(())
 }

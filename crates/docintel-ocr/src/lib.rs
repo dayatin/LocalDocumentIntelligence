@@ -25,9 +25,9 @@ pub use ctc::{
 };
 pub use dbnet::{extract_dbnet_regions, DbNetConfig, DetectedTextRegion};
 pub use engine::{
-    align_det_dimensions, image_to_imagenet_nchw, normalize_cache_models_dir, MultiScriptOcrRouter,
-    OcrEngine, OcrEngineCache, OcrEngineCacheKey, OcrEngineCacheStats, PaddleOcrEngine,
-    PaddleOrtRuntimeLink,
+    align_det_dimensions, image_to_imagenet_nchw, normalize_cache_models_dir,
+    remap_page_result_crop_and_rotation, MultiScriptOcrRouter, OcrEngine, OcrEngineCache,
+    OcrEngineCacheKey, OcrEngineCacheStats, PaddleOcrEngine, PaddleOrtRuntimeLink,
 };
 pub use export::{
     export_ocr_to_json_pretty, export_ocr_to_markdown, write_ocr_export_atomic, OcrDocumentExport,

@@ -323,7 +323,19 @@ pub(crate) fn run_reconstruction_pipeline(
                     &limits,
                     cancel,
                 )?;
-                page_diagram_sources.push((page_idx, pre.image.clone()));
+                let diag_source_img = if pre.applied_crop_bounds.is_some()
+                    || pre.applied_coarse_rotation != CoarseOrientation::Deg0
+                {
+                    let mut no_geom_cfg = OcrPreprocessConfig::restoration_defaults();
+                    no_geom_cfg.auto_orient_90 = false;
+                    no_geom_cfg.auto_crop_page = false;
+                    no_geom_cfg.remove_dark_margins = false;
+                    no_geom_cfg.rectify_perspective = false;
+                    preprocess_for_ocr(&buf, &no_geom_cfg, &limits, cancel)?.image
+                } else {
+                    pre.image.clone()
+                };
+                page_diagram_sources.push((page_idx, diag_source_img));
                 let resolved_ocr = if let Some(cached_ocr) =
                     get_cached_page_ocr(src_path, src_pidx, &ocr_opts.languages)
                 {
@@ -333,7 +345,12 @@ pub(crate) fn run_reconstruction_pipeline(
                         ocr_engine = try_build_optional_ocr_engine(models_dir, languages, tier);
                     }
                     if let Some(ref ocr) = ocr_engine {
-                        let ocr_res = ocr.recognize_page(&pre.image, &ocr_opts, cancel)?;
+                        let mut ocr_res = ocr.recognize_page(&pre.image, &ocr_opts, cancel)?;
+                        docintel_core::ocr::remap_page_result_crop_and_rotation(
+                            &mut ocr_res,
+                            pre.applied_crop_bounds,
+                            pre.applied_coarse_rotation,
+                        )?;
                         put_cached_page_ocr(src_path, src_pidx, &ocr_opts.languages, &ocr_res);
                         Some(ocr_res)
                     } else {
@@ -396,7 +413,12 @@ pub(crate) fn run_reconstruction_pipeline(
                     ocr_engine = try_build_optional_ocr_engine(models_dir, languages, tier);
                 }
                 if let Some(ref ocr) = ocr_engine {
-                    let ocr_res = ocr.recognize_page(&pre.image, &ocr_opts, cancel)?;
+                    let mut ocr_res = ocr.recognize_page(&pre.image, &ocr_opts, cancel)?;
+                    docintel_core::ocr::remap_page_result_crop_and_rotation(
+                        &mut ocr_res,
+                        pre.applied_crop_bounds,
+                        CoarseOrientation::Deg0,
+                    )?;
                     put_cached_page_ocr(src_path, 0, &ocr_opts.languages, &ocr_res);
                     Some(ocr_res)
                 } else {

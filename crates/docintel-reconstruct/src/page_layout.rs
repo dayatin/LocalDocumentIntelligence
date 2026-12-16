@@ -739,19 +739,34 @@ fn partition_and_solve_body(
                     space_before_pt = (placed_top - cursor_y).max(0.0);
                 }
 
-                // Expand tight OCR text boxes if measured line wrapping needs more vertical room,
-                // then clamp cleanly inside the usable body ceiling above any page footer.
-                let placed_w = orig_rect.width_pt.max(2.0);
+                // Expand single-column flush-left Headings rightward cleanly up to the page margin
+                // so headings ("Introduction and Overview", "GenAI overview") stay single-line
+                // instead of wrapping prematurely at a tight OCR crop edge.
+                let col_right_limit_w =
+                    (geom.width_pt - geom.margin_right_pt - orig_rect.x_pt).max(orig_rect.width_pt);
+                let placed_w = if col_cnt == 1
+                    && orig_rect.x_pt < geom.width_pt * 0.45
+                    && matches!(it.blk.kind, BlockKind::Heading { .. })
+                {
+                    col_right_limit_w.max(20.0)
+                } else {
+                    orig_rect.width_pt.max(2.0)
+                };
                 let required_wrap_lines = match &it.blk.kind {
                     BlockKind::Heading { .. }
                     | BlockKind::Paragraph { .. }
                     | BlockKind::ListItem { .. } => {
                         let txt = extract_block_plain_text(&it.blk.kind);
-                        if txt.trim().is_empty() {
+                        let trimmed = txt.trim();
+                        if trimmed.is_empty() {
                             0.0
                         } else {
-                            let lines_w = (it.measured_width_pt / placed_w.max(12.0)).ceil();
-                            lines_w * it.line_height_pt.max(8.0)
+                            let lines_w = estimate_greedy_wrap_line_count(
+                                trimmed,
+                                it.measured_width_pt,
+                                placed_w,
+                            );
+                            (lines_w as f32) * it.line_height_pt.max(8.0)
                         }
                     }
                     BlockKind::Table { rows, .. } => (*rows).max(1) as f32 * 16.0,
@@ -1009,6 +1024,28 @@ fn assign_column_tracks(
     }
 
     clusters.into_iter().map(|c| c.indices).collect()
+}
+
+fn estimate_greedy_wrap_line_count(text: &str, measured_width_pt: f32, max_width_pt: f32) -> u32 {
+    let char_cnt = text.chars().count().max(1) as f32;
+    let avg_char_pt = (measured_width_pt / char_cnt).max(1.0);
+    let space_pt = avg_char_pt * 0.7;
+    let limit = max_width_pt.max(12.0);
+    let mut lines = 1u32;
+    let mut cur_w = 0.0f32;
+    for word in text.split_whitespace() {
+        let ww = (word.chars().count() as f32) * avg_char_pt * 1.06;
+        if cur_w > 0.0 && cur_w + space_pt + ww > limit {
+            lines = lines.saturating_add(1);
+            cur_w = ww;
+        } else {
+            if cur_w > 0.0 {
+                cur_w += space_pt;
+            }
+            cur_w += ww;
+        }
+    }
+    lines
 }
 
 fn estimate_wrapped_lines(

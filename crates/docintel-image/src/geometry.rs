@@ -257,7 +257,7 @@ pub fn auto_crop_and_flatten_page(
         detected_quad = Some(det.quad);
         crop_confidence = det.confidence;
         let area = det.quad.area();
-        if det.confidence >= 0.45 && !det.is_full_frame_fallback && area > 0.08 && area < 0.96 {
+        if det.confidence >= 0.45 && !det.is_full_frame_fallback && area > 0.24 && area < 0.96 {
             if config.enable_perspective_flattening
                 && quad_needs_perspective_rectification(
                     &det.quad,

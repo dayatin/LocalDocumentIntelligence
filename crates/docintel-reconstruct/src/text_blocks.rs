@@ -795,8 +795,19 @@ fn should_merge_paragraphs(
         return true;
     }
 
+    if prev_text.trim_end().ends_with(':') {
+        return false;
+    }
+    if !starts_with_lowercase_alpha(&next_text)
+        && (looks_like_standalone_block_heading(&prev_text, prev_lines.len(), prev.bbox.width())
+            || looks_like_standalone_block_heading(&next_text, next_lines.len(), next.bbox.width()))
+    {
+        return false;
+    }
+
     // Avoid collapsing two intentionally distinct paragraphs:
-    // if `next` has a strong first-line indent OR `prev` ended a full sentence well short of right edge.
+    // if `next` has a strong first-line indent OR `prev` ended a full sentence well short of right edge
+    // OR `prev` is a compact single-line terminal sentence (`"Let's dive in."`).
     let next_first_x0 = next_lines
         .first()
         .and_then(|l| l.first())
@@ -810,11 +821,27 @@ fn should_merge_paragraphs(
         .and_then(|l| l.last())
         .map(|s| s.bbox.x1)
         .unwrap_or(prev.bbox.x1);
-    let ended_short = prev.bbox.width() > 0.18
-        && (prev.bbox.x1 - prev_last_x1) >= 0.14 * prev.bbox.width()
+    let ended_short = ((prev.bbox.width() > 0.18
+        && (prev.bbox.x1 - prev_last_x1) >= 0.14 * prev.bbox.width())
+        || (prev_lines.len() == 1 && prev.bbox.width() < 0.55))
         && ends_with_sentence_terminal(&prev_text);
 
     !(next_indented || ended_short)
+}
+
+fn looks_like_standalone_block_heading(text: &str, line_count: usize, block_width: f32) -> bool {
+    let t = text.trim();
+    if line_count != 1 || t.is_empty() || t.chars().count() > 60 || block_width >= 0.60 {
+        return false;
+    }
+    let words = t.split_whitespace().count();
+    if words == 0 || words > 6 {
+        return false;
+    }
+    if matches!(t.chars().last(), Some('.' | ',' | ';' | ':' | '?' | '!')) {
+        return false;
+    }
+    t.chars().next().is_some_and(|c| c.is_uppercase())
 }
 
 fn merge_second_paragraph_into_first(
@@ -1084,6 +1111,21 @@ fn is_heading_candidate(
     }
 
     if all_caps && !has_list_neighbor && ratio >= 0.98 && words.len() <= 10 {
+        return true;
+    }
+
+    // Promote compact standalone mixed-case section titles (`"GenAI overview"`, `"Discriminative"`)
+    // that lack terminal sentence punctuation and sit clear of list items.
+    if !has_list_neighbor
+        && line_count == 1
+        && words.len() <= 5
+        && trimmed.chars().count() <= 48
+        && !ends_with_sentence_terminal(trimmed)
+        && !matches!(trimmed.chars().last(), Some(',' | ';' | ':' | ')'))
+        && ratio >= 0.96
+        && trimmed.chars().next().is_some_and(|c| c.is_uppercase())
+        && trimmed.chars().any(|c| c.is_lowercase())
+    {
         return true;
     }
 

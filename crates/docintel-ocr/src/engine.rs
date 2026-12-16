@@ -8,8 +8,9 @@ use docintel_ai::{
     ExecutionProviderPref, InferenceRuntime, SessionDescriptor, SessionId, TensorMap, TensorValue,
 };
 use docintel_image::{
-    map_normalized_bbox_from_rotated, rotate_image_coarse, scale_document_image, CoarseOrientation,
-    ImageBuffer, Point2f, ScalingConfig,
+    map_normalized_bbox_from_crop_and_rotation, map_normalized_bbox_from_rotated,
+    rotate_image_coarse, scale_document_image, CoarseOrientation, ImageBuffer, Point2f,
+    ScalingConfig,
 };
 use docintel_types::{
     CancelToken, Confidence, DeviceTier, DocIntelError, DocIntelResult, NormalizedBBox, PageIndex,
@@ -389,6 +390,173 @@ impl OcrEngine for PaddleOcrEngine {
     }
 }
 
+/// Maps all bounding boxes stored inside [`PageOcrResult`] (blocks, lines, words, tables,
+/// formulas, and uncertainty indicators) from a cropped/rotated preprocessing canvas back
+/// into the original uncropped, upright source page coordinate space.
+pub fn remap_page_result_crop_and_rotation(
+    page: &mut PageOcrResult,
+    crop_bounds: Option<NormalizedBBox>,
+    rotation: CoarseOrientation,
+) -> DocIntelResult<()> {
+    if crop_bounds.is_none() && rotation == CoarseOrientation::Deg0 {
+        return Ok(());
+    }
+    let map_box = |b: NormalizedBBox| -> DocIntelResult<NormalizedBBox> {
+        map_normalized_bbox_from_crop_and_rotation(b, crop_bounds, rotation)
+    };
+    for blk in &mut page.blocks {
+        blk.bbox = map_box(blk.bbox)?;
+        for line in &mut blk.lines {
+            line.bbox = map_box(line.bbox)?;
+            for word in &mut line.words {
+                word.bbox = map_box(word.bbox)?;
+            }
+        }
+    }
+    for tbl in &mut page.tables {
+        tbl.bbox = map_box(tbl.bbox)?;
+        for cell in &mut tbl.cells {
+            cell.bbox = map_box(cell.bbox)?;
+            for word in &mut cell.words {
+                word.bbox = map_box(word.bbox)?;
+            }
+        }
+    }
+    for f in &mut page.formulas {
+        f.bbox = map_box(f.bbox)?;
+    }
+    for ind in &mut page.uncertainty_report.indicators {
+        ind.bbox = map_box(ind.bbox)?;
+    }
+    Ok(())
+}
+
+/// Coalesces tiny isolated left-margin bullet dots (`•`) into their right-hand text line
+/// and normalizes ASCII bullet confusions (`:Discriminative` / `.Support vector...`) emitted
+/// when OCR charset lacks Unicode `•` (`U+2022`).
+fn coalesce_bullet_markers_and_normalize_prefixes(ocr_lines: &mut Vec<OcrLine>) {
+    let is_bullet_speck = |line: &OcrLine| -> bool {
+        let w = line.bbox.width();
+        let h = line.bbox.height();
+        if w > 0.038 || h > 0.034 {
+            return false;
+        }
+        let t = line.text.trim();
+        t.chars().count() <= 2 && !t.chars().any(|c| c.is_ascii_alphanumeric() && t.len() == 2)
+            || matches!(
+                t,
+                "•" | "." | ":" | "-" | "*" | "o" | "O" | "·" | "◦" | "▪" | "–"
+            )
+    };
+
+    let mut absorbed = vec![false; ocr_lines.len()];
+    for i in 0..ocr_lines.len() {
+        if !is_bullet_speck(&ocr_lines[i]) {
+            continue;
+        }
+        let dot_box = ocr_lines[i].bbox;
+        let dot_cy = (dot_box.y0 + dot_box.y1) * 0.5;
+        let mut best_target: Option<(usize, f32)> = None;
+        for (j, cand) in ocr_lines.iter().enumerate() {
+            if i == j || is_bullet_speck(cand) || cand.text.trim().is_empty() {
+                continue;
+            }
+            if cand.bbox.width() < 0.05 || dot_box.x0 > cand.bbox.x0 + 0.020 {
+                continue;
+            }
+            let x_gap = cand.bbox.x0 - dot_box.x1;
+            if x_gap > 0.036 {
+                continue;
+            }
+            let cand_cy = (cand.bbox.y0 + cand.bbox.y1) * 0.5;
+            if (dot_cy - cand_cy).abs() <= cand.bbox.height().max(0.015) * 0.85 {
+                let dist = x_gap.max(0.0) + (dot_cy - cand_cy).abs();
+                if best_target.is_none_or(|(_, bd)| dist < bd) {
+                    best_target = Some((j, dist));
+                }
+            }
+        }
+        if let Some((target_idx, _)) = best_target {
+            let trimmed = ocr_lines[target_idx].text.trim_start().to_string();
+            if !trimmed.starts_with('•') && !trimmed.starts_with("- ") && !trimmed.starts_with("* ")
+            {
+                ocr_lines[target_idx].text = format!("• {trimmed}");
+                if let Some(first_w) = ocr_lines[target_idx].words.first_mut() {
+                    if !first_w.text.starts_with('•') {
+                        first_w.text = format!("• {}", first_w.text);
+                    }
+                }
+            }
+            if let Ok(merged_box) = NormalizedBBox::new(
+                ocr_lines[target_idx].bbox.x0.min(dot_box.x0),
+                ocr_lines[target_idx].bbox.y0.min(dot_box.y0),
+                ocr_lines[target_idx].bbox.x1.max(dot_box.x1),
+                ocr_lines[target_idx].bbox.y1.max(dot_box.y1),
+            ) {
+                ocr_lines[target_idx].bbox = merged_box;
+            }
+            absorbed[i] = true;
+        }
+    }
+
+    if absorbed.iter().any(|&a| a) {
+        let mut idx = 0usize;
+        ocr_lines.retain(|_| {
+            let keep = !absorbed[idx];
+            idx += 1;
+            keep
+        });
+    }
+
+    // Drop orphan tiny blank/punct specks (< 2.4% width & height with no decoded words) on text pages
+    // so tiny un-coalesced bullet dots or border dust never raise false "unreadable abstained" alarms.
+    if ocr_lines.len() >= 3 {
+        ocr_lines.retain(|l| {
+            !(l.words.is_empty()
+                && l.text.trim().is_empty()
+                && l.bbox.width() <= 0.025
+                && l.bbox.height() <= 0.025)
+        });
+    }
+
+    // Normalize leading `:Capital` or `.Capital` OCR bullet confusions (`•` -> `:` or `.`)
+    // back to canonical `"• Capital"` list items.
+    for line in ocr_lines.iter_mut() {
+        let trimmed = line.text.trim_start();
+        let rest_opt = if let Some(after) = trimmed.strip_prefix(':') {
+            after.strip_prefix(' ').or(Some(after))
+        } else if let Some(after) = trimmed.strip_prefix('.') {
+            if !after.starts_with('.') {
+                after.strip_prefix(' ').or(Some(after))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(rest) = rest_opt {
+            let rest_t = rest.trim_start();
+            if rest_t
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_uppercase())
+                && rest_t.len() >= 3
+            {
+                line.text = format!("• {rest_t}");
+                if let Some(fw) = line.words.first_mut() {
+                    let wt = fw.text.trim_start();
+                    if let Some(wa) = wt.strip_prefix(':').or_else(|| wt.strip_prefix('.')) {
+                        let wa = wa.trim_start();
+                        if !wa.is_empty() {
+                            fw.text = format!("• {wa}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn remap_page_result_bboxes(
     page: &mut PageOcrResult,
     rotation: CoarseOrientation,
@@ -634,6 +802,8 @@ impl PaddleOcrEngine {
             }
         }
 
+        coalesce_bullet_markers_and_normalize_prefixes(&mut ocr_lines);
+
         let uncertainty_report = if ocr_lines.is_empty() {
             UncertaintyReport::default()
         } else {
@@ -668,21 +838,57 @@ impl PaddleOcrEngine {
 
         let mut layout_cfg = self.layout;
         layout_cfg.rtl_column_order = rtl;
-        let mut layout_res = analyze_page_layout(ocr_lines, &layout_cfg)?;
-        if !table_res.tables.is_empty() || !formula_res.formulas.is_empty() {
+        let consumed_table_lines = &table_res.consumed_line_indices;
+        let mut table_lines_only: Vec<OcrLine> = Vec::new();
+        let mut non_table_lines: Vec<OcrLine> = Vec::with_capacity(ocr_lines.len());
+        for (idx, line) in ocr_lines.into_iter().enumerate() {
+            if consumed_table_lines.contains(&idx) {
+                table_lines_only.push(line);
+            } else {
+                non_table_lines.push(line);
+            }
+        }
+        let mut layout_res = analyze_page_layout(non_table_lines, &layout_cfg)?;
+        if !formula_res.formulas.is_empty() {
             for blk in &mut layout_res.blocks {
                 let cx = (blk.bbox.x0 + blk.bbox.x1) * 0.5;
                 let cy = (blk.bbox.y0 + blk.bbox.y1) * 0.5;
-                if table_res.tables.iter().any(|t| {
-                    cx >= t.bbox.x0 && cx <= t.bbox.x1 && cy >= t.bbox.y0 && cy <= t.bbox.y1
-                }) {
-                    blk.kind = OcrBlockKind::TableCell;
-                } else if formula_res.formulas.iter().any(|f| {
+                if formula_res.formulas.iter().any(|f| {
                     cx >= f.bbox.x0 && cx <= f.bbox.x1 && cy >= f.bbox.y0 && cy <= f.bbox.y1
                 }) {
                     blk.kind = OcrBlockKind::Formula;
                 }
             }
+        }
+        if !table_lines_only.is_empty() {
+            let mut tbl_layout = analyze_page_layout(table_lines_only, &layout_cfg)?;
+            for blk in &mut tbl_layout.blocks {
+                blk.kind = OcrBlockKind::TableCell;
+            }
+            layout_res.blocks.extend(tbl_layout.blocks);
+            layout_res.blocks.sort_by(|a, b| {
+                a.bbox
+                    .y0
+                    .total_cmp(&b.bbox.y0)
+                    .then_with(|| a.bbox.x0.total_cmp(&b.bbox.x0))
+            });
+            let mut rebuilt_texts = Vec::with_capacity(layout_res.blocks.len());
+            for (ord, blk) in layout_res.blocks.iter_mut().enumerate() {
+                let b_ord = u32::try_from(ord).unwrap_or(u32::MAX);
+                blk.reading_order = b_ord;
+                blk.block_id = format!("blk_{b_ord}");
+                let txt = blk
+                    .lines
+                    .iter()
+                    .map(|l| l.text.trim())
+                    .filter(|t| !t.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if !txt.is_empty() {
+                    rebuilt_texts.push(txt);
+                }
+            }
+            layout_res.full_text = rebuilt_texts.join("\n");
         }
 
         let mean_conf = if conf_count == 0 {

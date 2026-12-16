@@ -202,10 +202,12 @@ pub fn detect_page_boundary(
     // Check if the entire frame is already a clean tightly cropped white/uniform page OR only
     // 1-2 outer edges have directional shadow shading (not a surrounding table/desk border on >= 3 edges).
     let contrasting_edges = count_contrasting_border_edges(&smoothed, w, h, center_mean);
-    let full_frame_paper = (border_stats.median >= 185.0
-        && (center_mean - border_stats.median).abs() < 45.0
-        && border_stats.iqr < 32.0)
-        || contrasting_edges < 3;
+    let edge_center_contrast = (center_mean - border_stats.median).abs();
+    let full_frame_paper = (border_stats.median >= 170.0
+        && edge_center_contrast < 55.0
+        && border_stats.iqr < 42.0)
+        || contrasting_edges < 3
+        || (center_mean >= 140.0 && border_stats.median >= 130.0 && edge_center_contrast < 65.0);
 
     if full_frame_paper {
         let quad = PageQuad::full_frame();
@@ -220,8 +222,14 @@ pub fn detect_page_boundary(
     // Determine whether paper is brighter than border background (standard desk/table scan)
     // or darker than a bright lightbox border.
     let paper_brighter = center_mean >= border_stats.median;
-    let adaptive_mid = ((border_stats.median + center_mean) * 0.5).clamp(20.0, 235.0);
-    let threshold = ((f32::from(otsu_thresh) + adaptive_mid) * 0.5).round() as u8;
+    let threshold = if paper_brighter && border_stats.median < 130.0 && center_mean >= 130.0 {
+        let low_step =
+            (border_stats.median + 0.35 * (center_mean - border_stats.median)).clamp(45.0, 145.0);
+        low_step.min(f32::from(otsu_thresh)).round() as u8
+    } else {
+        let adaptive_mid = ((border_stats.median + center_mean) * 0.5).clamp(20.0, 235.0);
+        ((f32::from(otsu_thresh) + adaptive_mid) * 0.5).round() as u8
+    };
 
     let mut mask = vec![0_u8; w * h];
     for (idx, &pix) in smoothed.iter().enumerate() {
@@ -290,6 +298,41 @@ pub fn detect_page_boundary(
         });
     }
 
+    let bounds = quad.bounding_box()?;
+    // Guard against uneven lighting/shadow gradients causing `detect_page_boundary` to crop away
+    // readable light paper (`>= 135` luma) along large outer slabs of the document frame.
+    let wf_f = w as f32;
+    let hf_f = h as f32;
+    let strip_mean = |x0: usize, y0: usize, x1: usize, y1: usize| -> f32 {
+        let mut s = 0_u64;
+        let mut c = 0_u64;
+        for yy in y0.min(h)..y1.min(h) {
+            for xx in x0.min(w)..x1.min(w) {
+                s += u64::from(smoothed[yy * w + xx]);
+                c += 1;
+            }
+        }
+        if c == 0 {
+            0.0
+        } else {
+            (s as f32) / (c as f32)
+        }
+    };
+    let trims_light_paper = (bounds.x0 >= 0.10
+        && strip_mean(0, 0, (bounds.x0 * wf_f) as usize, h) >= 135.0)
+        || (bounds.x1 <= 0.90 && strip_mean((bounds.x1 * wf_f) as usize, 0, w, h) >= 135.0)
+        || (bounds.y0 >= 0.10 && strip_mean(0, 0, w, (bounds.y0 * hf_f) as usize) >= 135.0)
+        || (bounds.y1 <= 0.90 && strip_mean(0, (bounds.y1 * hf_f) as usize, w, h) >= 135.0);
+    if paper_brighter && trims_light_paper {
+        let fallback = PageQuad::full_frame();
+        return Ok(PageDetectionResult {
+            quad: fallback,
+            bounds: fallback.bounding_box()?,
+            confidence: 0.40,
+            is_full_frame_fallback: true,
+        });
+    }
+
     let blob_px = blob_area_px as f32;
     let expected_px = area_ratio * (w * h) as f32;
     let solidity = (blob_px / expected_px.max(1.0)).clamp(0.0, 1.0);
@@ -298,7 +341,7 @@ pub fn detect_page_boundary(
 
     Ok(PageDetectionResult {
         quad,
-        bounds: quad.bounding_box()?,
+        bounds,
         confidence,
         is_full_frame_fallback: false,
     })

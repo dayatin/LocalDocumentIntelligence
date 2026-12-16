@@ -307,6 +307,7 @@ pub fn assess_page_handwriting_and_uncertainty(
     cancel.check("hw_uncertainty_start")?;
     config.validate()?;
 
+    let has_multi_lines = lines.len() >= 3;
     let mut report = UncertaintyReport::default();
 
     for (line_idx, line) in lines.iter_mut().enumerate() {
@@ -314,29 +315,38 @@ pub fn assess_page_handwriting_and_uncertainty(
             cancel.check("hw_uncertainty_lines")?;
         }
         let line_stats = analyze_crop_stroke_morphology(img, line.bbox, config);
-        let line_is_hw = opts.flag_handwriting
-            && line_stats.handwriting_score >= config.handwriting_score_threshold;
+        let high_conf_line = line.confidence.value() >= 0.88;
+        let line_hw_thresh = if high_conf_line {
+            (config.handwriting_score_threshold + 0.24).clamp(0.76, 0.90)
+        } else {
+            config.handwriting_score_threshold
+        };
+        let line_is_hw = opts.flag_handwriting && line_stats.handwriting_score >= line_hw_thresh;
 
         // Abstain cleanly when confidence falls below safe threshold so garbage text is never fabricated.
         if line.confidence.value() < config.abstain_below_confidence
             && (line_stats.ink_pixel_fraction > 0.002 || !line.text.trim().is_empty())
         {
+            let tiny_punct_speck =
+                has_multi_lines && line.bbox.width() <= 0.030 && line.bbox.height() <= 0.030;
             let had_hw = line_is_hw || line.words.iter().any(|w| w.handwriting_suspected);
             line.text.clear();
             line.words.clear();
-            line.uncertain = true;
-            report.abstained_line_count += 1;
-            if had_hw {
-                report.handwriting_suspected = true;
+            line.uncertain = !tiny_punct_speck;
+            if !tiny_punct_speck {
+                report.abstained_line_count += 1;
+                if had_hw {
+                    report.handwriting_suspected = true;
+                }
+                report.indicators.push(UncertaintyIndicator {
+                    bbox: line.bbox,
+                    confidence: line.confidence,
+                    handwriting_score: line_stats.handwriting_score,
+                    handwriting_suspected: had_hw,
+                    abstained: true,
+                    reason: UncertaintyReason::UnreadableAbstained,
+                });
             }
-            report.indicators.push(UncertaintyIndicator {
-                bbox: line.bbox,
-                confidence: line.confidence,
-                handwriting_score: line_stats.handwriting_score,
-                handwriting_suspected: had_hw,
-                abstained: true,
-                reason: UncertaintyReason::UnreadableAbstained,
-            });
             continue;
         }
 
@@ -365,8 +375,16 @@ pub fn assess_page_handwriting_and_uncertainty(
                 .max(line_stats.handwriting_score * 0.9);
             let low_conf = word.confidence.is_uncertain(opts.uncertainty_threshold);
 
+            // High-confidence machine-recognized words (>= 0.88) from clean printed typefaces often
+            // show mild serif/ascender baseline variance without being handwritten; require clear
+            // cursive irregularity before flagging high-confidence print.
+            let word_hw_thresh = if word.confidence.value() >= 0.88 {
+                (config.handwriting_score_threshold + 0.24).clamp(0.76, 0.90)
+            } else {
+                config.handwriting_score_threshold
+            };
             let suspected_hw = opts.flag_handwriting
-                && (hw_score >= config.handwriting_score_threshold
+                && (hw_score >= word_hw_thresh
                     || (low_conf && hw_score >= config.handwriting_score_threshold * 0.72));
 
             word.uncertain = low_conf;
@@ -419,7 +437,13 @@ pub fn inspect_image_handwriting_regions(
     for &bbox in regions {
         cancel.check("hw_inspect_loop")?;
         let stats = analyze_crop_stroke_morphology(img, bbox, config);
-        let suspected = stats.handwriting_score >= config.handwriting_score_threshold;
+        let multi_line_print_block = bbox.height() >= 0.06 || bbox.width() >= 0.25;
+        let eff_thresh = if multi_line_print_block {
+            (config.handwriting_score_threshold + 0.16).clamp(0.68, 0.86)
+        } else {
+            config.handwriting_score_threshold
+        };
+        let suspected = stats.handwriting_score >= eff_thresh;
         if suspected {
             report.handwriting_suspected = true;
         }

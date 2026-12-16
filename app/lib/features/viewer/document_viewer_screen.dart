@@ -2067,7 +2067,8 @@ class _PageViewportCanvasState extends State<_PageViewportCanvas> {
                 viewState.lastOcrPageResult!.fullText.trim().isNotEmpty;
         final List<FfiInspectorOverlayBlock> visibleBlocks =
             activeInspection == null ||
-                    ((pageHasFreshOcr || viewState.hasActiveCleanDigitalPage) &&
+                    viewState.hasActiveCleanDigitalPage ||
+                    (pageHasFreshOcr &&
                         activeInspection.blocks.every(
                           (FfiInspectorOverlayBlock b) =>
                               b.kind == FfiInspectorBlockKind.figure &&

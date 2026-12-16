@@ -5301,6 +5301,11 @@ pub fn ocr_pdf_page(
             ..OcrOptions::default()
         };
         let mut page_res = ocr_engine.recognize_page(&pre.image, &opts, &cancel)?;
+        docintel_core::ocr::remap_page_result_crop_and_rotation(
+            &mut page_res,
+            pre.applied_crop_bounds,
+            pre.applied_coarse_rotation,
+        )?;
         page_res.page_index = PageIndex(page_index);
         ocr_bridge::put_cached_page_ocr(src_path, page_index, &opts.languages, &page_res);
 

@@ -46,7 +46,7 @@ impl Default for TableConfig {
             min_vline_height_frac: 0.08,
             max_rule_thickness_px: 6,
             dark_luma_margin: 45,
-            min_cell_gap_frac: 0.03,
+            min_cell_gap_frac: 0.06,
             min_borderless_rows: 2,
             min_borderless_cols_separate_lines: 3,
             max_tables_per_page: 64,
@@ -972,8 +972,8 @@ fn detect_borderless_tables(
             band_y0 = band_y0.min(l.bbox.y0);
             band_y1 = band_y1.max(l.bbox.y1);
 
-            let line_clusters =
-                split_line_into_spaced_clusters(orig_idx, l, config.min_cell_gap_frac)?;
+            let inline_gap = config.min_cell_gap_frac.max(0.055);
+            let line_clusters = split_line_into_spaced_clusters(orig_idx, l, inline_gap)?;
             if coplanar_line_count == 1 && line_clusters.len() >= 2 {
                 inline_multi = true;
             }
@@ -1021,6 +1021,7 @@ fn detect_borderless_tables(
 
         if end - r_idx >= config.min_borderless_rows
             && !looks_like_two_column_prose(&rows[r_idx..end])
+            && !looks_like_inline_prose_split(&rows[r_idx..end])
         {
             if let Some(tbl) = build_borderless_table(&rows[r_idx..end], rtl, tbl_seq, consumed)? {
                 tbl_seq += 1;
@@ -1128,6 +1129,51 @@ fn looks_like_two_column_prose(rows: &[TabularRow]) -> bool {
         }
     }
     (total_words as f32 / total_clusters as f32) >= 5.0 || wide_clusters * 2 >= total_clusters
+}
+
+/// Rejects false-positive borderless tables formed when single-line prose paragraphs experience
+/// OCR spacing gaps or skipped words (`"can perform | tasks that typically require | human..."`).
+fn looks_like_inline_prose_split(rows: &[TabularRow]) -> bool {
+    if rows.is_empty() {
+        return false;
+    }
+    let multi_inline_rows = rows
+        .iter()
+        .filter(|r| r.was_single_line_multi_cluster)
+        .count();
+    if multi_inline_rows * 2 < rows.len() {
+        return false;
+    }
+
+    let mut total_cells = 0usize;
+    let mut prose_phrase_cells = 0usize;
+    let mut short_code_or_num_cells = 0usize;
+    let mut max_words_in_cell = 0usize;
+    for r in rows {
+        for c in &r.clusters {
+            total_cells += 1;
+            let t = c.text.trim();
+            let wc = t.split_whitespace().count();
+            max_words_in_cell = max_words_in_cell.max(wc);
+            let has_digit_or_sym = t
+                .chars()
+                .any(|ch| ch.is_ascii_digit() || matches!(ch, '$' | '%' | '€' | '£'));
+            let all_alpha_words = t
+                .split_whitespace()
+                .all(|w| w.chars().any(|ch| ch.is_ascii_alphabetic()));
+            if wc >= 3 && all_alpha_words && !has_digit_or_sym {
+                prose_phrase_cells += 1;
+            }
+            if wc <= 2 || has_digit_or_sym {
+                short_code_or_num_cells += 1;
+            }
+        }
+    }
+
+    // Flowing prose lines split across OCR gaps have multi-word purely-alphabetic phrases per slice
+    // and lack numeric/short tabular cell dominance.
+    (prose_phrase_cells >= 2 && prose_phrase_cells * 3 >= total_cells)
+        || (max_words_in_cell >= 4 && short_code_or_num_cells * 2 < total_cells)
 }
 
 fn build_borderless_table(

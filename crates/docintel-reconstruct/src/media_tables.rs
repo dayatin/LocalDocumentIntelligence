@@ -217,6 +217,37 @@ fn restore_cropped_figure_background(
     let h = toned.image.height as usize;
     let ts = color_mask.tile_size.max(1) as usize;
 
+    // Normalize warm/cool paper cast before measuring per-pixel chromaticity so warm paper
+    // margins inside cropped diagrams stay crisp #FFFFFF while genuine colorful content stays intact.
+    let total_px = w * h;
+    let stride = (total_px / 4_096).max(1);
+    let mut paper_samples: Vec<(u8, u8, u8)> = Vec::new();
+    for px in illum_rgb.chunks_exact(3).step_by(stride) {
+        let luma = ((u16::from(px[0]) + u16::from(px[1]) + u16::from(px[2])) / 3) as u8;
+        if luma >= paper_luma.saturating_sub(24) && luma >= 120 {
+            paper_samples.push((px[0], px[1], px[2]));
+        }
+    }
+    let paper_gains = if paper_samples.is_empty() {
+        [1.0_f32, 1.0, 1.0]
+    } else {
+        let sr: u64 = paper_samples.iter().map(|p| u64::from(p.0)).sum();
+        let sg: u64 = paper_samples.iter().map(|p| u64::from(p.1)).sum();
+        let sb: u64 = paper_samples.iter().map(|p| u64::from(p.2)).sum();
+        let n = paper_samples.len() as f32;
+        let (pr, pg, pb) = (
+            (sr as f32 / n).max(1.0),
+            (sg as f32 / n).max(1.0),
+            (sb as f32 / n).max(1.0),
+        );
+        let neutral = (pr + pg + pb) / 3.0;
+        [
+            (neutral / pr).clamp(0.75, 1.35),
+            (neutral / pg).clamp(0.75, 1.35),
+            (neutral / pb).clamp(0.75, 1.35),
+        ]
+    };
+
     for y in 0..h {
         let tr = (y / ts).min(color_mask.rows.saturating_sub(1));
         for x in 0..w {
@@ -225,17 +256,20 @@ fn restore_cropped_figure_background(
             let r = illum_rgb[off];
             let g = illum_rgb[off + 1];
             let b = illum_rgb[off + 2];
-            let cmax = r.max(g).max(b);
-            let cmin = r.min(g).min(b);
-            let chroma = cmax.saturating_sub(cmin);
-            let is_chromatic = chroma >= 22 && cmin < 225;
+            let nr = (f32::from(r) * paper_gains[0]).round().clamp(0.0, 255.0) as u8;
+            let ng = (f32::from(g) * paper_gains[1]).round().clamp(0.0, 255.0) as u8;
+            let nb = (f32::from(b) * paper_gains[2]).round().clamp(0.0, 255.0) as u8;
+            let nmax = nr.max(ng).max(nb);
+            let nmin = nr.min(ng).min(nb);
+            let wb_chroma = nmax.saturating_sub(nmin);
+            let is_chromatic = wb_chroma >= 30 && nmin < 235;
             let in_color_tile = color_mask
                 .is_color_tile
                 .get(tr * color_mask.cols + tc)
                 .copied()
                 .unwrap_or(false)
-                && chroma >= 14
-                && cmin < 215;
+                && wb_chroma >= 20
+                && nmin < 228;
             if is_chromatic || in_color_tile {
                 out_rgb[off] = r;
                 out_rgb[off + 1] = g;

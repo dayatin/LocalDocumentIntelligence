@@ -331,14 +331,20 @@ pub fn estimate_coarse_orientation(img: &ImageBuffer) -> CoarseOrientationReport
 
     // Stride-downsample to <= 640px max edge for < 5ms execution on 12 MP scans.
     let step = ((w.max(h) as f32) / 640.0).ceil().max(1.0) as usize;
-    let sw = w.div_ceil(step);
-    let sh = h.div_ceil(step);
+    // Sample interior [8%..92%] frame so camera/scanner outer dark borders & book spine gutters
+    // never spike column-projection variance and falsely trigger 90°/270° page rotation.
+    let x_lo = (w * 8 / 100).min(w.saturating_sub(4));
+    let x_hi = (w * 92 / 100).max(x_lo + 4).min(w);
+    let y_lo = (h * 8 / 100).min(h.saturating_sub(4));
+    let y_hi = (h * 92 / 100).max(y_lo + 4).min(h);
+    let sw = ((x_hi - x_lo).div_ceil(step)).max(1);
+    let sh = ((y_hi - y_lo).div_ceil(step)).max(1);
 
-    // Compute adaptive ink threshold (mean - 0.5 * std, clamped cleanly).
+    // Compute interior adaptive ink threshold (`mean - 24`, clamped cleanly).
     let mut sum = 0.0f64;
     let mut count = 0usize;
-    for y in (0..h).step_by(step) {
-        for x in (0..w).step_by(step) {
+    for y in (y_lo..y_hi).step_by(step) {
+        for x in (x_lo..x_hi).step_by(step) {
             sum += f64::from(gray[y * w + x]);
             count += 1;
         }
@@ -355,9 +361,9 @@ pub fn estimate_coarse_orientation(img: &ImageBuffer) -> CoarseOrientationReport
     let mut left_ink = 0.0f32;
     let mut right_ink = 0.0f32;
 
-    for (sy, y) in (0..h).step_by(step).enumerate() {
-        for (sx, x) in (0..w).step_by(step).enumerate() {
-            if gray[y * w + x] < ink_thresh {
+    for (sy, y) in (y_lo..y_hi).step_by(step).enumerate() {
+        for (sx, x) in (x_lo..x_hi).step_by(step).enumerate() {
+            if sy < sh && sx < sw && gray[y * w + x] < ink_thresh {
                 row_ink[sy] += 1.0;
                 col_ink[sx] += 1.0;
                 if sx * 2 < sw {
@@ -383,14 +389,16 @@ pub fn estimate_coarse_orientation(img: &ImageBuffer) -> CoarseOrientationReport
     let vert_var = slice_variance(&col_ink);
 
     // Only recommend 90°/270° rotation when vertical text-line periodicity strongly dominates AND
-    // multiple distinct vertical text bands exist (preventing 1-2 words on a horizontal line from rotating).
+    // multiple distinct vertical text bands exist without competing horizontal text line bands.
     const MIN_SIGNAL_VAR: f32 = 1e-4;
-    const SIDEWAYS_RATIO_THRESHOLD: f32 = 1.65;
+    const SIDEWAYS_RATIO_THRESHOLD: f32 = 1.85;
     let vert_bands = count_projection_bands(&col_ink);
+    let horiz_bands = count_projection_bands(&row_ink);
 
     if vert_var > MIN_SIGNAL_VAR
         && vert_var > horiz_var * SIDEWAYS_RATIO_THRESHOLD
-        && vert_bands >= 3
+        && vert_bands >= 4
+        && (horiz_bands <= 4 || vert_var > horiz_var * 2.6)
     {
         let ratio = vert_var / horiz_var.max(1e-6);
         let confidence = ((ratio - 1.0) / 3.0).clamp(0.5, 0.99);

@@ -573,6 +573,10 @@ fn group_lines_into_blocks(
         let block_started_as_list = starts_with_list_marker(&lines[current[0]].text);
         let prev_ended_sentence =
             matches!(prev.text.trim_end().chars().last(), Some('.' | '?' | '!'));
+        let prev_ended_sentence_or_colon = matches!(
+            prev.text.trim_end().chars().last(),
+            Some('.' | '?' | '!' | ':')
+        );
         let list_returned_to_prose = block_started_as_list
             && !curr_is_list
             && prev_ended_sentence
@@ -590,6 +594,22 @@ fn group_lines_into_blocks(
             && (curr.bbox.x0 - col_left) > 0.02
             && (prev.bbox.x0 - col_left) <= 0.015;
 
+        // Flush-left book typography (without first-line indents) ends a paragraph cleanly on a
+        // shorter terminal line followed by a subtle vertical gap or colon intro (`"...include:"`).
+        let flush_paragraph_end = prev_ended_sentence_or_colon
+            && (prev.text.trim_end().ends_with(':')
+                || (prev_width < col_width * 0.78 && vertical_gap >= median_line_h * 0.25));
+
+        // Standalone body-size subheadings (`"GenAI overview"`, `"Discriminative"`) should start
+        // and close their own block cleanly rather than gluing onto adjacent prose.
+        let prev_standalone_sub = current.len() == 1
+            && looks_like_standalone_subheading(prev, col_width, median_line_h)
+            && (curr.bbox.width() > prev_width * 1.25 || vertical_gap >= median_line_h * 0.25);
+        let curr_standalone_sub = looks_like_standalone_subheading(curr, col_width, median_line_h)
+            && (prev_ended_sentence_or_colon
+                || vertical_gap >= median_line_h * 0.30
+                || prev_width < col_width * 0.78);
+
         let should_split = large_vertical_break
             || (prev_is_heading != curr_is_heading)
             || heading_scale_change
@@ -597,7 +617,10 @@ fn group_lines_into_blocks(
             || list_returned_to_prose
             || curr_is_caption
             || (prev_is_formula != curr_is_formula)
-            || short_prev_and_indented;
+            || short_prev_and_indented
+            || flush_paragraph_end
+            || prev_standalone_sub
+            || curr_standalone_sub;
 
         if should_split {
             groups.push(current);
@@ -611,6 +634,31 @@ fn group_lines_into_blocks(
         groups.push(current);
     }
     groups
+}
+
+fn looks_like_standalone_subheading(line: &OcrLine, col_width: f32, median_h: f32) -> bool {
+    let trimmed = line.text.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 64 {
+        return false;
+    }
+    let words = trimmed.split_whitespace().count();
+    if words == 0 || words > 6 || line.bbox.width() >= col_width * 0.65 {
+        return false;
+    }
+    if starts_with_list_marker(trimmed)
+        || starts_with_caption_prefix(trimmed)
+        || contains_formula_markers(trimmed)
+    {
+        return false;
+    }
+    if matches!(
+        trimmed.chars().last(),
+        Some('.' | ',' | ';' | ':' | '?' | '!')
+    ) {
+        return false;
+    }
+    trimmed.chars().next().is_some_and(|c| c.is_uppercase())
+        && line.bbox.height() >= median_h * 0.90
 }
 
 fn compute_median_line_height(lines: &[OcrLine]) -> f32 {

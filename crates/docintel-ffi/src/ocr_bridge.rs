@@ -31,7 +31,7 @@ use docintel_types::{
 
 static ORT_RUNTIME_CACHE: LazyLock<Mutex<Option<Arc<dyn InferenceRuntime>>>> =
     LazyLock::new(|| Mutex::new(None));
-static OCR_ENGINE_CACHE: LazyLock<OcrEngineCache> = LazyLock::new(|| OcrEngineCache::new(2));
+static OCR_ENGINE_CACHE: LazyLock<OcrEngineCache> = LazyLock::new(|| OcrEngineCache::new(1));
 static MODELS_CATALOG_FINGERPRINTS: LazyLock<Mutex<HashMap<String, u64>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static ATOMIC_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -284,7 +284,10 @@ pub(crate) fn get_or_init_ort_runtime() -> DocIntelResult<Arc<dyn InferenceRunti
         })?;
     let runtime: Arc<dyn InferenceRuntime> = Arc::new(OrtRuntime::from_library_path(
         &ort_path,
-        OrtSessionOptions::default(),
+        OrtSessionOptions {
+            max_loaded_sessions: 12,
+            ..OrtSessionOptions::default()
+        },
     )?);
     *guard = Some(Arc::clone(&runtime));
     Ok(runtime)
