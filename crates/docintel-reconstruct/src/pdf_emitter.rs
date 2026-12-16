@@ -604,6 +604,7 @@ fn draw_placement_to_pdf_stream<'a>(
                     is_bold: cell_role.is_bold(),
                     is_italic: cell_role.is_italic(),
                     is_monospace: false,
+                    is_underline: false,
                     color_rgb: cell_color,
                 }];
                 let cell_x = llx + (cell.col as f32) * col_w + 3.0;
@@ -654,6 +655,7 @@ fn draw_placement_to_pdf_stream<'a>(
                         is_bold: true,
                         is_italic: false,
                         is_monospace: false,
+                        is_underline: false,
                         color_rgb: [0.08, 0.10, 0.14],
                     }];
                     draw_styled_text_lines(

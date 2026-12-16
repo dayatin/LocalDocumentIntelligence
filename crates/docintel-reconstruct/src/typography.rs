@@ -7,7 +7,10 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 use std::path::Path;
 
-use crate::text_blocks::{extract_block_plain_text, is_caption_text, parse_list_marker};
+use crate::text_blocks::{
+    extract_block_ir_plain_text, extract_block_plain_text, infer_list_nesting_level,
+    is_caption_text, parse_list_marker,
+};
 use docintel_pdf::ExtractedPageText;
 use docintel_types::ir::{BlockIr, BlockKind, DocumentIr, TextSpan};
 use docintel_types::{
@@ -200,11 +203,13 @@ pub struct InlineTextRun {
     pub is_italic: bool,
     /// Monospace flag.
     pub is_monospace: bool,
+    /// Underline emphasis flag (`<u>...</u>` or hyperlinks `12.2.1`).
+    pub is_underline: bool,
     /// Normalized sRGB ink color (`0.0..=1.0`).
     pub color_rgb: [f32; 3],
 }
 
-/// Resolved presentation attributes (font scale, list hanging marker, and styled inline runs) for a block (`7.1.1`).
+/// Resolved presentation attributes (font scale, list hanging marker, nesting level, and styled inline runs) for a block (`7.1.1`, `12.2.1`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedBlockPresentation {
     /// Block font size in PDF points.
@@ -213,17 +218,49 @@ pub struct ResolvedBlockPresentation {
     pub base_role: FallbackFontRole,
     /// Optional hanging list prefix (`"•"`, `"1."`, etc.) rendered at left margin before body indent.
     pub list_marker: Option<String>,
+    /// Nested list depth (`0..=3`, zero for non-list blocks or top-level lists).
+    pub list_level: u8,
     /// True when the block is a detected figure/table caption.
     pub is_caption: bool,
-    /// Ordered inline styled runs ready for PDF and OOXML emission.
+    /// Ordered inline styled runs ready for PDF and OOXML/HTML5 emission.
     pub runs: Vec<InlineTextRun>,
 }
 
+/// Resolves semantic block styling directly from [`BlockIr`] (leveraging atomic [`BlockIr::lines`] and
+/// nesting indentation) with exact parity across PDF, DOCX, and HTML5 (`12.2.1`).
+#[must_use]
+pub fn resolve_block_ir_presentation(
+    blk: &BlockIr,
+    typo: Option<&ResolvedBlockTypography>,
+    col_left_norm: f32,
+    body_pt: f32,
+) -> ResolvedBlockPresentation {
+    let mut pres = resolve_block_presentation_with_text(
+        &blk.kind,
+        &extract_block_ir_plain_text(blk),
+        typo,
+        body_pt,
+    );
+    if matches!(blk.kind, BlockKind::ListItem { .. }) {
+        pres.list_level = infer_list_nesting_level(blk, col_left_norm);
+    }
+    pres
+}
+
 /// Resolves semantic block styling (`H1..H6` scale, list hanging marker + bold lead-ins,
-/// italicized captions, inline math expressions, and slate running headers/footers) (`7.1.1`).
+/// italicized captions, inline math/monospace/underline expressions, and slate running headers/footers) (`7.1.1`).
 #[must_use]
 pub fn resolve_block_presentation(
     kind: &BlockKind,
+    typo: Option<&ResolvedBlockTypography>,
+    body_pt: f32,
+) -> ResolvedBlockPresentation {
+    resolve_block_presentation_with_text(kind, &extract_block_plain_text(kind), typo, body_pt)
+}
+
+fn resolve_block_presentation_with_text(
+    kind: &BlockKind,
+    plain_override: &str,
     typo: Option<&ResolvedBlockTypography>,
     body_pt: f32,
 ) -> ResolvedBlockPresentation {
@@ -253,7 +290,11 @@ pub fn resolve_block_presentation(
                 .map(|t| t.block_style.font_size_pt)
                 .map(|sz| if lvl <= 2 { sz.max(scale_pt) } else { scale_pt })
                 .unwrap_or(scale_pt);
-            let text = extract_block_plain_text(kind);
+            let text = if plain_override.is_empty() {
+                extract_block_plain_text(kind)
+            } else {
+                plain_override.to_string()
+            };
             let runs = if text.trim().is_empty() {
                 Vec::new()
             } else {
@@ -263,6 +304,7 @@ pub fn resolve_block_presentation(
                     is_bold: true,
                     is_italic: italic_h6 || base_role.is_italic(),
                     is_monospace: base_role.generic_family() == FontGenericFamily::Monospace,
+                    is_underline: false,
                     color_rgb: INK_HEADING,
                 }]
             };
@@ -270,13 +312,19 @@ pub fn resolve_block_presentation(
                 font_size_pt,
                 base_role,
                 list_marker: None,
+                list_level: 0,
                 is_caption: false,
                 runs,
             }
         }
         BlockKind::ListItem { ordered, .. } => {
-            let plain = extract_block_plain_text(kind);
+            let plain = if plain_override.is_empty() {
+                extract_block_plain_text(kind)
+            } else {
+                plain_override.to_string()
+            };
             let parsed = parse_list_marker(&plain);
+            let list_level = parsed.as_ref().map(|m| m.depth.min(3)).unwrap_or(0);
             let marker = parsed
                 .as_ref()
                 .map(|m| m.marker.clone())
@@ -299,12 +347,17 @@ pub fn resolve_block_presentation(
                 font_size_pt,
                 base_role: body_role,
                 list_marker: Some(marker),
+                list_level,
                 is_caption: false,
                 runs,
             }
         }
         BlockKind::Paragraph { .. } => {
-            let plain = extract_block_plain_text(kind);
+            let plain = if plain_override.is_empty() {
+                extract_block_plain_text(kind)
+            } else {
+                plain_override.to_string()
+            };
             if is_caption_text(&plain) {
                 let caption_pt = (body_base * 0.90).clamp(8.5, (body_base * 0.96).max(10.0));
                 let runs = split_caption_runs(&plain, base_role, INK_CAPTION);
@@ -312,6 +365,7 @@ pub fn resolve_block_presentation(
                     font_size_pt: caption_pt,
                     base_role: base_role.with_style(false, true),
                     list_marker: None,
+                    list_level: 0,
                     is_caption: true,
                     runs,
                 };
@@ -324,12 +378,17 @@ pub fn resolve_block_presentation(
                 font_size_pt,
                 base_role,
                 list_marker: None,
+                list_level: 0,
                 is_caption: false,
                 runs,
             }
         }
         BlockKind::HeaderFooter { .. } => {
-            let plain = extract_block_plain_text(kind);
+            let plain = if plain_override.is_empty() {
+                extract_block_plain_text(kind)
+            } else {
+                plain_override.to_string()
+            };
             let font_size_pt = typo
                 .map(|t| {
                     t.block_style
@@ -342,6 +401,7 @@ pub fn resolve_block_presentation(
                 font_size_pt,
                 base_role,
                 list_marker: None,
+                list_level: 0,
                 is_caption: false,
                 runs,
             }
@@ -352,6 +412,7 @@ pub fn resolve_block_presentation(
                 .unwrap_or(body_base),
             base_role: FallbackFontRole::MonoRegular,
             list_marker: None,
+            list_level: 0,
             is_caption: false,
             runs: if latex.trim().is_empty() {
                 Vec::new()
@@ -362,6 +423,7 @@ pub fn resolve_block_presentation(
                     is_bold: false,
                     is_italic: true,
                     is_monospace: true,
+                    is_underline: false,
                     color_rgb: INK_BODY,
                 }]
             },
@@ -380,6 +442,7 @@ pub fn resolve_block_presentation(
                     is_bold: base_role.is_bold(),
                     is_italic: base_role.is_italic(),
                     is_monospace: base_role.generic_family() == FontGenericFamily::Monospace,
+                    is_underline: false,
                     color_rgb: INK_BODY,
                 }]
             };
@@ -387,6 +450,7 @@ pub fn resolve_block_presentation(
                 font_size_pt,
                 base_role,
                 list_marker: None,
+                list_level: 0,
                 is_caption: false,
                 runs,
             }
@@ -423,6 +487,7 @@ fn split_lead_in_and_math_runs(
                 is_bold: true,
                 is_italic: false,
                 is_monospace: bold_role.generic_family() == FontGenericFamily::Monospace,
+                is_underline: false,
                 color_rgb,
             }];
             out.extend(split_prose_inline_runs(rest, body_role, color_rgb));
@@ -454,6 +519,7 @@ fn split_caption_runs(
                     is_bold: true,
                     is_italic: false,
                     is_monospace: false,
+                    is_underline: false,
                     color_rgb,
                 },
                 InlineTextRun {
@@ -462,6 +528,7 @@ fn split_caption_runs(
                     is_bold: false,
                     is_italic: true,
                     is_monospace: false,
+                    is_underline: false,
                     color_rgb,
                 },
             ];
@@ -473,6 +540,7 @@ fn split_caption_runs(
         is_bold: false,
         is_italic: true,
         is_monospace: false,
+        is_underline: false,
         color_rgb,
     }]
 }
@@ -501,6 +569,7 @@ fn split_margin_bar_runs(
                     is_bold: true,
                     is_italic: false,
                     is_monospace: false,
+                    is_underline: false,
                     color_rgb,
                 },
                 InlineTextRun {
@@ -509,6 +578,7 @@ fn split_margin_bar_runs(
                     is_bold: false,
                     is_italic: false,
                     is_monospace: false,
+                    is_underline: false,
                     color_rgb,
                 },
             ];
@@ -520,11 +590,14 @@ fn split_margin_bar_runs(
         is_bold: base_role.is_bold(),
         is_italic: base_role.is_italic(),
         is_monospace: false,
+        is_underline: false,
         color_rgb,
     }]
 }
 
-/// Highlights inline conditional/function notation like `P(Y | X)` in italic inside prose while leaving normal text unchanged.
+/// Highlights inline conditional/function notation (`P(Y | X)`), monospace code/identifiers
+/// (`` `fn()` ``, `snake_case`), explicit underline (`<u>...</u>` or URLs), and explicit bold/callout
+/// spans cleanly inside prose without corrupting whitespace or normal text (`7.1.1`, `12.2.1`).
 fn split_prose_inline_runs(
     text: &str,
     base_role: FallbackFontRole,
@@ -540,18 +613,131 @@ fn split_prose_inline_runs(
             is_bold: base_role.is_bold(),
             is_italic: base_role.is_italic(),
             is_monospace: base_role.generic_family() == FontGenericFamily::Monospace,
+            is_underline: false,
             color_rgb,
         }];
     }
+
+    let push_plain = |out: &mut Vec<InlineTextRun>, slice: &str| {
+        if slice.is_empty() {
+            return;
+        }
+        out.push(InlineTextRun {
+            text: slice.to_string(),
+            role: base_role,
+            is_bold: base_role.is_bold(),
+            is_italic: false,
+            is_monospace: false,
+            is_underline: false,
+            color_rgb,
+        });
+    };
 
     let bytes = text.as_bytes();
     let mut out = Vec::new();
     let mut cursor = 0usize;
     let mut i = 0usize;
-    while i + 3 < bytes.len() {
+
+    // Optional bold callout keyword at paragraph start (e.g. `Note: ...`, `Warning: ...`).
+    if let Some(colon_pos) = text.find(": ") {
+        let prefix = &text[..=colon_pos];
+        let trimmed_kw = prefix.trim_start().trim_end_matches(':');
+        if matches!(
+            trimmed_kw,
+            "Note" | "Tip" | "Warning" | "Important" | "Caution" | "Example"
+        ) {
+            out.push(InlineTextRun {
+                text: prefix.to_string(),
+                role: base_role.with_style(true, false),
+                is_bold: true,
+                is_italic: false,
+                is_monospace: false,
+                is_underline: false,
+                color_rgb,
+            });
+            cursor = colon_pos + 1;
+            i = cursor;
+        }
+    }
+
+    while i < bytes.len() {
         let ch = bytes[i];
         let prev_ok = i == 0 || bytes[i - 1].is_ascii_whitespace() || bytes[i - 1] == b'(';
-        if ch.is_ascii_alphabetic() && prev_ok && bytes[i + 1] == b'(' {
+
+        // 1. Explicit HTML underline tags `<u>...</u>`.
+        if text[i..].starts_with("<u>") {
+            if let Some(end_rel) = text[i + 3..].find("</u>") {
+                let inner = &text[i + 3..i + 3 + end_rel];
+                if !inner.is_empty() {
+                    push_plain(&mut out, &text[cursor..i]);
+                    out.push(InlineTextRun {
+                        text: inner.to_string(),
+                        role: base_role,
+                        is_bold: base_role.is_bold(),
+                        is_italic: false,
+                        is_monospace: false,
+                        is_underline: true,
+                        color_rgb,
+                    });
+                    cursor = i + 3 + end_rel + 4;
+                    i = cursor;
+                    continue;
+                }
+            }
+        }
+
+        // 2. Backtick inline code span `` `token` ``.
+        if ch == b'`' {
+            if let Some(end_rel) = text[i + 1..].find('`') {
+                let inner = &text[i + 1..i + 1 + end_rel];
+                if !inner.is_empty() && inner.len() <= 64 {
+                    push_plain(&mut out, &text[cursor..i]);
+                    out.push(InlineTextRun {
+                        text: inner.to_string(),
+                        role: FallbackFontRole::MonoRegular,
+                        is_bold: false,
+                        is_italic: false,
+                        is_monospace: true,
+                        is_underline: false,
+                        color_rgb,
+                    });
+                    cursor = i + 1 + end_rel + 1;
+                    i = cursor;
+                    continue;
+                }
+            }
+        }
+
+        // 3. Explicit HTTP/HTTPS hyperlink -> underline emphasis cleanly preserving literal URL.
+        if prev_ok && (text[i..].starts_with("https://") || text[i..].starts_with("http://")) {
+            let rest = &text[i..];
+            let end_rel = rest
+                .find(|c: char| c.is_whitespace() || matches!(c, ')' | ']' | '>' | '"' | ','))
+                .unwrap_or(rest.len());
+            let clean_end = if end_rel > 8 && rest[..end_rel].ends_with('.') {
+                end_rel - 1
+            } else {
+                end_rel
+            };
+            if clean_end > 8 {
+                push_plain(&mut out, &text[cursor..i]);
+                out.push(InlineTextRun {
+                    text: text[i..i + clean_end].to_string(),
+                    role: FallbackFontRole::MonoRegular,
+                    is_bold: false,
+                    is_italic: false,
+                    is_monospace: false,
+                    is_underline: true,
+                    color_rgb,
+                });
+                cursor = i + clean_end;
+                i = cursor;
+                continue;
+            }
+        }
+
+        // 4. Inline math conditional/function notation like `P(Y | X)` or `f(x, y)`.
+        if i + 3 < bytes.len() && ch.is_ascii_alphabetic() && prev_ok && bytes[i + 1] == b'(' {
             if let Some(close_rel) = text[i + 2..].find(')') {
                 let close_idx = i + 2 + close_rel;
                 let inner = &text[i + 2..close_idx];
@@ -561,16 +747,7 @@ fn split_prose_inline_runs(
                         || inner.contains(',')
                         || (inner.len() <= 2 && inner.chars().all(|c| c.is_ascii_alphabetic())));
                 if mathy {
-                    if i > cursor {
-                        out.push(InlineTextRun {
-                            text: text[cursor..i].to_string(),
-                            role: base_role,
-                            is_bold: base_role.is_bold(),
-                            is_italic: false,
-                            is_monospace: false,
-                            color_rgb,
-                        });
-                    }
+                    push_plain(&mut out, &text[cursor..i]);
                     let italic_role = base_role.with_style(base_role.is_bold(), true);
                     out.push(InlineTextRun {
                         text: text[i..=close_idx].to_string(),
@@ -578,6 +755,7 @@ fn split_prose_inline_runs(
                         is_bold: base_role.is_bold(),
                         is_italic: true,
                         is_monospace: false,
+                        is_underline: false,
                         color_rgb,
                     });
                     cursor = close_idx + 1;
@@ -586,19 +764,13 @@ fn split_prose_inline_runs(
                 }
             }
         }
-        i += 1;
+
+        // Advance cleanly to the next UTF-8 character boundary.
+        let step = text[i..].chars().next().map_or(1, char::len_utf8);
+        i += step;
     }
 
-    if cursor < text.len() {
-        out.push(InlineTextRun {
-            text: text[cursor..].to_string(),
-            role: base_role,
-            is_bold: base_role.is_bold(),
-            is_italic: false,
-            is_monospace: false,
-            color_rgb,
-        });
-    }
+    push_plain(&mut out, &text[cursor..]);
     out
 }
 
@@ -1254,7 +1426,7 @@ fn contains_any(haystack_lower: &str, needles: &[&str]) -> bool {
 
 fn looks_like_monospace_text(text: &str) -> bool {
     let trimmed = text.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || trimmed.contains('`') {
         return false;
     }
     let code_tokens = ["->", "::", "==", "fn ", "pub ", "{}", "();", "0x"];
@@ -2186,6 +2358,95 @@ mod tests {
         assert!(
             (0.05..=0.55).contains(&ink_fill_ratio),
             "glyph ink fill ratio {ink_fill_ratio:.3} looks like solid block rectangles instead of real outlines!"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn resolves_underline_monospace_callout_math_and_list_levels_with_ocr_noise_guard_12_2_1(
+    ) -> DocIntelResult<()> {
+        let b_list = NormalizedBBox::new(0.145, 0.30, 0.85, 0.34)?;
+        let conf = Confidence::new(0.96)?;
+        let sp_list = TextSpan {
+            text: "1.1. Nested step: Call `solve()` for P(Y | X) at https://doc.local and <u>must hold</u>.".to_string(),
+            bbox: b_list,
+            confidence: conf,
+            provenance: Provenance::RecoveredOcr,
+            is_handwritten: false,
+        };
+        let blk_list = BlockIr {
+            reading_order: 0,
+            bbox: b_list,
+            confidence: conf,
+            provenance: Provenance::RecoveredOcr,
+            kind: BlockKind::ListItem {
+                ordered: true,
+                spans: vec![sp_list.clone()],
+            },
+            lines: vec![docintel_types::ir::TextLine::new(
+                b_list,
+                0,
+                conf,
+                vec![sp_list],
+            )],
+        };
+
+        let pres = resolve_block_ir_presentation(&blk_list, None, 0.10, 11.0);
+        assert_eq!(pres.list_level, 1);
+        assert!(pres
+            .runs
+            .iter()
+            .any(|r| r.is_bold && r.text == "Nested step:"));
+        assert!(pres
+            .runs
+            .iter()
+            .any(|r| r.is_monospace && r.text == "solve()"));
+        assert!(pres
+            .runs
+            .iter()
+            .any(|r| r.is_italic && r.text == "P(Y | X)"));
+        assert!(pres
+            .runs
+            .iter()
+            .any(|r| r.is_underline && r.text == "https://doc.local"));
+        assert!(pres
+            .runs
+            .iter()
+            .any(|r| r.is_underline && r.text == "must hold"));
+
+        // Verify noisy/scanned plain paragraph is NOT falsely promoted to whole-block bold or italic.
+        let b_para = NormalizedBBox::new(0.10, 0.42, 0.88, 0.48)?;
+        let p_conf = Confidence::new(0.88)?;
+        let sp_para = TextSpan {
+            text: "Plain scanned paragraph with Note: highlight only on prefix.".to_string(),
+            bbox: b_para,
+            confidence: p_conf,
+            provenance: Provenance::RecoveredOcr,
+            is_handwritten: false,
+        };
+        let noisy_para = BlockIr {
+            reading_order: 1,
+            bbox: b_para,
+            confidence: p_conf,
+            provenance: Provenance::RecoveredOcr,
+            kind: BlockKind::Paragraph {
+                spans: vec![sp_para.clone()],
+            },
+            lines: vec![docintel_types::ir::TextLine::new(
+                b_para,
+                1,
+                p_conf,
+                vec![sp_para],
+            )],
+        };
+        let p_pres = resolve_block_ir_presentation(&noisy_para, None, 0.10, 11.0);
+        assert!(
+            p_pres
+                .runs
+                .iter()
+                .any(|r| !r.is_bold && !r.is_italic && r.text.contains("Plain scanned paragraph")),
+            "OCR prose must stay non-bold/non-italic by default: {:?}",
+            p_pres.runs
         );
         Ok(())
     }

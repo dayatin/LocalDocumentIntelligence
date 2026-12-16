@@ -278,6 +278,7 @@ fn build_table_matrix(
     let r_cnt = usize::try_from(rows.max(1)).unwrap_or(1);
     let c_cnt = usize::try_from(cols.max(1)).unwrap_or(1);
     let mut matrix = vec![vec![String::new(); c_cnt]; r_cnt];
+    let mut occupied = vec![vec![false; c_cnt]; r_cnt];
     let mut merges = Vec::new();
 
     for cell in cells {
@@ -286,15 +287,22 @@ fn build_table_matrix(
         if r >= r_cnt || c >= c_cnt {
             continue;
         }
-        let text = cell
-            .spans
+        let mut sorted_spans: Vec<&docintel_types::ir::TextSpan> = cell.spans.iter().collect();
+        sorted_spans.sort_by(|a, b| {
+            a.bbox
+                .y0
+                .total_cmp(&b.bbox.y0)
+                .then_with(|| a.bbox.x0.total_cmp(&b.bbox.x0))
+        });
+
+        let text = sorted_spans
             .iter()
             .map(|s| s.text.trim())
             .filter(|t| !t.is_empty())
             .collect::<Vec<_>>()
             .join(" ");
         let clean = if text.is_empty() {
-            cell.spans
+            sorted_spans
                 .iter()
                 .map(|s| extract_span_raw_text(&s.text))
                 .collect::<String>()
@@ -312,10 +320,18 @@ fn build_table_matrix(
 
         let r_span = cell.row_span.max(1);
         let c_span = cell.col_span.max(1);
-        if r_span > 1 || c_span > 1 {
+        if (r_span > 1 || c_span > 1) && !occupied[r][c] {
             let end_row = (cell.row + r_span - 1).min(rows.max(1) - 1);
             let end_col = (cell.col + c_span - 1).min(cols.max(1) - 1);
-            if end_row > cell.row || end_col > cell.col {
+            let er = end_row as usize;
+            let ec = end_col as usize;
+            let collision = occupied[r..=er]
+                .iter()
+                .any(|row_occ| row_occ[c..=ec].iter().any(|&v| v));
+            if !collision && (end_row > cell.row || end_col > cell.col) {
+                for row_occ in &mut occupied[r..=er] {
+                    row_occ[c..=ec].fill(true);
+                }
                 merges.push(TableMergeSpan {
                     start_row: cell.row,
                     start_col: cell.col,
@@ -670,5 +686,49 @@ mod tests {
             export_document_tables_xlsx(&doc, &ResourceLimits::default(), &CancelToken::new())
                 .is_err()
         );
+    }
+
+    #[test]
+    fn table_matrix_sorts_cell_spans_and_guards_colliding_merges_12_2_1(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let conf = Confidence::new(0.95)?;
+        let mk = |t: &str, x0: f32, y0: f32| -> Result<TextSpan, Box<dyn std::error::Error>> {
+            Ok(TextSpan {
+                text: t.to_string(),
+                bbox: NormalizedBBox::new(x0, y0, x0 + 0.08, y0 + 0.03)?,
+                confidence: conf,
+                provenance: Provenance::RecoveredDirect,
+                is_handwritten: false,
+            })
+        };
+        let cells = vec![
+            TableCell {
+                row: 0,
+                col: 0,
+                row_span: 1,
+                col_span: 2,
+                spans: vec![mk("Right", 0.30, 0.10)?, mk("Left", 0.12, 0.10)?],
+            },
+            TableCell {
+                row: 0,
+                col: 1,
+                row_span: 2,
+                col_span: 1,
+                spans: vec![mk("Covered", 0.35, 0.12)?],
+            },
+        ];
+        let (matrix, merges) = build_table_matrix(2, 2, &cells);
+        assert_eq!(matrix[0][0], "Left Right");
+        assert_eq!(merges.len(), 1);
+        assert_eq!(
+            merges[0],
+            TableMergeSpan {
+                start_row: 0,
+                start_col: 0,
+                end_row: 0,
+                end_col: 1,
+            }
+        );
+        Ok(())
     }
 }

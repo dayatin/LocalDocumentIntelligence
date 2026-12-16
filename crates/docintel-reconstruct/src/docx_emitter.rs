@@ -25,7 +25,7 @@ use crate::page_layout::{
     SolvedDocumentLayout, TextAlignment,
 };
 use crate::typography::{
-    resolve_block_presentation, DocumentTypographyMap, FontGenericFamily, InlineTextRun,
+    resolve_block_ir_presentation, DocumentTypographyMap, FontGenericFamily, InlineTextRun,
     ResolvedBlockTypography,
 };
 
@@ -551,7 +551,8 @@ fn write_block_ooxml(
     comment_id: Option<u32>,
     drawing_id_seq: &mut u32,
 ) {
-    let pres = resolve_block_presentation(&placement.block.kind, typo, body_pt);
+    let col_left_norm = geom.margin_left_pt / geom.width_pt.max(1.0);
+    let pres = resolve_block_ir_presentation(&placement.block, typo, col_left_norm, body_pt);
     let align = infer_block_alignment(placement, geom);
     let jc = alignment_jc_tag(align);
     let font_name = if pres.base_role.generic_family() == FontGenericFamily::SansSerif
@@ -581,9 +582,24 @@ fn write_block_ooxml(
             } else {
                 ""
             };
+            let extra_left_twips = if !pres.is_caption && align == TextAlignment::Left {
+                let dx = (placement.block.bbox.x0 - col_left_norm).max(0.0);
+                if dx >= 0.025 {
+                    pt_to_twips(dx * geom.width_pt).clamp(0, 2160)
+                } else {
+                    0
+                }
+            } else {
+                0
+            };
+            let ind_tag = if extra_left_twips > 0 {
+                format!("<w:ind w:left=\"{extra_left_twips}\"/>")
+            } else {
+                String::new()
+            };
             let _ = writeln!(
                 out,
-                "<w:p><w:pPr>{style_tag}{jc}<w:spacing w:before=\"{space_before_twips}\" w:after=\"100\"/></w:pPr>"
+                "<w:p><w:pPr>{style_tag}{jc}{ind_tag}<w:spacing w:before=\"{space_before_twips}\" w:after=\"100\"/></w:pPr>"
             );
             write_comment_start(out, comment_id);
             write_inline_runs_ooxml(out, &pres.runs, font_name, pres.font_size_pt);
@@ -592,9 +608,10 @@ fn write_block_ooxml(
         }
         BlockKind::ListItem { ordered, .. } => {
             let num_id = if *ordered { 2 } else { 1 };
+            let ilvl = pres.list_level.min(3);
             let _ = writeln!(
                 out,
-                "<w:p><w:pPr><w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"{num_id}\"/></w:numPr>\
+                "<w:p><w:pPr><w:numPr><w:ilvl w:val=\"{ilvl}\"/><w:numId w:val=\"{num_id}\"/></w:numPr>\
                  <w:spacing w:before=\"40\" w:after=\"60\"/></w:pPr>"
             );
             write_comment_start(out, comment_id);
@@ -798,6 +815,9 @@ fn write_inline_runs_ooxml(
         if run.is_italic {
             out.push_str("<w:i/>");
         }
+        if run.is_underline {
+            out.push_str("<w:u w:val=\"single\"/>");
+        }
         let _ = write!(
             out,
             "<w:color w:val=\"{r_u8:02X}{g_u8:02X}{b_u8:02X}\"/>\
@@ -933,13 +953,44 @@ fn build_styles_xml(body_font: &str) -> String {
 }
 
 fn build_numbering_xml() -> String {
-    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
-     <w:numbering xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\n\
-     <w:abstractNum w:abstractNumId=\"0\"><w:lvl w:ilvl=\"0\"><w:start w:val=\"1\"/><w:numFmt w:val=\"bullet\"/><w:lvlText w:val=\"•\"/><w:pPr><w:ind w:left=\"720\" w:hanging=\"360\"/></w:pPr></w:lvl></w:abstractNum>\n\
-     <w:abstractNum w:abstractNumId=\"1\"><w:lvl w:ilvl=\"0\"><w:start w:val=\"1\"/><w:numFmt w:val=\"decimal\"/><w:lvlText w:val=\"%1.\"/><w:pPr><w:ind w:left=\"720\" w:hanging=\"360\"/></w:pPr></w:lvl></w:abstractNum>\n\
-     <w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num>\n\
-     <w:num w:numId=\"2\"><w:abstractNumId w:val=\"1\"/></w:num>\n\
-     </w:numbering>\n".to_string()
+    let mut xml = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
+         <w:numbering xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\n",
+    );
+    xml.push_str("<w:abstractNum w:abstractNumId=\"0\">");
+    for (ilvl, glyph) in ["•", "◦", "▪", "–"].iter().enumerate() {
+        let left = 720 + ilvl * 360;
+        let _ = write!(
+            xml,
+            "<w:lvl w:ilvl=\"{ilvl}\"><w:start w:val=\"1\"/><w:numFmt w:val=\"bullet\"/>\
+             <w:lvlText w:val=\"{glyph}\"/><w:pPr><w:ind w:left=\"{left}\" w:hanging=\"360\"/></w:pPr></w:lvl>"
+        );
+    }
+    xml.push_str("</w:abstractNum>\n");
+    xml.push_str("<w:abstractNum w:abstractNumId=\"1\">");
+    for (ilvl, (fmt, text)) in [
+        ("decimal", "%1."),
+        ("lowerLetter", "%2."),
+        ("lowerRoman", "%3."),
+        ("decimal", "%4."),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let left = 720 + ilvl * 360;
+        let _ = write!(
+            xml,
+            "<w:lvl w:ilvl=\"{ilvl}\"><w:start w:val=\"1\"/><w:numFmt w:val=\"{fmt}\"/>\
+             <w:lvlText w:val=\"{text}\"/><w:pPr><w:ind w:left=\"{left}\" w:hanging=\"360\"/></w:pPr></w:lvl>"
+        );
+    }
+    xml.push_str(
+        "</w:abstractNum>\n\
+         <w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num>\n\
+         <w:num w:numId=\"2\"><w:abstractNumId w:val=\"1\"/></w:num>\n\
+         </w:numbering>\n",
+    );
+    xml
 }
 
 fn build_core_props_xml(doc: &DocumentIr) -> String {
@@ -2176,6 +2227,121 @@ mod tests {
                 && p1_render.pixels_rgba[2] >= 250,
             "top-left corner must be clean #FFFFFF"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn emits_multilevel_list_indentation_underlines_and_markdown_parity_12_2_1(
+    ) -> DocIntelResult<()> {
+        let limits = ResourceLimits::default();
+        let cancel = CancelToken::new();
+        let conf = docintel_types::Confidence::new(0.96)?;
+        let b1 = NormalizedBBox::new(0.16, 0.16, 0.88, 0.21)?;
+        let b2 = NormalizedBBox::new(0.10, 0.24, 0.88, 0.28)?;
+        let b3 = NormalizedBBox::new(0.145, 0.30, 0.88, 0.34)?;
+
+        let doc = DocumentIr {
+            schema_version: CURRENT_IR_SCHEMA_VERSION,
+            doc_id: DocumentId("docx-12-2-1".to_string()),
+            metadata: DocumentMetadata {
+                title: Some("Hierarchy & Emphasis 12.2.1".to_string()),
+                author: None,
+                language: Some("en".to_string()),
+            },
+            pages: vec![PageIr {
+                index: PageIndex(0),
+                width_pt: 595.0,
+                height_pt: 842.0,
+                rotation_deg: 0,
+                blocks: vec![
+                    BlockIr {
+                        reading_order: 0,
+                        bbox: b1,
+                        confidence: conf,
+                        provenance: Provenance::RecoveredDirect,
+                        kind: BlockKind::Paragraph {
+                            spans: vec![span(
+                                "Tip: Use `docintel_cli` at https://example.org and <u>verify</u>.",
+                                b1,
+                                0.96,
+                                Provenance::RecoveredDirect,
+                            )?],
+                        },
+                        lines: Vec::new(),
+                    },
+                    BlockIr {
+                        reading_order: 1,
+                        bbox: b2,
+                        confidence: conf,
+                        provenance: Provenance::RecoveredDirect,
+                        kind: BlockKind::ListItem {
+                            ordered: false,
+                            spans: vec![span(
+                                "- Outer bullet: Base level.",
+                                b2,
+                                0.96,
+                                Provenance::RecoveredDirect,
+                            )?],
+                        },
+                        lines: Vec::new(),
+                    },
+                    BlockIr {
+                        reading_order: 2,
+                        bbox: b3,
+                        confidence: conf,
+                        provenance: Provenance::RecoveredDirect,
+                        kind: BlockKind::ListItem {
+                            ordered: false,
+                            spans: vec![span(
+                                "- Nested bullet: Level one.",
+                                b3,
+                                0.96,
+                                Provenance::RecoveredDirect,
+                            )?],
+                        },
+                        lines: Vec::new(),
+                    },
+                ],
+            }],
+        };
+        let solved = crate::page_layout::solve_document_layout(
+            &doc,
+            None,
+            &crate::page_layout::PageLayoutConfig::default(),
+            &limits,
+            &cancel,
+        )?;
+        let out = emit_reconstructed_docx(
+            &solved,
+            None,
+            None,
+            &DocxEmitConfig::default(),
+            &limits,
+            &cancel,
+        )?;
+        let parts: HashMap<String, Vec<u8>> =
+            parse_and_inflate_pkzip_bounded(&out.docx_bytes, &limits, &cancel)?
+                .into_iter()
+                .collect();
+        let doc_xml = std::str::from_utf8(
+            parts
+                .get("word/document.xml")
+                .ok_or_else(|| DocIntelError::invalid_input("TEST", "missing document.xml"))?,
+        )
+        .unwrap_or("");
+        let num_xml = std::str::from_utf8(
+            parts
+                .get("word/numbering.xml")
+                .ok_or_else(|| DocIntelError::invalid_input("TEST", "missing numbering.xml"))?,
+        )
+        .unwrap_or("");
+
+        assert!(doc_xml.contains("<w:ilvl w:val=\"0\"/>"));
+        assert!(doc_xml.contains("<w:ilvl w:val=\"1\"/>"));
+        assert!(doc_xml.contains("<w:u w:val=\"single\"/>"));
+        assert!(doc_xml.contains("<w:ind w:left="));
+        assert!(num_xml.contains("<w:lvl w:ilvl=\"1\">"));
+        assert!(num_xml.contains("<w:lvl w:ilvl=\"3\">"));
         Ok(())
     }
 }

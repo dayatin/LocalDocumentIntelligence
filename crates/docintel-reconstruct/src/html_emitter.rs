@@ -23,7 +23,7 @@ use crate::page_layout::{
 };
 use crate::text_blocks::{extract_block_plain_text, parse_list_marker};
 use crate::typography::{
-    resolve_block_presentation, DocumentTypographyMap, InlineTextRun, ResolvedBlockTypography,
+    resolve_block_ir_presentation, DocumentTypographyMap, InlineTextRun, ResolvedBlockTypography,
 };
 
 /// Configuration governing self-contained offline HTML5 synthesis (`7.2.1`).
@@ -199,7 +199,8 @@ pub fn emit_reconstructed_html(
                 html.push_str("      <header class=\"docintel-running-header\">\n");
                 for hb in &page.header_blocks {
                     let b_typo = lookup_typo(&typo_lookup, page.geometry.page_index.0, hb);
-                    let pres = resolve_block_presentation(&hb.block.kind, b_typo, body_pt);
+                    let col_left = page.geometry.margin_left_pt / page.geometry.width_pt.max(1.0);
+                    let pres = resolve_block_ir_presentation(&hb.block, b_typo, col_left, body_pt);
                     let align = infer_block_alignment(hb, &page.geometry);
                     let _ = write!(html, "        <div class=\"{}\">", align_class_name(align));
                     write_inline_runs_html(&mut html, &pres.runs);
@@ -280,7 +281,8 @@ pub fn emit_reconstructed_html(
                 html.push_str("      <footer class=\"docintel-running-footer\">\n");
                 for fb in &page.footer_blocks {
                     let b_typo = lookup_typo(&typo_lookup, page.geometry.page_index.0, fb);
-                    let pres = resolve_block_presentation(&fb.block.kind, b_typo, body_pt);
+                    let col_left = page.geometry.margin_left_pt / page.geometry.width_pt.max(1.0);
+                    let pres = resolve_block_ir_presentation(&fb.block, b_typo, col_left, body_pt);
                     let align = infer_block_alignment(fb, &page.geometry);
                     let _ = write!(html, "        <div class=\"{}\">", align_class_name(align));
                     write_inline_runs_html(&mut html, &pres.runs);
@@ -340,12 +342,14 @@ fn emit_placement_sequence_html(
 ) -> (u32, u32) {
     let mut elements = 0u32;
     let mut tables = 0u32;
-    let mut open_list: Option<bool> = None;
+    let mut open_lists: Vec<(bool, u8)> = Vec::new();
+    let col_left_norm = geom.margin_left_pt / geom.width_pt.max(1.0);
 
-    let close_list_if_open = |out: &mut String, list_state: &mut Option<bool>, ind: &str| {
-        if let Some(ordered) = list_state.take() {
+    let close_all_lists = |out: &mut String, stack: &mut Vec<(bool, u8)>, ind: &str| {
+        while let Some((ordered, _)) = stack.pop() {
             let tag = if ordered { "ol" } else { "ul" };
-            let _ = writeln!(out, "{ind}</{tag}>");
+            let depth_pad = "  ".repeat(stack.len());
+            let _ = writeln!(out, "{ind}{depth_pad}</{tag}>");
         }
     };
 
@@ -353,17 +357,48 @@ fn emit_placement_sequence_html(
     while i < placements.len() {
         let p = placements[i];
         let b_typo = lookup_typo(typo_lookup, geom.page_index.0, p);
-        let pres = resolve_block_presentation(&p.block.kind, b_typo, body_pt);
+        let pres = resolve_block_ir_presentation(&p.block, b_typo, col_left_norm, body_pt);
         let align = infer_block_alignment(p, geom);
 
         if let BlockKind::ListItem { ordered, .. } = &p.block.kind {
-            if open_list != Some(*ordered) {
-                close_list_if_open(html, &mut open_list, indent);
-                let tag = if *ordered { "ol" } else { "ul" };
-                let _ = writeln!(html, "{indent}<{tag} class=\"docintel-list\">");
-                open_list = Some(*ordered);
+            let target_lvl = pres.list_level.min(3);
+            while let Some(&(top_ord, top_lvl)) = open_lists.last() {
+                if top_lvl > target_lvl || (top_lvl == target_lvl && top_ord != *ordered) {
+                    open_lists.pop();
+                    let tag = if top_ord { "ol" } else { "ul" };
+                    let depth_pad = "  ".repeat(open_lists.len());
+                    let _ = writeln!(html, "{indent}{depth_pad}</{tag}>");
+                } else {
+                    break;
+                }
             }
-            let _ = write!(html, "{indent}  <li>");
+            if open_lists.is_empty() {
+                let tag = if *ordered { "ol" } else { "ul" };
+                let cls = if target_lvl == 0 {
+                    "docintel-list".to_string()
+                } else {
+                    format!("docintel-list docintel-list-lvl-{target_lvl}")
+                };
+                let _ = writeln!(html, "{indent}<{tag} class=\"{cls}\">");
+                open_lists.push((*ordered, target_lvl));
+            } else {
+                while let Some(&(_, cur_lvl)) = open_lists.last() {
+                    if cur_lvl < target_lvl {
+                        let next_lvl = cur_lvl + 1;
+                        let tag = if *ordered { "ol" } else { "ul" };
+                        let depth_pad = "  ".repeat(open_lists.len());
+                        let _ = writeln!(
+                            html,
+                            "{indent}{depth_pad}<{tag} class=\"docintel-list docintel-list-lvl-{next_lvl}\">"
+                        );
+                        open_lists.push((*ordered, next_lvl));
+                    } else {
+                        break;
+                    }
+                }
+            }
+            let item_pad = "  ".repeat(open_lists.len());
+            let _ = write!(html, "{indent}{item_pad}<li>");
             write_inline_runs_html(html, &pres.runs);
             html.push_str("</li>\n");
             elements = elements.saturating_add(1);
@@ -371,7 +406,7 @@ fn emit_placement_sequence_html(
             continue;
         }
 
-        close_list_if_open(html, &mut open_list, indent);
+        close_all_lists(html, &mut open_lists, indent);
 
         match &p.block.kind {
             BlockKind::Heading { level, .. } => {
@@ -392,7 +427,25 @@ fn emit_placement_sequence_html(
                 } else {
                     align_class_name(align).to_string()
                 };
-                let _ = write!(html, "{indent}<p class=\"{cls}\">");
+                let extra_left_pt = if !pres.is_caption && align == TextAlignment::Left {
+                    let dx = (p.block.bbox.x0 - col_left_norm).max(0.0);
+                    if dx >= 0.025 {
+                        (dx * geom.width_pt).clamp(0.0, 108.0)
+                    } else {
+                        0.0
+                    }
+                } else {
+                    0.0
+                };
+                if extra_left_pt > 0.0 {
+                    let _ = write!(
+                        html,
+                        "{indent}<p class=\"{cls}\" style=\"margin-left: {:.1}pt;\">",
+                        extra_left_pt
+                    );
+                } else {
+                    let _ = write!(html, "{indent}<p class=\"{cls}\">");
+                }
                 write_inline_runs_html(html, &pres.runs);
                 html.push_str("</p>\n");
                 elements = elements.saturating_add(1);
@@ -428,8 +481,12 @@ fn emit_placement_sequence_html(
                 if i + 1 < placements.len() {
                     let next_p = placements[i + 1];
                     let next_typo = lookup_typo(typo_lookup, geom.page_index.0, next_p);
-                    let next_pres =
-                        resolve_block_presentation(&next_p.block.kind, next_typo, body_pt);
+                    let next_pres = resolve_block_ir_presentation(
+                        &next_p.block,
+                        next_typo,
+                        col_left_norm,
+                        body_pt,
+                    );
                     if next_pres.is_caption {
                         let next_align = infer_block_alignment(next_p, geom);
                         let _ = write!(
@@ -460,7 +517,7 @@ fn emit_placement_sequence_html(
         i += 1;
     }
 
-    close_list_if_open(html, &mut open_list, indent);
+    close_all_lists(html, &mut open_lists, indent);
     let _ = extract_block_plain_text;
     let _ = parse_list_marker;
     (elements, tables)
@@ -477,6 +534,9 @@ fn write_inline_runs_html(html: &mut String, runs: &[InlineTextRun]) {
         }
         if run.is_italic {
             open_tags.push("em");
+        }
+        if run.is_underline {
+            open_tags.push("u");
         }
         if run.is_monospace {
             open_tags.push("code");
@@ -682,6 +742,13 @@ const EMBEDDED_HTML5_CSS: &str = r#"    :root {
     h1, h2, h3, h4, h5, h6 { margin: 14px 0 8px; line-height: 1.25; color: var(--ink-primary); }
     p { margin: 0 0 10px; }
     .docintel-list { margin: 6px 0 12px 20px; padding-left: 16px; }
+    .docintel-list-lvl-1 { margin: 4px 0 8px 22px; padding-left: 18px; }
+    .docintel-list-lvl-2 { margin: 4px 0 6px 24px; padding-left: 18px; }
+    .docintel-list-lvl-3 { margin: 4px 0 6px 26px; padding-left: 18px; }
+    ul.docintel-list-lvl-1 { list-style-type: circle; }
+    ul.docintel-list-lvl-2 { list-style-type: square; }
+    ol.docintel-list-lvl-1 { list-style-type: lower-alpha; }
+    ol.docintel-list-lvl-2 { list-style-type: lower-roman; }
     .docintel-list li { margin-bottom: 6px; }
     .docintel-figure { margin: 16px auto; text-align: center; }
     .docintel-figure img { max-width: 100%; height: auto; border-radius: 4px; background: #ffffff; }
@@ -958,6 +1025,111 @@ mod tests {
             ),
             Err(DocIntelError::Cancelled { .. })
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn nested_lists_underlines_code_and_multiline_emphasis_render_consistently_12_2_1(
+    ) -> DocIntelResult<()> {
+        let limits = ResourceLimits::default();
+        let cancel = CancelToken::new();
+        let conf = docintel_types::Confidence::new(0.96)?;
+        let mk_span = |t: &str, x0: f32, y0: f32, x1: f32, y1: f32| -> DocIntelResult<TextSpan> {
+            Ok(TextSpan {
+                text: t.to_string(),
+                bbox: NormalizedBBox::new(x0, y0, x1, y1)?,
+                confidence: conf,
+                provenance: Provenance::RecoveredOcr,
+                is_handwritten: false,
+            })
+        };
+
+        let sp_p1 = mk_span(
+            "Note: Inspect `docintel_cli` at https://example.org and <u>key term</u>.",
+            0.10,
+            0.20,
+            0.90,
+            0.24,
+        )?;
+        let sp_l0 = mk_span("- Top-level item: Summary first.", 0.10, 0.28, 0.85, 0.31)?;
+        let sp_l1 = mk_span("- Sub-item via `fn run()` check", 0.145, 0.33, 0.85, 0.36)?;
+
+        let doc = DocumentIr {
+            schema_version: CURRENT_IR_SCHEMA_VERSION,
+            doc_id: DocumentId("html-12-2-1".to_string()),
+            metadata: DocumentMetadata {
+                title: Some("Hierarchy & Emphasis Parity".to_string()),
+                author: None,
+                language: Some("en".to_string()),
+            },
+            pages: vec![PageIr {
+                index: PageIndex(0),
+                width_pt: 595.0,
+                height_pt: 842.0,
+                rotation_deg: 0,
+                blocks: vec![
+                    BlockIr {
+                        reading_order: 0,
+                        bbox: sp_p1.bbox,
+                        confidence: conf,
+                        provenance: Provenance::RecoveredOcr,
+                        kind: BlockKind::Paragraph { spans: vec![sp_p1] },
+                        lines: Vec::new(),
+                    },
+                    BlockIr {
+                        reading_order: 1,
+                        bbox: sp_l0.bbox,
+                        confidence: conf,
+                        provenance: Provenance::RecoveredOcr,
+                        kind: BlockKind::ListItem {
+                            ordered: false,
+                            spans: vec![sp_l0],
+                        },
+                        lines: Vec::new(),
+                    },
+                    BlockIr {
+                        reading_order: 2,
+                        bbox: sp_l1.bbox,
+                        confidence: conf,
+                        provenance: Provenance::RecoveredOcr,
+                        kind: BlockKind::ListItem {
+                            ordered: false,
+                            spans: vec![sp_l1],
+                        },
+                        lines: Vec::new(),
+                    },
+                ],
+            }],
+        };
+
+        let catalog = OflFallbackCatalog::with_builtin_ofl_fallbacks()?;
+        let typo = estimate_document_typography(&doc, &[], &catalog, &cancel)?;
+        let solved = solve_document_layout(
+            &doc,
+            Some(&typo),
+            &PageLayoutConfig::default(),
+            &limits,
+            &cancel,
+        )?;
+        let out = emit_reconstructed_html(
+            &solved,
+            Some(&typo),
+            None,
+            &HtmlEmitConfig::default(),
+            &limits,
+            &cancel,
+        )?;
+
+        assert!(out.html_text.contains("<strong>Note:</strong>"));
+        assert!(out.html_text.contains("<code>docintel_cli</code>"));
+        assert!(out.html_text.contains("<u>https://example.org</u>"));
+        assert!(out.html_text.contains("<u>key term</u>"));
+        assert!(out.html_text.contains("<ul class=\"docintel-list\">"));
+        assert!(out
+            .html_text
+            .contains("<ul class=\"docintel-list docintel-list-lvl-1\">"));
+        assert!(out.html_text.contains("<strong>Top-level item:</strong>"));
+        assert!(out.html_text.contains("<code>fn run()</code>"));
         Ok(())
     }
 }

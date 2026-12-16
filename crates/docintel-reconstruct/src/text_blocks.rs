@@ -219,11 +219,20 @@ pub fn parse_list_marker(line: &str) -> Option<ParsedListMarker> {
         }
     }
 
-    // 3. Delimited decimal (`1.`, `1)`), single alpha (`a)` / `a.`), or short Roman (`i.`, `ii.`, `iv.`).
+    // 3. Delimited decimal (`1.`, `1.1.`, `1)`), single alpha (`a)` / `a.`), or short Roman (`i.`, `ii.`, `iv.`).
     let split_pos = trimmed
         .char_indices()
-        .take(8)
-        .find(|&(_, ch)| ch == '.' || ch == ')');
+        .take(12)
+        .find(|&(idx, ch)| {
+            (ch == '.' || ch == ')')
+                && trimmed[idx + ch.len_utf8()..].starts_with(char::is_whitespace)
+        })
+        .or_else(|| {
+            trimmed
+                .char_indices()
+                .take(8)
+                .find(|&(_, ch)| ch == '.' || ch == ')')
+        });
 
     if let Some((delim_idx, delim)) = split_pos {
         if delim_idx > 0 {
@@ -232,16 +241,25 @@ pub fn parse_list_marker(line: &str) -> Option<ParsedListMarker> {
             if after.starts_with(char::is_whitespace) {
                 let rest = after.trim_start();
                 if !rest.is_empty() {
-                    let is_digits = token.len() <= 3 && token.chars().all(|c| c.is_ascii_digit());
+                    let parts: Vec<&str> = token.split('.').collect();
+                    let is_dotted_digits = (1..=3).contains(&parts.len())
+                        && parts.iter().all(|p| {
+                            !p.is_empty() && p.len() <= 3 && p.chars().all(|c| c.is_ascii_digit())
+                        });
                     let is_single_alpha = token.len() == 1
                         && token.chars().next().is_some_and(|c| c.is_ascii_lowercase())
                         && (delim == ')' || rest.len() >= 2);
                     let is_roman = (2..=4).contains(&token.len())
                         && token.chars().all(|c| matches!(c, 'i' | 'v' | 'x'));
-                    if is_digits || is_single_alpha || is_roman {
+                    if is_dotted_digits || is_single_alpha || is_roman {
+                        let dotted_depth = if is_dotted_digits {
+                            u8::try_from(parts.len().saturating_sub(1)).unwrap_or(0)
+                        } else {
+                            0
+                        };
                         return Some(ParsedListMarker {
                             ordered: true,
-                            depth,
+                            depth: depth.max(dotted_depth).min(4),
                             marker: format!("{token}{delim}"),
                             content_text: rest.to_string(),
                         });
@@ -296,6 +314,26 @@ pub fn extract_block_ir_plain_text(blk: &BlockIr) -> String {
             .join(" ");
     }
     extract_block_plain_text(&blk.kind)
+}
+
+/// Infers list nesting depth (`0..=3`) for a [`BlockIr`] from leading marker whitespace depth or
+/// normalized left indentation relative to the parent column left edge (`col_left_norm`) (`12.2.1`).
+#[must_use]
+pub fn infer_list_nesting_level(blk: &BlockIr, col_left_norm: f32) -> u8 {
+    let plain = extract_block_ir_plain_text(blk);
+    let marker_depth = parse_list_marker(&plain).map(|m| m.depth).unwrap_or(0);
+    let block_x0 = blk
+        .lines
+        .first()
+        .map(|l| l.indent_x0)
+        .unwrap_or(blk.bbox.x0);
+    let rel_indent = (block_x0 - col_left_norm).max(0.0);
+    let geom_depth = if rel_indent >= 0.032 {
+        (((rel_indent - 0.012) / 0.025).floor() as u8).min(3)
+    } else {
+        0
+    };
+    marker_depth.max(geom_depth).min(3)
 }
 
 fn block_lines_as_ir(blk: &BlockIr, spans: &[TextSpan]) -> DocIntelResult<Vec<TextLine>> {
