@@ -973,18 +973,36 @@ fn whiten_flat_diagram_paper(
         .saturating_sub(config.paper_whiten_margin)
         .max(config.white_snap_luma_floor);
     // Faint reverse-side bleed-through / paper grain within 12 luma levels of white paper
-    // (`>= 234`) can trigger Sauvola's halo mask on flat paper; lift neutral ghost specks
-    // to `#FFFFFF` while preserving crisp Venn strokes, labels, and shaded/chromatic fills.
+    // (`>= 234`) and pale cool-blue scanner edge tints (`luma >= 232`, `cmin >= 218`, `chroma <= 26`,
+    // `b > r`) lift cleanly to `#FFFFFF` while preserving crisp diagram strokes, labels, and
+    // intentional shaded Venn / color fills.
     let ghost_bleed_floor = paper_luma_wb.saturating_sub(12).max(234);
+    let w_px = image.width as usize;
+    let h_px = image.height as usize;
+    let edge_x = (w_px * 15) / 100;
+    let edge_y = (h_px * 15) / 100;
     let mut out = image.data.clone();
     for (idx, px) in out.chunks_exact_mut(ch).enumerate() {
         if idx % 65_536 == 0 {
             cancel.check("diagram_whiten")?;
         }
-        if is_chromatic[idx] {
+        let x = idx % w_px.max(1);
+        let y = idx / w_px.max(1);
+        let in_outer_margin = x < edge_x
+            || x >= w_px.saturating_sub(edge_x)
+            || y < edge_y
+            || y >= h_px.saturating_sub(edge_y);
+        let is_pale_scanner_tint = if in_outer_margin && ch >= 3 {
+            let cmax = px[0].max(px[1]).max(px[2]);
+            let cmin = px[0].min(px[1]).min(px[2]);
+            wb_gray[idx] >= 224 && cmin >= 205 && cmax.saturating_sub(cmin) <= 34 && px[2] > px[0]
+        } else {
+            false
+        };
+        if is_chromatic[idx] && !is_pale_scanner_tint {
             continue;
         }
-        let is_ghost_speck = wb_gray[idx] >= ghost_bleed_floor;
+        let is_ghost_speck = wb_gray[idx] >= ghost_bleed_floor || is_pale_scanner_tint;
         if !is_ghost_speck && (protected_halo[idx] || wb_gray[idx] < paper_floor) {
             continue;
         }

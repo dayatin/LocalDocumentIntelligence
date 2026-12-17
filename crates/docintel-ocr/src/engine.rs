@@ -998,12 +998,34 @@ fn coalesce_bullet_markers_and_normalize_prefixes(ocr_lines: &mut Vec<OcrLine>) 
                 continue;
             }
             let trimmed = ocr_lines[target_idx].text.trim_start().to_string();
+            // Strip any leading OCR bullet-confusion punctuation (`. `, `: `, `· `) before prepending `• `.
+            let cleaned_body = trimmed
+                .strip_prefix(". ")
+                .or_else(|| trimmed.strip_prefix(": "))
+                .or_else(|| trimmed.strip_prefix("· "))
+                .or_else(|| trimmed.strip_prefix('.'))
+                .or_else(|| trimmed.strip_prefix(':'))
+                .map(str::trim_start)
+                .filter(|s| !s.is_empty() && s.chars().next().is_some_and(|c| c.is_alphanumeric()))
+                .unwrap_or(trimmed.as_str());
             if !trimmed.starts_with('•') && !trimmed.starts_with("- ") && !trimmed.starts_with("* ")
             {
-                ocr_lines[target_idx].text = format!("• {trimmed}");
+                ocr_lines[target_idx].text = format!("• {cleaned_body}");
                 if let Some(first_w) = ocr_lines[target_idx].words.first_mut() {
-                    if !first_w.text.starts_with('•') {
-                        first_w.text = format!("• {}", first_w.text);
+                    let wt = first_w.text.trim_start();
+                    if matches!(wt, "." | ":" | "·" | "•") && ocr_lines[target_idx].words.len() > 1
+                    {
+                        ocr_lines[target_idx].words.remove(0);
+                    }
+                }
+                if let Some(first_w) = ocr_lines[target_idx].words.first_mut() {
+                    let wt = first_w
+                        .text
+                        .trim_start()
+                        .trim_start_matches(['.', ':', '·'])
+                        .trim_start();
+                    if !wt.starts_with('•') {
+                        first_w.text = format!("• {wt}");
                     }
                 }
             }
@@ -1039,11 +1061,41 @@ fn coalesce_bullet_markers_and_normalize_prefixes(ocr_lines: &mut Vec<OcrLine>) 
         });
     }
 
-    // Normalize leading `:Capital` or `.Capital` OCR bullet confusions (`•` -> `:` or `.`)
+    // Normalize leading `:Capital`, `.Capital`, or `• . Capital` OCR bullet confusions
     // back to canonical `"• Capital"` list items, while never mutating math formulas (`=`, `|`).
     for line in ocr_lines.iter_mut() {
         let trimmed = line.text.trim_start();
         if looks_like_math_expression(trimmed) {
+            continue;
+        }
+        if let Some(after_bullet) = trimmed.strip_prefix('•') {
+            let after_ws = after_bullet.trim_start();
+            if let Some(after_punct) = after_ws
+                .strip_prefix('.')
+                .or_else(|| after_ws.strip_prefix(':'))
+                .or_else(|| after_ws.strip_prefix('·'))
+            {
+                let rest_t = after_punct.trim_start();
+                if rest_t.chars().next().is_some_and(|c| c.is_alphanumeric()) {
+                    line.text = format!("• {rest_t}");
+                    if line.words.len() >= 2 && matches!(line.words[1].text.trim(), "." | ":" | "·")
+                    {
+                        line.words.remove(1);
+                    }
+                    if let Some(fw) = line.words.first_mut() {
+                        let cleaned = fw
+                            .text
+                            .trim_start()
+                            .trim_start_matches('•')
+                            .trim_start()
+                            .trim_start_matches(['.', ':', '·'])
+                            .trim_start();
+                        if !cleaned.is_empty() {
+                            fw.text = format!("• {cleaned}");
+                        }
+                    }
+                }
+            }
             continue;
         }
         let rest_opt = if let Some(after) = trimmed.strip_prefix(':') {

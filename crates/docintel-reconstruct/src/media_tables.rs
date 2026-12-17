@@ -421,9 +421,11 @@ pub fn detect_and_crop_page_diagrams_aligned(
                 return true;
             };
             let is_flowchart_under_figure_caption = figure_caption_ir_boxes.iter().any(|cap| {
-                let above_cap = blk.bbox.y1 <= cap.y0 + 0.025
-                    && cap.y0 - blk.bbox.y1 <= 0.14
-                    && blk.bbox.y0 >= (cap.y0 - 0.60).max(0.0);
+                // Any Table node grid sitting in the figure corridor above a Figure/Diagram/Chart
+                // caption (even tall multi-tier flowcharts spanning up to 65% of page height like
+                // Figure 1.8) with NO intervening full-width prose paragraph is part of that diagram.
+                let above_cap =
+                    blk.bbox.y1 <= cap.y0 + 0.025 && blk.bbox.y0 >= (cap.y0 - 0.65).max(0.0);
                 if !above_cap {
                     return false;
                 }
@@ -697,10 +699,17 @@ pub fn detect_and_crop_page_diagrams_aligned(
             )?;
             let w = bbox.width();
             let h = bbox.height();
+            let above_any_caption = caption_boxes
+                .iter()
+                .any(|cap| bbox.y1 <= cap.y0 + 0.02 && bbox.y0 >= (cap.y0 - 0.65).max(0.0));
             let is_edge_sliver = (w < 0.035 && h > 0.35)
                 || (w < 0.085 && h > w * 2.4)
                 || (h < 0.015 && w > 0.55)
                 || (h < 0.028 && w < 0.35 && (bbox.y0 >= 0.84 || bbox.y1 <= 0.10))
+                || (!above_any_caption
+                    && h <= 0.085
+                    && w >= 0.38
+                    && (bbox.y0 >= 0.87 || bbox.y1 <= 0.09))
                 || (h <= 0.05 && w >= 0.45 && (bbox.y0 >= 0.93 || bbox.y1 <= 0.07))
                 || (w <= 0.05 && h >= 0.45 && (bbox.x0 <= 0.07 || bbox.x1 >= 0.93));
             let standard_size =
@@ -826,6 +835,42 @@ pub fn detect_and_crop_page_diagrams_aligned(
                 }
             }
         }
+    }
+
+    // Deduplicate/union any overlapping `merged_boxes` (including caption-fallback boxes)
+    // so a multi-part flowchart (e.g. Page 13 Figure 1.8) is emitted ONCE, never duplicated!
+    if merged_boxes.len() >= 2 {
+        let mut deduped: Vec<NormalizedBBox> = Vec::with_capacity(merged_boxes.len());
+        for cand in merged_boxes {
+            if let Some(existing) = deduped.iter_mut().find(|e| {
+                let ix0 = e.x0.max(cand.x0);
+                let iy0 = e.y0.max(cand.y0);
+                let ix1 = e.x1.min(cand.x1);
+                let iy1 = e.y1.min(cand.y1);
+                if ix1 <= ix0 || iy1 <= iy0 {
+                    return false;
+                }
+                let inter = (ix1 - ix0) * (iy1 - iy0);
+                let min_area = (e.width() * e.height())
+                    .min(cand.width() * cand.height())
+                    .max(1e-6);
+                e.iou(&cand) >= 0.30 || (inter / min_area) >= 0.55
+            }) {
+                if let Ok(u) = NormalizedBBox::new(
+                    existing.x0.min(cand.x0),
+                    existing.y0.min(cand.y0),
+                    existing.x1.max(cand.x1),
+                    existing.y1.max(cand.y1),
+                ) {
+                    if !is_full_page_scan_bbox(&u) {
+                        *existing = u;
+                    }
+                }
+            } else {
+                deduped.push(cand);
+            }
+        }
+        merged_boxes = deduped;
     }
 
     let mut preserved = Vec::new();

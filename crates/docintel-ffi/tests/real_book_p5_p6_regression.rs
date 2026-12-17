@@ -76,8 +76,17 @@ fn real_book_pages_5_and_6_clean_digital_regression() -> Result<(), Box<dyn std:
     let limits = ResourceLimits::for_tier(docintel_types::DeviceTier::HighSpecDesktop);
     let cancel = CancelToken::new();
 
-    // Test Pages 2 (idx 1), 4 (idx 3), 5 (idx 4), and 6 (idx 5).
-    for &page_idx in &[1u32, 3u32, 4u32, 5u32] {
+    // Test Pages 2 (idx 1), 4 (idx 3), 5 (idx 4), 6 (idx 5), 13 (idx 12), 16 (idx 15), 20 (idx 19).
+    let target_pages: Vec<u32> = if let Ok(raw) = std::env::var("DOCINTEL_TEST_PAGES") {
+        raw.split(',')
+            .filter_map(|s| s.trim().parse::<u32>().ok())
+            .filter(|&p| p >= 1)
+            .map(|p| p - 1)
+            .collect()
+    } else {
+        vec![1u32, 3u32, 4u32, 5u32, 12u32, 15u32, 19u32]
+    };
+    for &page_idx in &target_pages {
         let page_num = page_idx + 1;
         let ocr_res = ocr_pdf_page(
             pdf_str.clone(),
@@ -194,6 +203,22 @@ fn real_book_pages_5_and_6_clean_digital_regression() -> Result<(), Box<dyn std:
                 ocr_res.mean_confidence >= 0.87,
                 "Page 6 mean confidence regressed below 0.87: {:.3}",
                 ocr_res.mean_confidence
+            );
+        }
+
+        if page_num == 13 {
+            assert!(
+                inspect.blocks.iter().any(|b| {
+                    b.text_preview.contains("ML system design interviews")
+                        && format!("{:?}", b.kind) == "HeaderFooter"
+                }),
+                "Page 13 running footer must be split out as HeaderFooter, never merged into item 2"
+            );
+        }
+        if page_num == 20 {
+            assert!(
+                !ocr_res.full_text.contains("• . ") && !ocr_res.full_text.contains("• : "),
+                "Page 20 must have zero `• . ` or `• : ` double-bullet-punctuation artifacts"
             );
         }
 

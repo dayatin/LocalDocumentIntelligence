@@ -2009,6 +2009,7 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
       clearError: true,
       clearInspection: true,
       clearHighlightedBlock: true,
+      clearOcrStatusMessage: !state.isRunningOcr,
     );
     await _renderActivePage(epoch);
     if (epoch == _renderEpoch && activeMode == ViewerCanvasMode.enhancedScan) {

@@ -477,9 +477,17 @@ fn resolve_block_presentation_with_text(
                         "•".to_string()
                     }
                 });
-            let content = parsed
+            let raw_content = parsed
                 .map(|m| m.content_text)
                 .unwrap_or_else(|| plain.trim().to_string());
+            // Strip stray OCR bullet-confusion leading punctuation (`. `, `: `, `· `) after list marker.
+            let content = raw_content
+                .strip_prefix(". ")
+                .or_else(|| raw_content.strip_prefix(": "))
+                .or_else(|| raw_content.strip_prefix("· "))
+                .map(|s| s.trim_start().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(raw_content);
             let body_role = base_role.with_style(false, base_role.is_italic());
             let font_size_pt = typo
                 .map(|t| t.block_style.font_size_pt)

@@ -1205,15 +1205,26 @@ fn apply_clean_digital_quality_gate(
             ));
         } else if strategy != ReconstructionStrategy::FullyEditable {
             // Region-level adaptive recovery: preserve individual severely degraded/garbled
-            // text blocks in-place as crisp `#FFFFFF` Stream-A raster crops so accurate paragraphs,
-            // headings, and tables on the same page remain 100% selectable digital text.
+            // text blocks in-place as crisp `#FFFFFF` Stream-A raster crops strictly clamped
+            // away from neighboring clean digital blocks so adjacent lines are never clipped
+            // or duplicated (`Page 16`, `Page 20`).
             let region_conf_thresh = match strategy {
-                ReconstructionStrategy::FidelityFirst => 0.72,
-                ReconstructionStrategy::BalancedReconstruction => 0.52,
+                ReconstructionStrategy::FidelityFirst => 0.68,
+                ReconstructionStrategy::BalancedReconstruction => 0.45,
                 ReconstructionStrategy::FullyEditable => 0.0,
             };
-            let mut preserved_regions = 0usize;
-            for blk in &mut page.blocks {
+            let neighbor_boxes: Vec<(usize, NormalizedBBox, f32)> = page
+                .blocks
+                .iter()
+                .enumerate()
+                .filter(|(_, b)| {
+                    !matches!(b.kind, BlockKind::Figure { .. }) && b.confidence.value() >= 0.48
+                })
+                .map(|(i, b)| (i, b.bbox, b.confidence.value()))
+                .collect();
+
+            let mut drop_indices: Vec<usize> = Vec::new();
+            for (blk_idx, blk) in page.blocks.iter_mut().enumerate() {
                 if !matches!(
                     blk.kind,
                     BlockKind::Paragraph { .. }
@@ -1235,8 +1246,8 @@ fn apply_clean_digital_quality_gate(
                 let is_garbled_region = (tokens.len() >= 3
                     && single_letter_toks * 100 / tokens.len() >= 35)
                     || (tokens.len() >= 8
-                        && blk.confidence.value() < 0.78
-                        && single_letter_toks * 100 / tokens.len() >= 18)
+                        && blk.confidence.value() < 0.72
+                        && single_letter_toks * 100 / tokens.len() >= 22)
                     || (tokens.len() == 1
                         && txt.trim().chars().count() <= 2
                         && blk.bbox.width() >= 0.35);
@@ -1245,15 +1256,45 @@ fn apply_clean_digital_quality_gate(
                     continue;
                 }
 
-                let crop_box = to_img_box(blk.bbox);
+                // Clamp strictly away from overlapping neighboring digital blocks in IR space
+                // so preserved crops never slice into headings above or duplicate lines below.
+                let mut clamped_y0 = blk.bbox.y0;
+                let mut clamped_y1 = blk.bbox.y1;
+                let blk_yc = (clamped_y0 + clamped_y1) * 0.5;
+                for &(other_idx, ob, _) in &neighbor_boxes {
+                    if other_idx == blk_idx {
+                        continue;
+                    }
+                    let h_ov = (blk.bbox.x1.min(ob.x1) - blk.bbox.x0.max(ob.x0)).max(0.0);
+                    if h_ov < blk.bbox.width().min(ob.width()) * 0.25 {
+                        continue;
+                    }
+                    if ob.y0 < blk_yc && ob.y1 > clamped_y0 - 0.002 {
+                        clamped_y0 = clamped_y0.max(ob.y1 + 0.002);
+                    }
+                    if ob.y1 > blk_yc && ob.y0 < clamped_y1 + 0.002 {
+                        clamped_y1 = clamped_y1.min(ob.y0 - 0.002);
+                    }
+                }
+                if clamped_y1 <= clamped_y0 + 0.010 {
+                    // Entirely redundant garbled overlap between cleaner neighboring blocks: drop it.
+                    drop_indices.push(blk_idx);
+                    continue;
+                }
+                let Ok(clamped_ir_box) =
+                    NormalizedBBox::new(blk.bbox.x0, clamped_y0, blk.bbox.x1, clamped_y1)
+                else {
+                    continue;
+                };
+                let crop_box = to_img_box(clamped_ir_box);
                 let padded = NormalizedBBox::new(
-                    (crop_box.x0 - 0.006).clamp(0.0, 0.99),
-                    (crop_box.y0 - 0.004).clamp(0.0, 0.99),
-                    (crop_box.x1 + 0.006).clamp(0.01, 1.0),
-                    (crop_box.y1 + 0.004).clamp(0.01, 1.0),
+                    (crop_box.x0 - 0.004).clamp(0.0, 0.99),
+                    crop_box.y0.clamp(0.0, 0.99),
+                    (crop_box.x1 + 0.004).clamp(0.01, 1.0),
+                    crop_box.y1.clamp(0.01, 1.0),
                 );
                 if let Ok(pb) = padded {
-                    if pb.width() >= 0.05 && pb.height() >= 0.012 {
+                    if pb.width() >= 0.05 && pb.height() >= 0.010 {
                         if let Ok(cropped) = crop_image_to_bounds(diag_img, &pb, cancel) {
                             let restored = restore_diagram_figure(
                                 &cropped,
@@ -1265,19 +1306,26 @@ fn apply_clean_digital_quality_gate(
                             if let Ok(png) = encode_image_bytes(&restored, ImageFormatKind::Png, 95)
                             {
                                 if let Ok(blob) = store.put_bytes(&png, limits) {
+                                    blk.bbox = clamped_ir_box;
                                     blk.kind = BlockKind::Figure {
                                         blob_ref: format!("sha256:{}", blob.sha256),
                                     };
                                     blk.lines.clear();
                                     blk.provenance = Provenance::InferredLayout;
-                                    preserved_regions += 1;
                                 }
                             }
                         }
                     }
                 }
             }
-            let _ = preserved_regions;
+            if !drop_indices.is_empty() {
+                let mut idx = 0usize;
+                page.blocks.retain(|_| {
+                    let keep = !drop_indices.contains(&idx);
+                    idx += 1;
+                    keep
+                });
+            }
         }
     }
 

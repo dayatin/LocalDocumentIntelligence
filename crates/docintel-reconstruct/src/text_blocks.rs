@@ -554,6 +554,67 @@ fn reconstruct_page_blocks(
     let mut blocks = std::mem::take(&mut page.blocks);
     blocks.sort_by_key(|b| b.reading_order);
 
+    // 0. Split trailing running margin bar (e.g. `"A framework for ML system design interviews | 13"`)
+    // if OCR layout merged it as the last line of a bottom-of-page paragraph or list item.
+    if config.detect_headers_footers {
+        let mut split_blocks = Vec::with_capacity(blocks.len() + 2);
+        for mut blk in blocks {
+            let mut extracted_footer: Option<BlockIr> = None;
+            if blk.bbox.y1 >= 0.86 && blk.lines.len() >= 2 {
+                if let Some(last_line) = blk.lines.last() {
+                    let last_txt = last_line.plain_text();
+                    if last_line.bbox.y0 >= 0.84
+                        && looks_like_running_margin_bar(&last_txt)
+                        && last_txt.split_whitespace().count() <= 14
+                    {
+                        if let Some(footer_line) = blk.lines.pop() {
+                            let footer_spans = footer_line.spans.clone();
+                            let footer_bbox = footer_line.bbox;
+                            let footer_conf = mean_span_confidence(&footer_spans, blk.confidence)?;
+                            // Rebuild parent block's flat spans & bbox without the detached footer line.
+                            let remaining_spans = spans_from_text_lines(&blk.lines);
+                            if !remaining_spans.is_empty() {
+                                if let Ok(rem_bbox) = union_text_span_boxes(&remaining_spans) {
+                                    blk.bbox = rem_bbox;
+                                }
+                                match &mut blk.kind {
+                                    BlockKind::Paragraph { spans }
+                                    | BlockKind::ListItem { spans, .. }
+                                    | BlockKind::Heading { spans, .. } => {
+                                        *spans = remaining_spans;
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            extracted_footer = Some(BlockIr {
+                                reading_order: blk.reading_order.saturating_add(1),
+                                bbox: footer_bbox,
+                                confidence: footer_conf,
+                                provenance: if config.mark_inferred_layout_blocks {
+                                    Provenance::InferredLayout
+                                } else {
+                                    blk.provenance
+                                },
+                                kind: BlockKind::HeaderFooter {
+                                    is_header: false,
+                                    spans: footer_spans,
+                                },
+                                lines: vec![footer_line],
+                            });
+                            stats.headers_footers_tagged =
+                                stats.headers_footers_tagged.saturating_add(1);
+                        }
+                    }
+                }
+            }
+            split_blocks.push(blk);
+            if let Some(ftr) = extracted_footer {
+                split_blocks.push(ftr);
+            }
+        }
+        blocks = split_blocks;
+    }
+
     // 1. Header/Footer margin classification.
     if config.detect_headers_footers {
         for blk in &mut blocks {
