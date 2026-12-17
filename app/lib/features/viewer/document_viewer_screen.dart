@@ -4101,7 +4101,7 @@ class _ProcessingInspectorPanel extends StatelessWidget {
                                   ViewerCanvasMode.cleanDigital =>
                                     'Clean #FFFFFF Digital View active',
                                   ViewerCanvasMode.enhancedScan =>
-                                    'Enhanced #FFFFFF Stream A active',
+                                    'Enhanced #FFFFFF (MRC) active',
                                   ViewerCanvasMode.originalScan =>
                                     'Local OCR complete (${viewState.lastOcrPageResult!.engineId})',
                                 },
@@ -4595,6 +4595,60 @@ class _ProcessingInspectorPanel extends StatelessWidget {
                     style:
                         text.labelMedium?.copyWith(fontWeight: FontWeight.w600),
                   ),
+                  if (inspection != null &&
+                      !(!ocrCompletedForPage &&
+                          inspection.blocks.isNotEmpty &&
+                          inspection.blocks.every(
+                            (FfiInspectorOverlayBlock b) =>
+                                b.kind == FfiInspectorBlockKind.figure &&
+                                b.textPreview.startsWith('Scanned page'),
+                          ))) ...<Widget>[
+                    const SizedBox(height: 4),
+                    Builder(
+                      builder: (BuildContext context) {
+                        final ViewerPageStructureCounts counts =
+                            viewState.structureCounts;
+                        Widget buildCountPill(Key key, String label) {
+                          return Container(
+                            key: key,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
+                              color: colors.surfaceContainerHighest,
+                              borderRadius: BorderRadius.circular(
+                                AppTokens.radiusSm,
+                              ),
+                            ),
+                            child: Text(
+                              label,
+                              style: text.labelSmall,
+                            ),
+                          );
+                        }
+
+                        return Wrap(
+                          spacing: AppTokens.spaceXs,
+                          runSpacing: 4,
+                          children: <Widget>[
+                            buildCountPill(
+                              const Key('inspector-figure-count-chip'),
+                              'Figures ${counts.figureCount}',
+                            ),
+                            buildCountPill(
+                              const Key('inspector-paragraph-count-chip'),
+                              'Paragraphs ${counts.paragraphCount}',
+                            ),
+                            buildCountPill(
+                              const Key('inspector-line-count-chip'),
+                              'Lines ${counts.lineCount}',
+                            ),
+                          ],
+                        );
+                      },
+                    ),
+                  ],
                   Row(
                     children: <Widget>[
                       Expanded(

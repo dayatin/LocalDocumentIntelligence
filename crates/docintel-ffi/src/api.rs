@@ -5337,6 +5337,12 @@ pub fn ocr_pdf_page(
             &limits,
             &cancel,
         );
+        ocr_bridge::reconcile_ocr_blocks_with_visual_overlays(&mut post_deskew_res, &diag, None);
+        ocr_bridge::reconcile_ocr_blocks_with_visual_overlays(
+            &mut page_res,
+            &diag,
+            Some(&dual.geometry_transform),
+        );
         drop(stream_a);
         ocr_bridge::put_cached_page_artifacts(
             src_path,
@@ -5522,7 +5528,7 @@ pub fn inspect_ocr_pipeline_diagnostics(
             ep_pref,
             ..OcrOptions::default()
         };
-        let (post_deskew_res, source_res, raw_regions) = if let Some(ref ocr_engine) =
+        let (mut post_deskew_res, mut source_res, raw_regions) = if let Some(ref ocr_engine) =
             ocr_engine_opt
         {
             let (raw_page_res, raw_regions) =
@@ -5637,6 +5643,12 @@ pub fn inspect_ocr_pipeline_diagnostics(
             Some(&models_dir),
             &limits,
             &cancel,
+        );
+        ocr_bridge::reconcile_ocr_blocks_with_visual_overlays(&mut post_deskew_res, &diag, None);
+        ocr_bridge::reconcile_ocr_blocks_with_visual_overlays(
+            &mut source_res,
+            &diag,
+            Some(&dual.geometry_transform),
         );
         drop(stream_a);
         let json_out = diag.to_json_pretty()?;
@@ -5911,20 +5923,26 @@ pub fn render_enhanced_scan_page(
             }
         }
 
+        let (mrc_image, background_rgb, _mrc_rep) =
+            docintel_core::pdf_ocr::apply_mrc_to_aligned_page(&stream_a, &cancel)?;
+        drop(stream_a);
+
         let searchable_pdf_path = if let Some(dst_str) = dst_searchable_pdf_path
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            let rgb_bytes = image_buffer_to_rgb8(&stream_a);
-            let pdf_bytes = build_searchable_pdf_from_rgb_pages(
-                &[SearchableRasterPage {
-                    rgb_bytes: &rgb_bytes,
-                    width_px: stream_a.width,
-                    height_px: stream_a.height,
+            let rgb_bytes = image_buffer_to_rgb8(&mrc_image);
+            let pdf_bytes = docintel_core::pdf::build_searchable_mrc_pdf_from_pages(
+                &[docintel_core::pdf::SearchableMrcPage {
+                    composited_rgb: &rgb_bytes,
+                    background_rgb,
+                    width_px: mrc_image.width,
+                    height_px: mrc_image.height,
                     dpi: eff_dpi as f32,
                     words: &pdf_words,
                 }],
+                docintel_core::pdf::RasterImageCompression::Flate,
                 &cancel,
             )?;
             let dst = Path::new(dst_str);
@@ -5934,9 +5952,9 @@ pub fn render_enhanced_scan_page(
             None
         };
 
-        // Scale Stream A to fit requested viewer dimensions cleanly and pack RGBA8.
-        let src_w = stream_a.width.max(1);
-        let src_h = stream_a.height.max(1);
+        // Scale MRC Stream A to fit requested viewer dimensions cleanly and pack RGBA8.
+        let src_w = mrc_image.width.max(1);
+        let src_h = mrc_image.height.max(1);
         let max_w = max_width_px.max(64);
         let max_h = max_height_px.max(64);
         let scale = f32::min(max_w as f32 / src_w as f32, max_h as f32 / src_h as f32).min(1.0);
@@ -5944,10 +5962,10 @@ pub fn render_enhanced_scan_page(
         let dst_h = ((src_h as f32 * scale).round() as u32).clamp(1, max_h);
         limits.validate_image_dimensions(dst_w, dst_h)?;
         let preview_buf = if dst_w == src_w && dst_h == src_h {
-            stream_a
+            mrc_image
         } else {
             scale_document_image(
-                &stream_a,
+                &mrc_image,
                 &ScalingConfig {
                     target_width: dst_w,
                     target_height: dst_h,

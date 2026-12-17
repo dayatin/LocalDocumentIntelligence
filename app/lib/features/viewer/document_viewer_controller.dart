@@ -1131,6 +1131,19 @@ enum ViewerInspectorTab {
   annotations,
 }
 
+/// Accurate page-level structural counts reconciled across emitted blocks and diagnostics (`18.2.1`).
+class ViewerPageStructureCounts {
+  const ViewerPageStructureCounts({
+    required this.figureCount,
+    required this.paragraphCount,
+    required this.lineCount,
+  });
+
+  final int figureCount;
+  final int paragraphCount;
+  final int lineCount;
+}
+
 /// Immutable UI state for [DocumentViewerScreen].
 class DocumentViewerState {
   const DocumentViewerState({
@@ -1307,6 +1320,79 @@ class DocumentViewerState {
 
   int get pageCount =>
       isImageDocument ? (previewImage != null ? 1 : 0) : (document?.pageCount ?? 0);
+
+  /// Reconciled `Figures`, `Paragraphs`, and `Lines` counts matching emitted inspector/diagnostic blocks (`18.2.1`).
+  ViewerPageStructureCounts get structureCounts {
+    final FfiPageProcessingInspection? inspection = pageInspection;
+    final ViewerOcrDiagnostics? diag = pipelineDiagnostics;
+    final FfiOcrPageResult? ocr = lastOcrPageResult;
+
+    int figCount = 0;
+    int paraCount = 0;
+    int inspectionLineSum = 0;
+    if (inspection != null) {
+      for (final FfiInspectorOverlayBlock blk in inspection.blocks) {
+        final bool isPendingScan = blk.kind == FfiInspectorBlockKind.figure &&
+            (blk.textPreview.startsWith('Scanned page') ||
+                blk.textPreview.startsWith('Raster/scan'));
+        if (isPendingScan) {
+          continue;
+        }
+        if (blk.kind == FfiInspectorBlockKind.figure) {
+          figCount += 1;
+        } else {
+          paraCount += 1;
+          final int splitLines = blk.textPreview
+              .split('\n')
+              .where((String s) => s.trim().isNotEmpty)
+              .length;
+          inspectionLineSum += splitLines > 0 ? splitLines : 1;
+        }
+      }
+    }
+    if (diag != null) {
+      final int diagFigs = diag.overlays
+          .where((ViewerDiagnosticOverlay ov) => ov.isFigureRole)
+          .length;
+      if (diagFigs > figCount) {
+        figCount = diagFigs;
+      }
+    }
+
+    int ocrLineSum = 0;
+    if (ocr != null &&
+        ocr.pageIndex == currentPageIndex &&
+        ocr.blocks.isNotEmpty) {
+      for (final FfiOcrBlock blk in ocr.blocks) {
+        if (DocumentViewerController.isOcrBlockInsideFigure(blk, diag)) {
+          continue;
+        }
+        final int blkLines = blk.text
+            .split('\n')
+            .where((String s) => s.trim().isNotEmpty)
+            .length;
+        ocrLineSum += blkLines > 0 ? blkLines : 1;
+      }
+    }
+    final int diagOcrLines = diag == null
+        ? 0
+        : diag.overlays
+            .where((ViewerDiagnosticOverlay ov) => ov.isOcrLineRole)
+            .length;
+
+    int lineCount = inspectionLineSum;
+    if (ocrLineSum > lineCount) {
+      lineCount = ocrLineSum;
+    }
+    if (diagOcrLines > lineCount) {
+      lineCount = diagOcrLines;
+    }
+    return ViewerPageStructureCounts(
+      figureCount: figCount,
+      paragraphCount: paraCount,
+      lineCount: lineCount,
+    );
+  }
 
   ViewerInspectorTab? get activeRightTab {
     if (showAnnotationsPanel) {
@@ -3018,9 +3104,18 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
         rawJson,
         fallbackPageIndex: targetPage,
       );
+      final FfiOcrPageResult? ocrForPage = state.lastOcrPageResult;
+      final FfiPageProcessingInspection? syncedInspection =
+          (parsed != null &&
+                  ocrForPage != null &&
+                  ocrForPage.pageIndex == targetPage &&
+                  state.pageInspection != null)
+              ? buildLiveInspectionFromOcr(ocrForPage, diagnostics: parsed)
+              : state.pageInspection;
       state = state.copyWith(
         isLoadingDiagnostics: false,
         pipelineDiagnostics: parsed,
+        pageInspection: syncedInspection,
       );
       return parsed;
     } catch (_) {
@@ -3150,6 +3245,7 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
       return null;
     }
     final int targetPage = state.currentPageIndex;
+    final ViewerCanvasMode preOcrMode = state.canvasMode;
     state = state.copyWith(
       isRunningOcr: true,
       showInspector: true,
@@ -3194,7 +3290,10 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
         _lastReconstructModelsDir = modelsDir;
       }
       final FfiPageProcessingInspection liveInspection =
-          buildLiveInspectionFromOcr(res);
+          buildLiveInspectionFromOcr(
+        res,
+        diagnostics: state.pipelineDiagnostics,
+      );
       state = state.copyWith(
         isRunningOcr: false,
         lastOcrPageResult: res,
@@ -3204,13 +3303,24 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
             : 'OCR completed with 0 text blocks (${res.engineId}).',
       );
       if (chars > 0) {
-        await _refreshCleanDigitalPageImage(
-          epoch: completedEpoch,
-          pageIndex: completedPage,
-          modelsDir: modelsDir,
-          languages: _lastReconstructLanguages,
-          activateView: true,
-        );
+        if (preOcrMode == ViewerCanvasMode.enhancedScan) {
+          await _refreshEnhancedScanPageImage(
+            epoch: completedEpoch,
+            pageIndex: completedPage,
+            modelsDir: modelsDir,
+            languages: _lastReconstructLanguages,
+            dpi: dpi,
+            activateView: true,
+          );
+        } else {
+          await _refreshCleanDigitalPageImage(
+            epoch: completedEpoch,
+            pageIndex: completedPage,
+            modelsDir: modelsDir,
+            languages: _lastReconstructLanguages,
+            activateView: true,
+          );
+        }
       }
       if (completedEpoch == _renderEpoch &&
           (state.hasAnyDiagOverlayEnabled || state.showDiagTransformHud)) {
@@ -4128,17 +4238,61 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
     }
   }
 
-  /// Builds a live [FfiPageProcessingInspection] directly from an executed [FfiOcrPageResult]
-  /// so Inspector confidence/provenance chips update immediately after OCR completes (`5.1.3`).
-  static FfiPageProcessingInspection buildLiveInspectionFromOcr(
-    FfiOcrPageResult ocr,
+  /// Returns true when [blk]'s center lies inside an emitted diagnostic `figure` overlay
+  /// and is not an explicit figure/table caption (`18.2.1`).
+  static bool isOcrBlockInsideFigure(
+    FfiOcrBlock blk,
+    ViewerOcrDiagnostics? diagnostics,
   ) {
+    if (diagnostics == null) {
+      return false;
+    }
+    final List<ViewerDiagnosticOverlay> figOverlays = diagnostics.overlays
+        .where((ViewerDiagnosticOverlay ov) => ov.isFigureRole)
+        .toList(growable: false);
+    if (figOverlays.isEmpty) {
+      return false;
+    }
+    final String lower = blk.text.trim().toLowerCase();
+    if (lower.startsWith('figure ') ||
+        lower.startsWith('fig.') ||
+        lower.startsWith('fig ') ||
+        lower.startsWith('diagram ') ||
+        lower.startsWith('chart ') ||
+        lower.startsWith('table ')) {
+      return false;
+    }
+    final double cx = (blk.bbox.x0 + blk.bbox.x1) * 0.5;
+    final double cy = (blk.bbox.y0 + blk.bbox.y1) * 0.5;
+    return figOverlays.any((ViewerDiagnosticOverlay ov) {
+      return cx >= ov.x0 - 0.004 &&
+          cx <= ov.x1 + 0.004 &&
+          cy >= ov.y0 - 0.004 &&
+          cy <= ov.y1 + 0.004;
+    });
+  }
+
+  /// Builds a live [FfiPageProcessingInspection] directly from an executed [FfiOcrPageResult]
+  /// reconciled with optional [ViewerOcrDiagnostics] figure overlays (`5.1.3`, `18.2.1`).
+  static FfiPageProcessingInspection buildLiveInspectionFromOcr(
+    FfiOcrPageResult ocr, {
+    ViewerOcrDiagnostics? diagnostics,
+  }) {
+    final List<ViewerDiagnosticOverlay> figOverlays = diagnostics == null
+        ? const <ViewerDiagnosticOverlay>[]
+        : diagnostics.overlays
+            .where((ViewerDiagnosticOverlay ov) => ov.isFigureRole)
+            .toList(growable: false);
+
     final List<FfiInspectorOverlayBlock> overlayBlocks =
         <FfiInspectorOverlayBlock>[];
     int uncertainCount = 0;
     int handwritingCount = 0;
     for (int i = 0; i < ocr.blocks.length; i++) {
       final FfiOcrBlock blk = ocr.blocks[i];
+      if (isOcrBlockInsideFigure(blk, diagnostics)) {
+        continue;
+      }
       final String kLower = blk.kind.trim().toLowerCase();
       final FfiInspectorBlockKind kind = switch (kLower) {
         'heading' || 'title' => FfiInspectorBlockKind.heading,
@@ -4161,7 +4315,7 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
       final String preview = blk.text.trim();
       overlayBlocks.add(
         FfiInspectorOverlayBlock(
-          readingOrder: i,
+          readingOrder: overlayBlocks.length,
           kind: kind,
           provenance: FfiInspectorProvenance.recoveredOcr,
           confidence: blk.confidence,
@@ -4175,6 +4329,33 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
               preview.length > 96 ? '${preview.substring(0, 96)}…' : preview,
         ),
       );
+    }
+    for (final ViewerDiagnosticOverlay fig in figOverlays) {
+      final bool alreadyPresent = overlayBlocks.any(
+        (FfiInspectorOverlayBlock b) =>
+            b.kind == FfiInspectorBlockKind.figure &&
+            (b.x0 - fig.x0).abs() < 0.05 &&
+            (b.y0 - fig.y0).abs() < 0.05,
+      );
+      if (!alreadyPresent) {
+        overlayBlocks.add(
+          FfiInspectorOverlayBlock(
+            readingOrder: overlayBlocks.length,
+            kind: FfiInspectorBlockKind.figure,
+            provenance: FfiInspectorProvenance.recoveredDirect,
+            confidence: fig.confidence,
+            uncertain: false,
+            isHandwritten: false,
+            x0: fig.x0,
+            y0: fig.y0,
+            x1: fig.x1,
+            y1: fig.y1,
+            textPreview: fig.tag.isNotEmpty
+                ? '${fig.label} (${fig.tag})'
+                : 'Isolated figure (${fig.label})',
+          ),
+        );
+      }
     }
     if (uncertainCount == 0 && ocr.uncertainWordCount > 0) {
       uncertainCount = ocr.uncertainWordCount;

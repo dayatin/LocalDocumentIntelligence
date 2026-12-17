@@ -3084,4 +3084,121 @@ void main() {
     expect(find.byKey(const Key('viewer-diag-transform-hud')), findsNothing);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+      'DocumentViewerScreen reconciles accurate figure/paragraph/line counts and preserves Enhanced Scan (MRC) vs Clean Digital parity (18.2.1)',
+      (WidgetTester tester) async {
+    final _TestPdfViewerBackend backend = _TestPdfViewerBackend()
+      ..ocrEngineReady = true
+      ..simulateScannedPendingOcr = true
+      ..ocrBlocksOverride = <FfiOcrBlock>[
+        const FfiOcrBlock(
+          blockId: 'blk_inside_venn',
+          kind: 'Text',
+          text: 'Artificial Intelligence',
+          bbox: FfiNormalizedBox(x0: 0.22, y0: 0.50, x1: 0.48, y1: 0.58),
+          confidence: 0.96,
+          readingOrder: 0,
+          columnIndex: 0,
+          words: <FfiOcrWord>[],
+        ),
+        const FfiOcrBlock(
+          blockId: 'blk_caption',
+          kind: 'Caption',
+          text: 'Figure 1.1: The relationship between AI and ML',
+          bbox: FfiNormalizedBox(x0: 0.20, y0: 0.70, x1: 0.72, y1: 0.74),
+          confidence: 0.98,
+          readingOrder: 1,
+          columnIndex: 0,
+          words: <FfiOcrWord>[],
+        ),
+        const FfiOcrBlock(
+          blockId: 'blk_body',
+          kind: 'Text',
+          text: 'Discriminative models classify data.\nSecond line of paragraph.',
+          bbox: FfiNormalizedBox(x0: 0.12, y0: 0.77, x1: 0.88, y1: 0.87),
+          confidence: 0.97,
+          readingOrder: 2,
+          columnIndex: 0,
+          words: <FfiOcrWord>[],
+        ),
+      ];
+    tester.view.physicalSize = const Size(1440, 960);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    late ProviderContainer containerRef;
+    await tester.pumpWidget(
+      ProviderScope(
+        key: const ValueKey<String>('viewer-stage-18-2-1-parity'),
+        overrides: [
+          pdfViewerBackendProvider.overrideWithValue(backend),
+          rgbaImageDecoderProvider.overrideWithValue(_testSyncImageDecoder),
+          libraryWorkspaceDirOverrideProvider.overrideWithValue('C:/tmp/ws'),
+          modelsDirOverrideProvider.overrideWithValue('C:/tmp/models'),
+        ],
+        child: MaterialApp(
+          home: Scaffold(
+            body: Consumer(
+              builder: (BuildContext context, WidgetRef ref, Widget? _) {
+                containerRef = ProviderScope.containerOf(context);
+                return const DocumentViewerScreen(
+                  filePath: 'C:/docs/page2_parity.pdf',
+                  displayName: 'page2_parity.pdf',
+                  docId: 'doc-1821-1',
+                  workspaceDirPath: 'C:/tmp/ws',
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Switch to Enhanced Scan (MRC) first and open Inspector + Figures toggle so diagnostics load.
+    await tester.tap(find.byKey(const Key('viewer-canvas-mode-enhanced')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('viewer-toggle-inspector-button')));
+    await tester.pumpAndSettle();
+
+    final Finder figToggle =
+        find.byKey(const Key('inspector-diag-figures-toggle'));
+    await tester.ensureVisible(figToggle);
+    await tester.tap(figToggle);
+    await tester.pumpAndSettle();
+
+    // Run OCR Page while Enhanced Scan is active -> stays on Enhanced Scan (MRC) and shows accurate counts!
+    final Finder ocrBtn = find.byKey(const Key('inspector-ocr-page-button'));
+    await tester.ensureVisible(ocrBtn);
+    await tester.tap(ocrBtn);
+    await tester.pumpAndSettle();
+
+    final DocumentViewerState afterOcrEnh =
+        containerRef.read(documentViewerProvider);
+    expect(afterOcrEnh.canvasMode, ViewerCanvasMode.enhancedScan);
+    expect(find.text('Enhanced #FFFFFF (MRC) active'), findsOneWidget);
+
+    // Internal Venn label `Artificial Intelligence` is deduplicated against diagnostic Figure (0.14..0.72),
+    // leaving 1 Figure (`Fig 1`), 2 Paragraphs (caption + body), and 3 non-empty Lines!
+    expect(find.byKey(const Key('inspector-figure-count-chip')), findsOneWidget);
+    expect(find.text('Figures 1'), findsOneWidget);
+    expect(find.text('Paragraphs 2'), findsOneWidget);
+    expect(find.text('Lines 3'), findsOneWidget);
+    expect(find.textContaining('Artificial Intelligence'), findsNothing);
+    expect(find.textContaining('Figure 1.1:'), findsWidgets);
+
+    // Switch cleanly between Enhanced Scan (MRC) and Clean Digital; counts remain invariant.
+    await tester.tap(find.byKey(const Key('viewer-canvas-mode-clean')));
+    await tester.pumpAndSettle();
+    expect(
+      containerRef.read(documentViewerProvider).canvasMode,
+      ViewerCanvasMode.cleanDigital,
+    );
+    expect(find.text('Clean #FFFFFF Digital View active'), findsOneWidget);
+    expect(find.text('Figures 1'), findsOneWidget);
+    expect(find.text('Paragraphs 2'), findsOneWidget);
+    expect(find.text('Lines 3'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 }

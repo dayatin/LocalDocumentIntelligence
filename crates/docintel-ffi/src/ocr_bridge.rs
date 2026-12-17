@@ -23,6 +23,7 @@ use docintel_core::ocr::{
     TesseractOcrEngine,
 };
 use docintel_core::pdf::{PdfEngine, PdfHandle, PdfiumEngine, RenderRequest};
+use docintel_core::reconstruct::{is_figure_caption_text, is_full_page_scan_bbox};
 use docintel_models::{
     InstalledModelRecord, LocalModelCatalog, ModelPackageKind, ModelPackageTier,
 };
@@ -1240,6 +1241,100 @@ pub(crate) fn write_bytes_atomic(dst_path: &Path, bytes: &[u8]) -> DocIntelResul
     Ok(u64::try_from(bytes.len()).unwrap_or(u64::MAX))
 }
 
+/// Reconciles raw OCR blocks with emitted reconstructed `figure` overlays (`18.2.1`):
+/// suppresses internal diagram labels whose centers fall inside a detected non-full-page figure box
+/// (while preserving explicit figure captions) so Viewer inspector counts match emitted blocks.
+pub(crate) fn reconcile_ocr_blocks_with_visual_overlays(
+    page_res: &mut PageOcrResult,
+    diag: &OcrPipelineDiagnostics,
+    source_space_transform: Option<&PageGeometryTransform>,
+) {
+    let mut fig_boxes = Vec::new();
+    for ov in &diag.visual_overlays {
+        if ov.role != "figure" {
+            continue;
+        }
+        let Ok(raw_box) = docintel_types::NormalizedBBox::new(ov.x0, ov.y0, ov.x1, ov.y1) else {
+            continue;
+        };
+        let mapped_box = if let Some(tf) = source_space_transform {
+            PageGeometryTransform::map_bbox_with_matrix(raw_box, &tf.post_deskew_to_source_norm)
+                .unwrap_or(raw_box)
+        } else {
+            raw_box
+        };
+        if !is_full_page_scan_bbox(&mapped_box) {
+            fig_boxes.push(mapped_box);
+        }
+    }
+    if fig_boxes.is_empty() {
+        return;
+    }
+
+    let original_len = page_res.blocks.len();
+    page_res.blocks.retain(|blk| {
+        let block_text = blk
+            .lines
+            .iter()
+            .map(|l| l.text.trim())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        if is_figure_caption_text(&block_text) {
+            return true;
+        }
+        let cx = (blk.bbox.x0 + blk.bbox.x1) * 0.5;
+        let cy = (blk.bbox.y0 + blk.bbox.y1) * 0.5;
+        !fig_boxes.iter().any(|fb| {
+            cx >= fb.x0 - 0.004 && cx <= fb.x1 + 0.004 && cy >= fb.y0 - 0.004 && cy <= fb.y1 + 0.004
+        })
+    });
+
+    if page_res.blocks.len() != original_len {
+        for (idx, blk) in page_res.blocks.iter_mut().enumerate() {
+            blk.reading_order = u32::try_from(idx).unwrap_or(u32::MAX);
+        }
+    }
+}
+
+/// Summarizes `(figure_count, paragraph_count, line_count)` across OCR blocks + figure diagnostics (`18.2.1`).
+#[allow(dead_code)]
+pub(crate) fn summarize_page_structure_counts(
+    page_res: &PageOcrResult,
+    diag: &OcrPipelineDiagnostics,
+) -> (u32, u32, u32) {
+    let figure_count = u32::try_from(
+        diag.visual_overlays
+            .iter()
+            .filter(|ov| {
+                ov.role == "figure"
+                    && docintel_types::NormalizedBBox::new(ov.x0, ov.y0, ov.x1, ov.y1)
+                        .is_ok_and(|b| !is_full_page_scan_bbox(&b))
+            })
+            .count(),
+    )
+    .unwrap_or(u32::MAX);
+    let paragraph_count = u32::try_from(page_res.blocks.len()).unwrap_or(u32::MAX);
+    let ocr_line_sum: usize = page_res
+        .blocks
+        .iter()
+        .map(|b| {
+            b.lines
+                .iter()
+                .filter(|l| !l.text.trim().is_empty())
+                .count()
+                .max(1)
+        })
+        .sum();
+    let diag_line_cnt = diag
+        .visual_overlays
+        .iter()
+        .filter(|ov| ov.role == "ocr_line" || ov.role == "dbnet_polygon")
+        .count();
+    let line_count = u32::try_from(ocr_line_sum.max(diag_line_cnt)).unwrap_or(u32::MAX);
+    (figure_count, paragraph_count, line_count)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1370,6 +1465,114 @@ mod tests {
         assert!(get_cached_page_ocr(&sample_png, 0, &["en".to_string()]).is_none());
 
         let _ = fs::remove_dir_all(&tmp_dir);
+        Ok(())
+    }
+
+    #[test]
+    fn ocr_bridge_reconciles_figure_internal_labels_and_counts_accurately_18_2_1(
+    ) -> DocIntelResult<()> {
+        let conf = Confidence::new(0.97)?;
+        let mk_blk = |id: &str, ord: u32, text: &str, bbox: NormalizedBBox| OcrBlock {
+            block_id: id.to_string(),
+            kind: if is_figure_caption_text(text) {
+                OcrBlockKind::Caption
+            } else {
+                OcrBlockKind::Text
+            },
+            lines: vec![OcrLine {
+                text: text.to_string(),
+                words: vec![OcrWord {
+                    text: text.to_string(),
+                    bbox,
+                    confidence: conf,
+                    uncertain: false,
+                    handwriting_suspected: false,
+                    provenance: Provenance::RecoveredOcr,
+                }],
+                bbox,
+                confidence: conf,
+                reading_order: 0,
+                uncertain: false,
+            }],
+            bbox,
+            confidence: conf,
+            reading_order: ord,
+            column_index: 0,
+        };
+
+        let mut page_res = PageOcrResult {
+            page_index: PageIndex(0),
+            engine_id: "paddle_ort_v1".to_string(),
+            languages_applied: vec!["en".to_string()],
+            full_text:
+                "Artificial Intelligence Machine Learning Figure 1.1: AI and ML Body paragraph"
+                    .to_string(),
+            blocks: vec![
+                mk_blk(
+                    "b0",
+                    0,
+                    "Artificial Intelligence",
+                    NormalizedBBox::new(0.38, 0.10, 0.58, 0.13)?,
+                ),
+                mk_blk(
+                    "b1",
+                    1,
+                    "Machine Learning",
+                    NormalizedBBox::new(0.40, 0.16, 0.56, 0.19)?,
+                ),
+                mk_blk(
+                    "b2",
+                    2,
+                    "Figure 1.1: The relationship between AI and ML",
+                    NormalizedBBox::new(0.28, 0.34, 0.72, 0.37)?,
+                ),
+                mk_blk(
+                    "b3",
+                    3,
+                    "Discriminative models classify data.",
+                    NormalizedBBox::new(0.12, 0.42, 0.88, 0.48)?,
+                ),
+            ],
+            mean_confidence: conf,
+            uncertain_word_count: 0,
+            handwritten_word_count: 0,
+            tables: Vec::new(),
+            formulas: Vec::new(),
+            uncertainty_report: Default::default(),
+            provenance: Provenance::RecoveredOcr,
+            elapsed_ms: 12.0,
+        };
+        let mut diag = docintel_core::ocr::build_ocr_pipeline_diagnostics(
+            &page_res,
+            &[],
+            None,
+            None,
+            &[],
+            "post_deskew_pre_crop_norm",
+            None,
+        );
+        diag.visual_overlays
+            .push(docintel_core::ocr::DiagnosticOverlayBox {
+                label: "Fig 1".to_string(),
+                role: "figure".to_string(),
+                reading_order: 0,
+                x0: 0.24,
+                y0: 0.06,
+                x1: 0.74,
+                y1: 0.31,
+                confidence: 0.94,
+                tag: "visual_asset 300x210".to_string(),
+            });
+
+        reconcile_ocr_blocks_with_visual_overlays(&mut page_res, &diag, None);
+        assert_eq!(page_res.blocks.len(), 2);
+        assert!(page_res.blocks[0].lines[0].text.starts_with("Figure 1.1:"));
+        assert!(page_res.blocks[1].lines[0].text.contains("Discriminative"));
+
+        let (figs, paras, lines) = summarize_page_structure_counts(&page_res, &diag);
+        assert_eq!(figs, 1);
+        assert_eq!(paras, 2);
+        assert!(lines >= 2);
         Ok(())
     }
 }
