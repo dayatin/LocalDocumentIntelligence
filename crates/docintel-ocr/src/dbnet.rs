@@ -250,10 +250,14 @@ pub fn extract_dbnet_regions(
 
             let area = rect.width * rect.height;
             let perimeter = 2.0 * (rect.width + rect.height);
+            // Cap DBNet unclip expansion to <= 2.5% of map height (min 8px) so normal single
+            // text lines get full unclipping while accidental multi-line blobs can never
+            // explode by 100+ px across entire paragraphs or diagrams.
+            let max_expand = (map_h as f64 * 0.025).max(8.0);
             let expand = if config.unclip_ratio <= 1.001 || perimeter <= 1e-6 {
                 0.0
             } else {
-                (area * f64::from(config.unclip_ratio)) / perimeter
+                ((area * f64::from(config.unclip_ratio)) / perimeter).min(max_expand)
             };
 
             let unclipped_w = rect.width + 2.0 * expand;
@@ -416,7 +420,11 @@ pub fn split_multiline_dbnet_regions(
         horiz_heights = regions.iter().map(|r| r.bbox.height()).collect();
     }
     horiz_heights.sort_by(f32::total_cmp);
-    let median_h = horiz_heights[horiz_heights.len() / 2].max(0.008);
+    // Use the 25th-percentile height (not 50th) as the single-line reference so pages where
+    // half or more DBNet boxes accidentally merged 2-4 lines (e.g. dense book scans) do NOT
+    // poison the reference height and skip splitting!
+    let p25_idx = horiz_heights.len() / 4;
+    let median_h = horiz_heights[p25_idx].clamp(0.008, 0.032);
     let median_h_px = (median_h * img.height as f32).max(6.0);
 
     let img_w = img.width as usize;
@@ -443,15 +451,115 @@ pub fn split_multiline_dbnet_regions(
         }
     };
 
+    let find_bands_in_xrange = |sx0: usize,
+                                sx1: usize,
+                                y0: usize,
+                                y1: usize,
+                                ink_thresh: u8,
+                                max_single_h: usize,
+                                min_band_h: usize|
+     -> Option<(Vec<(usize, usize)>, f32)> {
+        let sw = sx1.saturating_sub(sx0);
+        let ch = y1.saturating_sub(y0);
+        if sw < 8 || ch < 12 {
+            return None;
+        }
+        let mut row_ink = vec![0.0f32; ch];
+        let mut peak_ink = 0.0f32;
+        for (ry, y) in (y0..y1).enumerate() {
+            let mut dark = 0u32;
+            for x in sx0..sx1 {
+                if pixel_luma(x, y) < ink_thresh {
+                    dark += 1;
+                }
+            }
+            let frac = dark as f32 / sw as f32;
+            row_ink[ry] = frac;
+            if frac > peak_ink {
+                peak_ink = frac;
+            }
+        }
+        if peak_ink < 0.015 {
+            return None;
+        }
+
+        let active_thresh = (peak_ink * 0.14).max(0.008);
+        let mut raw_bands: Vec<(usize, usize)> = Vec::new();
+        let mut in_band = false;
+        let mut b_start = 0usize;
+        for (ry, &ink) in row_ink.iter().enumerate() {
+            if ink >= active_thresh {
+                if !in_band {
+                    in_band = true;
+                    b_start = ry;
+                }
+            } else if in_band {
+                in_band = false;
+                raw_bands.push((b_start, ry - 1));
+            }
+        }
+        if in_band {
+            raw_bands.push((b_start, ch - 1));
+        }
+
+        let mut bands: Vec<(usize, usize)> = Vec::with_capacity(raw_bands.len());
+        for (s, e) in raw_bands {
+            if let Some(last) = bands.last_mut() {
+                let gap = s.saturating_sub(last.1 + 1);
+                let merged_h = e.saturating_sub(last.0) + 1;
+                if gap <= 1 && merged_h <= max_single_h {
+                    last.1 = e;
+                    continue;
+                }
+            }
+            bands.push((s, e));
+        }
+        bands.retain(|&(s, e)| (e - s + 1) >= min_band_h);
+        if bands.len() < 2 {
+            return None;
+        }
+
+        let mut worst_valley_ratio = 0.0f32;
+        for pair in bands.windows(2) {
+            let v_start = pair[0].1 + 1;
+            let v_end = pair[1].0;
+            if v_start >= v_end {
+                return None;
+            }
+            let min_valley = row_ink[v_start..v_end]
+                .iter()
+                .copied()
+                .fold(f32::INFINITY, f32::min);
+            let ratio = min_valley / peak_ink.max(1e-5);
+            if ratio > 0.26 {
+                return None;
+            }
+            worst_valley_ratio = worst_valley_ratio.max(ratio);
+        }
+        Some((bands, worst_valley_ratio))
+    };
+
     let mut split_any = false;
     let mut out: Vec<DetectedTextRegion> = Vec::with_capacity(regions.len() + 8);
 
     for reg in &regions {
         let h = reg.bbox.height();
         let w = reg.bbox.width();
-        let tall_candidate = (regions.len() >= 3 && h >= median_h * 1.55)
-            || (regions.len() < 3 && (h * img.height as f32) >= 28.0 && w > h * 1.8);
-        if !tall_candidate || w <= h * 1.10 || reg.angle_deg.abs() > 12.0 {
+        let px_w = w * img.width as f32;
+        let px_h = h * img.height as f32;
+        // Giant multi-paragraph / multi-line blobs (`>= 6%` page height and `>= 24px` wide)
+        // often have a 90° vertical rotating-calipers major axis or `h >= w`; always attempt
+        // horizontal-line valley splitting on them instead of feeding 15+ stacked lines to SVTR!
+        let is_giant_blob = h >= 0.06 && px_w >= 24.0 && px_h >= (median_h_px * 1.8).max(24.0);
+        let tall_candidate = is_giant_blob
+            || (regions.len() >= 3 && h >= median_h * 1.50)
+            || (regions.len() < 3 && px_h >= 28.0 && px_w >= 24.0);
+        // Normalize rotating-calipers angle modulo 180° so ±180° horizontal boxes are not skipped!
+        let tilt_deg = {
+            let a = reg.angle_deg.rem_euclid(180.0);
+            a.min(180.0 - a)
+        };
+        if !tall_candidate || (!is_giant_blob && (w <= h * 1.10 || tilt_deg > 15.0)) {
             out.push(*reg);
             continue;
         }
@@ -483,94 +591,49 @@ pub fn split_multiline_dbnet_regions(
             continue;
         }
         let ink_thresh = (((u32::from(min_l) + u32::from(max_l)) / 2).clamp(95, 215)) as u8;
-
-        let mut row_ink = vec![0.0f32; crop_h];
-        let mut peak_ink = 0.0f32;
-        for (ry, y) in (y0..y1).enumerate() {
-            let mut dark = 0u32;
-            for x in x0..x1 {
-                if pixel_luma(x, y) < ink_thresh {
-                    dark += 1;
-                }
-            }
-            let frac = dark as f32 / crop_w as f32;
-            row_ink[ry] = frac;
-            if frac > peak_ink {
-                peak_ink = frac;
-            }
-        }
-        if peak_ink < 0.015 {
-            out.push(*reg);
-            continue;
-        }
-
-        // Identify contiguous active ink bands separated by low-ink horizontal valleys.
-        let active_thresh = (peak_ink * 0.14).max(0.008);
-        let mut raw_bands: Vec<(usize, usize)> = Vec::new();
-        let mut in_band = false;
-        let mut b_start = 0usize;
-        for (ry, &ink) in row_ink.iter().enumerate() {
-            if ink >= active_thresh {
-                if !in_band {
-                    in_band = true;
-                    b_start = ry;
-                }
-            } else if in_band {
-                in_band = false;
-                raw_bands.push((b_start, ry - 1));
-            }
-        }
-        if in_band {
-            raw_bands.push((b_start, crop_h - 1));
-        }
-
-        // Merge tiny 1px breaks inside a single line (e.g., dot on 'i' or thin serif)
-        // only when the merged band still stays within normal single-line height.
         let max_single_h = (median_h_px * 1.28).max(12.0) as usize;
-        let mut bands: Vec<(usize, usize)> = Vec::with_capacity(raw_bands.len());
-        for (s, e) in raw_bands {
-            if let Some(last) = bands.last_mut() {
-                let gap = s.saturating_sub(last.1 + 1);
-                let merged_h = e.saturating_sub(last.0) + 1;
-                if gap <= 1 && merged_h <= max_single_h {
-                    last.1 = e;
-                    continue;
-                }
-            }
-            bands.push((s, e));
-        }
-
-        // Keep only bands tall enough to be real text lines (filter out stray 1-2px noise).
         let min_band_h = ((median_h_px * 0.32).round() as usize).max(4);
-        bands.retain(|&(s, e)| (e - s + 1) >= min_band_h);
 
-        // Require >= 2 bands separated by a genuine low-ink valley.
-        if bands.len() < 2 {
+        // Try full-width horizontal projection first; if slight page curvature/skew bridged
+        // the full-width valley, fall back to 3 horizontal strips (left/middle/right) where
+        // local tilt is < 1px.
+        let chosen_bands =
+            find_bands_in_xrange(x0, x1, y0, y1, ink_thresh, max_single_h, min_band_h)
+                .map(|(b, _)| b)
+                .or_else(|| {
+                    if crop_w < 48 {
+                        return None;
+                    }
+                    let strips = [
+                        (x0, x0 + (crop_w * 2) / 5),
+                        (x0 + (crop_w * 3) / 10, x0 + (crop_w * 7) / 10),
+                        (x0 + (crop_w * 3) / 5, x1),
+                    ];
+                    let mut best: Option<(Vec<(usize, usize)>, f32)> = None;
+                    for (sx0, sx1) in strips {
+                        if let Some((b, v_ratio)) = find_bands_in_xrange(
+                            sx0,
+                            sx1,
+                            y0,
+                            y1,
+                            ink_thresh,
+                            max_single_h,
+                            min_band_h,
+                        ) {
+                            if best.as_ref().is_none_or(|(bb, bv)| {
+                                b.len() > bb.len() || (b.len() == bb.len() && v_ratio < *bv)
+                            }) {
+                                best = Some((b, v_ratio));
+                            }
+                        }
+                    }
+                    best.map(|(b, _)| b)
+                });
+
+        let Some(bands) = chosen_bands else {
             out.push(*reg);
             continue;
-        }
-
-        let mut valid_split = true;
-        for pair in bands.windows(2) {
-            let v_start = pair[0].1 + 1;
-            let v_end = pair[1].0;
-            if v_start >= v_end {
-                valid_split = false;
-                break;
-            }
-            let min_valley = row_ink[v_start..v_end]
-                .iter()
-                .copied()
-                .fold(f32::INFINITY, f32::min);
-            if min_valley > peak_ink * 0.20 {
-                valid_split = false;
-                break;
-            }
-        }
-        if !valid_split {
-            out.push(*reg);
-            continue;
-        }
+        };
 
         split_any = true;
         let h_inv = 1.0 / (img.height as f32);
@@ -1082,6 +1145,117 @@ mod tests {
         assert!(out[4].bbox.y1 <= out[5].bbox.y0 + 0.004);
         // Bottom short line tightened horizontally (~200/400 = 0.50)
         assert!(out[5].bbox.x1 < 0.60);
+        Ok(())
+    }
+
+    #[test]
+    fn split_multiline_dbnet_regions_handles_180deg_angle_and_tilted_curved_lines(
+    ) -> DocIntelResult<()> {
+        // Reproduce a 2-line merged box with rotating-calipers `angle_deg = 180.0` AND
+        // a 1.5° tilt across full width (so full-width row projection has NO white valley,
+        // only local 1/3 horizontal strips have clean valleys).
+        let w = 400u32;
+        let h = 300u32;
+        let mut data = vec![255u8; (w * h) as usize];
+        // 3 normal reference single lines
+        for &(ry0, ry1) in &[(40u32, 50u32), (62, 72), (84, 94)] {
+            for y in ry0..ry1 {
+                for x in 40..360 {
+                    data[(y * w + x) as usize] = 20;
+                }
+            }
+        }
+        // 2 tightly stacked tilted lines: y drops by 8px across 320px width (gap = 5px,
+        // so full-width projection overlaps completely, while each 1/3 strip has a 2-3px gap!)
+        for x in 40..360u32 {
+            let shift = ((x - 40) * 8) / 320;
+            for dy in 0..9u32 {
+                let y1 = 150 + shift + dy;
+                let y2 = 164 + shift + dy;
+                data[(y1 * w + x) as usize] = 20;
+                data[(y2 * w + x) as usize] = 20;
+            }
+        }
+
+        let img = ImageBuffer::new(w, h, PixelFormat::Gray8, data, None)?;
+        let mut merged = mk_region(
+            38.0 / 400.0,
+            148.0 / 300.0,
+            362.0 / 400.0,
+            183.0 / 300.0,
+            0.91,
+        )?;
+        merged.angle_deg = 180.0; // rotating-calipers ±180° wrap!
+
+        let regions = vec![
+            mk_region(
+                40.0 / 400.0,
+                39.0 / 300.0,
+                360.0 / 400.0,
+                51.0 / 300.0,
+                0.95,
+            )?,
+            mk_region(
+                40.0 / 400.0,
+                61.0 / 300.0,
+                360.0 / 400.0,
+                73.0 / 300.0,
+                0.95,
+            )?,
+            mk_region(
+                40.0 / 400.0,
+                83.0 / 300.0,
+                360.0 / 400.0,
+                95.0 / 300.0,
+                0.95,
+            )?,
+            merged,
+        ];
+
+        let out = split_multiline_dbnet_regions(&img, regions, 0.45);
+        assert_eq!(
+            out.len(),
+            5,
+            "180°-wrapped & tilted 2-line box must split into 2 single lines, got {out:?}"
+        );
+        assert!(out[3].bbox.height() < 0.065);
+        assert!(out[4].bbox.height() < 0.065);
+        Ok(())
+    }
+
+    #[test]
+    fn split_multiline_dbnet_regions_splits_giant_60pct_page_blob_with_90deg_axis(
+    ) -> DocIntelResult<()> {
+        // Reproduce Page 7's failure mode: 1 giant DBNet box spanning 58% of page height
+        // with a 90° rotating-calipers major axis covering 6 stacked prose lines.
+        let w = 400u32;
+        let h = 500u32;
+        let mut data = vec![255u8; (w * h) as usize];
+        for i in 0..6u32 {
+            let ry0 = 150 + i * 26;
+            for y in ry0..(ry0 + 10) {
+                for x in 36..364 {
+                    data[(y * w + x) as usize] = 25;
+                }
+            }
+        }
+        let img = ImageBuffer::new(w, h, PixelFormat::Gray8, data, None)?;
+        let mut giant = mk_region(0.05, 0.28, 0.95, 0.86, 0.88)?;
+        giant.angle_deg = 90.0; // vertical major axis!
+
+        let out = split_multiline_dbnet_regions(&img, vec![giant], 0.45);
+        assert_eq!(
+            out.len(),
+            6,
+            "giant 58%-page 90°-axis blob must split cleanly into all 6 single lines, got {out:?}"
+        );
+        for reg in &out {
+            assert!(
+                reg.bbox.height() < 0.05,
+                "split line height must be single-line, got {:?}",
+                reg.bbox
+            );
+        }
         Ok(())
     }
 }

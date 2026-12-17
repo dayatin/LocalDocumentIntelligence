@@ -7,10 +7,14 @@ import '../theme/app_tokens.dart';
 class OcrUncertaintyBadge extends StatelessWidget {
   const OcrUncertaintyBadge({
     required this.report,
+    this.meanConfidence,
+    this.uncertainRegionCount = 0,
     super.key,
   });
 
   final FfiUncertaintyReport report;
+  final double? meanConfidence;
+  final int uncertainRegionCount;
 
   @override
   Widget build(BuildContext context) {
@@ -22,7 +26,11 @@ class OcrUncertaintyBadge extends StatelessWidget {
     final bool hasHandwriting =
         report.handwritingSuspected || report.handwrittenWordCount > 0;
     final bool hasUncertain =
-        report.uncertainWordCount > 0 || report.indicators.isNotEmpty;
+        report.uncertainWordCount > 0 ||
+        report.indicators.isNotEmpty ||
+        uncertainRegionCount > 0;
+    final bool hasLowMeanConfidence =
+        meanConfidence != null && meanConfidence! < 0.85;
 
     final Color accent;
     final IconData icon;
@@ -36,11 +44,28 @@ class OcrUncertaintyBadge extends StatelessWidget {
     } else if (hasHandwriting) {
       accent = semantic?.confidenceMedium ?? theme.colorScheme.tertiary;
       icon = Icons.draw_outlined;
-      label = 'Handwriting suspected (${report.handwrittenWordCount > 0 ? report.handwrittenWordCount : report.indicators.length})';
+      label =
+          'Handwriting suspected (${report.handwrittenWordCount > 0 ? report.handwrittenWordCount : report.indicators.length})';
+    } else if (hasLowMeanConfidence) {
+      accent = (meanConfidence! < 0.70)
+          ? (semantic?.confidenceLow ?? theme.colorScheme.error)
+          : (semantic?.confidenceMedium ?? theme.colorScheme.secondary);
+      icon = Icons.warning_amber_rounded;
+      final int pct = (meanConfidence! * 100).round();
+      label = uncertainRegionCount > 0
+          ? 'Low confidence ($pct% · $uncertainRegionCount uncertain)'
+          : 'Low confidence ($pct% — review)';
     } else if (hasUncertain) {
       accent = semantic?.confidenceMedium ?? theme.colorScheme.secondary;
       icon = Icons.help_outline;
-      label = '${report.uncertainWordCount} uncertain span(s)';
+      final int count = report.uncertainWordCount > 0
+          ? report.uncertainWordCount
+          : (uncertainRegionCount > 0
+              ? uncertainRegionCount
+              : report.indicators.length);
+      final String unit =
+          report.uncertainWordCount > 0 ? 'span(s)' : 'region(s)';
+      label = '$count uncertain $unit';
     } else {
       accent = semantic?.confidenceHigh ?? theme.colorScheme.primary;
       icon = Icons.verified_outlined;

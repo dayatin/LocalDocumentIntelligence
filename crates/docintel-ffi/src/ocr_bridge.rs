@@ -133,6 +133,26 @@ pub(crate) fn get_cached_page_artifacts(
     None
 }
 
+/// Returns the most recently cached OCR artifacts for `(path, page_index)` across any
+/// language selection so the Processing Inspector reflects live completed OCR instead of
+/// falling back to stale `"Scanned page — OCR pending"` state after page switches.
+pub(crate) fn get_latest_cached_page_artifacts(
+    path: &Path,
+    page_index: u32,
+) -> Option<CachedOcrArtifacts> {
+    let canon_path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if let Ok(guard) = PAGE_OCR_SESSION_CACHE.lock() {
+        for key in guard.order.iter().rev() {
+            if key.canon_path == canon_path && key.page_index == page_index {
+                if let Some(found) = guard.entries.get(key) {
+                    return Some(found.clone());
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Stores a computed [`PageOcrResult`] in the bounded in-memory session cache so subsequent
 /// Clean Digital View synthesis, Reconstruct preview, or export skips duplicate OCR (`5.1.3`).
 #[cfg_attr(not(test), allow(dead_code))]

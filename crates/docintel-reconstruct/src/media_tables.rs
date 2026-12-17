@@ -395,6 +395,48 @@ pub fn detect_and_crop_page_diagrams_aligned(
 
     strip_full_page_scan_figure_blocks(&mut page.blocks);
 
+    // Prevent false flowchart-to-table conversion above Figure/Diagram/Chart captions:
+    // if a `BlockKind::Table` sits directly above a `Figure`/`Diagram`/`Chart` caption
+    // (not a `Table X.Y` caption) with no full-width prose paragraph between them, it is
+    // a diagram node grid (e.g. flowchart boxes) and must be absorbed into the intact figure.
+    let figure_caption_ir_boxes: Vec<NormalizedBBox> = page
+        .blocks
+        .iter()
+        .filter(|b| is_figure_caption_text(&extract_block_text(b)))
+        .map(|b| b.bbox)
+        .collect();
+    if !figure_caption_ir_boxes.is_empty() {
+        let prose_ir_boxes: Vec<NormalizedBBox> = page
+            .blocks
+            .iter()
+            .filter(|b| {
+                !matches!(b.kind, BlockKind::Table { .. } | BlockKind::Figure { .. })
+                    && !is_figure_caption_text(&extract_block_text(b))
+                    && !is_short_candidate_diagram_label(b)
+            })
+            .map(|b| b.bbox)
+            .collect();
+        page.blocks.retain(|blk| {
+            let BlockKind::Table { .. } = &blk.kind else {
+                return true;
+            };
+            let is_flowchart_under_figure_caption = figure_caption_ir_boxes.iter().any(|cap| {
+                let above_cap = blk.bbox.y1 <= cap.y0 + 0.025
+                    && cap.y0 - blk.bbox.y1 <= 0.14
+                    && blk.bbox.y0 >= (cap.y0 - 0.60).max(0.0);
+                if !above_cap {
+                    return false;
+                }
+                // Confirm no full-width body prose separates this node grid from the Figure caption.
+                let prose_between = prose_ir_boxes.iter().any(|pb| {
+                    pb.y0 >= blk.bbox.y1 - 0.005 && pb.y1 <= cap.y0 + 0.005 && pb.width() >= 0.35
+                });
+                !prose_between
+            });
+            !is_flowchart_under_figure_caption
+        });
+    }
+
     // Scale-invariant graphic grid (~5px/cell min, up to 360x480) suppresses 1px scanner paper
     // grain on small renders while preserving thin 1-2px circles/axes on full-res 200+ DPI scans.
     let gw = (page_image.width as usize / 5)
@@ -601,6 +643,7 @@ pub fn detect_and_crop_page_diagrams_aligned(
             let w = bbox.width();
             let h = bbox.height();
             let is_edge_sliver = (w < 0.035 && h > 0.35)
+                || (w < 0.085 && h > w * 2.4)
                 || (h < 0.015 && w > 0.55)
                 || (h <= 0.05 && w >= 0.45 && (bbox.y0 >= 0.93 || bbox.y1 <= 0.07))
                 || (w <= 0.05 && h >= 0.45 && (bbox.x0 <= 0.07 || bbox.x1 >= 0.93));
@@ -1076,7 +1119,7 @@ fn is_short_candidate_diagram_label(blk: &BlockIr) -> bool {
     {
         return false;
     }
-    blk.bbox.width() <= 0.38 && blk.bbox.height() <= 0.06
+    blk.bbox.width() <= 0.38 && blk.bbox.height() <= 0.10
 }
 
 fn count_non_text_ink_in_box(
@@ -2736,6 +2779,185 @@ mod tests {
         assert!(
             shaded_midtones >= 800,
             "expected shaded inner Venn oval fills & anti-aliased arcs intact, got {shaded_midtones}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn flowchart_above_figure_caption_is_never_split_into_table_and_crops_intact(
+    ) -> DocIntelResult<()> {
+        let limits = ResourceLimits::desktop_default();
+        let cancel = CancelToken::new();
+        let dir = TempDir::new().map_err(|_| DocIntelError::IoFailure {
+            code: "TEST_TMPDIR_FAILED".to_string(),
+        })?;
+        let store = BlobStore::open(dir.path().join("blobs"))?;
+
+        // Synthesize Page 4 layout (600x840):
+        // - Top prose paragraph: y=[0.06..0.16]
+        // - Flowchart (root box + branch arrows + 2x4 bottom node boxes): y=[0.20..0.60], x=[0.16..0.84]
+        // - Caption: "Figure 1.2: Popular ML-powered tasks" at y=[0.63..0.66]
+        // - False OCR BlockKind::Table covering the bottom node grid y=[0.42..0.60]
+        let w = 600u32;
+        let h = 840u32;
+        let mut rgb = vec![248u8; (w * h * 3) as usize];
+        let mut draw_box = |x0: u32, y0: u32, x1: u32, y1: u32| {
+            for x in x0..=x1 {
+                for y in [y0, y0 + 1, y1.saturating_sub(1), y1] {
+                    let off = ((y * w + x) * 3) as usize;
+                    rgb[off] = 40;
+                    rgb[off + 1] = 40;
+                    rgb[off + 2] = 40;
+                }
+            }
+            for y in y0..=y1 {
+                for x in [x0, x0 + 1, x1.saturating_sub(1), x1] {
+                    let off = ((y * w + x) * 3) as usize;
+                    rgb[off] = 40;
+                    rgb[off + 1] = 40;
+                    rgb[off + 2] = 40;
+                }
+            }
+        };
+        // Root node + 2 branch nodes + bottom 2x4 flowchart boxes (y=350..495)
+        draw_box(220, 175, 380, 215);
+        draw_box(130, 275, 240, 315);
+        draw_box(360, 275, 470, 315);
+        for col_x in [105u32, 200, 320, 415] {
+            for row_y in [355u32, 405, 455] {
+                draw_box(col_x, row_y, col_x + 80, row_y + 36);
+            }
+        }
+        // Vertical & horizontal connectors
+        for y in 215..275u32 {
+            let off = ((y * w + 300) * 3) as usize;
+            rgb[off..off + 3].copy_from_slice(&[40, 40, 40]);
+        }
+        for x in 180..420u32 {
+            let off = ((245 * w + x) * 3) as usize;
+            rgb[off..off + 3].copy_from_slice(&[40, 40, 40]);
+        }
+        let img = ImageBuffer::new(w, h, PixelFormat::Rgb8, rgb, None)?;
+
+        let conf = Confidence::new(0.95)?;
+        let mk_span = |t: &str, x0: f32, y0: f32, x1: f32, y1: f32| -> DocIntelResult<TextSpan> {
+            Ok(TextSpan {
+                text: t.to_string(),
+                bbox: NormalizedBBox::new(x0, y0, x1, y1)?,
+                confidence: conf,
+                provenance: Provenance::RecoveredOcr,
+                is_handwritten: false,
+            })
+        };
+
+        let mut doc = DocumentIr {
+            schema_version: docintel_types::ir::CURRENT_IR_SCHEMA_VERSION,
+            doc_id: DocumentId("flowchart-page4".to_string()),
+            metadata: DocumentMetadata::default(),
+            pages: vec![PageIr {
+                index: PageIndex(0),
+                width_pt: 595.0,
+                height_pt: 842.0,
+                rotation_deg: 0,
+                blocks: vec![
+                    BlockIr {
+                        reading_order: 0,
+                        bbox: NormalizedBBox::new(0.10, 0.06, 0.88, 0.16)?,
+                        confidence: conf,
+                        provenance: Provenance::RecoveredOcr,
+                        kind: BlockKind::Paragraph {
+                            spans: vec![mk_span(
+                                "Discriminative and generative models are used for different purposes. Figure 1.2 shows popular tasks.",
+                                0.10,
+                                0.06,
+                                0.88,
+                                0.16,
+                            )?],
+                        },
+                        lines: Vec::new(),
+                    },
+                    // False Table detected from bottom flowchart boxes
+                    BlockIr {
+                        reading_order: 1,
+                        bbox: NormalizedBBox::new(0.16, 0.42, 0.84, 0.59)?,
+                        confidence: conf,
+                        provenance: Provenance::RecoveredOcr,
+                        kind: BlockKind::Table {
+                            rows: 3,
+                            cols: 4,
+                            cells: vec![TableCell {
+                                row: 0,
+                                col: 0,
+                                row_span: 1,
+                                col_span: 1,
+                                spans: vec![mk_span("Image Segmentation", 0.17, 0.43, 0.31, 0.46)?],
+                            }],
+                        },
+                        lines: Vec::new(),
+                    },
+                    // Stray internal label below bottom box
+                    BlockIr {
+                        reading_order: 2,
+                        bbox: NormalizedBBox::new(0.20, 0.56, 0.32, 0.58)?,
+                        confidence: conf,
+                        provenance: Provenance::RecoveredOcr,
+                        kind: BlockKind::Paragraph {
+                            spans: vec![mk_span("Recognition", 0.20, 0.56, 0.32, 0.58)?],
+                        },
+                        lines: Vec::new(),
+                    },
+                    BlockIr {
+                        reading_order: 3,
+                        bbox: NormalizedBBox::new(0.32, 0.63, 0.68, 0.66)?,
+                        confidence: conf,
+                        provenance: Provenance::RecoveredOcr,
+                        kind: BlockKind::Paragraph {
+                            spans: vec![mk_span(
+                                "Figure 1.2: Popular ML-powered tasks",
+                                0.32,
+                                0.63,
+                                0.68,
+                                0.66,
+                            )?],
+                        },
+                        lines: Vec::new(),
+                    },
+                ],
+            }],
+        };
+
+        let figs = detect_and_crop_page_diagrams(
+            &mut doc,
+            PageIndex(0),
+            &img,
+            &store,
+            &PreserveMediaConfig::default(),
+            &limits,
+            &cancel,
+        )?;
+        assert_eq!(
+            figs.len(),
+            1,
+            "expected 1 intact flowchart figure, got {figs:?}"
+        );
+        assert!(
+            figs[0].bbox.y0 <= 0.24 && figs[0].bbox.y1 >= 0.55,
+            "intact flowchart figure must span root through bottom node grid, got {:?}",
+            figs[0].bbox
+        );
+        let page = &doc.pages[0];
+        assert!(
+            !page
+                .blocks
+                .iter()
+                .any(|b| matches!(b.kind, BlockKind::Table { .. })),
+            "false flowchart Table must be removed above Figure caption"
+        );
+        assert!(
+            page.blocks
+                .iter()
+                .any(|b| extract_block_text(b).contains("Figure 1.2")),
+            "Figure 1.2 caption must remain intact"
         );
         Ok(())
     }

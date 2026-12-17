@@ -972,12 +972,20 @@ fn whiten_flat_diagram_paper(
     let paper_floor = paper_luma_wb
         .saturating_sub(config.paper_whiten_margin)
         .max(config.white_snap_luma_floor);
+    // Faint reverse-side bleed-through / paper grain within 12 luma levels of white paper
+    // (`>= 234`) can trigger Sauvola's halo mask on flat paper; lift neutral ghost specks
+    // to `#FFFFFF` while preserving crisp Venn strokes, labels, and shaded/chromatic fills.
+    let ghost_bleed_floor = paper_luma_wb.saturating_sub(12).max(234);
     let mut out = image.data.clone();
     for (idx, px) in out.chunks_exact_mut(ch).enumerate() {
         if idx % 65_536 == 0 {
             cancel.check("diagram_whiten")?;
         }
-        if is_chromatic[idx] || protected_halo[idx] || wb_gray[idx] < paper_floor {
+        if is_chromatic[idx] {
+            continue;
+        }
+        let is_ghost_speck = wb_gray[idx] >= ghost_bleed_floor;
+        if !is_ghost_speck && (protected_halo[idx] || wb_gray[idx] < paper_floor) {
             continue;
         }
         if ch == 1 {

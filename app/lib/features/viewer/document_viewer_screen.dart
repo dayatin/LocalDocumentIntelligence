@@ -4232,6 +4232,8 @@ class _ProcessingInspectorPanel extends StatelessWidget {
                         alignment: Alignment.centerLeft,
                         child: OcrUncertaintyBadge(
                           report: inspection.uncertaintyReport,
+                          meanConfidence: inspection.meanConfidence,
+                          uncertainRegionCount: inspection.uncertainCount,
                         ),
                       ),
                     ),
