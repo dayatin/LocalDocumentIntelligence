@@ -23,13 +23,15 @@ use docintel_core::pdf::{
 };
 use docintel_core::reconstruct::{
     detect_and_crop_page_diagrams_aligned, emit_reconstructed_docx, emit_reconstructed_html,
-    emit_reconstructed_pdf, estimate_document_typography, export_diff_report_json_pretty,
-    extract_block_plain_text, extract_document_table_sheets, is_full_page_scan_bbox,
-    normalize_document_tables, preserve_pdf_images_to_blobs, reconstruct_semantic_text,
-    solve_document_layout, validate_docx_archive, validate_original_vs_reconstructed,
-    DiffValidationConfig, DiffValidationInputs, DocumentIrBuilder, DocxEmitConfig, HtmlEmitConfig,
-    IrBuildConfig, OflFallbackCatalog, PageIrSource, PageLayoutConfig, PdfEmitConfig,
-    PreserveMediaConfig, ReconstructTextConfig, ReconstructionDiffReport,
+    emit_reconstructed_pdf, estimate_document_typography_with_rasters,
+    export_diff_report_json_pretty, extract_block_plain_text, extract_document_table_sheets,
+    is_full_page_scan_bbox, normalize_document_tables, preserve_pdf_images_to_blobs,
+    reconstruct_semantic_text, reconstruct_semantic_text_with_bold_signals,
+    recover_page_span_bold_weights, solve_document_layout, validate_docx_archive,
+    validate_original_vs_reconstructed, DiffValidationConfig, DiffValidationInputs,
+    DocumentIrBuilder, DocxEmitConfig, HtmlEmitConfig, IrBuildConfig, OflFallbackCatalog,
+    PageIrSource, PageLayoutConfig, PdfEmitConfig, PreserveMediaConfig, ReconstructTextConfig,
+    ReconstructionDiffReport,
 };
 use docintel_core::storage::{BlobStore, TempWorkspaceManager};
 use docintel_models::{discover_installed_layout_model_spec, LocalModelCatalog};
@@ -393,6 +395,26 @@ pub(crate) fn run_reconstruction_pipeline(
             let h_pt = size_pt.map_or(842.0, |s| s.height_pt);
 
             let text_page = extract_page_text(&engine, &handle, PageIndex(src_pidx), cancel)?;
+            let needs_ocr = text_page.spans.is_empty();
+
+            // Render the page bitmap BEFORE `extract_page_images` (and reuse it for
+            // `orig_page_images` when needed) so OCR / diagram crops always read an
+            // unmutated page render.
+            let pre_rendered_buf = if needs_ocr || orig_pdf_bytes.is_none() {
+                render_pdf_page_for_ocr(
+                    &engine,
+                    &handle,
+                    src_pidx,
+                    u32::from(render_dpi),
+                    &limits,
+                    cancel,
+                )
+                .ok()
+                .map(|(buf, _, _)| buf)
+            } else {
+                None
+            };
+
             let imgs = extract_page_images(&engine, &handle, PageIndex(src_pidx), cancel)?;
             let embedded_imgs: Vec<ExtractedImageObject> = imgs
                 .iter()
@@ -404,28 +426,26 @@ pub(crate) fn run_reconstruction_pipeline(
             }
 
             if orig_pdf_bytes.is_none() {
-                if let Ok((rendered, _, _)) = render_pdf_page_for_ocr(
-                    &engine,
-                    &handle,
-                    src_pidx,
-                    u32::from(render_dpi),
-                    &limits,
-                    cancel,
-                ) {
-                    orig_page_images.push((page_idx, rendered));
+                if let Some(rendered) = pre_rendered_buf.as_ref() {
+                    orig_page_images.push((page_idx, rendered.clone()));
                 }
             }
 
-            let needs_ocr = text_page.spans.is_empty();
             if needs_ocr {
-                let (buf, _, _) = render_pdf_page_for_ocr(
-                    &engine,
-                    &handle,
-                    src_pidx,
-                    u32::from(render_dpi),
-                    &limits,
-                    cancel,
-                )?;
+                let buf = match pre_rendered_buf {
+                    Some(b) => b,
+                    None => {
+                        render_pdf_page_for_ocr(
+                            &engine,
+                            &handle,
+                            src_pidx,
+                            u32::from(render_dpi),
+                            &limits,
+                            cancel,
+                        )?
+                        .0
+                    }
+                };
                 let (resolved_ocr, diag_transform, cached_stream_a) = if let Some(cached) =
                     get_cached_page_artifacts(src_path, src_pidx, &ocr_opts.languages)
                 {
@@ -661,9 +681,34 @@ pub(crate) fn run_reconstruction_pipeline(
         }
     }
 
-    let mut sem_doc =
-        reconstruct_semantic_text(&raw_ir, &ReconstructTextConfig::default(), &limits, cancel)?
-            .document;
+    // Recover span-level bold weights (`> 1.25x` page median ink density) from aligned
+    // post-deskew page rasters so headings (`"Discriminative"`) and bullet lead-ins
+    // (`"Logistic regression:"`, `"Neural networks:"`) preserve true inline bold styling (`16.2.1`).
+    let aligned_bold_rasters: Vec<(PageIndex, &ImageBuffer)> = page_diagram_sources
+        .iter()
+        .filter(|(_, _, gt_opt)| {
+            gt_opt.as_ref().is_none_or(|gt| {
+                gt.cropped_width_px == gt.post_deskew_width_px
+                    && gt.cropped_height_px == gt.post_deskew_height_px
+            })
+        })
+        .map(|(pidx, img, _)| (*pidx, img))
+        .collect();
+    let mut raw_span_weights = Vec::new();
+    for (pidx, raster) in &aligned_bold_rasters {
+        if let Some(page) = raw_ir.pages.iter().find(|p| p.index == *pidx) {
+            raw_span_weights.extend(recover_page_span_bold_weights(page, raster));
+        }
+    }
+
+    let mut sem_doc = reconstruct_semantic_text_with_bold_signals(
+        &raw_ir,
+        &ReconstructTextConfig::default(),
+        &raw_span_weights,
+        &limits,
+        cancel,
+    )?
+    .document;
 
     let media_cfg = PreserveMediaConfig::default();
     if !extracted_page_images.is_empty() && run_cfg.embed_figures {
@@ -714,7 +759,13 @@ pub(crate) fn run_reconstruction_pipeline(
     let _tables = normalize_document_tables(&mut sem_doc, &media_cfg, cancel)?;
 
     let catalog = OflFallbackCatalog::with_builtin_ofl_fallbacks()?;
-    let typo = estimate_document_typography(&sem_doc, &[], &catalog, cancel)?;
+    let typo = estimate_document_typography_with_rasters(
+        &sem_doc,
+        &[],
+        &aligned_bold_rasters,
+        &catalog,
+        cancel,
+    )?;
     let solved = solve_document_layout(
         &sem_doc,
         Some(&typo),

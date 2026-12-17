@@ -167,6 +167,48 @@ impl PooledDocPool {
         }
     }
 
+    /// Opens a transient, non-pooled PDFium document for operations like
+    /// `PdfPageImageObject::get_processed_bitmap` that mutate PDFium's internal
+    /// in-memory page object transform matrices and would otherwise corrupt
+    /// subsequent renders from the cached pooled document.
+    fn with_isolated_doc<T, F>(
+        &self,
+        bytes: Arc<Vec<u8>>,
+        open_err_code: &'static str,
+        panic_code: &'static str,
+        f: F,
+    ) -> DocIntelResult<T>
+    where
+        F: FnOnce(&PdfDocument<'_>) -> DocIntelResult<T>,
+    {
+        let res = panic::catch_unwind(AssertUnwindSafe(|| {
+            let pdfium: &'static Pdfium =
+                PDFIUM_SINGLETON.get().map(|arc| &**arc).ok_or_else(|| {
+                    DocIntelError::EngineFailure {
+                        subsystem: "pdf".to_string(),
+                        code: "PDFIUM_SINGLETON_UNINITIALIZED".to_string(),
+                        detail: "PDFium bindings were not initialized".to_string(),
+                    }
+                })?;
+            let reader = Cursor::new(SharedBytesCursor(bytes));
+            let doc = pdfium.load_pdf_from_reader(reader, None).map_err(|err| {
+                DocIntelError::InvalidInput {
+                    code: open_err_code.to_string(),
+                    detail: format!("PDFium rejected PDF document: {err}"),
+                }
+            })?;
+            f(&doc)
+        }));
+        match res {
+            Ok(inner) => inner,
+            Err(_) => Err(DocIntelError::EngineFailure {
+                subsystem: "pdf".to_string(),
+                code: panic_code.to_string(),
+                detail: "unexpected panic inside isolated PDFium subsystem".to_string(),
+            }),
+        }
+    }
+
     fn evict(&mut self, document_key: u128) -> bool {
         let removed = self.docs.remove(&document_key).is_some();
         self.stats.resident_docs = self.docs.len();
@@ -774,6 +816,25 @@ impl PdfiumEngine {
         PdfiumWorker::global().run(move |pool| {
             pool.with_doc(document_key, bytes, "PDFIUM_REOPEN_FAILED", panic_code, f)
         })
+    }
+
+    /// Executes `f` against a transient, non-pooled PDFium [`PdfDocument`] inside a
+    /// panic-isolated boundary so mutating calls (such as `get_processed_bitmap`) cannot
+    /// corrupt the pooled document used by subsequent page renders.
+    pub(crate) fn with_isolated_pdfium_document<T, F>(
+        &self,
+        handle: &PdfHandle,
+        panic_code: &'static str,
+        f: F,
+    ) -> DocIntelResult<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&PdfDocument<'_>) -> DocIntelResult<T> + Send + 'static,
+    {
+        let _ = &self.pdfium;
+        let bytes = Arc::clone(&handle.bytes);
+        PdfiumWorker::global()
+            .run(move |pool| pool.with_isolated_doc(bytes, "PDFIUM_REOPEN_FAILED", panic_code, f))
     }
 
     fn render_page_isolated<F>(

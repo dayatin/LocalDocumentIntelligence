@@ -251,7 +251,10 @@ pub fn extract_page_images(
     let limits = *handle.limits();
     let cancel_owned = cancel.clone();
 
-    engine.with_pdfium_document(handle, "PDFIUM_EXTRACT_IMAGES_PANIC", move |doc| {
+    // Use a transient, non-pooled PDFium document because `get_processed_bitmap`
+    // mutates PDFium's internal page-object transform matrix on the open document,
+    // which would otherwise zoom/shift subsequent page renders from the pool.
+    engine.with_isolated_pdfium_document(handle, "PDFIUM_EXTRACT_IMAGES_PANIC", move |doc| {
         let page = doc.pages().get(page_idx).map_err(|err| {
             DocIntelError::invalid_input("PAGE_FETCH_FAILED", format!("page fetch failed: {err}"))
         })?;
@@ -534,6 +537,34 @@ mod tests {
         );
         let _ = engine.evict_document(handle.document_key());
 
+        Ok(())
+    }
+
+    #[test]
+    fn extract_page_images_never_mutates_subsequent_pooled_render() -> DocIntelResult<()> {
+        let engine = PdfiumEngine::discover()?;
+        let limits = ResourceLimits::mobile_default();
+        let cancel = CancelToken::new();
+
+        let pdf_bytes = build_text_and_image_pdf();
+        let handle = engine.open_bytes(pdf_bytes, &limits)?;
+        let req = crate::engine::RenderRequest::at_dpi(PageIndex(0), 150);
+
+        let before = engine.render_page(&handle, &req, &cancel)?;
+        let extracted = extract_page_images(&engine, &handle, PageIndex(0), &cancel)?;
+        assert!(
+            !extracted.is_empty(),
+            "fixture must contain at least one embedded raster image"
+        );
+        let after = engine.render_page(&handle, &req, &cancel)?;
+
+        assert_eq!(before.width, after.width);
+        assert_eq!(before.height, after.height);
+        assert_eq!(
+            before.pixels_rgba, after.pixels_rgba,
+            "extract_page_images must not mutate pooled PDFium page object matrices"
+        );
+        let _ = engine.evict_document(handle.document_key());
         Ok(())
     }
 }

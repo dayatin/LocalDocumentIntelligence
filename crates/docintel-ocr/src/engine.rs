@@ -1019,6 +1019,102 @@ fn coalesce_bullet_markers_and_normalize_prefixes(ocr_lines: &mut Vec<OcrLine>) 
     }
 }
 
+/// Detects corrupted/garbled Latin OCR lines (e.g. stacked-line SVTR output like
+/// `"inte fe e c Thy e d t n n-iar ou rie in kene"`) where an abnormally high fraction
+/// of alphabetic tokens are stray single-letter fragments, marks them uncertain, and
+/// caps their confidence so downstream region/page indicators never report inflated `95%+` scores.
+fn penalize_garbled_ocr_lines(ocr_lines: &mut [OcrLine], script: OcrScriptFamily) {
+    if script != OcrScriptFamily::Latin {
+        return;
+    }
+    for line in ocr_lines.iter_mut() {
+        if looks_like_math_expression(&line.text) {
+            continue;
+        }
+        let tokens: Vec<&str> = line
+            .text
+            .split_whitespace()
+            .filter(|t| t.chars().any(char::is_alphabetic))
+            .collect();
+        if tokens.len() < 5 {
+            continue;
+        }
+        let stray_single_letter = tokens
+            .iter()
+            .filter(|t| {
+                let letters: Vec<char> = t.chars().filter(|c| c.is_alphabetic()).collect();
+                letters.len() == 1
+                    && !matches!(
+                        letters[0],
+                        'a' | 'A' | 'I' | 'X' | 'Y' | 'P' | 'Q' | 'K' | 'N'
+                    )
+            })
+            .count();
+        let short_fragment = tokens
+            .iter()
+            .filter(|t| {
+                let letters: usize = t.chars().filter(|c| c.is_alphabetic()).count();
+                letters <= 2
+            })
+            .count();
+
+        let single_ratio = stray_single_letter as f32 / tokens.len() as f32;
+        let short_ratio = short_fragment as f32 / tokens.len() as f32;
+        if (stray_single_letter >= 3 && single_ratio >= 0.25)
+            || (tokens.len() >= 7 && short_ratio >= 0.65 && stray_single_letter >= 2)
+        {
+            line.uncertain = true;
+            if let Ok(capped) = Confidence::new(line.confidence.value().min(0.55)) {
+                line.confidence = capped;
+            }
+            for w in &mut line.words {
+                w.uncertain = true;
+                if let Ok(capped_w) = Confidence::new(w.confidence.value().min(0.55)) {
+                    w.confidence = capped_w;
+                }
+            }
+        }
+    }
+}
+
+/// Computes an honest page-level mean confidence from finalized layout blocks,
+/// factoring in the uncertain-word fraction so pages with garbled/uncertain spans
+/// cannot report inflated `95%+` confidence badges.
+fn compute_honest_page_confidence(
+    blocks: &[crate::types::OcrBlock],
+    uncertain_words: u32,
+    fallback_sum: f64,
+    fallback_count: u32,
+) -> DocIntelResult<Confidence> {
+    let mut word_conf_sum = 0.0f64;
+    let mut word_count = 0u32;
+    for blk in blocks {
+        for line in &blk.lines {
+            if line.words.is_empty() {
+                word_conf_sum += f64::from(line.confidence.value());
+                word_count = word_count.saturating_add(1);
+            } else {
+                for w in &line.words {
+                    word_conf_sum += f64::from(w.confidence.value());
+                    word_count = word_count.saturating_add(1);
+                }
+            }
+        }
+    }
+    let base_mean = if word_count > 0 {
+        word_conf_sum / f64::from(word_count)
+    } else if fallback_count > 0 {
+        fallback_sum / f64::from(fallback_count)
+    } else {
+        1.0
+    };
+    let denom = word_count.max(fallback_count).max(1);
+    let uncertain_ratio = (f64::from(uncertain_words) / f64::from(denom)).clamp(0.0, 1.0);
+    // Apply an honest penalty proportional to uncertain/garbled spans (0% penalty when 0 uncertain).
+    let penalized = (base_mean * (1.0 - 0.55 * uncertain_ratio)).clamp(0.0, 1.0);
+    Confidence::new(penalized as f32)
+}
+
 fn remap_page_result_bboxes(
     page: &mut PageOcrResult,
     rotation: CoarseOrientation,
@@ -1103,7 +1199,10 @@ impl PaddleOcrEngine {
         let det_outputs = self.link.run_detector(det_inputs, cancel)?;
 
         let regions = match det_outputs.values().next() {
-            Some(det_tensor) => extract_dbnet_regions(det_tensor, &self.dbnet, cancel)?,
+            Some(det_tensor) => {
+                let raw = extract_dbnet_regions(det_tensor, &self.dbnet, cancel)?;
+                crate::dbnet::split_multiline_dbnet_regions(img, raw, self.dbnet.nms_iou_threshold)
+            }
             None => Vec::new(),
         };
 
@@ -1278,6 +1377,7 @@ impl PaddleOcrEngine {
 
         stitch_and_deduplicate_ocr_lines(&mut ocr_lines, script);
         coalesce_bullet_markers_and_normalize_prefixes(&mut ocr_lines);
+        penalize_garbled_ocr_lines(&mut ocr_lines, script);
 
         let uncertainty_report = if ocr_lines.is_empty() {
             UncertaintyReport::default()
@@ -1366,11 +1466,12 @@ impl PaddleOcrEngine {
             layout_res.full_text = rebuilt_texts.join("\n");
         }
 
-        let mean_conf = if conf_count == 0 {
-            Confidence::new(1.0)?
-        } else {
-            Confidence::new((conf_sum / f64::from(conf_count)).clamp(0.0, 1.0) as f32)?
-        };
+        let mean_conf = compute_honest_page_confidence(
+            &layout_res.blocks,
+            uncertain_words,
+            conf_sum,
+            conf_count,
+        )?;
 
         Ok((
             PageOcrResult {
@@ -3990,6 +4091,69 @@ mod tests {
         );
         assert!((lines[2].bbox.x0 - 0.12).abs() < 1e-4);
         assert!((lines[2].words[0].bbox.x0 - 0.15).abs() < 1e-4);
+        Ok(())
+    }
+
+    #[test]
+    fn garbled_lines_are_penalized_and_lower_page_mean_confidence() -> DocIntelResult<()> {
+        let high = Confidence::new(0.96)?;
+        let garbled_tokens = [
+            "inte", "fe", "e", "c", "Thy", "e", "d", "t", "n", "n-iar", "ou", "rie", "in", "kene",
+        ];
+        let mut lines = vec![OcrLine {
+            text: garbled_tokens.join(" "),
+            words: garbled_tokens
+                .iter()
+                .enumerate()
+                .map(|(i, tok)| OcrWord {
+                    text: (*tok).to_string(),
+                    bbox: NormalizedBBox::new(
+                        0.10 + i as f32 * 0.05,
+                        0.50,
+                        0.14 + i as f32 * 0.05,
+                        0.52,
+                    )
+                    .unwrap_or(NormalizedBBox {
+                        x0: 0.1,
+                        y0: 0.5,
+                        x1: 0.2,
+                        y1: 0.52,
+                    }),
+                    confidence: high,
+                    uncertain: false,
+                    handwriting_suspected: false,
+                    provenance: Provenance::RecoveredOcr,
+                })
+                .collect(),
+            bbox: NormalizedBBox::new(0.10, 0.50, 0.85, 0.53)?,
+            confidence: high,
+            reading_order: 0,
+            uncertain: false,
+        }];
+
+        penalize_garbled_ocr_lines(&mut lines, OcrScriptFamily::Latin);
+        assert!(lines[0].uncertain, "garbled line must be flagged uncertain");
+        assert!(
+            lines[0].confidence.value() <= 0.56,
+            "garbled line confidence must be capped, got {}",
+            lines[0].confidence.value()
+        );
+
+        let block = crate::types::OcrBlock {
+            block_id: "blk_0".to_string(),
+            kind: OcrBlockKind::Text,
+            bbox: lines[0].bbox,
+            reading_order: 0,
+            column_index: 0,
+            confidence: lines[0].confidence,
+            lines,
+        };
+        let page_conf = compute_honest_page_confidence(&[block], 14, 14.0 * 0.96, 14)?;
+        assert!(
+            page_conf.value() < 0.40,
+            "honest page confidence must drop severely on garbled block, got {}",
+            page_conf.value()
+        );
         Ok(())
     }
 }

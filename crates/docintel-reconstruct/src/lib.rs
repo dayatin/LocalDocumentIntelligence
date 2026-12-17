@@ -53,16 +53,18 @@ pub use table_export::{
 pub use text_blocks::{
     extract_block_ir_plain_text, extract_block_lines, extract_block_plain_text,
     extract_document_outline, infer_list_nesting_level, is_caption_text, parse_list_marker,
-    reconstruct_semantic_text, HeadingOutlineEntry, ParsedListMarker, ReconstructTextConfig,
-    ReconstructedTextResult, SemanticTextStats,
+    reconstruct_semantic_text, reconstruct_semantic_text_with_bold_signals, FontWeight,
+    HeadingOutlineEntry, ParsedListMarker, ReconstructTextConfig, ReconstructedTextResult,
+    SemanticTextStats, SpanWeightHint,
 };
 pub use typography::{
     builtin_fallback_font_bytes, embed_sfnt_font_in_pdf, encode_text_as_glyph_ids_be,
-    estimate_document_typography, heading_font_size_pt, parse_pdf_font_descriptor,
-    parse_sfnt_font_metrics, resolve_block_ir_line_runs, resolve_block_ir_presentation,
-    resolve_block_presentation, DocumentTypographyMap, FallbackFontAsset, FallbackFontRole,
-    FontGenericFamily, FontStyleSpec, InlineTextRun, OflFallbackCatalog, ResolvedBlockPresentation,
-    ResolvedBlockTypography, SfntFontMetrics, TypographyStats,
+    estimate_document_typography, estimate_document_typography_with_rasters, heading_font_size_pt,
+    parse_pdf_font_descriptor, parse_sfnt_font_metrics, recover_page_span_bold_weights,
+    resolve_block_ir_line_runs, resolve_block_ir_presentation, resolve_block_presentation,
+    DocumentTypographyMap, FallbackFontAsset, FallbackFontRole, FontGenericFamily, FontStyleSpec,
+    InlineTextRun, OflFallbackCatalog, ResolvedBlockPresentation, ResolvedBlockTypography,
+    SfntFontMetrics, TypographyStats,
 };
 
 use docintel_types::SubsystemInfo;

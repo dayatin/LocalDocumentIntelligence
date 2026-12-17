@@ -642,45 +642,81 @@ fn reconstruct_page_blocks(
         }
     }
 
-    // Step 2b: Promote bullet-less definition items (`"Neural networks: These models consist..."`)
-    // that directly continue an unordered bullet list in the same column corridor (`16.2.1`).
+    // Step 2b: Promote bullet-less definition items (`"Logistic regression: ..."`,
+    // `"Neural networks: These models consist..."`) that either directly follow a list intro
+    // paragraph ending in `:` or directly continue an unordered bullet list in the same column (`16.2.1`).
+    let list_intro_flags: Vec<bool> = after_lists
+        .iter()
+        .map(|b| {
+            matches!(b.kind, BlockKind::Paragraph { .. }) && {
+                let t = extract_block_ir_plain_text(b);
+                let trimmed = t.trim_end();
+                trimmed.ends_with(':') && !starts_with_list_definition_lead_in(trimmed)
+            }
+        })
+        .collect();
+    let def_leadin_flags: Vec<bool> = after_lists
+        .iter()
+        .map(|b| {
+            matches!(b.kind, BlockKind::Paragraph { .. })
+                && starts_with_list_definition_lead_in(&extract_block_ir_plain_text(b))
+        })
+        .collect();
+
     let mut prev_unordered_list: Option<(f32, f32)> = None;
-    for blk in &mut after_lists {
+    let mut prev_list_intro: Option<(f32, f32)> = None;
+    let total_after_lists = after_lists.len();
+    for idx in 0..total_after_lists {
+        let next_is_list_or_def = idx + 1 < total_after_lists
+            && (matches!(after_lists[idx + 1].kind, BlockKind::ListItem { .. })
+                || def_leadin_flags[idx + 1]);
+        let blk = &mut after_lists[idx];
         let mut reset_list = true;
+        let mut next_intro: Option<(f32, f32)> = None;
         if let BlockKind::ListItem { ordered: false, .. } = &blk.kind {
             prev_unordered_list = Some((blk.bbox.x0, blk.bbox.y1));
             reset_list = false;
         } else if let BlockKind::Paragraph { spans } = &blk.kind {
+            let txt = extract_block_ir_plain_text(blk);
+            let has_leadin_bold = leadin_bold_blocks.contains(&(page.index.0, blk.reading_order));
+            let is_def = starts_with_list_definition_lead_in(&txt)
+                || (has_leadin_bold && txt.contains(": "));
+            let mut promote = false;
             if let Some((list_x0, prev_y1)) = prev_unordered_list {
-                let txt = extract_block_ir_plain_text(blk);
-                let has_leadin_bold =
-                    leadin_bold_blocks.contains(&(page.index.0, blk.reading_order));
                 let gap = blk.bbox.y0 - prev_y1;
                 let same_list_col =
                     blk.bbox.x0 >= list_x0 - 0.025 && blk.bbox.x0 <= list_x0 + 0.065;
-                if gap <= 0.06
-                    && same_list_col
-                    && (starts_with_list_definition_lead_in(&txt)
-                        || (has_leadin_bold && txt.contains(": ")))
-                {
-                    let cloned = spans.clone();
-                    blk.kind = BlockKind::ListItem {
-                        ordered: false,
-                        spans: cloned,
-                    };
-                    if config.mark_inferred_layout_blocks {
-                        blk.provenance = Provenance::InferredLayout;
-                    }
-                    stats.list_items_reconstructed =
-                        stats.list_items_reconstructed.saturating_add(1);
-                    prev_unordered_list = Some((blk.bbox.x0, blk.bbox.y1));
-                    reset_list = false;
+                if gap <= 0.06 && same_list_col && is_def {
+                    promote = true;
                 }
+            } else if let Some((intro_x0, intro_y1)) = prev_list_intro {
+                let gap = blk.bbox.y0 - intro_y1;
+                let indented_or_series =
+                    blk.bbox.x0 >= intro_x0 + 0.008 || next_is_list_or_def || has_leadin_bold;
+                if gap <= 0.06 && is_def && indented_or_series {
+                    promote = true;
+                }
+            }
+            if promote {
+                let cloned = spans.clone();
+                blk.kind = BlockKind::ListItem {
+                    ordered: false,
+                    spans: cloned,
+                };
+                if config.mark_inferred_layout_blocks {
+                    blk.provenance = Provenance::InferredLayout;
+                }
+                stats.list_items_reconstructed = stats.list_items_reconstructed.saturating_add(1);
+                prev_unordered_list = Some((blk.bbox.x0, blk.bbox.y1));
+                reset_list = false;
+            } else if list_intro_flags[idx] {
+                next_intro = Some((blk.bbox.x0, blk.bbox.y1));
             }
         }
         if reset_list {
             prev_unordered_list = None;
         }
+        prev_list_intro = next_intro;
     }
 
     // 3. Adjacent Paragraph flow merging (handles wrapped prose & hyphen breaks across blocks).
@@ -746,14 +782,20 @@ fn detect_header_footer_candidate(
         .copied()
         .unwrap_or(0)
         >= 2;
-    let is_page_num = looks_like_page_number(&text) || looks_like_running_margin_bar(&text);
+    let running_bar = looks_like_running_margin_bar(&text);
+    let is_page_num = looks_like_page_number(&text) || running_bar;
 
     if blk.bbox.y1 <= config.header_band_max_y
         && (repeats || is_page_num || blk.bbox.y1 <= config.header_band_max_y * 0.6)
     {
         return Some(true);
     }
-    if blk.bbox.y0 >= config.footer_band_min_y && (repeats || is_page_num || blk.bbox.y0 >= 0.945) {
+    let footer_min_y = if running_bar {
+        config.footer_band_min_y.min(0.84)
+    } else {
+        config.footer_band_min_y
+    };
+    if blk.bbox.y0 >= footer_min_y && (repeats || is_page_num || blk.bbox.y0 >= 0.945) {
         return Some(false);
     }
     None
@@ -1461,11 +1503,27 @@ fn starts_with_list_definition_lead_in(text: &str) -> bool {
         return false;
     }
     let words: Vec<&str> = prefix.split_whitespace().collect();
-    (1..=4).contains(&words.len())
+    (1..=5).contains(&words.len())
         && words
             .first()
             .and_then(|w| w.chars().next())
             .is_some_and(|c| c.is_uppercase())
+}
+
+fn has_internal_sentence_break(trimmed: &str) -> bool {
+    let bytes = trimmed.as_bytes();
+    for i in 0..bytes.len().saturating_sub(2) {
+        if bytes[i] == b'.' && bytes[i + 1] == b' ' && bytes[i + 2].is_ascii_uppercase() {
+            // Allow section prefixes like "Chapter 1. Introduction" or "1. Overview".
+            let before = &trimmed[..i];
+            let prev_tok = before.split_whitespace().last().unwrap_or("");
+            if prev_tok.chars().all(|c| c.is_ascii_digit() || c == '.') {
+                continue;
+            }
+            return true;
+        }
+    }
+    false
 }
 
 fn is_heading_candidate(
@@ -1482,6 +1540,7 @@ fn is_heading_candidate(
         || line_count > config.max_heading_lines
         || trimmed.chars().count() > config.max_heading_chars
         || is_caption_text(trimmed)
+        || starts_with_list_definition_lead_in(trimmed)
     {
         return false;
     }
@@ -1495,11 +1554,14 @@ fn is_heading_candidate(
     let dotted = dotted_section_depth(trimmed);
     let all_caps = is_short_all_caps_heading(trimmed, words.len());
 
-    // Sentences ending in period/question/exclamation (unless dotted section header) are prose,
-    // and multi-word `"Term: Description..."` lead-ins (especially near list items) are never headings.
+    // Sentences ending in period/question/exclamation (unless dotted section header),
+    // multi-sentence blocks (internal ". Capital" breaks), and multi-word `"Term: Description..."`
+    // lead-ins (especially near list items) are prose, never headings.
     if (ends_with_sentence_terminal(trimmed)
         && dotted.is_none()
         && (ratio < 1.50 || words.len() > 8))
+        || has_internal_sentence_break(trimmed)
+        || (line_count >= 2 && words.len() >= 8 && ratio < 1.70)
         || (words.len() >= 6 && trimmed.contains(": "))
         || (has_list_neighbor
             && (words.len() >= 6 || trimmed.contains(": ") || trimmed.ends_with('.')))

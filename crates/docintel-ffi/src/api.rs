@@ -5337,7 +5337,9 @@ pub fn ocr_pdf_page(
             &limits,
             &cancel,
         );
-        ocr_bridge::reconcile_ocr_blocks_with_visual_overlays(&mut post_deskew_res, &diag, None);
+        // Keep `post_deskew_res` un-reconciled in `CachedOcrArtifacts` so downstream
+        // Clean Digital reconstruction retains short internal diagram labels for
+        // caption-corridor figure anchoring before deduplicating them during figure cropping.
         ocr_bridge::reconcile_ocr_blocks_with_visual_overlays(
             &mut page_res,
             &diag,
@@ -5528,7 +5530,7 @@ pub fn inspect_ocr_pipeline_diagnostics(
             ep_pref,
             ..OcrOptions::default()
         };
-        let (mut post_deskew_res, mut source_res, raw_regions) = if let Some(ref ocr_engine) =
+        let (post_deskew_res, mut source_res, raw_regions) = if let Some(ref ocr_engine) =
             ocr_engine_opt
         {
             let (raw_page_res, raw_regions) =
@@ -5644,7 +5646,8 @@ pub fn inspect_ocr_pipeline_diagnostics(
             &limits,
             &cancel,
         );
-        ocr_bridge::reconcile_ocr_blocks_with_visual_overlays(&mut post_deskew_res, &diag, None);
+        // Keep `post_deskew_res` un-reconciled in `CachedOcrArtifacts` so Clean Digital
+        // reconstruction retains internal diagram labels for caption-corridor anchoring.
         ocr_bridge::reconcile_ocr_blocks_with_visual_overlays(
             &mut source_res,
             &diag,

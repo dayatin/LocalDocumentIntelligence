@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version_label:
-        description: Semver release label without or with leading v (e.g. 2.2.0)
+        description: Semver release label without or with leading v (e.g. 2.2.1)
         required: true
-        default: '2.2.0'
+        default: '2.2.1'
         type: string
       prerelease:
         description: Mark GitHub Release as prerelease

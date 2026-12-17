@@ -2,7 +2,7 @@
 //! rotating-calipers minimum-area bounding rectangles, and DBNet unclip expansion (`REQ-OCR-003`).
 
 use docintel_ai::TensorValue;
-use docintel_image::Point2f;
+use docintel_image::{ImageBuffer, PixelFormat, Point2f};
 use docintel_types::{CancelToken, DocIntelError, DocIntelResult, NormalizedBBox};
 
 /// Configuration parameters for DBNet probability map decoding.
@@ -390,6 +390,261 @@ pub fn apply_dbnet_iou_nms(
     kept_indices.into_iter().map(|idx| regions[idx]).collect()
 }
 
+/// Splits abnormally tall DBNet regions that accidentally bridged 2–3 tightly spaced
+/// horizontal text lines into atomic single-line regions using horizontal ink-projection
+/// valleys from `img`, while keeping genuine large display headings (which have continuous
+/// ink without internal horizontal white valleys) intact.
+///
+/// After splitting, applies IoU/containment NMS so overlapping sibling detections on the
+/// same line band are deduplicated cleanly before SVTR/CTC recognition.
+#[must_use]
+pub fn split_multiline_dbnet_regions(
+    img: &ImageBuffer,
+    regions: Vec<DetectedTextRegion>,
+    nms_iou_threshold: f32,
+) -> Vec<DetectedTextRegion> {
+    if regions.is_empty() || img.width < 16 || img.height < 16 {
+        return regions;
+    }
+
+    let mut horiz_heights: Vec<f32> = regions
+        .iter()
+        .filter(|r| r.bbox.width() > r.bbox.height() * 1.4 && r.bbox.height() > 0.004)
+        .map(|r| r.bbox.height())
+        .collect();
+    if horiz_heights.is_empty() {
+        horiz_heights = regions.iter().map(|r| r.bbox.height()).collect();
+    }
+    horiz_heights.sort_by(f32::total_cmp);
+    let median_h = horiz_heights[horiz_heights.len() / 2].max(0.008);
+    let median_h_px = (median_h * img.height as f32).max(6.0);
+
+    let img_w = img.width as usize;
+    let img_h = img.height as usize;
+    let bpp = match img.format {
+        PixelFormat::Gray8 => 1usize,
+        PixelFormat::Rgb8 => 3usize,
+        PixelFormat::Rgba8 => 4usize,
+    };
+    if img.data.len() < img_w.saturating_mul(img_h).saturating_mul(bpp) {
+        return regions;
+    }
+
+    let pixel_luma = |x: usize, y: usize| -> u8 {
+        let off = (y * img_w + x) * bpp;
+        match bpp {
+            1 => img.data[off],
+            _ => {
+                let r = u32::from(img.data[off]);
+                let g = u32::from(img.data[off + 1]);
+                let b = u32::from(img.data[off + 2]);
+                ((r * 77 + g * 150 + b * 29) >> 8) as u8
+            }
+        }
+    };
+
+    let mut split_any = false;
+    let mut out: Vec<DetectedTextRegion> = Vec::with_capacity(regions.len() + 8);
+
+    for reg in &regions {
+        let h = reg.bbox.height();
+        let w = reg.bbox.width();
+        let tall_candidate = (regions.len() >= 3 && h >= median_h * 1.55)
+            || (regions.len() < 3 && (h * img.height as f32) >= 28.0 && w > h * 1.8);
+        if !tall_candidate || w <= h * 1.10 || reg.angle_deg.abs() > 12.0 {
+            out.push(*reg);
+            continue;
+        }
+
+        let x0 = ((reg.bbox.x0 * img.width as f32).floor() as usize).min(img_w.saturating_sub(1));
+        let x1 = ((reg.bbox.x1 * img.width as f32).ceil() as usize).clamp(x0 + 1, img_w);
+        let y0 = ((reg.bbox.y0 * img.height as f32).floor() as usize).min(img_h.saturating_sub(1));
+        let y1 = ((reg.bbox.y1 * img.height as f32).ceil() as usize).clamp(y0 + 1, img_h);
+        let crop_w = x1 - x0;
+        let crop_h = y1 - y0;
+        if crop_w < 12 || crop_h < 14 {
+            out.push(*reg);
+            continue;
+        }
+
+        // Compute adaptive luma threshold from the crop's [min..max] range so both
+        // clean white and slightly shaded scans separate foreground ink reliably.
+        let mut min_l = 255u8;
+        let mut max_l = 0u8;
+        for y in y0..y1 {
+            for x in (x0..x1).step_by(2) {
+                let l = pixel_luma(x, y);
+                min_l = min_l.min(l);
+                max_l = max_l.max(l);
+            }
+        }
+        if max_l.saturating_sub(min_l) < 35 {
+            out.push(*reg);
+            continue;
+        }
+        let ink_thresh = (((u32::from(min_l) + u32::from(max_l)) / 2).clamp(95, 215)) as u8;
+
+        let mut row_ink = vec![0.0f32; crop_h];
+        let mut peak_ink = 0.0f32;
+        for (ry, y) in (y0..y1).enumerate() {
+            let mut dark = 0u32;
+            for x in x0..x1 {
+                if pixel_luma(x, y) < ink_thresh {
+                    dark += 1;
+                }
+            }
+            let frac = dark as f32 / crop_w as f32;
+            row_ink[ry] = frac;
+            if frac > peak_ink {
+                peak_ink = frac;
+            }
+        }
+        if peak_ink < 0.015 {
+            out.push(*reg);
+            continue;
+        }
+
+        // Identify contiguous active ink bands separated by low-ink horizontal valleys.
+        let active_thresh = (peak_ink * 0.14).max(0.008);
+        let mut raw_bands: Vec<(usize, usize)> = Vec::new();
+        let mut in_band = false;
+        let mut b_start = 0usize;
+        for (ry, &ink) in row_ink.iter().enumerate() {
+            if ink >= active_thresh {
+                if !in_band {
+                    in_band = true;
+                    b_start = ry;
+                }
+            } else if in_band {
+                in_band = false;
+                raw_bands.push((b_start, ry - 1));
+            }
+        }
+        if in_band {
+            raw_bands.push((b_start, crop_h - 1));
+        }
+
+        // Merge tiny 1px breaks inside a single line (e.g., dot on 'i' or thin serif)
+        // only when the merged band still stays within normal single-line height.
+        let max_single_h = (median_h_px * 1.28).max(12.0) as usize;
+        let mut bands: Vec<(usize, usize)> = Vec::with_capacity(raw_bands.len());
+        for (s, e) in raw_bands {
+            if let Some(last) = bands.last_mut() {
+                let gap = s.saturating_sub(last.1 + 1);
+                let merged_h = e.saturating_sub(last.0) + 1;
+                if gap <= 1 && merged_h <= max_single_h {
+                    last.1 = e;
+                    continue;
+                }
+            }
+            bands.push((s, e));
+        }
+
+        // Keep only bands tall enough to be real text lines (filter out stray 1-2px noise).
+        let min_band_h = ((median_h_px * 0.32).round() as usize).max(4);
+        bands.retain(|&(s, e)| (e - s + 1) >= min_band_h);
+
+        // Require >= 2 bands separated by a genuine low-ink valley.
+        if bands.len() < 2 {
+            out.push(*reg);
+            continue;
+        }
+
+        let mut valid_split = true;
+        for pair in bands.windows(2) {
+            let v_start = pair[0].1 + 1;
+            let v_end = pair[1].0;
+            if v_start >= v_end {
+                valid_split = false;
+                break;
+            }
+            let min_valley = row_ink[v_start..v_end]
+                .iter()
+                .copied()
+                .fold(f32::INFINITY, f32::min);
+            if min_valley > peak_ink * 0.20 {
+                valid_split = false;
+                break;
+            }
+        }
+        if !valid_split {
+            out.push(*reg);
+            continue;
+        }
+
+        split_any = true;
+        let h_inv = 1.0 / (img.height as f32);
+        let w_inv = 1.0 / (img.width as f32);
+
+        for (bi, &(bs, be)) in bands.iter().enumerate() {
+            let pad_up = if bi == 0 {
+                bs.min(2)
+            } else {
+                (bs.saturating_sub(bands[bi - 1].1 + 1) / 2).min(2)
+            };
+            let pad_dn = if bi + 1 == bands.len() {
+                (crop_h - 1 - be).min(2)
+            } else {
+                (bands[bi + 1].0.saturating_sub(be + 1) / 2).min(2)
+            };
+            let abs_y0 = (y0 + bs.saturating_sub(pad_up)).min(img_h.saturating_sub(1));
+            let abs_y1 = (y0 + be + 1 + pad_dn).clamp(abs_y0 + 1, img_h);
+
+            // Tighten horizontal extent for this specific split line so short tail lines
+            // (e.g. "functions [2].") get an accurate width rather than spanning the full paragraph.
+            let mut lx0 = x1;
+            let mut lx1 = x0;
+            for y in (y0 + bs)..=(y0 + be) {
+                for x in x0..x1 {
+                    if pixel_luma(x, y) < ink_thresh {
+                        lx0 = lx0.min(x);
+                        lx1 = lx1.max(x + 1);
+                    }
+                }
+            }
+            let (final_x0, final_x1) = if lx1 > lx0 + 4 {
+                (lx0.saturating_sub(3).max(x0), (lx1 + 3).min(x1))
+            } else {
+                (x0, x1)
+            };
+
+            let nx0 = (final_x0 as f32 * w_inv).clamp(0.0, 0.999);
+            let ny0 = (abs_y0 as f32 * h_inv).clamp(0.0, 0.999);
+            let nx1 = (final_x1 as f32 * w_inv).clamp(nx0 + 1e-4, 1.0);
+            let ny1 = (abs_y1 as f32 * h_inv).clamp(ny0 + 1e-4, 1.0);
+            if let Ok(sub_bbox) = NormalizedBBox::new(nx0, ny0, nx1, ny1) {
+                out.push(DetectedTextRegion {
+                    bbox: sub_bbox,
+                    quad: [
+                        Point2f { x: nx0, y: ny0 },
+                        Point2f { x: nx1, y: ny0 },
+                        Point2f { x: nx1, y: ny1 },
+                        Point2f { x: nx0, y: ny1 },
+                    ],
+                    score: reg.score,
+                    angle_deg: reg.angle_deg,
+                });
+            }
+        }
+    }
+
+    if !split_any {
+        return out;
+    }
+
+    let mut deduped = apply_dbnet_iou_nms(out, nms_iou_threshold);
+    deduped.sort_by(|a, b| {
+        let ay = (a.bbox.y0 + a.bbox.y1) * 0.5;
+        let by = (b.bbox.y0 + b.bbox.y1) * 0.5;
+        let row_a = (ay / 0.015).round() as i32;
+        let row_b = (by / 0.015).round() as i32;
+        row_a
+            .cmp(&row_b)
+            .then_with(|| a.bbox.x0.total_cmp(&b.bbox.x0))
+    });
+    deduped
+}
+
 /// Applies neighbor-safe adaptive padding (`8%..=12%`, bounded by surrounding line corridors)
 /// around DBNet line boxes and quads prior to SVTR/CTC cropping so ascenders, descenders,
 /// and outer characters (`"non-parametric"`, `"classifies a sample"`) are preserved without pulling
@@ -734,6 +989,99 @@ mod tests {
             padded_pair[0].bbox.y1 <= padded_pair[1].bbox.y0,
             "padded crops must never overlap vertically across tight lines!"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn split_multiline_dbnet_regions_splits_merged_bullets_and_preserves_solid_heading(
+    ) -> DocIntelResult<()> {
+        // 400x300 clean white page with:
+        // - 1 solid tall heading band at y=[20..44] (continuous ink, NO valley -> must NOT split)
+        // - 3 single-line body rows at y=[70..80], [92..102], [114..124]
+        // - 2 tightly stacked bullet lines at y=[150..160] and [166..176] that DBNet merged into 1 box
+        let w = 400u32;
+        let h = 300u32;
+        let mut data = vec![255u8; (w * h) as usize];
+        let mut fill_rect = |x0: u32, y0: u32, x1: u32, y1: u32| {
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    data[(y * w + x) as usize] = 20;
+                }
+            }
+        };
+        // Solid heading (24px tall, solid ink)
+        fill_rect(40, 20, 220, 44);
+        // Normal single lines (10px tall each)
+        fill_rect(40, 70, 340, 80);
+        fill_rect(40, 92, 340, 102);
+        fill_rect(40, 114, 340, 124);
+        // Two tight bullet lines (10px tall each, 6px white gap)
+        fill_rect(40, 150, 340, 160);
+        fill_rect(40, 166, 200, 176);
+
+        let img = ImageBuffer::new(w, h, PixelFormat::Gray8, data, None)?;
+
+        let regions = vec![
+            mk_region(
+                40.0 / 400.0,
+                19.0 / 300.0,
+                220.0 / 400.0,
+                45.0 / 300.0,
+                0.96,
+            )?,
+            mk_region(
+                40.0 / 400.0,
+                69.0 / 300.0,
+                340.0 / 400.0,
+                81.0 / 300.0,
+                0.95,
+            )?,
+            mk_region(
+                40.0 / 400.0,
+                91.0 / 300.0,
+                340.0 / 400.0,
+                103.0 / 300.0,
+                0.95,
+            )?,
+            mk_region(
+                40.0 / 400.0,
+                113.0 / 300.0,
+                340.0 / 400.0,
+                125.0 / 300.0,
+                0.95,
+            )?,
+            // Merged 2-line bullet box covering y=[148..178]
+            mk_region(
+                38.0 / 400.0,
+                148.0 / 300.0,
+                342.0 / 400.0,
+                178.0 / 300.0,
+                0.92,
+            )?,
+            // Overlapping duplicate sibling on the bottom bullet line (like #12 overlapping #11)
+            mk_region(
+                40.0 / 400.0,
+                165.0 / 300.0,
+                200.0 / 400.0,
+                177.0 / 300.0,
+                0.90,
+            )?,
+        ];
+
+        let out = split_multiline_dbnet_regions(&img, regions, 0.45);
+        assert_eq!(
+            out.len(),
+            6,
+            "expected 1 heading + 3 body + 2 split bullet lines (duplicate deduplicated), got {out:?}"
+        );
+        // Heading stayed intact (~26px tall -> ~0.0867)
+        assert!(out[0].bbox.height() > 0.075);
+        // Split bullet lines are single-line height (~10-14px -> < 0.055) and non-overlapping
+        assert!(out[4].bbox.height() < 0.055);
+        assert!(out[5].bbox.height() < 0.055);
+        assert!(out[4].bbox.y1 <= out[5].bbox.y0 + 0.004);
+        // Bottom short line tightened horizontally (~200/400 = 0.50)
+        assert!(out[5].bbox.x1 < 0.60);
         Ok(())
     }
 }
