@@ -362,28 +362,46 @@ fn repair_isolated_impulses(
         if y % 256 == 0 {
             cancel.check("denoise_impulse_rows")?;
         }
+        let row_m1 = (y - 1) * w;
+        let row_0 = y * w;
+        let row_p1 = (y + 1) * w;
         for x in 1..(w - 1) {
-            let center_off = (y * w + x) * ch;
+            let center_off = (row_0 + x) * ch;
             for c in 0..color_ch {
                 let val = src[center_off + c];
-                let mut nbrs = [
-                    src[((y - 1) * w + (x - 1)) * ch + c],
-                    src[((y - 1) * w + x) * ch + c],
-                    src[((y - 1) * w + (x + 1)) * ch + c],
-                    src[(y * w + (x - 1)) * ch + c],
-                    src[(y * w + (x + 1)) * ch + c],
-                    src[((y + 1) * w + (x - 1)) * ch + c],
-                    src[((y + 1) * w + x) * ch + c],
-                    src[((y + 1) * w + (x + 1)) * ch + c],
-                ];
-                let similar_count = nbrs.iter().filter(|&&n| n.abs_diff(val) <= sim_tol).count();
-                if similar_count == 0 {
-                    nbrs.sort_unstable();
-                    let med = ((u16::from(nbrs[3]) + u16::from(nbrs[4])) / 2) as u8;
-                    if val.abs_diff(med) >= thresh {
-                        dst[center_off + c] = med;
-                        repaired += 1;
-                    }
+                let n_top = src[(row_m1 + x) * ch + c];
+                if n_top.abs_diff(val) <= sim_tol {
+                    continue;
+                }
+                let n_bot = src[(row_p1 + x) * ch + c];
+                if n_bot.abs_diff(val) <= sim_tol {
+                    continue;
+                }
+                let n_left = src[(row_0 + x - 1) * ch + c];
+                if n_left.abs_diff(val) <= sim_tol {
+                    continue;
+                }
+                let n_right = src[(row_0 + x + 1) * ch + c];
+                if n_right.abs_diff(val) <= sim_tol {
+                    continue;
+                }
+                let n_tl = src[(row_m1 + x - 1) * ch + c];
+                let n_tr = src[(row_m1 + x + 1) * ch + c];
+                let n_bl = src[(row_p1 + x - 1) * ch + c];
+                let n_br = src[(row_p1 + x + 1) * ch + c];
+                if n_tl.abs_diff(val) <= sim_tol
+                    || n_tr.abs_diff(val) <= sim_tol
+                    || n_bl.abs_diff(val) <= sim_tol
+                    || n_br.abs_diff(val) <= sim_tol
+                {
+                    continue;
+                }
+                let mut nbrs = [n_tl, n_top, n_tr, n_left, n_right, n_bl, n_bot, n_br];
+                nbrs.sort_unstable();
+                let med = ((u16::from(nbrs[3]) + u16::from(nbrs[4])) / 2) as u8;
+                if val.abs_diff(med) >= thresh {
+                    dst[center_off + c] = med;
+                    repaired += 1;
                 }
             }
         }
@@ -401,36 +419,69 @@ fn apply_bilateral_3x3(
     sigma_r: f32,
     cancel: &CancelToken,
 ) -> DocIntelResult<Vec<u8>> {
-    let mut range_lut = [0.0_f32; 256];
+    let mut range_lut = [0_u32; 256];
     let inv_two_var = 1.0_f32 / (2.0 * sigma_r * sigma_r);
     for (diff, slot) in range_lut.iter_mut().enumerate() {
         let d = diff as f32;
-        *slot = (-(d * d) * inv_two_var).exp();
+        *slot = ((-(d * d) * inv_two_var).exp() * 256.0).round() as u32;
     }
-    const SPATIAL: [[f32; 3]; 3] = [[1.0, 2.0, 1.0], [2.0, 4.0, 2.0], [1.0, 2.0, 1.0]];
 
     let mut dst = src.to_vec();
+    let row_stride = w * ch;
     for y in 1..(h - 1) {
         if y % 256 == 0 {
             cancel.check("denoise_bilateral_rows")?;
         }
+        let r0 = &src[(y - 1) * row_stride..y * row_stride];
+        let r1 = &src[y * row_stride..(y + 1) * row_stride];
+        let r2 = &src[(y + 1) * row_stride..(y + 2) * row_stride];
+        let out_row = &mut dst[y * row_stride..(y + 1) * row_stride];
         for x in 1..(w - 1) {
-            let center_idx = (y * w + x) * ch;
+            let xl = (x - 1) * ch;
+            let xc = x * ch;
+            let xr = (x + 1) * ch;
             for c in 0..color_ch {
-                let center = src[center_idx + c];
-                let mut acc_val = 0.0_f32;
-                let mut acc_w = 0.0_f32;
-                for (ky, spatial_row) in SPATIAL.iter().enumerate() {
-                    let sy = y + ky - 1;
-                    for (kx, &sp_w) in spatial_row.iter().enumerate() {
-                        let sx = x + kx - 1;
-                        let nval = src[(sy * w + sx) * ch + c];
-                        let wgt = sp_w * range_lut[usize::from(center.abs_diff(nval))];
-                        acc_val += wgt * f32::from(nval);
-                        acc_w += wgt;
-                    }
+                let center = r1[xc + c];
+                let p01 = r0[xc + c];
+                let p10 = r1[xl + c];
+                let p12 = r1[xr + c];
+                let p21 = r2[xc + c];
+                let p00 = r0[xl + c];
+                let p02 = r0[xr + c];
+                let p20 = r2[xl + c];
+                let p22 = r2[xr + c];
+                if p01 == center
+                    && p10 == center
+                    && p12 == center
+                    && p21 == center
+                    && p00 == center
+                    && p02 == center
+                    && p20 == center
+                    && p22 == center
+                {
+                    continue;
                 }
-                dst[center_idx + c] = (acc_val / acc_w.max(1e-6)).round().clamp(0.0, 255.0) as u8;
+                let w00 = range_lut[usize::from(center.abs_diff(p00))];
+                let w01 = 2 * range_lut[usize::from(center.abs_diff(p01))];
+                let w02 = range_lut[usize::from(center.abs_diff(p02))];
+                let w10 = 2 * range_lut[usize::from(center.abs_diff(p10))];
+                let w11 = 4 * 256_u32;
+                let w12 = 2 * range_lut[usize::from(center.abs_diff(p12))];
+                let w20 = range_lut[usize::from(center.abs_diff(p20))];
+                let w21 = 2 * range_lut[usize::from(center.abs_diff(p21))];
+                let w22 = range_lut[usize::from(center.abs_diff(p22))];
+
+                let acc_w = w00 + w01 + w02 + w10 + w11 + w12 + w20 + w21 + w22;
+                let acc_val = w00 * u32::from(p00)
+                    + w01 * u32::from(p01)
+                    + w02 * u32::from(p02)
+                    + w10 * u32::from(p10)
+                    + w11 * u32::from(center)
+                    + w12 * u32::from(p12)
+                    + w20 * u32::from(p20)
+                    + w21 * u32::from(p21)
+                    + w22 * u32::from(p22);
+                out_row[xc + c] = ((acc_val + acc_w / 2) / acc_w.max(1)).min(255) as u8;
             }
         }
     }

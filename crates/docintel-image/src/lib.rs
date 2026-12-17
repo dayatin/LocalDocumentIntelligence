@@ -29,9 +29,10 @@ pub use denoise::{
 };
 pub use enhance::{
     apply_document_white_balance, binarize_sauvola, clean_white_tone_config, convert_to_grayscale,
-    restore_diagram_figure, restore_document_tone, stretch_document_contrast,
-    synthesize_clean_white_background, ContrastConfig, DiagramRestorationConfig,
-    DiagramRestorationResult, DiagramRestorationStats, SauvolaConfig, ToneRestorationConfig,
+    restore_diagram_figure, restore_document_tone, separate_mrc_foreground_background,
+    stretch_document_contrast, synthesize_clean_white_background, ContrastConfig,
+    DiagramRestorationConfig, DiagramRestorationResult, DiagramRestorationStats, MrcBackgroundMode,
+    MrcLayerReport, MrcLayerResult, MrcSeparationConfig, SauvolaConfig, ToneRestorationConfig,
     ToneRestorationMode, ToneRestorationResult, ToneRestorationStats, WhiteBalanceConfig,
 };
 pub use geometry::{
@@ -42,8 +43,8 @@ pub use geometry::{
     DeskewConfig, DeskewResult, HomographyMatrix, SkewEstimate,
 };
 pub use illumination::{
-    correct_uneven_illumination, BackgroundUniformityReport, IlluminationResult,
-    ShadowRemovalConfig,
+    correct_uneven_illumination, extract_mrc_background_field, BackgroundUniformityReport,
+    IlluminationResult, MrcBackgroundField, ShadowRemovalConfig,
 };
 pub use ocr_preprocess::{
     detect_color_photo_mask, estimate_coarse_orientation,

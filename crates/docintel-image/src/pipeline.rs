@@ -15,16 +15,21 @@ use image::{DynamicImage, GrayImage, ImageFormat, RgbImage, RgbaImage};
 
 use crate::crop::{crop_image_by_quad, PageDetectConfig, PageQuad};
 use crate::decode::{decode_image_from_file, ImageDecodeOptions};
-use crate::denoise::{compute_quality_metrics, denoise_document_image, DenoiseConfig};
+use crate::denoise::{
+    compute_quality_metrics, denoise_document_image, suppress_bleed_through,
+    BleedSuppressionConfig, DenoiseConfig,
+};
 use crate::enhance::{
-    restore_document_tone, synthesize_clean_white_background, ToneRestorationConfig,
-    ToneRestorationMode,
+    restore_document_tone, separate_mrc_composited_only, synthesize_clean_white_background,
+    MrcLayerReport, MrcSeparationConfig, ToneRestorationConfig, ToneRestorationMode,
 };
 use crate::geometry::{
-    auto_crop_and_flatten_page, deskew_image, rectify_perspective, AutoPageGeometryConfig,
-    DeskewConfig,
+    auto_crop_and_flatten_page, deskew_image, dewarp_book_spine, rectify_perspective,
+    AutoPageGeometryConfig, BookDewarpConfig, DeskewConfig,
 };
-use crate::illumination::{correct_uneven_illumination, ShadowRemovalConfig};
+use crate::illumination::{
+    extract_mrc_background_field, BackgroundUniformityReport, ShadowRemovalConfig,
+};
 use crate::ocr_preprocess::{apply_color_region_preservation, detect_color_photo_mask};
 use crate::sharpen::{scale_document_image, sharpen_document_image, ScalingConfig, SharpenConfig};
 use crate::types::{ImageBuffer, ImageFormatKind, PixelFormat};
@@ -58,14 +63,26 @@ pub struct RestorationConfig {
     pub enable_deskew: bool,
     /// Deskew tuning parameters.
     pub deskew: DeskewConfig,
-    /// Enable stroke-safe impulse, bilateral, and bleed-through denoising.
+    /// Estimate and gently correct cylindrical book-spine / page-curl curvature (`17.2.1`).
+    pub enable_book_dewarp: bool,
+    /// Cylindrical book-spine dewarp settings.
+    pub book_dewarp: BookDewarpConfig,
+    /// Enable stroke-safe impulse, bilateral, and dust speckle denoising.
     pub enable_denoise: bool,
     /// Denoising configuration.
     pub denoise: DenoiseConfig,
+    /// Suppress faint reverse-side duplex bleed-through after shadow normalization (`17.2.1`).
+    pub enable_bleed_suppression: bool,
+    /// Bleed-through suppression tuning.
+    pub bleed_suppression: BleedSuppressionConfig,
     /// Enable separable morphological closing cast-shadow and vignette normalization.
     pub enable_shadow_removal: bool,
     /// Shadow/illumination removal tuning.
     pub shadow: ShadowRemovalConfig,
+    /// Enable Mixed Raster Content (MRC) background/foreground separation (`17.2.1`).
+    pub enable_mrc_separation: bool,
+    /// MRC foreground/background separation & color-preserving sharpen configuration.
+    pub mrc: MrcSeparationConfig,
     /// White-balance, contrast, grayscale, or Sauvola tone restoration settings.
     pub tone: ToneRestorationConfig,
     /// Enable non-hallucinatory luminance unsharp masking.
@@ -86,6 +103,7 @@ impl RestorationConfig {
                     mode: ToneRestorationMode::SauvolaBinarized,
                     ..ToneRestorationConfig::default()
                 },
+                enable_mrc_separation: false,
                 enable_sharpen: false,
                 ..Self::default()
             },
@@ -94,13 +112,17 @@ impl RestorationConfig {
                     mode: ToneRestorationMode::GrayscaleEnhanced,
                     ..ToneRestorationConfig::default()
                 },
+                enable_mrc_separation: false,
                 ..Self::default()
             },
             RestorationPreset::FastEnhanceOnly => Self {
                 enable_auto_crop: false,
                 enable_deskew: false,
+                enable_book_dewarp: false,
                 enable_denoise: false,
+                enable_bleed_suppression: false,
                 enable_shadow_removal: false,
+                enable_mrc_separation: false,
                 ..Self::default()
             },
         }
@@ -116,10 +138,16 @@ impl Default for RestorationConfig {
             crop_detect: PageDetectConfig::default(),
             enable_deskew: true,
             deskew: DeskewConfig::default(),
+            enable_book_dewarp: true,
+            book_dewarp: BookDewarpConfig::default(),
             enable_denoise: true,
             denoise: DenoiseConfig::default(),
+            enable_bleed_suppression: true,
+            bleed_suppression: BleedSuppressionConfig::default(),
             enable_shadow_removal: true,
             shadow: ShadowRemovalConfig::default(),
+            enable_mrc_separation: true,
+            mrc: MrcSeparationConfig::default(),
             tone: ToneRestorationConfig {
                 mode: ToneRestorationMode::ColorRestored,
                 ..ToneRestorationConfig::default()
@@ -192,6 +220,10 @@ pub struct RestorationResult {
     pub detected_quad: Option<PageQuad>,
     /// Skew rotation applied during geometry correction (`degrees`).
     pub applied_deskew_deg: f32,
+    /// Whether cylindrical book-spine baseline dewarping modified the raster (`17.2.1`).
+    pub applied_book_dewarp: bool,
+    /// Quantitative MRC separation report when MRC separation executed (`17.2.1`).
+    pub mrc_report: Option<MrcLayerReport>,
 }
 
 /// Trait contract implemented by [`DocumentImagePipeline`] (`docs/architecture/0.2.3`).
@@ -289,7 +321,7 @@ pub fn restore_document_image(
     };
     let crop_ms = crop_t0.elapsed().as_secs_f64() * 1000.0;
 
-    // Stage 3.3: Fine deskewing.
+    // Stage 3.3: Fine deskewing & cylindrical book-spine dewarping (`17.2.1`).
     cancel.check("pipeline_geometry")?;
     let geom_t0 = Instant::now();
     let (deskewed, detected_skew_deg, applied_deskew_deg) = if config.enable_deskew {
@@ -303,10 +335,16 @@ pub fn restore_document_image(
     } else {
         (cropped, 0.0, 0.0)
     };
+    let (geom_aligned, applied_book_dewarp) = if config.enable_book_dewarp {
+        let dw = dewarp_book_spine(&deskewed, &config.book_dewarp, limits, cancel)?;
+        (dw.image, dw.applied_dewarp)
+    } else {
+        (deskewed, false)
+    };
     let geometry_ms = geom_t0.elapsed().as_secs_f64() * 1000.0;
 
     // Geometry-aligned baseline preserved prior to photometric enhancements.
-    let mut before_aligned = deskewed.clone();
+    let mut before_aligned = geom_aligned.clone();
     let initial_gray = before_aligned.to_gray8();
     let initial_edge = mean_edge_grad(
         &initial_gray,
@@ -315,111 +353,240 @@ pub fn restore_document_image(
     );
     let initial_bg_std = estimate_paper_luma_stddev(&initial_gray);
 
-    // Stage 3.4: Denoising.
+    // Stage 3.4: Denoising (deferring bleed-through until shadow normalization flattens illumination).
     cancel.check("pipeline_denoise")?;
     let den_t0 = Instant::now();
     let denoised = if config.enable_denoise {
-        denoise_document_image(&deskewed, &config.denoise, cancel)?.image
+        let mut den_cfg = config.denoise;
+        if config.enable_bleed_suppression {
+            den_cfg.bleed_through_strength = 0.0;
+        }
+        denoise_document_image(&geom_aligned, &den_cfg, cancel)?.image
     } else {
-        deskewed
+        geom_aligned
     };
-    let denoise_ms = den_t0.elapsed().as_secs_f64() * 1000.0;
+    let mut denoise_ms = den_t0.elapsed().as_secs_f64() * 1000.0;
 
-    // Stage 3.5: Cast-shadow & illumination correction.
+    // Stage 3.5: van Herk cast-shadow & illumination correction + paper tint detection.
     cancel.check("pipeline_illumination")?;
     let ill_t0 = Instant::now();
-    let (illum_corrected, bg_stddev_before, mut bg_stddev_after) = if config.enable_shadow_removal {
-        let ir = correct_uneven_illumination(&denoised, &config.shadow, cancel)?;
-        (
-            ir.image,
-            ir.report.bg_luma_stddev_before,
-            ir.report.bg_luma_stddev_after,
-        )
-    } else {
-        (denoised, initial_bg_std, initial_bg_std)
-    };
+    let (illum_corrected, bg_stddev_before, mut bg_stddev_after, mrc_target_bg_rgb) =
+        if config.enable_shadow_removal {
+            let field = extract_mrc_background_field(&denoised, &config.shadow, cancel)?;
+            let BackgroundUniformityReport {
+                bg_luma_stddev_before,
+                bg_luma_stddev_after,
+                ..
+            } = field.report;
+            (
+                field.corrected_image,
+                bg_luma_stddev_before,
+                bg_luma_stddev_after,
+                Some(field.target_background_rgb),
+            )
+        } else {
+            (denoised, initial_bg_std, initial_bg_std, None)
+        };
     let illumination_ms = ill_t0.elapsed().as_secs_f64() * 1000.0;
 
-    // Capture shadow-normalized, geometry-aligned color reference & photo mask for ColorRestored mode.
-    let (color_mask, color_ref) = if config.tone.mode == ToneRestorationMode::ColorRestored {
-        let mask = detect_color_photo_mask(&illum_corrected, 24);
-        let cref = if mask.color_region_ratio > 0.0 {
-            Some(illum_corrected.clone())
-        } else {
-            None
-        };
-        (Some(mask), cref)
+    // Post-shadow duplex bleed-through suppression operating on flattened illumination (`17.2.1`).
+    let bleed_cleaned = if config.enable_bleed_suppression {
+        cancel.check("pipeline_bleed")?;
+        let bleed_t0 = Instant::now();
+        let bleed_res =
+            suppress_bleed_through(&illum_corrected, &config.bleed_suppression, cancel)?;
+        denoise_ms += bleed_t0.elapsed().as_secs_f64() * 1000.0;
+        bleed_res.image
     } else {
-        (None, None)
+        illum_corrected
     };
 
-    // Stage 3.6: White-balance, contrast, grayscale, Sauvola binarization, and `#FFFFFF` synthesis.
-    cancel.check("pipeline_tone")?;
-    let tone_t0 = Instant::now();
-    let mut tone_res = restore_document_tone(&illum_corrected, &config.tone, cancel)?;
-    if config.enable_shadow_removal && config.tone.mode == ToneRestorationMode::ColorRestored {
-        let (whitened, _, _) =
-            synthesize_clean_white_background(&tone_res.image, &config.tone.sauvola, cancel)?;
-        tone_res.image = whitened;
-    }
-    let tone_ms = tone_t0.elapsed().as_secs_f64() * 1000.0;
+    // Stage 3.6 + 3.7: Fused MRC Foreground/Background Separation or legacy tone/Sauvola flow.
+    let (
+        final_image,
+        contrast_span_before,
+        contrast_span_after,
+        edge_grad_before,
+        edge_grad_after,
+        tone_ms,
+        sharpen_scale_ms,
+        mrc_report,
+        dark_count,
+        total_px,
+    ) = if config.enable_mrc_separation && config.tone.mode == ToneRestorationMode::ColorRestored {
+        cancel.check("pipeline_mrc_separate")?;
+        let tone_t0 = Instant::now();
+        let base_gray = bleed_cleaned.to_gray8();
+        let mut hist_before = [0_usize; 256];
+        for &g in &base_gray {
+            hist_before[usize::from(g)] += 1;
+        }
+        let span_before = f64::from(
+            quantile_from_hist(
+                &hist_before,
+                base_gray.len(),
+                config.tone.contrast.high_quantile,
+            )
+            .saturating_sub(quantile_from_hist(
+                &hist_before,
+                base_gray.len(),
+                config.tone.contrast.low_quantile,
+            )),
+        );
+        let mut mrc_cfg = config.mrc;
+        if !config.enable_sharpen {
+            mrc_cfg.foreground_sharpen_strength = 0.0;
+        }
+        let mrc_res =
+            separate_mrc_composited_only(&bleed_cleaned, mrc_target_bg_rgb, &mrc_cfg, cancel)?;
+        let tone_elapsed = tone_t0.elapsed().as_secs_f64() * 1000.0;
 
-    // Stage 3.7: Scaling & edge-safe sharpening.
-    cancel.check("pipeline_sharpen_scale")?;
-    let ss_t0 = Instant::now();
-    let (mut scaled, color_ref_scaled) = match config.scaling {
-        Some(sc) => {
-            let sr = scale_document_image(&tone_res.image, &sc, limits, cancel)?;
-            if before_aligned.width != sr.image.width || before_aligned.height != sr.image.height {
-                before_aligned = scale_document_image(&before_aligned, &sc, limits, cancel)?.image;
+        cancel.check("pipeline_mrc_scale")?;
+        let ss_t0 = Instant::now();
+        let out_img = match config.scaling {
+            Some(sc) => {
+                let sr = scale_document_image(&mrc_res.composited, &sc, limits, cancel)?;
+                if before_aligned.width != sr.image.width
+                    || before_aligned.height != sr.image.height
+                {
+                    before_aligned =
+                        scale_document_image(&before_aligned, &sc, limits, cancel)?.image;
+                }
+                sr.image
             }
-            let ref_s = match color_ref {
-                Some(ref r) => Some(scale_document_image(r, &sc, limits, cancel)?.image),
-                None => None,
-            };
-            (sr.image, ref_s)
+            None => mrc_res.composited,
+        };
+        let out_gray = out_img.to_gray8();
+        bg_stddev_after = bg_stddev_after.min(estimate_paper_luma_stddev(&out_gray));
+        let mut hist_after = [0_usize; 256];
+        for &g in &out_gray {
+            hist_after[usize::from(g)] += 1;
         }
-        None => (tone_res.image, color_ref),
-    };
-
-    if let (Some(ref ref_img), Some(ref mask)) = (&color_ref_scaled, &color_mask) {
-        if let Some(merged) = apply_color_region_preservation(&scaled, ref_img, mask, cancel)? {
-            scaled = merged;
-        }
-    }
-
-    let (mut final_image, edge_grad_before, edge_grad_after) = if config.enable_sharpen
-        && config.tone.mode != ToneRestorationMode::SauvolaBinarized
-    {
-        let sh = sharpen_document_image(&scaled, &config.sharpen, cancel)?;
-        let out_gray = sh.image.to_gray8();
-        let after_g = mean_edge_grad(&out_gray, sh.image.width as usize, sh.image.height as usize);
-        (sh.image, initial_edge, after_g)
+        let span_after = f64::from(
+            quantile_from_hist(
+                &hist_after,
+                out_gray.len(),
+                config.tone.contrast.high_quantile,
+            )
+            .saturating_sub(quantile_from_hist(
+                &hist_after,
+                out_gray.len(),
+                config.tone.contrast.low_quantile,
+            )),
+        );
+        let mrc_dark: usize = hist_after[..128].iter().sum();
+        let mrc_total = out_gray.len();
+        let sharpen_elapsed = ss_t0.elapsed().as_secs_f64() * 1000.0;
+        (
+            out_img,
+            span_before,
+            span_after,
+            mrc_res.report.mean_edge_gradient_before,
+            mrc_res.report.mean_edge_gradient_after,
+            tone_elapsed,
+            sharpen_elapsed,
+            Some(mrc_res.report),
+            mrc_dark,
+            mrc_total,
+        )
     } else {
-        let out_gray = scaled.to_gray8();
-        let after_g = mean_edge_grad(&out_gray, scaled.width as usize, scaled.height as usize);
-        (scaled, initial_edge, after_g)
-    };
-    if let (Some(ref ref_img), Some(ref mask)) = (&color_ref_scaled, &color_mask) {
-        if let Some(merged) = apply_color_region_preservation(&final_image, ref_img, mask, cancel)?
-        {
-            final_image = merged;
-        }
-    }
-    let sharpen_scale_ms = ss_t0.elapsed().as_secs_f64() * 1000.0;
+        // Legacy non-MRC path (GrayscaleArchival / CrispScanBinarized / FastEnhanceOnly).
+        let (color_mask, color_ref) = if config.tone.mode == ToneRestorationMode::ColorRestored {
+            let mask = detect_color_photo_mask(&bleed_cleaned, 24);
+            let cref = if mask.color_region_ratio > 0.0 {
+                Some(bleed_cleaned.clone())
+            } else {
+                None
+            };
+            (Some(mask), cref)
+        } else {
+            (None, None)
+        };
 
-    if config.tone.mode == ToneRestorationMode::SauvolaBinarized {
-        let out_gray = final_image.to_gray8();
-        bg_stddev_after = estimate_paper_luma_stddev(&out_gray);
-    }
+        cancel.check("pipeline_tone")?;
+        let tone_t0 = Instant::now();
+        let mut tone_res = restore_document_tone(&bleed_cleaned, &config.tone, cancel)?;
+        if config.enable_shadow_removal && config.tone.mode == ToneRestorationMode::ColorRestored {
+            let (whitened, _, _) =
+                synthesize_clean_white_background(&tone_res.image, &config.tone.sauvola, cancel)?;
+            tone_res.image = whitened;
+        }
+        let tone_elapsed = tone_t0.elapsed().as_secs_f64() * 1000.0;
+
+        cancel.check("pipeline_sharpen_scale")?;
+        let ss_t0 = Instant::now();
+        let (mut scaled, color_ref_scaled) = match config.scaling {
+            Some(sc) => {
+                let sr = scale_document_image(&tone_res.image, &sc, limits, cancel)?;
+                if before_aligned.width != sr.image.width
+                    || before_aligned.height != sr.image.height
+                {
+                    before_aligned =
+                        scale_document_image(&before_aligned, &sc, limits, cancel)?.image;
+                }
+                let ref_s = match color_ref {
+                    Some(ref r) => Some(scale_document_image(r, &sc, limits, cancel)?.image),
+                    None => None,
+                };
+                (sr.image, ref_s)
+            }
+            None => (tone_res.image, color_ref),
+        };
+
+        if let (Some(ref ref_img), Some(ref mask)) = (&color_ref_scaled, &color_mask) {
+            if let Some(merged) = apply_color_region_preservation(&scaled, ref_img, mask, cancel)? {
+                scaled = merged;
+            }
+        }
+
+        let (mut final_img, edge_before, edge_after) = if config.enable_sharpen
+            && config.tone.mode != ToneRestorationMode::SauvolaBinarized
+        {
+            let sh = sharpen_document_image(&scaled, &config.sharpen, cancel)?;
+            let out_gray = sh.image.to_gray8();
+            let after_g =
+                mean_edge_grad(&out_gray, sh.image.width as usize, sh.image.height as usize);
+            (sh.image, initial_edge, after_g)
+        } else {
+            let out_gray = scaled.to_gray8();
+            let after_g = mean_edge_grad(&out_gray, scaled.width as usize, scaled.height as usize);
+            (scaled, initial_edge, after_g)
+        };
+        if let (Some(ref ref_img), Some(ref mask)) = (&color_ref_scaled, &color_mask) {
+            if let Some(merged) =
+                apply_color_region_preservation(&final_img, ref_img, mask, cancel)?
+            {
+                final_img = merged;
+            }
+        }
+        let sharpen_elapsed = ss_t0.elapsed().as_secs_f64() * 1000.0;
+
+        let out_gray = final_img.to_gray8();
+        if config.tone.mode == ToneRestorationMode::SauvolaBinarized {
+            bg_stddev_after = estimate_paper_luma_stddev(&out_gray);
+        }
+        let legacy_dark = out_gray.iter().filter(|&&v| v < 128).count();
+        let legacy_total = out_gray.len();
+
+        (
+            final_img,
+            tone_res.stats.contrast_span_before,
+            tone_res.stats.contrast_span_after,
+            edge_before,
+            edge_after,
+            tone_elapsed,
+            sharpen_elapsed,
+            None,
+            legacy_dark,
+            legacy_total,
+        )
+    };
 
     let qm = compute_quality_metrics(&before_aligned, &final_image)?;
-    let out_gray = final_image.to_gray8();
-    let dark_count = out_gray.iter().filter(|&&v| v < 128).count();
-    let foreground_ink_ratio = if out_gray.is_empty() {
+    let foreground_ink_ratio = if total_px == 0 {
         0.0
     } else {
-        (dark_count as f64) / (out_gray.len() as f64)
+        (dark_count as f64) / (total_px as f64)
     };
 
     let total_ms = total_start.elapsed().as_secs_f64() * 1000.0;
@@ -429,8 +596,8 @@ pub fn restore_document_image(
         metrics: ComparisonQualityMetrics {
             psnr_db: qm.psnr_db,
             ssim: qm.ssim,
-            contrast_span_before: tone_res.stats.contrast_span_before,
-            contrast_span_after: tone_res.stats.contrast_span_after,
+            contrast_span_before,
+            contrast_span_after,
             bg_uniformity_stddev_before: bg_stddev_before,
             bg_uniformity_stddev_after: bg_stddev_after,
             edge_gradient_before: edge_grad_before,
@@ -450,7 +617,21 @@ pub fn restore_document_image(
         },
         detected_quad,
         applied_deskew_deg,
+        applied_book_dewarp,
+        mrc_report,
     })
+}
+
+fn quantile_from_hist(hist: &[usize; 256], total: usize, q: f32) -> u8 {
+    let target = (((total as f64) * f64::from(q.clamp(0.0, 1.0))).round() as usize).max(1);
+    let mut acc = 0_usize;
+    for (val, &c) in hist.iter().enumerate() {
+        acc += c;
+        if acc >= target {
+            return val as u8;
+        }
+    }
+    255
 }
 
 /// Encodes an [`ImageBuffer`] into compressed local image bytes (`Png`, `Jpeg`, `Tiff`, or `Webp`).
@@ -1117,6 +1298,56 @@ mod tests {
         assert!(res.image.height >= 80 && res.image.height < 120);
         assert_eq!(res.image.format, PixelFormat::Gray8);
         assert_eq!(res.metrics.crop_confidence, 1.0);
+        Ok(())
+    }
+
+    #[test]
+    fn stage_17_2_1_pipeline_applies_cylindrical_dewarp_and_intentional_tint_mrc(
+    ) -> DocIntelResult<()> {
+        let limits = ResourceLimits::desktop_default();
+        let cancel = CancelToken::new();
+        let (w, h) = (320_u32, 240_u32);
+        let mut curved_tint = vec![0_u8; (w * h * 3) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let off = ((y * w + x) * 3) as usize;
+                let u = 2.0 * (f64::from(x) / f64::from(w)) - 1.0;
+                // Subtle cylindrical book-spine baseline sag (~6px) plus sky-blue stock paper tint.
+                let sag = 6.0 * (1.0 - u * u);
+                let shifted_y = (f64::from(y) - sag).round() as i32;
+                let in_line = (shifted_y % 28).abs() < 4 && (32..288).contains(&x);
+                let shade = 1.0 - 0.25 * (f64::from(x) / f64::from(w));
+                if in_line {
+                    curved_tint[off] = (20.0 * shade) as u8;
+                    curved_tint[off + 1] = (24.0 * shade) as u8;
+                    curved_tint[off + 2] = (30.0 * shade) as u8;
+                } else {
+                    curved_tint[off] = (198.0 * shade) as u8;
+                    curved_tint[off + 1] = (226.0 * shade) as u8;
+                    curved_tint[off + 2] = (250.0 * shade) as u8;
+                }
+            }
+        }
+        let buf = ImageBuffer::new(w, h, PixelFormat::Rgb8, curved_tint, None)?;
+        let cfg = RestorationConfig {
+            enable_auto_crop: false,
+            ..RestorationConfig::from_preset(RestorationPreset::BalancedDocument)
+        };
+        let res = restore_document_image(&buf, &cfg, &limits, &cancel)?;
+        let mrc = res.mrc_report.ok_or_else(|| {
+            DocIntelError::invalid_input("MISSING_MRC_REPORT", "expected MRC report")
+        })?;
+        assert!(
+            res.applied_book_dewarp,
+            "expected cylindrical dewarp active"
+        );
+        assert!(
+            mrc.preserved_tint_rgb
+                .is_some_and(|rgb| rgb[2] > rgb[0] + 20),
+            "expected intentional blue stock tint preserved, got {:?}",
+            mrc.preserved_tint_rgb
+        );
+        assert!(mrc.background_target_match_ratio >= 0.99);
         Ok(())
     }
 }

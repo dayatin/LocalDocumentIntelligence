@@ -313,53 +313,8 @@ pub fn binarize_sauvola(
 
     let w = image.width as usize;
     let h = image.height as usize;
-    let radius = resolve_sauvola_radius(w, h, config.window_radius_px);
     let gray = image.to_gray8();
-    let (sum, sum_sq) = build_integral_tables(&gray, w, h, cancel)?;
-
-    let k = f64::from(config.k);
-    let r = f64::from(config.dynamic_range_r);
-    let (ink_val, bg_val) = if config.invert_polarity {
-        (255u8, 0u8)
-    } else {
-        (0u8, 255u8)
-    };
-
-    let mut out = vec![bg_val; w * h];
-    let stride = w + 1;
-    for y in 0..h {
-        if y % 64 == 0 {
-            cancel.check("sauvola_threshold")?;
-        }
-        let y0 = y.saturating_sub(radius);
-        let y1 = (y + radius).min(h - 1);
-        let row0 = y0 * stride;
-        let row1 = (y1 + 1) * stride;
-        let wy = (y1 - y0 + 1) as f64;
-
-        for x in 0..w {
-            let x0 = x.saturating_sub(radius);
-            let x1 = (x + radius).min(w - 1);
-            let count = wy * ((x1 - x0 + 1) as f64);
-
-            let win_sum = sum[row1 + x1 + 1] + sum[row0 + x0] - sum[row1 + x0] - sum[row0 + x1 + 1];
-            let win_sq = sum_sq[row1 + x1 + 1] + sum_sq[row0 + x0]
-                - sum_sq[row1 + x0]
-                - sum_sq[row0 + x1 + 1];
-
-            let mean = (win_sum as f64) / count;
-            let variance = ((win_sq as f64) / count - mean * mean).max(0.0);
-            let stddev = variance.sqrt();
-            let threshold = mean * (1.0 + k * ((stddev / r) - 1.0));
-
-            let px = gray[y * w + x];
-            out[y * w + x] = if f64::from(px) < threshold {
-                ink_val
-            } else {
-                bg_val
-            };
-        }
-    }
+    let (out, radius) = binarize_sauvola_on_gray(&gray, w, h, config, cancel)?;
 
     let result = ImageBuffer::new(
         image.width,
@@ -369,6 +324,76 @@ pub fn binarize_sauvola(
         image.header.clone(),
     )?;
     Ok((result, radius))
+}
+
+pub(crate) fn binarize_sauvola_on_gray(
+    gray: &[u8],
+    w: usize,
+    h: usize,
+    config: &SauvolaConfig,
+    cancel: &CancelToken,
+) -> DocIntelResult<(Vec<u8>, usize)> {
+    let radius = resolve_sauvola_radius(w, h, config.window_radius_px);
+    let (sum, sum_sq) = build_integral_tables(gray, w, h, cancel)?;
+
+    let k = f64::from(config.k);
+    let r = f64::from(config.dynamic_range_r);
+    let r_sq = r * r;
+    let (ink_val, bg_val) = if config.invert_polarity {
+        (255u8, 0u8)
+    } else {
+        (0u8, 255u8)
+    };
+
+    let mut out = vec![bg_val; w * h];
+    let stride = w + 1;
+    let y_mid_start = radius.min(h);
+    let y_mid_end = h.saturating_sub(radius);
+    let x_mid_start = radius.min(w);
+    let x_mid_end = w.saturating_sub(radius);
+    let full_side = (radius * 2 + 1) as f64;
+    let inv_full_count = 1.0 / (full_side * full_side);
+
+    for y in 0..h {
+        if y % 64 == 0 {
+            cancel.check("sauvola_threshold")?;
+        }
+        let y0 = y.saturating_sub(radius);
+        let y1 = (y + radius).min(h - 1);
+        let row0 = y0 * stride;
+        let row1 = (y1 + 1) * stride;
+        let wy = (y1 - y0 + 1) as f64;
+        let interior_y = y >= y_mid_start && y < y_mid_end;
+
+        for x in 0..w {
+            let x0 = x.saturating_sub(radius);
+            let x1 = (x + radius).min(w - 1);
+            let inv_count = if interior_y && x >= x_mid_start && x < x_mid_end {
+                inv_full_count
+            } else {
+                1.0 / (wy * ((x1 - x0 + 1) as f64))
+            };
+
+            let win_sum = sum[row1 + x1 + 1] + sum[row0 + x0] - sum[row1 + x0] - sum[row0 + x1 + 1];
+            let win_sq = sum_sq[row1 + x1 + 1] + sum_sq[row0 + x0]
+                - sum_sq[row1 + x0]
+                - sum_sq[row0 + x1 + 1];
+
+            let mean = (win_sum as f64) * inv_count;
+            let px_f = f64::from(gray[y * w + x]);
+            let variance = ((win_sq as f64) * inv_count - mean * mean).max(0.0);
+            // Exact early-out: when `stddev <= r` (`variance < r*r`), Sauvola threshold <= mean,
+            // so any pixel `>= mean` is guaranteed background without computing `sqrt()`.
+            if !config.invert_polarity && px_f >= mean && variance < r_sq {
+                continue;
+            }
+            let stddev = variance.sqrt();
+            let threshold = mean * (1.0 + k * ((stddev / r) - 1.0));
+
+            out[y * w + x] = if px_f < threshold { ink_val } else { bg_val };
+        }
+    }
+    Ok((out, radius))
 }
 
 /// Runs Sauvola local adaptive background segmentation (`binarize_sauvola`) and synthesizes
@@ -390,11 +415,11 @@ pub fn synthesize_clean_white_background(
         ));
     }
 
-    let (mask, radius) = binarize_sauvola(image, config, cancel)?;
     let w = image.width as usize;
     let h = image.height as usize;
     let ch = image.format.channels();
     let gray = image.to_gray8();
+    let (mask_data, radius) = binarize_sauvola_on_gray(&gray, w, h, config, cancel)?;
 
     let mut out = image.data.clone();
     let mut pure_white_px = 0_usize;
@@ -408,7 +433,7 @@ pub fn synthesize_clean_white_background(
         for x in 0..w {
             let idx = y * w + x;
             // Core dark strokes or low-luma filled shapes always remain untouched.
-            if mask.data[idx] == 0 || gray[idx] < 115 {
+            if mask_data[idx] == 0 || gray[idx] < 115 {
                 continue;
             }
             // Protect 1px anti-aliased boundary halos adjacent to core ink strokes.
@@ -417,7 +442,7 @@ pub fn synthesize_clean_white_background(
             let mut near_ink = false;
             'nbr: for ny in y_lo..=y_hi {
                 for nx in x_lo..=x_hi {
-                    if mask.data[ny * w + nx] == 0 {
+                    if mask_data[ny * w + nx] == 0 {
                         near_ink = true;
                         break 'nbr;
                     }
@@ -972,6 +997,545 @@ fn whiten_flat_diagram_paper(
     )
 }
 
+/// Controls how [`separate_mrc_foreground_background`] handles detected intentional stock tints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MrcBackgroundMode {
+    /// Normalize neutral/aged paper casts to `#FFFFFF` while preserving intentional colored stock tints.
+    AutoPreserveIntentionalTint,
+    /// Unconditionally normalize all non-foreground paper pixels to `#FFFFFF`.
+    ForceCleanWhite,
+}
+
+/// Configuration for Mixed Raster Content (MRC) foreground/background separation (`17.2.1`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MrcSeparationConfig {
+    /// Background target policy (`AutoPreserveIntentionalTint` default).
+    pub background_mode: MrcBackgroundMode,
+    /// Local adaptive Sauvola mask settings separating foreground ink/diagrams from background.
+    pub sauvola: SauvolaConfig,
+    /// Transition-gated anti-aliased edge protection radius (`0..=2`, default `1` px).
+    pub halo_guard_radius_px: usize,
+    /// Neutral pixel luminance floor (`120..=245`, default `168`) above which low-gradient
+    /// reverse-side bleed smudges are snapped cleanly into background.
+    pub bleed_residual_floor_luma: u8,
+    /// Foreground-only luminance unsharp sharpening strength (`0.0..=1.5`, default `0.48`).
+    pub foreground_sharpen_strength: f32,
+    /// Chromatic preservation toggle keeping diagram/chart/signature/photo colors intact (`true`).
+    pub preserve_color_foreground: bool,
+    /// Contrast deepening gain for neutral foreground text strokes (`0.0..=0.6`, default `0.22`).
+    pub foreground_ink_deepen: f32,
+}
+
+impl Default for MrcSeparationConfig {
+    fn default() -> Self {
+        Self {
+            background_mode: MrcBackgroundMode::AutoPreserveIntentionalTint,
+            sauvola: SauvolaConfig {
+                window_radius_px: 0,
+                k: 0.22,
+                dynamic_range_r: 128.0,
+                invert_polarity: false,
+            },
+            halo_guard_radius_px: 1,
+            bleed_residual_floor_luma: 168,
+            foreground_sharpen_strength: 0.48,
+            preserve_color_foreground: true,
+            foreground_ink_deepen: 0.22,
+        }
+    }
+}
+
+/// Telemetry reported by [`separate_mrc_foreground_background`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MrcLayerReport {
+    /// Fraction of page pixels equal to pure `#FFFFFF` (`255, 255, 255`).
+    pub page_white_ratio: f64,
+    /// Fraction of separated background-layer pixels matching target background (`>= 0.98`).
+    pub background_target_match_ratio: f64,
+    /// Fraction of pixels classified as foreground ink, graphics, or transition edges.
+    pub foreground_pixel_ratio: f64,
+    /// Preserved intentional tint RGB (`Some([r, g, b])`) when active, else `None` (`#FFFFFF`).
+    pub preserved_tint_rgb: Option<[u8; 3]>,
+    /// Number of chromatic foreground pixels preserved with original hue.
+    pub color_foreground_pixels: usize,
+    /// Number of residual weak neutral bleed pixels folded cleanly into background.
+    pub bleed_residual_suppressed_pixels: usize,
+    /// Mean active foreground gradient before MRC sharpening.
+    pub mean_edge_gradient_before: f64,
+    /// Mean active foreground gradient after MRC sharpening.
+    pub mean_edge_gradient_after: f64,
+}
+
+/// Output produced by [`separate_mrc_foreground_background`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct MrcLayerResult {
+    /// Composited MRC-restored image (`#FFFFFF`/tint background + crisp color-preserved foreground).
+    pub composited: ImageBuffer,
+    /// Separated smooth background plane (`#FFFFFF` or preserved intentional tint).
+    pub background_layer: ImageBuffer,
+    /// Binary `W*H` foreground mask (`255` = foreground ink/diagram/edge, `0` = background).
+    pub foreground_mask: Vec<u8>,
+    /// Quantitative MRC separation metrics.
+    pub report: MrcLayerReport,
+}
+
+/// Separates shadow-normalized scan pixels into a uniform `#FFFFFF` (or preserved intentional tint)
+/// background layer and a crisp, color-preserving sharpened foreground ink/diagram layer (`17.2.1`).
+pub fn separate_mrc_foreground_background(
+    shadow_corrected: &ImageBuffer,
+    target_background_rgb: Option<[u8; 3]>,
+    config: &MrcSeparationConfig,
+    cancel: &CancelToken,
+) -> DocIntelResult<MrcLayerResult> {
+    separate_mrc_core(
+        shadow_corrected,
+        target_background_rgb,
+        config,
+        true,
+        cancel,
+    )
+}
+
+pub(crate) fn separate_mrc_composited_only(
+    shadow_corrected: &ImageBuffer,
+    target_background_rgb: Option<[u8; 3]>,
+    config: &MrcSeparationConfig,
+    cancel: &CancelToken,
+) -> DocIntelResult<MrcLayerResult> {
+    separate_mrc_core(
+        shadow_corrected,
+        target_background_rgb,
+        config,
+        false,
+        cancel,
+    )
+}
+
+fn separate_mrc_core(
+    shadow_corrected: &ImageBuffer,
+    target_background_rgb: Option<[u8; 3]>,
+    config: &MrcSeparationConfig,
+    emit_background_layer: bool,
+    cancel: &CancelToken,
+) -> DocIntelResult<MrcLayerResult> {
+    cancel.check("mrc_start")?;
+    validate_sauvola_config(&config.sauvola)?;
+    if !config.foreground_sharpen_strength.is_finite()
+        || !(0.0..=1.5).contains(&config.foreground_sharpen_strength)
+    {
+        return Err(DocIntelError::invalid_input(
+            "INVALID_MRC_SHARPEN",
+            "foreground_sharpen_strength must be within 0.0..=1.5",
+        ));
+    }
+    if config.halo_guard_radius_px > 2 {
+        return Err(DocIntelError::invalid_input(
+            "INVALID_MRC_HALO_RADIUS",
+            "halo_guard_radius_px must be within 0..=2",
+        ));
+    }
+    let w = shadow_corrected.width as usize;
+    let h = shadow_corrected.height as usize;
+    let total = w.saturating_mul(h);
+    if w < 2 || h < 2 || total == 0 {
+        return Err(DocIntelError::invalid_input(
+            "IMAGE_TOO_SMALL",
+            "MRC separation requires at least 2x2 pixels",
+        ));
+    }
+
+    let ch = shadow_corrected.format.channels();
+    let gray = shadow_corrected.to_gray8();
+
+    // Determine clean background target RGB (`#FFFFFF` vs preserved intentional stock tint).
+    let (target_bg, preserved_tint_rgb) = match config.background_mode {
+        MrcBackgroundMode::ForceCleanWhite => ([255_u8, 255, 255], None),
+        MrcBackgroundMode::AutoPreserveIntentionalTint => match target_background_rgb {
+            Some(rgb) if rgb != [255, 255, 255] && ch >= 3 => (rgb, Some(rgb)),
+            Some(rgb) => (rgb, None),
+            None => infer_mrc_target_bg_rgb(shadow_corrected, &gray),
+        },
+    };
+    let hist = luma_histogram(&gray);
+    let paper_luma_est = histogram_quantile(&hist, total, 0.90).max(180);
+    let paper_rgb_est = estimate_paper_rgb_with_gray(shadow_corrected, &gray, &hist, 0.90);
+    let wb_scale = [
+        (f32::from(target_bg[0]) / (paper_rgb_est[0].max(96.0) as f32)).clamp(0.75, 1.35),
+        (f32::from(target_bg[1]) / (paper_rgb_est[1].max(96.0) as f32)).clamp(0.75, 1.35),
+        (f32::from(target_bg[2]) / (paper_rgb_est[2].max(96.0) as f32)).clamp(0.75, 1.35),
+    ];
+    let mut wr_lut = [0_u8; 256];
+    let mut wg_lut = [0_u8; 256];
+    let mut wb_lut = [0_u8; 256];
+    for v in 0..256_usize {
+        wr_lut[v] = (v as f32 * wb_scale[0]).round().clamp(0.0, 255.0) as u8;
+        wg_lut[v] = (v as f32 * wb_scale[1]).round().clamp(0.0, 255.0) as u8;
+        wb_lut[v] = (v as f32 * wb_scale[2]).round().clamp(0.0, 255.0) as u8;
+    }
+
+    // 1. Local Sauvola stroke mask (`0` = dark foreground candidate, `255` = background).
+    let (sauvola_mask, _) = binarize_sauvola_on_gray(&gray, w, h, &config.sauvola, cancel)?;
+
+    // 2. Core foreground classification: dark ink strokes, crisp faint arcs, or chromatic graphics.
+    let mut core_fg = vec![false; total];
+    let mut is_chromatic = vec![false; total];
+    let mut bleed_suppressed = 0_usize;
+    let mut color_fg_pixels = 0_usize;
+    let mut grad_before_sum = 0_u64;
+    let mut grad_before_cnt = 0_usize;
+
+    for y in 0..h {
+        if y % 128 == 0 {
+            cancel.check("mrc_classify")?;
+        }
+        let ym1 = y.saturating_sub(1);
+        let yp1 = (y + 1).min(h - 1);
+        let row_off = y * w;
+        let row_m1 = ym1 * w;
+        let row_p1 = yp1 * w;
+        let inner_y = y > 0 && y + 1 < h;
+        for x in 0..w {
+            let idx = row_off + x;
+            let l = gray[idx];
+            let xm1 = x.saturating_sub(1);
+            let xp1 = (x + 1).min(w - 1);
+            let gx = gray[row_off + xp1].abs_diff(gray[row_off + xm1]);
+            let gy = gray[row_p1 + x].abs_diff(gray[row_m1 + x]);
+            let grad = gx.max(gy);
+            if inner_y && x > 0 && x + 1 < w && grad >= 8 {
+                grad_before_sum += u64::from(grad);
+                grad_before_cnt += 1;
+            }
+
+            let (chroma_diff_from_bg, wb_chroma) = if ch >= 3 {
+                let off = idx * ch;
+                let wr = wr_lut[usize::from(shadow_corrected.data[off])];
+                let wg = wg_lut[usize::from(shadow_corrected.data[off + 1])];
+                let wb = wb_lut[usize::from(shadow_corrected.data[off + 2])];
+                let bg_diff = wr
+                    .abs_diff(target_bg[0])
+                    .max(wg.abs_diff(target_bg[1]))
+                    .max(wb.abs_diff(target_bg[2]));
+                let w_chroma = wr.max(wg).max(wb).saturating_sub(wr.min(wg).min(wb));
+                (bg_diff, w_chroma)
+            } else {
+                (0, 0)
+            };
+
+            let dark_from_paper = i32::from(paper_luma_est) - i32::from(l);
+            // Measure chromatic distance from `target_bg` on white-balanced pixels so both neutral
+            // `#FFFFFF` paper and intentional tinted stock (`[198, 226, 250]`) remain background.
+            let color_fg = config.preserve_color_foreground
+                && ch >= 3
+                && chroma_diff_from_bg >= 28
+                && wb_chroma >= 18;
+
+            if color_fg {
+                is_chromatic[idx] = true;
+                core_fg[idx] = true;
+                color_fg_pixels += 1;
+                continue;
+            }
+
+            let sauvola_hit = sauvola_mask[idx] == 0;
+            let hard_dark = dark_from_paper >= 48 || l < 118;
+            let faint_crisp_arc = dark_from_paper >= 30 && grad >= 14;
+
+            if sauvola_hit || hard_dark || faint_crisp_arc {
+                // Reject isolated low-contrast/bleed smudges on bright paper (`luma >= floor` or
+                // shallow neutral ripple where local contrast is well below primary ink).
+                let residual_bleed = l >= config.bleed_residual_floor_luma
+                    && dark_from_paper < 48
+                    && !hard_dark
+                    && grad < 32;
+                if residual_bleed {
+                    bleed_suppressed += 1;
+                } else {
+                    core_fg[idx] = true;
+                }
+            }
+        }
+    }
+    let edge_grad_before = if grad_before_cnt == 0 {
+        0.0
+    } else {
+        (grad_before_sum as f64) / (grad_before_cnt as f64)
+    };
+
+    // 3. Transition-gated halo perimeter protection against local normalized paper baseline:
+    // preserves smooth anti-aliased stroke edges without dilating onto flat paper.
+    let mut foreground_mask = vec![0_u8; total];
+    for idx in 0..total {
+        if core_fg[idx] {
+            foreground_mask[idx] = 255;
+        }
+    }
+    let halo_r = config.halo_guard_radius_px;
+    if halo_r > 0 {
+        let local_paper_ref = i32::from(paper_luma_est);
+        for y in 0..h {
+            let y_lo = y.saturating_sub(halo_r);
+            let y_hi = (y + halo_r).min(h - 1);
+            for x in 0..w {
+                let idx = y * w + x;
+                if foreground_mask[idx] != 0 {
+                    continue;
+                }
+                let dark_gap = local_paper_ref - i32::from(gray[idx]);
+                if dark_gap < 22 && !is_chromatic[idx] {
+                    continue;
+                }
+                let x_lo = x.saturating_sub(halo_r);
+                let x_hi = (x + halo_r).min(w - 1);
+                'halo_nbr: for ny in y_lo..=y_hi {
+                    for nx in x_lo..=x_hi {
+                        if core_fg[ny * w + nx] {
+                            foreground_mask[idx] = 255;
+                            break 'halo_nbr;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 4. Composite background (`#FFFFFF` / intentional tint) + color-preserving sharpened foreground.
+    let mut composited_data = vec![0_u8; shadow_corrected.data.len()];
+    let mut bg_data = if emit_background_layer {
+        vec![0_u8; shadow_corrected.data.len()]
+    } else {
+        Vec::new()
+    };
+    let target_bg_luma = ((299_u32 * u32::from(target_bg[0])
+        + 587_u32 * u32::from(target_bg[1])
+        + 114_u32 * u32::from(target_bg[2])
+        + 500)
+        / 1_000) as i32;
+    let target_bg_gray = target_bg_luma.clamp(0, 255) as u8;
+    let sharp_k = config.foreground_sharpen_strength;
+    let ink_deepen = config.foreground_ink_deepen.clamp(0.0, 0.6);
+
+    let mut fg_count = 0_usize;
+    let mut white_count = 0_usize;
+    let mut bg_match_count = 0_usize;
+    let mut bg_total_count = 0_usize;
+    let mut out_gray_plane = vec![target_bg_gray; total];
+
+    for y in 0..h {
+        if y % 128 == 0 {
+            cancel.check("mrc_composite")?;
+        }
+        let ym1 = y.saturating_sub(1);
+        let yp1 = (y + 1).min(h - 1);
+        for x in 0..w {
+            let idx = y * w + x;
+            let off = idx * ch;
+
+            // Populate pure background layer (`#FFFFFF` or preserved intentional tint) when requested.
+            if emit_background_layer {
+                match shadow_corrected.format {
+                    PixelFormat::Gray8 => bg_data[off] = target_bg_gray,
+                    PixelFormat::Rgb8 => {
+                        bg_data[off] = target_bg[0];
+                        bg_data[off + 1] = target_bg[1];
+                        bg_data[off + 2] = target_bg[2];
+                    }
+                    PixelFormat::Rgba8 => {
+                        bg_data[off] = target_bg[0];
+                        bg_data[off + 1] = target_bg[1];
+                        bg_data[off + 2] = target_bg[2];
+                        bg_data[off + 3] = shadow_corrected.data[off + 3];
+                    }
+                }
+            }
+
+            if foreground_mask[idx] == 0 {
+                bg_total_count += 1;
+                bg_match_count += 1;
+                match shadow_corrected.format {
+                    PixelFormat::Gray8 => {
+                        composited_data[off] = target_bg_gray;
+                        if target_bg_gray == 255 {
+                            white_count += 1;
+                        }
+                    }
+                    PixelFormat::Rgb8 => {
+                        composited_data[off] = target_bg[0];
+                        composited_data[off + 1] = target_bg[1];
+                        composited_data[off + 2] = target_bg[2];
+                        if target_bg == [255, 255, 255] {
+                            white_count += 1;
+                        }
+                    }
+                    PixelFormat::Rgba8 => {
+                        composited_data[off] = target_bg[0];
+                        composited_data[off + 1] = target_bg[1];
+                        composited_data[off + 2] = target_bg[2];
+                        composited_data[off + 3] = shadow_corrected.data[off + 3];
+                        if target_bg == [255, 255, 255] {
+                            white_count += 1;
+                        }
+                    }
+                }
+                continue;
+            }
+
+            fg_count += 1;
+            let xm1 = x.saturating_sub(1);
+            let xp1 = (x + 1).min(w - 1);
+            let c_luma = f32::from(gray[idx]);
+            // Lightweight 4-neighbor high-pass boost inside foreground mask (zero background haloing).
+            let nbr_mean = 0.25
+                * (f32::from(gray[y * w + xm1])
+                    + f32::from(gray[y * w + xp1])
+                    + f32::from(gray[ym1 * w + x])
+                    + f32::from(gray[yp1 * w + x]));
+            let detail = c_luma - nbr_mean;
+            let sharp_delta = if detail.abs() >= 4.0 {
+                (detail * sharp_k).clamp(-28.0, 28.0)
+            } else {
+                0.0
+            };
+            let deepened = if !is_chromatic[idx] && c_luma < f32::from(paper_luma_est) {
+                let gap = f32::from(paper_luma_est) - c_luma;
+                (c_luma - gap * ink_deepen + sharp_delta).clamp(0.0, 255.0)
+            } else {
+                (c_luma + sharp_delta).clamp(0.0, 255.0)
+            };
+
+            if ch == 1 {
+                let gv = deepened.round() as u8;
+                composited_data[off] = gv;
+                out_gray_plane[idx] = gv;
+                continue;
+            }
+
+            // Apply white-balance scale gently so warm paper cast inside stroke margins clears
+            // cleanly while chromatic diagrams/stamps preserve true original hue.
+            let pr = f32::from(shadow_corrected.data[off]) * wb_scale[0];
+            let pg = f32::from(shadow_corrected.data[off + 1]) * wb_scale[1];
+            let pb = f32::from(shadow_corrected.data[off + 2]) * wb_scale[2];
+
+            if is_chromatic[idx] {
+                let old_luma = (0.299 * pr + 0.587 * pg + 0.114 * pb).max(1.0);
+                let luma_ratio = (deepened / old_luma).clamp(0.84, 1.16);
+                let max_c = pr.max(pg).max(pb).max(1.0);
+                let safe_ratio = luma_ratio.min(255.0 / max_c);
+                let rr = (pr * safe_ratio).round().clamp(0.0, 255.0) as u8;
+                let gg = (pg * safe_ratio).round().clamp(0.0, 255.0) as u8;
+                let bb = (pb * safe_ratio).round().clamp(0.0, 255.0) as u8;
+                composited_data[off] = rr;
+                composited_data[off + 1] = gg;
+                composited_data[off + 2] = bb;
+                out_gray_plane[idx] = ((299_u32 * u32::from(rr)
+                    + 587_u32 * u32::from(gg)
+                    + 114_u32 * u32::from(bb)
+                    + 500)
+                    / 1_000) as u8;
+            } else {
+                // Neutral ink foreground rendered cleanly neutral without warm/amber color fringes.
+                let v = deepened.round().clamp(0.0, 255.0) as u8;
+                composited_data[off] = v;
+                composited_data[off + 1] = v;
+                composited_data[off + 2] = v;
+                out_gray_plane[idx] = v;
+            }
+            if ch == 4 {
+                composited_data[off + 3] = shadow_corrected.data[off + 3];
+            }
+        }
+    }
+
+    let composited = ImageBuffer::new(
+        shadow_corrected.width,
+        shadow_corrected.height,
+        shadow_corrected.format,
+        composited_data,
+        shadow_corrected.header.clone(),
+    )?;
+    let background_layer = if emit_background_layer {
+        ImageBuffer::new(
+            shadow_corrected.width,
+            shadow_corrected.height,
+            shadow_corrected.format,
+            bg_data,
+            shadow_corrected.header.clone(),
+        )?
+    } else {
+        ImageBuffer::new(
+            1,
+            1,
+            shadow_corrected.format,
+            vec![target_bg_gray; shadow_corrected.format.channels()],
+            None,
+        )?
+    };
+    let edge_grad_after = measure_active_gradient(&out_gray_plane, w, h, 8);
+    let total_f = total.max(1) as f64;
+
+    Ok(MrcLayerResult {
+        composited,
+        background_layer,
+        foreground_mask,
+        report: MrcLayerReport {
+            page_white_ratio: (white_count as f64) / total_f,
+            background_target_match_ratio: (bg_match_count as f64) / (bg_total_count.max(1) as f64),
+            foreground_pixel_ratio: (fg_count as f64) / total_f,
+            preserved_tint_rgb,
+            color_foreground_pixels: color_fg_pixels,
+            bleed_residual_suppressed_pixels: bleed_suppressed,
+            mean_edge_gradient_before: edge_grad_before,
+            mean_edge_gradient_after: edge_grad_after,
+        },
+    })
+}
+
+fn infer_mrc_target_bg_rgb(img: &ImageBuffer, gray: &[u8]) -> ([u8; 3], Option<[u8; 3]>) {
+    if img.format.channels() < 3 || gray.is_empty() {
+        return ([255, 255, 255], None);
+    }
+    let ch = img.format.channels();
+    let hist = luma_histogram(gray);
+    let paper_med = histogram_quantile(&hist, gray.len(), 0.88);
+    let floor = paper_med.saturating_sub(24).max(130);
+
+    let mut r_hist = [0_u32; 256];
+    let mut g_hist = [0_u32; 256];
+    let mut b_hist = [0_u32; 256];
+    let mut cnt = 0_u32;
+    let step = (gray.len() / 40_000).max(1);
+    for idx in (0..gray.len()).step_by(step) {
+        if gray[idx] >= floor {
+            let off = idx * ch;
+            r_hist[usize::from(img.data[off])] += 1;
+            g_hist[usize::from(img.data[off + 1])] += 1;
+            b_hist[usize::from(img.data[off + 2])] += 1;
+            cnt += 1;
+        }
+    }
+    if cnt < 16 {
+        return ([255, 255, 255], None);
+    }
+    let med = |h: &[u32; 256]| -> u8 {
+        let target = cnt / 2;
+        let mut acc = 0_u32;
+        for (v, &c) in h.iter().enumerate() {
+            acc += c;
+            if acc >= target {
+                return v as u8;
+            }
+        }
+        255
+    };
+    let paper_rgb = [med(&r_hist), med(&g_hist), med(&b_hist)];
+    let (intentional, target_bg) = crate::illumination::classify_tint_from_paper_rgb(paper_rgb);
+    if intentional {
+        (target_bg, Some(target_bg))
+    } else {
+        ([255, 255, 255], None)
+    }
+}
+
 fn measure_active_gradient(gray: &[u8], w: usize, h: usize, min_grad: u8) -> f64 {
     if w < 3 || h < 3 {
         return 0.0;
@@ -1160,7 +1724,19 @@ fn estimate_paper_rgb(image: &ImageBuffer, luma_quantile: f32) -> [f64; 3] {
         return [0.0, 0.0, 0.0];
     }
     let hist = luma_histogram(&gray);
-    let threshold = histogram_quantile(&hist, gray.len(), luma_quantile);
+    estimate_paper_rgb_with_gray(image, &gray, &hist, luma_quantile)
+}
+
+fn estimate_paper_rgb_with_gray(
+    image: &ImageBuffer,
+    gray: &[u8],
+    hist: &[usize; 256],
+    luma_quantile: f32,
+) -> [f64; 3] {
+    if gray.is_empty() {
+        return [0.0, 0.0, 0.0];
+    }
+    let threshold = histogram_quantile(hist, gray.len(), luma_quantile);
 
     let ch = image.format.channels();
     let mut sum_r = 0u64;
@@ -1695,6 +2271,92 @@ mod tests {
             "green swatch hue lost: {:?}",
             &res.image.data[green_off..green_off + 3]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn mrc_separation_whitens_background_preserves_colors_and_intentional_tints(
+    ) -> DocIntelResult<()> {
+        let cancel = CancelToken::new();
+        let w = 220_u32;
+        let h = 160_u32;
+
+        // 1. White/warm scan with black text, faint bleed-through, and vibrant blue/crimson shapes.
+        let mut white_scan = vec![0_u8; (w * h * 3) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let off = ((y * w + x) * 3) as usize;
+                let in_text = (y == 36 || y == 37 || y == 72 || y == 73)
+                    && (20..180).contains(&x)
+                    && (x % 9) < 6;
+                let in_bleed = (105..125).contains(&y) && (30..80).contains(&x);
+                let in_blue_chart = (45..85).contains(&y) && (140..195).contains(&x);
+                if in_text {
+                    white_scan[off] = 28;
+                    white_scan[off + 1] = 28;
+                    white_scan[off + 2] = 30;
+                } else if in_blue_chart {
+                    white_scan[off] = 32;
+                    white_scan[off + 1] = 112;
+                    white_scan[off + 2] = 228;
+                } else if in_bleed {
+                    white_scan[off] = 212;
+                    white_scan[off + 1] = 208;
+                    white_scan[off + 2] = 204;
+                } else {
+                    white_scan[off] = 242;
+                    white_scan[off + 1] = 238;
+                    white_scan[off + 2] = 226;
+                }
+            }
+        }
+        let img = ImageBuffer::new(w, h, PixelFormat::Rgb8, white_scan, None)?;
+        let res = separate_mrc_foreground_background(
+            &img,
+            Some([255, 255, 255]),
+            &MrcSeparationConfig::default(),
+            &cancel,
+        )?;
+        assert_eq!(res.report.preserved_tint_rgb, None);
+        assert!(res.report.background_target_match_ratio >= 0.999);
+        assert!(res.report.color_foreground_pixels >= 1_500);
+        // Bleed patch at (55, 115) snaps cleanly to pure #FFFFFF.
+        let bleed_px = &res.composited.data[((115 * w + 55) * 3) as usize..][..3];
+        assert_eq!(bleed_px, &[255, 255, 255]);
+        // Blue chart retains saturated blue hue.
+        let chart_px = &res.composited.data[((65 * w + 165) * 3) as usize..][..3];
+        assert!(
+            chart_px[2] > chart_px[0] + 100,
+            "blue chart color lost under MRC: {chart_px:?}"
+        );
+
+        // 2. Intentional pastel sky-blue paper preserves tint smoothly on background layer.
+        let mut tinted = vec![0_u8; (w * h * 3) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let off = ((y * w + x) * 3) as usize;
+                let in_text = (y == 44 || y == 45) && (24..180).contains(&x);
+                if in_text {
+                    tinted[off] = 20;
+                    tinted[off + 1] = 22;
+                    tinted[off + 2] = 28;
+                } else {
+                    tinted[off] = 206;
+                    tinted[off + 1] = 230;
+                    tinted[off + 2] = 250;
+                }
+            }
+        }
+        let tinted_img = ImageBuffer::new(w, h, PixelFormat::Rgb8, tinted, None)?;
+        let tinted_res = separate_mrc_foreground_background(
+            &tinted_img,
+            Some([206, 230, 250]),
+            &MrcSeparationConfig::default(),
+            &cancel,
+        )?;
+        assert_eq!(tinted_res.report.preserved_tint_rgb, Some([206, 230, 250]));
+        let bg_sample = &tinted_res.composited.data[((10 * w + 10) * 3) as usize..][..3];
+        assert_eq!(bg_sample, &[206, 230, 250]);
         Ok(())
     }
 }

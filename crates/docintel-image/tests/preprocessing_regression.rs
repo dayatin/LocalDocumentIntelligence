@@ -193,3 +193,78 @@ fn stage2_deskew_illumination_white_luminance_ssim_psnr_and_clean_fallback_pass(
     assert!(clean_out.stages_executed.contains(&"crop_clean_fallback"));
     Ok(())
 }
+
+#[test]
+fn stage_17_2_1_mrc_restoration_a4_150dpi_meets_white_bg_color_and_latency_budget(
+) -> DocIntelResult<()> {
+    let cancel = CancelToken::new();
+    let limits = ResourceLimits::desktop_default();
+
+    // Canonical A4 150 DPI page (`1240 x 1754` px): dark text lines, vibrant blue/crimson/green
+    // diagrams, warm oxidized paper cast + diagonal cast shadow + faint duplex reverse-bleed.
+    let (w, h) = (1_240_u32, 1_754_u32);
+    let clean_ref = build_clean_reference_page(w, h, true)?;
+    let mut degraded = apply_warm_cast_and_shadow(&clean_ref)?;
+    // Inject faint duplex reverse-page bleed-through bars in right-top margin.
+    for y in (h * 16 / 100)..(h * 34 / 100) {
+        if (y % 48) < 12 {
+            for x in (w * 60 / 100)..(w * 86 / 100) {
+                let off = ((y * w + x) * 3) as usize;
+                degraded.data[off] = degraded.data[off].saturating_sub(24);
+                degraded.data[off + 1] = degraded.data[off + 1].saturating_sub(24);
+                degraded.data[off + 2] = degraded.data[off + 2].saturating_sub(22);
+            }
+        }
+    }
+
+    let cfg = RestorationConfig::from_preset(RestorationPreset::BalancedDocument);
+    let res = restore_document_image(&degraded, &cfg, &limits, &cancel)?;
+    let mrc = res.mrc_report.ok_or_else(|| {
+        docintel_types::DocIntelError::invalid_input(
+            "MISSING_MRC_REPORT",
+            "BalancedDocument preset must run MRC separation",
+        )
+    })?;
+
+    // 1. Verify >= 98% pure `#FFFFFF` across true paper background (excluding ink & color diagram).
+    let mut paper_total = 0_usize;
+    let mut white_255 = 0_usize;
+    for (ref_px, out_px) in clean_ref
+        .data
+        .chunks_exact(3)
+        .zip(res.image.data.chunks_exact(3))
+    {
+        if ref_px[0] > 220 && ref_px[1] > 220 && ref_px[2] > 220 {
+            paper_total += 1;
+            if out_px == [255, 255, 255] {
+                white_255 += 1;
+            }
+        }
+    }
+    let white_ratio = (white_255 as f64) / (paper_total.max(1) as f64);
+    assert!(
+        white_ratio >= 0.98,
+        "expected >= 98% exact #FFFFFF paper background under MRC, got {:.4} (bg_match={:.4}, tint={:?})",
+        white_ratio,
+        mrc.background_target_match_ratio,
+        mrc.preserved_tint_rgb
+    );
+    assert!(mrc.preserved_tint_rgb.is_none());
+
+    // 2. Embedded vibrant blue diagram stays saturated blue with zero color washout.
+    let diag_off = (((h * 65 / 100) * w + (w * 72 / 100)) * 3) as usize;
+    let diag_px = &res.image.data[diag_off..diag_off + 3];
+    assert!(
+        diag_px[2] > 180 && diag_px[0] < 70 && diag_px[2] > diag_px[0] + 120,
+        "embedded diagram color degraded under A4 150 DPI MRC: {diag_px:?}"
+    );
+
+    if !cfg!(debug_assertions) {
+        assert!(
+            res.timings.total_ms <= 250.0,
+            "A4 150 DPI release MRC latency {:.2} ms exceeded 250 ms budget",
+            res.timings.total_ms
+        );
+    }
+    Ok(())
+}

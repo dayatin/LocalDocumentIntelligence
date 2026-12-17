@@ -61,6 +61,24 @@ pub struct IlluminationResult {
     pub report: BackgroundUniformityReport,
 }
 
+/// Combined illumination normalization result plus extracted van Herk paper envelope & tint
+/// classification consumed by downstream MRC background/foreground separation (`17.2.1`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MrcBackgroundField {
+    /// Shadow-normalized image buffer.
+    pub corrected_image: ImageBuffer,
+    /// Extracted `W*H` smoothed paper-envelope luminance field (`0..=255`).
+    pub bg_envelope_luma: Vec<u8>,
+    /// Background uniformity metrics before and after normalization.
+    pub report: BackgroundUniformityReport,
+    /// Median RGB color sampled from bright paper background (`[255, 255, 255]` for Gray8).
+    pub paper_rgb_estimate: [u8; 3],
+    /// Whether the paper background carries an intentional stock tint vs aged/warm scan cast.
+    pub has_intentional_tint: bool,
+    /// Target background fill RGB (`[255, 255, 255]` for white/aged paper or preserved tint).
+    pub target_background_rgb: [u8; 3],
+}
+
 /// Removes cast shadows, vignetting, and uneven lighting gradients using separable
 /// morphological closing (`Erode(Dilate(I, R), R)`) + separable box smoothing + per-channel
 /// division normalization.
@@ -69,6 +87,39 @@ pub fn correct_uneven_illumination(
     config: &ShadowRemovalConfig,
     cancel: &CancelToken,
 ) -> DocIntelResult<IlluminationResult> {
+    let (corrected, _, report) = correct_uneven_illumination_core(image, config, cancel)?;
+    Ok(IlluminationResult {
+        image: corrected,
+        report,
+    })
+}
+
+/// Performs van Herk shadow removal alongside paper-envelope & intentional-tint extraction for
+/// MRC foreground/background separation (`17.2.1`).
+pub fn extract_mrc_background_field(
+    image: &ImageBuffer,
+    config: &ShadowRemovalConfig,
+    cancel: &CancelToken,
+) -> DocIntelResult<MrcBackgroundField> {
+    let (corrected_image, bg_envelope_luma, report) =
+        correct_uneven_illumination_core(image, config, cancel)?;
+    let (paper_rgb_estimate, has_intentional_tint, target_background_rgb) =
+        classify_paper_background_tint(&corrected_image, &bg_envelope_luma);
+    Ok(MrcBackgroundField {
+        corrected_image,
+        bg_envelope_luma,
+        report,
+        paper_rgb_estimate,
+        has_intentional_tint,
+        target_background_rgb,
+    })
+}
+
+fn correct_uneven_illumination_core(
+    image: &ImageBuffer,
+    config: &ShadowRemovalConfig,
+    cancel: &CancelToken,
+) -> DocIntelResult<(ImageBuffer, Vec<u8>, BackgroundUniformityReport)> {
     cancel.check("illum_start")?;
     validate_shadow_config(config)?;
     if image.width < 8 || image.height < 8 {
@@ -110,10 +161,37 @@ pub fn correct_uneven_illumination(
             envelope_src.push(px[0].max(px[1]).max(px[2]));
         }
     }
-    let closed = morph_close_separable(&envelope_src, w, h, win_r, cancel)?;
-    drop(envelope_src);
-    let bg_envelope = box_blur_separable(&closed, w, h, smooth_r, cancel)?;
-    drop(closed);
+    let bg_envelope = if config.window_radius_px == 0 && w >= 800 && h >= 800 {
+        // On >= 800px high-res pages (e.g. A4 150/300 DPI), estimate the low-frequency paper
+        // illumination envelope via max-pooled 2x closing + bilinear upsample (`4x` faster,
+        // keeping `gain_lut` division exact at full resolution) (`17.2.1`).
+        let dw = w.div_ceil(2);
+        let dh = h.div_ceil(2);
+        let mut ds = Vec::with_capacity(dw * dh);
+        for dy in 0..dh {
+            let y0 = dy * 2;
+            let y1 = (y0 + 1).min(h - 1);
+            let r0 = &envelope_src[y0 * w..(y0 + 1) * w];
+            let r1 = &envelope_src[y1 * w..(y1 + 1) * w];
+            for dx in 0..dw {
+                let x0 = dx * 2;
+                let x1 = (x0 + 1).min(w - 1);
+                ds.push(r0[x0].max(r0[x1]).max(r1[x0]).max(r1[x1]));
+            }
+        }
+        drop(envelope_src);
+        let closed_ds = morph_close_separable(&ds, dw, dh, (win_r / 2).max(5), cancel)?;
+        drop(ds);
+        let smooth_ds = box_blur_separable(&closed_ds, dw, dh, (smooth_r / 2).max(1), cancel)?;
+        drop(closed_ds);
+        upsample_bilinear_luma(&smooth_ds, dw, dh, w, h)
+    } else {
+        let closed = morph_close_separable(&envelope_src, w, h, win_r, cancel)?;
+        drop(envelope_src);
+        let blurred = box_blur_separable(&closed, w, h, smooth_r, cancel)?;
+        drop(closed);
+        blurred
+    };
 
     // Clean-page guard: if the paper envelope is already uniform and at/above target luma
     // (e.g. crisp digital `#FFFFFF` renders), preserve pixels untouched without darkening.
@@ -124,18 +202,24 @@ pub fn correct_uneven_illumination(
     let (env_std, _, env_med) = histogram_spread_stats(&env_hist, bg_envelope.len() as u64);
     if env_std < 3.5 && env_med >= f64::from(config.target_paper_luma) {
         let report = compute_uniformity_report(image, image, &bg_envelope, win_r);
-        return Ok(IlluminationResult {
-            image: image.clone(),
-            report,
-        });
+        return Ok((image.clone(), bg_envelope, report));
     }
 
     let target_f = f32::from(config.target_paper_luma);
     let floor_f = f32::from(config.min_background_floor);
     let blend = config.blend_strength;
+    let max_shadow_gain = target_f / 56.0_f32.max(floor_f);
     let mut gain_lut = [0.0_f32; 256];
     for (bg, slot) in gain_lut.iter_mut().enumerate() {
-        *slot = target_f / f32::from(bg as u8).max(floor_f);
+        let bg_f = (bg as f32).max(floor_f);
+        // Smooth anti-halo gain taper inside large solid dark shapes (`bg < 56`) so extreme
+        // division gains (`~10x`) never produce bright ringing halos along diagram borders (`17.2.1`).
+        *slot = if bg >= 56 {
+            (target_f / bg_f).min(max_shadow_gain)
+        } else {
+            let t = ((bg_f - floor_f) / (56.0 - floor_f).max(1.0)).clamp(0.0, 1.0);
+            1.0 + (max_shadow_gain - 1.0) * t
+        };
     }
 
     let mut out = vec![0_u8; image.data.len()];
@@ -171,10 +255,121 @@ pub fn correct_uneven_illumination(
     )?;
     let report = compute_uniformity_report(image, &corrected, &bg_envelope, win_r);
 
-    Ok(IlluminationResult {
-        image: corrected,
-        report,
-    })
+    Ok((corrected, bg_envelope, report))
+}
+
+/// Samples bright background pixels from the shadow-normalized image and distinguishes
+/// oxidized/warm scan casts (snapped to pure `#FFFFFF`) from uniform intentional paper tints
+/// (cool pastel/sky/mint/pink/vivid stock, preserved cleanly) (`17.2.1`).
+pub(crate) fn classify_paper_background_tint(
+    corrected: &ImageBuffer,
+    bg_envelope: &[u8],
+) -> ([u8; 3], bool, [u8; 3]) {
+    let ch = corrected.format.channels();
+    if ch < 3 || corrected.data.is_empty() {
+        return ([255, 255, 255], false, [255, 255, 255]);
+    }
+    let total = (corrected.width as usize) * (corrected.height as usize);
+    let mut env_hist = [0_u64; 256];
+    for &b in bg_envelope.iter().take(total) {
+        env_hist[usize::from(b)] += 1;
+    }
+    let (_, _, env_med) = histogram_spread_stats(&env_hist, total.min(bg_envelope.len()) as u64);
+    let min_bg_luma = ((env_med as i32) - 24).clamp(130, 238) as u8;
+
+    let mut r_hist = [0_u32; 256];
+    let mut g_hist = [0_u32; 256];
+    let mut b_hist = [0_u32; 256];
+    let mut sample_count = 0_u32;
+    let step = (total / 40_000).max(1);
+
+    for idx in (0..total).step_by(step) {
+        let px = &corrected.data[idx * ch..(idx + 1) * ch];
+        let y = fast_luma_u8(px, ch);
+        if y >= min_bg_luma {
+            r_hist[usize::from(px[0])] += 1;
+            g_hist[usize::from(px[1])] += 1;
+            b_hist[usize::from(px[2])] += 1;
+            sample_count += 1;
+        }
+    }
+    if sample_count < 32 {
+        return ([255, 255, 255], false, [255, 255, 255]);
+    }
+
+    let median_from_hist = |h: &[u32; 256]| -> u8 {
+        let target = sample_count / 2;
+        let mut acc = 0_u32;
+        for (val, &c) in h.iter().enumerate() {
+            acc += c;
+            if acc >= target {
+                return val as u8;
+            }
+        }
+        255
+    };
+    let paper_rgb = [
+        median_from_hist(&r_hist),
+        median_from_hist(&g_hist),
+        median_from_hist(&b_hist),
+    ];
+    let (intentional, target_bg) = classify_tint_from_paper_rgb(paper_rgb);
+    (paper_rgb, intentional, target_bg)
+}
+
+/// Distinguishes oxidized warm/gray paper casts (normalized to `#FFFFFF`) from uniform
+/// intentional colored paper stocks (`Some` preserved tint) (`17.2.1`).
+pub(crate) fn classify_tint_from_paper_rgb(paper_rgb: [u8; 3]) -> (bool, [u8; 3]) {
+    let max_c = paper_rgb[0].max(paper_rgb[1]).max(paper_rgb[2]);
+    let min_c = paper_rgb[0].min(paper_rgb[1]).min(paper_rgb[2]);
+    let chroma = max_c.saturating_sub(min_c);
+    let sat = f32::from(chroma) / f32::from(max_c.max(1));
+
+    let warm_oxidized_cast = paper_rgb[0] >= paper_rgb[1] && paper_rgb[1] >= paper_rgb[2];
+    let intentional = if chroma < 26 {
+        false
+    } else if warm_oxidized_cast {
+        chroma >= 68 || sat >= 0.34
+    } else {
+        true
+    };
+    let target_bg = if intentional {
+        paper_rgb
+    } else {
+        [255, 255, 255]
+    };
+    (intentional, target_bg)
+}
+
+fn upsample_bilinear_luma(ds: &[u8], dw: usize, dh: usize, w: usize, h: usize) -> Vec<u8> {
+    let mut out = vec![0_u8; w * h];
+    let max_dx = dw.saturating_sub(1);
+    let max_dy = dh.saturating_sub(1);
+    for y in 0..h {
+        let gy = y / 2;
+        let gy1 = (gy + 1).min(max_dy);
+        let wy = y & 1; // 0 => weight (2,0), 1 => midpoint weight (1,1) between centers
+        let r0 = &ds[gy * dw..(gy + 1) * dw];
+        let r1 = &ds[gy1 * dw..(gy1 + 1) * dw];
+        let dst_row = &mut out[y * w..(y + 1) * w];
+        for (x, slot) in dst_row.iter_mut().enumerate() {
+            let gx = x / 2;
+            let gx1 = (gx + 1).min(max_dx);
+            let wx = x & 1;
+            let v00 = u32::from(r0[gx]);
+            let v01 = u32::from(r0[gx1]);
+            let v10 = u32::from(r1[gx]);
+            let v11 = u32::from(r1[gx1]);
+            let acc = match (wx, wy) {
+                (0, 0) => v00 * 4,
+                (1, 0) => (v00 + v01) * 2,
+                (0, 1) => (v00 + v10) * 2,
+                _ => v00 + v01 + v10 + v11,
+            };
+            *slot = ((acc + 2) >> 2) as u8;
+        }
+    }
+    out
 }
 
 fn validate_shadow_config(cfg: &ShadowRemovalConfig) -> DocIntelResult<()> {
@@ -700,6 +895,76 @@ mod tests {
             correct_uneven_illumination(&img, &ShadowRemovalConfig::default(), &cancelled),
             Err(DocIntelError::Cancelled { .. })
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn mrc_background_field_distinguishes_warm_cast_from_intentional_tint_without_dark_halos(
+    ) -> DocIntelResult<()> {
+        let cancel = CancelToken::new();
+        let w = 180_u32;
+        let h = 140_u32;
+
+        // 1. Aged warm cast + dark filled box: must flatten to `#FFFFFF` and avoid extreme `10x` halos.
+        let mut warm_rgb = vec![0_u8; (w * h * 3) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let off = ((y * w + x) * 3) as usize;
+                let in_dark_box = (40..100).contains(&x) && (35..95).contains(&y);
+                let shade = if x > w / 2 { 0.62_f32 } else { 0.96_f32 };
+                if in_dark_box {
+                    warm_rgb[off] = 28;
+                    warm_rgb[off + 1] = 28;
+                    warm_rgb[off + 2] = 30;
+                } else {
+                    warm_rgb[off] = (232.0 * shade).round() as u8;
+                    warm_rgb[off + 1] = (212.0 * shade).round() as u8;
+                    warm_rgb[off + 2] = (176.0 * shade).round() as u8;
+                }
+            }
+        }
+        let warm_img = ImageBuffer::new(w, h, PixelFormat::Rgb8, warm_rgb, None)?;
+        let warm_field =
+            extract_mrc_background_field(&warm_img, &ShadowRemovalConfig::default(), &cancel)?;
+        assert!(!warm_field.has_intentional_tint);
+        assert_eq!(warm_field.target_background_rgb, [255, 255, 255]);
+        let box_center = &warm_field.corrected_image.data[((65 * w + 70) * 3) as usize..][..3];
+        assert!(
+            box_center[0] < 95 && box_center[1] < 95 && box_center[2] < 95,
+            "dark interior suffered halo amplification: {box_center:?}"
+        );
+
+        // 2. Intentional pastel sky-blue stock paper under gradient lighting: must preserve tint.
+        let mut blue_rgb = vec![0_u8; (w * h * 3) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let off = ((y * w + x) * 3) as usize;
+                let is_text = (y == 30 || y == 31) && (30..150).contains(&x);
+                let shade = if x > w * 2 / 3 { 0.72_f32 } else { 0.98_f32 };
+                if is_text {
+                    blue_rgb[off] = 24;
+                    blue_rgb[off + 1] = 26;
+                    blue_rgb[off + 2] = 30;
+                } else {
+                    blue_rgb[off] = (196.0 * shade).round() as u8;
+                    blue_rgb[off + 1] = (224.0 * shade).round() as u8;
+                    blue_rgb[off + 2] = (248.0 * shade).round() as u8;
+                }
+            }
+        }
+        let blue_img = ImageBuffer::new(w, h, PixelFormat::Rgb8, blue_rgb, None)?;
+        let blue_field =
+            extract_mrc_background_field(&blue_img, &ShadowRemovalConfig::default(), &cancel)?;
+        assert!(
+            blue_field.has_intentional_tint,
+            "expected intentional sky-blue tint detection, got rgb={:?}",
+            blue_field.paper_rgb_estimate
+        );
+        assert!(
+            blue_field.target_background_rgb[2] > blue_field.target_background_rgb[0] + 20,
+            "intentional blue tint was lost: {:?}",
+            blue_field.target_background_rgb
+        );
         Ok(())
     }
 }
