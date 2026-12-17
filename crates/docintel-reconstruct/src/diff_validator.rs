@@ -11,7 +11,9 @@ use docintel_image::{
     compute_quality_metrics, scale_document_image, ImageBuffer, PixelFormat, ScalingConfig,
 };
 use docintel_ocr::languages::{character_error_rate, word_error_rate};
-use docintel_pdf::{extract_page_text, PdfEngine, PdfiumEngine, RenderRequest};
+use docintel_pdf::{
+    extract_page_images, extract_page_text, PdfEngine, PdfiumEngine, RenderRequest,
+};
 use docintel_types::ir::{BlockKind, DocumentIr, TextSpan};
 use docintel_types::{
     CancelToken, DocIntelError, DocIntelResult, NormalizedBBox, PageIndex, Provenance,
@@ -143,7 +145,7 @@ pub struct PageReconstructionDiff {
     pub highlighted_spans_count: usize,
 }
 
-/// Complete cross-artifact validation report comparing original inputs vs reconstructed PDF & DOCX.
+/// Reconstructed `.pdf` / `.docx` validation report.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ReconstructionDiffReport {
     /// Versioned JSON schema identifier (`DIFF_REPORT_SCHEMA_VERSION`).
@@ -170,6 +172,159 @@ pub struct ReconstructionDiffReport {
     pub pages: Vec<PageReconstructionDiff>,
     /// All inferred, low-confidence, handwritten, and drifted spans requiring visual inspection.
     pub highlighted_spans: Vec<DiffHighlightSpan>,
+}
+
+/// Source-pipeline tolerance preset for [`FidelityGateConfig`] (`18.1.1`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FidelityGateProfile {
+    /// Born-digital or clean-white `#FFFFFF` synthesized pages.
+    CleanDigital,
+    /// Camera-captured / scanned book pages where subtle perspective/crop drift is bounded cleanly.
+    ScannedBook,
+    /// Custom explicitly configured thresholds.
+    Custom,
+}
+
+/// Parameterized hard-fidelity thresholds enforced by [`assert_stage18_fidelity`] (`18.1.1`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct FidelityGateConfig {
+    /// Active tolerance preset (`CleanDigital` vs `ScannedBook`).
+    pub profile: FidelityGateProfile,
+    /// Minimum acceptable figure crop IoU against ground-truth figure bounds (`default 0.80`).
+    pub min_figure_crop_iou: f32,
+    /// Maximum acceptable standard deviation of body (`Paragraph` + `ListItem`) font sizes in pt (`default 0.0`).
+    pub max_body_font_std_dev_pt: f32,
+    /// Maximum acceptable bottom-margin overflow elements across placed layout blocks and PDF spans (`default 0`).
+    pub max_bottom_margin_overflow_count: usize,
+    /// Printable bottom normalized Y limit (`y1 <= max_bottom_y_norm`, e.g., `0.985` clean / `0.990` scan).
+    pub max_bottom_y_norm: f32,
+    /// Strict upper bound on character error rate (`cer < max_ocr_cer`, `default 0.015`).
+    pub max_ocr_cer: f64,
+}
+
+impl Default for FidelityGateConfig {
+    fn default() -> Self {
+        Self::clean_digital()
+    }
+}
+
+impl FidelityGateConfig {
+    /// Strict Stage 18 thresholds for clean-white reconstructed digital output (`IoU >= 0.80`,
+    /// `body_std_dev == 0.0 pt`, `bottom_overflow == 0`, `CER < 0.015`).
+    pub fn clean_digital() -> Self {
+        Self {
+            profile: FidelityGateProfile::CleanDigital,
+            min_figure_crop_iou: 0.80,
+            max_body_font_std_dev_pt: 0.0,
+            max_bottom_margin_overflow_count: 0,
+            max_bottom_y_norm: 0.985,
+            max_ocr_cer: 0.015,
+        }
+    }
+
+    /// Stage 18 tolerances calibrated for camera-photographed book scans (`IoU >= 0.80`,
+    /// `body_std_dev == 0.0 pt`, `bottom_overflow == 0`, `y1 <= 0.990`, `CER < 0.015`).
+    pub fn scanned_book() -> Self {
+        Self {
+            profile: FidelityGateProfile::ScannedBook,
+            min_figure_crop_iou: 0.80,
+            max_body_font_std_dev_pt: 0.0,
+            max_bottom_margin_overflow_count: 0,
+            max_bottom_y_norm: 0.990,
+            max_ocr_cer: 0.015,
+        }
+    }
+
+    /// Validates fidelity gate bounds cleanly.
+    pub fn validate(&self) -> DocIntelResult<()> {
+        if !self.min_figure_crop_iou.is_finite() || !(0.0..=1.0).contains(&self.min_figure_crop_iou)
+        {
+            return Err(DocIntelError::invalid_input(
+                "INVALID_MIN_FIGURE_IOU",
+                "min_figure_crop_iou must be within 0.0..=1.0",
+            ));
+        }
+        if !self.max_body_font_std_dev_pt.is_finite() || self.max_body_font_std_dev_pt < 0.0 {
+            return Err(DocIntelError::invalid_input(
+                "INVALID_MAX_FONT_STDDEV",
+                "max_body_font_std_dev_pt must be finite and >= 0.0",
+            ));
+        }
+        if !self.max_bottom_y_norm.is_finite() || !(0.5..=1.0).contains(&self.max_bottom_y_norm) {
+            return Err(DocIntelError::invalid_input(
+                "INVALID_MAX_BOTTOM_Y",
+                "max_bottom_y_norm must be within 0.5..=1.0",
+            ));
+        }
+        if !self.max_ocr_cer.is_finite() || !(0.0..=1.0).contains(&self.max_ocr_cer) {
+            return Err(DocIntelError::invalid_input(
+                "INVALID_MAX_OCR_CER",
+                "max_ocr_cer must be within 0.0..=1.0",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Expected figure bounding box on a page used for coordinate-parity IoU assertions (`18.1.1`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ExpectedFigureBox {
+    /// Zero-based page index where the figure must appear.
+    pub page_index: PageIndex,
+    /// Ground-truth top-left normalized bounding box (`0.0..=1.0`).
+    pub expected_bbox: NormalizedBBox,
+}
+
+/// Inputs evaluated by [`evaluate_stage18_fidelity`] and [`assert_stage18_fidelity`].
+pub struct FidelityGateInputs<'a> {
+    /// Solved spatial page layout containing placed header, body, and footer rectangles.
+    pub solved: &'a SolvedDocumentLayout,
+    /// Resolved typography attribution map for verifying page-wide body font quantization.
+    pub typography: &'a DocumentTypographyMap,
+    /// Ground-truth figure regions expected on reconstructed pages (`empty` skips figure IoU check).
+    pub expected_figures: &'a [ExpectedFigureBox],
+    /// Optional emitted PDF bytes inspected via `PdfiumEngine` for image placement and text span overflow.
+    pub reconstructed_pdf_bytes: Option<&'a [u8]>,
+    /// Optional direct measured OCR CER override (`None` falls back to comparing `reference_text` vs `hypothesis_text`).
+    pub measured_ocr_cer: Option<f64>,
+    /// Optional canonical ground-truth text used with `hypothesis_text` to compute CER.
+    pub reference_text: Option<&'a str>,
+    /// Optional recognized / reconstructed text compared against `reference_text`.
+    pub hypothesis_text: Option<&'a str>,
+}
+
+/// Per-page quantitative fidelity audit details returned inside [`FidelityGateReport`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PageFidelityAudit {
+    /// Zero-based page index.
+    pub page_index: PageIndex,
+    /// Minimum figure IoU observed on this page across expected figures (`None` if no expected figure on page).
+    pub min_figure_crop_iou: Option<f32>,
+    /// Sample/population standard deviation of body (`Paragraph` + `ListItem`) font sizes in pt on this page.
+    pub body_font_std_dev_pt: f32,
+    /// Count of layout blocks or PDF spans/images overflowing past `max_bottom_y_norm` on this page.
+    pub bottom_margin_overflow_count: usize,
+}
+
+/// Complete Stage-18 hard fidelity assertion report (`18.1.1`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FidelityGateReport {
+    /// Profile under which this check executed.
+    pub profile: FidelityGateProfile,
+    /// `true` iff every configured invariant passed cleanly.
+    pub passed: bool,
+    /// Worst-case figure crop IoU across all expected figures (`None` when `expected_figures` is empty).
+    pub min_figure_crop_iou: Option<f32>,
+    /// Worst-case per-page body font size standard deviation in PDF points.
+    pub max_body_font_std_dev_pt: f32,
+    /// Total count of bottom-margin overflow detections across all pages.
+    pub bottom_margin_overflow_count: usize,
+    /// Effective OCR / reconstruction CER (`None` when neither `measured_ocr_cer` nor text pair supplied).
+    pub ocr_cer: Option<f64>,
+    /// Descriptive gate failure messages (`empty` when `passed == true`).
+    pub failure_reasons: Vec<String>,
+    /// Per-page breakdown.
+    pub pages: Vec<PageFidelityAudit>,
 }
 
 /// Inputs supplied to [`validate_original_vs_reconstructed`].
@@ -456,6 +611,260 @@ pub fn export_diff_report_json_pretty(report: &ReconstructionDiffReport) -> DocI
         code: "DIFF_JSON_SERIALIZE".to_string(),
         detail: format!("failed serializing ReconstructionDiffReport: {err}"),
     })
+}
+
+/// Evaluates all Stage-18 hard fidelity invariants (`figure crop IoU >= 0.80`, `body font std-dev == 0.0 pt`,
+/// `bottom-margin overflow == 0`, and `CER < 0.015`) without throwing on failure (`18.1.1`).
+pub fn evaluate_stage18_fidelity(
+    inputs: &FidelityGateInputs<'_>,
+    config: &FidelityGateConfig,
+    limits: &ResourceLimits,
+    cancel: &CancelToken,
+) -> DocIntelResult<FidelityGateReport> {
+    config.validate()?;
+    cancel.check("stage18_fidelity_start")?;
+
+    let doc = &inputs.solved.document;
+    let mut typo_lookup: HashMap<(u32, u32), &ResolvedBlockTypography> =
+        HashMap::with_capacity(inputs.typography.blocks.len());
+    for entry in &inputs.typography.blocks {
+        typo_lookup.insert((entry.page_index.0, entry.reading_order), entry);
+    }
+
+    let pdf_handle = if let Some(pdf_bytes) = inputs.reconstructed_pdf_bytes {
+        let eng = PdfiumEngine::discover()?;
+        let h = eng.open_bytes(pdf_bytes.to_vec(), limits)?;
+        let cnt = eng.page_count(&h)?;
+        Some((eng, h, cnt))
+    } else {
+        None
+    };
+
+    let mut failure_reasons = Vec::new();
+    let mut page_audits = Vec::with_capacity(doc.pages.len());
+    let mut doc_min_iou: Option<f32> = None;
+    let mut doc_max_std_dev = 0.0f32;
+    let mut total_overflows = 0usize;
+
+    for (page_pos, page_ir) in doc.pages.iter().enumerate() {
+        cancel.check("stage18_fidelity_page")?;
+        let solved_page = inputs.solved.pages.get(page_pos);
+
+        // 1. Body (`Paragraph` + `ListItem`, excluding Caption/bottom Footnote tiers) font-size std-dev.
+        let mut body_sizes_pt = Vec::new();
+        for blk in &page_ir.blocks {
+            if matches!(
+                blk.kind,
+                BlockKind::Paragraph { .. } | BlockKind::ListItem { .. }
+            ) {
+                let plain = extract_block_plain_text(&blk.kind);
+                if crate::ir_builder::is_figure_caption_text(&plain) {
+                    continue;
+                }
+                if let Some(typo) = typo_lookup.get(&(page_ir.index.0, blk.reading_order)) {
+                    let is_bottom_footnote = matches!(blk.kind, BlockKind::Paragraph { .. })
+                        && blk.bbox.y0 >= 0.86
+                        && typo.block_style.font_size_pt
+                            < inputs.typography.body_font_size_pt * 0.85;
+                    if !is_bottom_footnote {
+                        body_sizes_pt.push(typo.block_style.font_size_pt);
+                    }
+                }
+            }
+        }
+        let body_font_std_dev_pt = compute_f32_std_dev(&body_sizes_pt);
+        doc_max_std_dev = doc_max_std_dev.max(body_font_std_dev_pt);
+        if body_font_std_dev_pt > config.max_body_font_std_dev_pt + 1e-5 {
+            failure_reasons.push(format!(
+                "page {} body font std-dev {:.4} pt exceeds {:.4} pt",
+                page_ir.index.0, body_font_std_dev_pt, config.max_body_font_std_dev_pt
+            ));
+        }
+
+        // 2. Bottom-margin overflow check across solved placements + emitted PDF spans/images.
+        let mut page_overflows = 0usize;
+        if let Some(sp) = solved_page {
+            let max_bottom_pt = sp.geometry.height_pt * config.max_bottom_y_norm;
+            for placed in sp
+                .header_blocks
+                .iter()
+                .chain(sp.body_blocks.iter())
+                .chain(sp.footer_blocks.iter())
+            {
+                if placed.rect_pt.bottom_pt() > max_bottom_pt + 0.5
+                    || placed.normalized_bbox.y1 > config.max_bottom_y_norm
+                {
+                    page_overflows += 1;
+                }
+            }
+        } else {
+            for blk in &page_ir.blocks {
+                if blk.bbox.y1 > config.max_bottom_y_norm {
+                    page_overflows += 1;
+                }
+            }
+        }
+
+        let mut pdf_image_boxes: Vec<NormalizedBBox> = Vec::new();
+        if let Some((eng, h, page_cnt)) = &pdf_handle {
+            if page_ir.index.0 < *page_cnt {
+                let ext = extract_page_text(eng, h, page_ir.index, cancel)?;
+                for span in &ext.spans {
+                    if !span.text.trim().is_empty() && span.bbox.y1 > config.max_bottom_y_norm {
+                        page_overflows += 1;
+                    }
+                }
+                let imgs = extract_page_images(eng, h, page_ir.index, cancel)?;
+                for img in &imgs {
+                    if img.bbox.y1 > 1.0 - 1e-4 && img.bbox.y1 > config.max_bottom_y_norm {
+                        // Allow sub-millimeter boundary rounding only up to `max_bottom_y_norm`.
+                        page_overflows += 1;
+                    }
+                    pdf_image_boxes.push(img.bbox);
+                }
+            }
+        }
+        total_overflows += page_overflows;
+
+        // 3. Figure crop IoU against ground-truth bounding boxes on both IR/solved layout and PDF.
+        let mut page_min_iou: Option<f32> = None;
+        for exp in inputs
+            .expected_figures
+            .iter()
+            .filter(|e| e.page_index == page_ir.index)
+        {
+            let layout_iou = if let Some(sp) = solved_page {
+                sp.body_blocks
+                    .iter()
+                    .filter(|p| matches!(p.block.kind, BlockKind::Figure { .. }))
+                    .map(|p| p.normalized_bbox.iou(&exp.expected_bbox))
+                    .reduce(f32::max)
+                    .unwrap_or(0.0)
+            } else {
+                page_ir
+                    .blocks
+                    .iter()
+                    .filter(|b| matches!(b.kind, BlockKind::Figure { .. }))
+                    .map(|b| b.bbox.iou(&exp.expected_bbox))
+                    .reduce(f32::max)
+                    .unwrap_or(0.0)
+            };
+
+            let effective_iou = if !pdf_image_boxes.is_empty() || pdf_handle.is_some() {
+                let pdf_iou = pdf_image_boxes
+                    .iter()
+                    .map(|b| b.iou(&exp.expected_bbox))
+                    .reduce(f32::max)
+                    .unwrap_or(0.0);
+                layout_iou.min(pdf_iou)
+            } else {
+                layout_iou
+            };
+
+            page_min_iou = Some(match page_min_iou {
+                Some(prev) => prev.min(effective_iou),
+                None => effective_iou,
+            });
+            doc_min_iou = Some(match doc_min_iou {
+                Some(prev) => prev.min(effective_iou),
+                None => effective_iou,
+            });
+            if effective_iou < config.min_figure_crop_iou {
+                failure_reasons.push(format!(
+                    "page {} figure crop IoU {:.4} below required {:.4}",
+                    page_ir.index.0, effective_iou, config.min_figure_crop_iou
+                ));
+            }
+        }
+
+        page_audits.push(PageFidelityAudit {
+            page_index: page_ir.index,
+            min_figure_crop_iou: page_min_iou,
+            body_font_std_dev_pt,
+            bottom_margin_overflow_count: page_overflows,
+        });
+    }
+
+    if total_overflows > config.max_bottom_margin_overflow_count {
+        failure_reasons.push(format!(
+            "bottom-margin overflow count {total_overflows} exceeds allowed {}",
+            config.max_bottom_margin_overflow_count
+        ));
+    }
+
+    // 4. OCR / reconstructed text CER (< 0.015).
+    let ocr_cer = if let Some(cer) = inputs.measured_ocr_cer {
+        Some(cer)
+    } else if let (Some(ref_txt), Some(hyp_txt)) = (inputs.reference_text, inputs.hypothesis_text) {
+        let nr = normalize_ws(ref_txt);
+        let nh = normalize_ws(hyp_txt);
+        if nr.is_empty() {
+            None
+        } else {
+            Some(character_error_rate(&nr, &nh))
+        }
+    } else {
+        None
+    };
+
+    if let Some(cer) = ocr_cer {
+        if !cer.is_finite() || cer >= config.max_ocr_cer {
+            failure_reasons.push(format!(
+                "OCR/reconstruction CER {cer:.4} failed strict < {:.4} gate",
+                config.max_ocr_cer
+            ));
+        }
+    }
+
+    Ok(FidelityGateReport {
+        profile: config.profile,
+        passed: failure_reasons.is_empty(),
+        min_figure_crop_iou: doc_min_iou,
+        max_body_font_std_dev_pt: doc_max_std_dev,
+        bottom_margin_overflow_count: total_overflows,
+        ocr_cer,
+        failure_reasons,
+        pages: page_audits,
+    })
+}
+
+/// Evaluates Stage-18 fidelity invariants and returns `Err(EngineFailure)` on any violation (`18.1.1`).
+pub fn assert_stage18_fidelity(
+    inputs: &FidelityGateInputs<'_>,
+    config: &FidelityGateConfig,
+    limits: &ResourceLimits,
+    cancel: &CancelToken,
+) -> DocIntelResult<FidelityGateReport> {
+    let report = evaluate_stage18_fidelity(inputs, config, limits, cancel)?;
+    if !report.passed {
+        return Err(DocIntelError::EngineFailure {
+            subsystem: "reconstruct".to_string(),
+            code: "STAGE18_FIDELITY_GATE_FAILED".to_string(),
+            detail: report.failure_reasons.join("; "),
+        });
+    }
+    Ok(report)
+}
+
+fn compute_f32_std_dev(values: &[f32]) -> f32 {
+    if values.len() <= 1 {
+        return 0.0;
+    }
+    let n = values.len() as f64;
+    let mean = values.iter().map(|&v| f64::from(v)).sum::<f64>() / n;
+    let var = values
+        .iter()
+        .map(|&v| {
+            let d = f64::from(v) - mean;
+            d * d
+        })
+        .sum::<f64>()
+        / n;
+    if var <= 1e-10 {
+        0.0
+    } else {
+        var.sqrt() as f32
+    }
 }
 
 fn collect_provenance_highlights(
@@ -1293,6 +1702,271 @@ mod tests {
         assert!(diff.docx_text_similarity.unwrap_or(0.0) >= 0.90);
         assert!(diff.mean_visual_ssim.unwrap_or(0.0) >= 0.95);
         assert_eq!(docx_art.embedded_media_count, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn stage_18_1_1_fidelity_assertions_pass_clean_and_reject_injected_defects(
+    ) -> DocIntelResult<()> {
+        let dir = TempDir::new().map_err(|_| DocIntelError::IoFailure {
+            code: "TEMPDIR_1811".into(),
+        })?;
+        let store = BlobStore::open(dir.path().join("blobs"))?;
+        let limits = ResourceLimits::desktop_default();
+        let cancel = CancelToken::new();
+
+        // Store a sample figure asset cleanly.
+        let fig_rgb = vec![225_u8; 160 * 100 * 3];
+        let fig_png = docintel_image::encode_image_bytes(
+            &ImageBuffer::new(160, 100, PixelFormat::Rgb8, fig_rgb, None)?,
+            docintel_image::ImageFormatKind::Png,
+            95,
+        )?;
+        let stored_fig = store.put_bytes(&fig_png, &limits)?;
+        let fig_ref = format!("sha256:{}", stored_fig.sha256);
+
+        let expected_fig = NormalizedBBox::new(0.24, 0.08, 0.74, 0.30)?;
+        let gt_text = "Discriminative models classify data by learning conditional probabilities.";
+        let doc_ir = DocumentIr {
+            schema_version: CURRENT_IR_SCHEMA_VERSION,
+            doc_id: DocumentId("stage18-fid".into()),
+            metadata: DocumentMetadata {
+                title: None,
+                author: None,
+                language: Some("en".into()),
+            },
+            pages: vec![PageIr {
+                index: PageIndex(0),
+                width_pt: 576.0,
+                height_pt: 792.0,
+                rotation_deg: 0,
+                blocks: vec![
+                    BlockIr {
+                        reading_order: 0,
+                        bbox: expected_fig,
+                        confidence: Confidence::new(1.0)?,
+                        provenance: Provenance::RecoveredDirect,
+                        kind: BlockKind::Figure { blob_ref: fig_ref },
+                        lines: Vec::new(),
+                    },
+                    BlockIr {
+                        reading_order: 1,
+                        bbox: NormalizedBBox::new(0.10, 0.38, 0.88, 0.45)?,
+                        confidence: Confidence::new(0.99)?,
+                        provenance: Provenance::RecoveredOcr,
+                        kind: BlockKind::Paragraph {
+                            spans: vec![mk_span(
+                                "Discriminative models classify data by learning",
+                                NormalizedBBox::new(0.10, 0.38, 0.88, 0.45)?,
+                                0.99,
+                                Provenance::RecoveredOcr,
+                                false,
+                            )?],
+                        },
+                        lines: Vec::new(),
+                    },
+                    BlockIr {
+                        reading_order: 2,
+                        bbox: NormalizedBBox::new(0.12, 0.48, 0.88, 0.54)?,
+                        confidence: Confidence::new(0.99)?,
+                        provenance: Provenance::RecoveredOcr,
+                        kind: BlockKind::ListItem {
+                            ordered: false,
+                            spans: vec![mk_span(
+                                "conditional probabilities.",
+                                NormalizedBBox::new(0.12, 0.48, 0.88, 0.54)?,
+                                0.99,
+                                Provenance::RecoveredOcr,
+                                false,
+                            )?],
+                        },
+                        lines: Vec::new(),
+                    },
+                    BlockIr {
+                        reading_order: 3,
+                        bbox: NormalizedBBox::new(0.10, 0.935, 0.55, 0.965)?,
+                        confidence: Confidence::new(0.99)?,
+                        provenance: Provenance::RecoveredOcr,
+                        kind: BlockKind::HeaderFooter {
+                            is_header: false,
+                            spans: vec![mk_span(
+                                "2 | Chapter 1",
+                                NormalizedBBox::new(0.10, 0.935, 0.55, 0.965)?,
+                                0.99,
+                                Provenance::RecoveredOcr,
+                                false,
+                            )?],
+                        },
+                        lines: Vec::new(),
+                    },
+                ],
+            }],
+        };
+
+        let sem = reconstruct_semantic_text(
+            &doc_ir,
+            &ReconstructTextConfig::default(),
+            &limits,
+            &cancel,
+        )?;
+        let catalog = OflFallbackCatalog::with_builtin_ofl_fallbacks()?;
+        let typo = estimate_document_typography(&sem.document, &[], &catalog, &cancel)?;
+        let solved = solve_document_layout(
+            &sem.document,
+            Some(&typo),
+            &PageLayoutConfig::default(),
+            &limits,
+            &cancel,
+        )?;
+        let pdf = emit_reconstructed_pdf(
+            &solved,
+            Some(&typo),
+            &catalog,
+            Some(&store),
+            &PdfEmitConfig::default(),
+            &limits,
+            &cancel,
+        )?;
+
+        let expected_figs = [ExpectedFigureBox {
+            page_index: PageIndex(0),
+            expected_bbox: expected_fig,
+        }];
+        let cfg = FidelityGateConfig::clean_digital();
+        let rep = assert_stage18_fidelity(
+            &FidelityGateInputs {
+                solved: &solved,
+                typography: &typo,
+                expected_figures: &expected_figs,
+                reconstructed_pdf_bytes: Some(&pdf.pdf_bytes),
+                measured_ocr_cer: None,
+                reference_text: Some(gt_text),
+                hypothesis_text: Some(gt_text),
+            },
+            &cfg,
+            &limits,
+            &cancel,
+        )?;
+        assert!(rep.passed);
+        assert!(rep.min_figure_crop_iou.unwrap_or(0.0) >= 0.80);
+        assert_eq!(rep.max_body_font_std_dev_pt, 0.0);
+        assert_eq!(rep.bottom_margin_overflow_count, 0);
+        assert!(rep.ocr_cer.unwrap_or(1.0) < 0.015);
+
+        // Defect 1: Offset figure placement (IoU < 0.80).
+        let mut bad_solved_fig = solved.clone();
+        if let Some(fig_p) = bad_solved_fig.pages[0]
+            .body_blocks
+            .iter_mut()
+            .find(|p| matches!(p.block.kind, BlockKind::Figure { .. }))
+        {
+            fig_p.normalized_bbox = NormalizedBBox::new(0.24, 0.55, 0.74, 0.82)?;
+        }
+        let res_fig = assert_stage18_fidelity(
+            &FidelityGateInputs {
+                solved: &bad_solved_fig,
+                typography: &typo,
+                expected_figures: &expected_figs,
+                reconstructed_pdf_bytes: None,
+                measured_ocr_cer: Some(0.002),
+                reference_text: None,
+                hypothesis_text: None,
+            },
+            &cfg,
+            &limits,
+            &cancel,
+        );
+        let Err(err_fig) = res_fig else {
+            return Err(DocIntelError::invalid_input(
+                "EXPECTED_FAIL",
+                "offset figure crop IoU < 0.80 must fail",
+            ));
+        };
+        assert!(err_fig.to_string().contains("figure crop IoU"));
+
+        // Defect 2: Body font size swing (6 pt vs 12 pt => std_dev > 0.0).
+        let mut bad_typo = typo.clone();
+        for blk in &mut bad_typo.blocks {
+            if blk.reading_order == 2 {
+                blk.block_style.font_size_pt = 6.0;
+            } else if blk.reading_order == 1 {
+                blk.block_style.font_size_pt = 12.0;
+            }
+        }
+        let res_font = assert_stage18_fidelity(
+            &FidelityGateInputs {
+                solved: &solved,
+                typography: &bad_typo,
+                expected_figures: &expected_figs,
+                reconstructed_pdf_bytes: None,
+                measured_ocr_cer: Some(0.002),
+                reference_text: None,
+                hypothesis_text: None,
+            },
+            &cfg,
+            &limits,
+            &cancel,
+        );
+        let Err(err_font) = res_font else {
+            return Err(DocIntelError::invalid_input(
+                "EXPECTED_FAIL",
+                "body font std-dev > 0.0 must fail",
+            ));
+        };
+        assert!(err_font.to_string().contains("body font std-dev"));
+
+        // Defect 3: Bottom-margin overflow (y1 > max_bottom_y_norm).
+        let mut bad_solved_overflow = solved.clone();
+        let page_h_pt = bad_solved_overflow.pages[0].geometry.height_pt;
+        if let Some(last) = bad_solved_overflow.pages[0].footer_blocks.last_mut() {
+            last.rect_pt.top_pt = page_h_pt * 0.975;
+            last.rect_pt.height_pt = page_h_pt * 0.04;
+            last.normalized_bbox = NormalizedBBox::new(0.10, 0.975, 0.55, 1.0)?;
+        }
+        let res_over = assert_stage18_fidelity(
+            &FidelityGateInputs {
+                solved: &bad_solved_overflow,
+                typography: &typo,
+                expected_figures: &expected_figs,
+                reconstructed_pdf_bytes: None,
+                measured_ocr_cer: Some(0.002),
+                reference_text: None,
+                hypothesis_text: None,
+            },
+            &cfg,
+            &limits,
+            &cancel,
+        );
+        let Err(err_over) = res_over else {
+            return Err(DocIntelError::invalid_input(
+                "EXPECTED_FAIL",
+                "bottom-margin overflow must fail",
+            ));
+        };
+        assert!(err_over.to_string().contains("bottom-margin overflow"));
+
+        // Defect 4: CER >= 0.015.
+        let res_cer = assert_stage18_fidelity(
+            &FidelityGateInputs {
+                solved: &solved,
+                typography: &typo,
+                expected_figures: &expected_figs,
+                reconstructed_pdf_bytes: Some(&pdf.pdf_bytes),
+                measured_ocr_cer: None,
+                reference_text: Some(gt_text),
+                hypothesis_text: Some("Discrmntv mls clsify dta by lrnng prbblts."),
+            },
+            &cfg,
+            &limits,
+            &cancel,
+        );
+        let Err(err_cer) = res_cer else {
+            return Err(DocIntelError::invalid_input(
+                "EXPECTED_FAIL",
+                "CER >= 0.015 must fail",
+            ));
+        };
+        assert!(err_cer.to_string().contains("CER"));
         Ok(())
     }
 }

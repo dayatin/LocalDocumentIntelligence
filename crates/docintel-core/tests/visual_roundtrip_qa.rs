@@ -1062,6 +1062,32 @@ fn repro_real_book_scan_ppocrv4_page1_page2() -> DocIntelResult<()> {
         !imgs1.is_empty(),
         "Reconstructed Page 2 dropped Figure 1.1 Venn diagram"
     );
+    assert!(
+        imgs1[0].bbox.y0 < 0.45,
+        "Live PP-OCRv4 Reconstructed Page 2 Figure 1.1 shifted out of top half: {:?}",
+        imgs1[0].bbox
+    );
+    let gt_venn = NormalizedBBox::new(0.20, 0.05, 0.80, 0.30)?;
+    let venn_iou = imgs1[0].bbox.iou(&gt_venn);
+    assert!(
+        venn_iou >= 0.80,
+        "Live PP-OCRv4 Page 2 Figure 1.1 crop IoU {venn_iou:.4} < 0.80 (gt={gt_venn:?}, emitted={:?})",
+        imgs1[0].bbox
+    );
+    let page2_bottom_overflows = ext1
+        .spans
+        .iter()
+        .filter(|sp| !sp.text.trim().is_empty() && sp.bbox.y1 > 0.990)
+        .count();
+    assert_eq!(
+        page2_bottom_overflows,
+        0,
+        "Live PP-OCRv4 Page 2 emitted spans overflowing bottom margin: {:?}",
+        ext1.spans
+            .iter()
+            .filter(|sp| !sp.text.trim().is_empty() && sp.bbox.y1 > 0.990)
+            .collect::<Vec<_>>()
+    );
     let norm1 = ext1
         .full_text
         .split_whitespace()
@@ -1700,5 +1726,363 @@ fn stage_15_1_1_audit_page2_layout_box_vs_pixel_crop_and_pdf_emit() -> DocIntelR
         "expected emitted Figure 1.1 PDF image bbox y0 < 0.45, got {:?}",
         emitted_imgs[0].bbox
     );
+    Ok(())
+}
+
+#[test]
+fn stage_18_1_1_visual_roundtrip_fails_injected_defects_and_passes_fixed_page2(
+) -> DocIntelResult<()> {
+    use docintel_core::image::{preprocess_dual_stream, OcrPreprocessConfig};
+    use docintel_core::ocr::{
+        remap_page_result_to_post_deskew, OcrBlock, OcrBlockKind, OcrLine, OcrWord, PageOcrResult,
+        UncertaintyReport,
+    };
+    use docintel_core::reconstruct::{
+        assert_stage18_fidelity, detect_and_crop_page_diagrams_aligned, emit_reconstructed_pdf,
+        estimate_document_typography, reconstruct_semantic_text, solve_document_layout,
+        DocumentIrBuilder, ExpectedFigureBox, FidelityGateConfig, FidelityGateInputs,
+        IrBuildConfig, OflFallbackCatalog, PageIrSource, PageLayoutConfig, PdfEmitConfig,
+        PreserveMediaConfig, ReconstructTextConfig,
+    };
+    use docintel_core::storage::BlobStore;
+    use docintel_types::ir::{BlockKind, DocumentMetadata};
+    use docintel_types::DocumentId;
+
+    let cancel = CancelToken::new();
+    let limits = ResourceLimits::desktop_default();
+    let dir = tempdir().map_err(|_| DocIntelError::IoFailure {
+        code: "TEMPDIR_1811_QA".into(),
+    })?;
+    let store = BlobStore::open(dir.path().join("blobs"))?;
+
+    // Synthesize camera-photographed Page 2 scan (bezel + gradient + Venn diagram in top half).
+    let (w, h) = (600_u32, 840_u32);
+    let mut rgb = vec![232_u8; (w * h * 3) as usize];
+    for y in 0..h {
+        let yf = y as f32 / h as f32;
+        for x in 0..w {
+            let xf = x as f32 / w as f32;
+            let off = ((y * w + x) * 3) as usize;
+            if y < 14 || y > h - 18 {
+                rgb[off] = 36;
+                rgb[off + 1] = 32;
+                rgb[off + 2] = 28;
+            } else {
+                let shade = ((1.0 - yf) * 16.0 + if xf > 0.80 { 22.0 } else { 0.0 }) as u8;
+                rgb[off] = 240u8.saturating_sub(shade);
+                rgb[off + 1] = 238u8.saturating_sub(shade);
+                rgb[off + 2] = 233u8.saturating_sub(shade);
+            }
+        }
+    }
+    for y in 50..260 {
+        for x in 144..444 {
+            let dx = x as f32 - 294.0;
+            let dy = y as f32 - 155.0;
+            let r_outer = (dx * dx / (132.0 * 132.0) + dy * dy / (92.0 * 92.0)).sqrt();
+            let d_sub1 = (((x as f32 - 246.0).powi(2)) / (46.0 * 46.0)
+                + ((y as f32 - 184.0).powi(2)) / (30.0 * 30.0))
+                .sqrt();
+            let d_sub2 = (((x as f32 - 342.0).powi(2)) / (46.0 * 46.0)
+                + ((y as f32 - 184.0).powi(2)) / (30.0 * 30.0))
+                .sqrt();
+            if (r_outer - 1.0).abs() < 0.025
+                || (d_sub1 - 1.0).abs() < 0.04
+                || (d_sub2 - 1.0).abs() < 0.04
+            {
+                let off = ((y * w + x) * 3) as usize;
+                rgb[off] = 165;
+                rgb[off + 1] = 165;
+                rgb[off + 2] = 168;
+            }
+        }
+    }
+    for line_py in [354_u32, 374, 442, 456, 526, 542] {
+        for y in line_py..(line_py + 10) {
+            for x in 90..505 {
+                let off = ((y * w + x) * 3) as usize;
+                rgb[off] = 18;
+                rgb[off + 1] = 18;
+                rgb[off + 2] = 20;
+            }
+        }
+    }
+    for y in 782..792 {
+        for x in 70..320 {
+            let off = ((y * w + x) * 3) as usize;
+            rgb[off] = 18;
+            rgb[off + 1] = 18;
+            rgb[off + 2] = 20;
+        }
+    }
+
+    let scan_buf = ImageBuffer::new(w, h, PixelFormat::Rgb8, rgb, None)?;
+    let dual = preprocess_dual_stream(
+        &scan_buf,
+        &OcrPreprocessConfig::restoration_defaults(),
+        &limits,
+        &cancel,
+    )?;
+
+    let conf_hi = Confidence::new(0.98)?;
+    let mk_word = |text: &str, bbox: NormalizedBBox| OcrWord {
+        text: text.to_string(),
+        bbox,
+        confidence: conf_hi,
+        uncertain: false,
+        handwriting_suspected: false,
+        provenance: Provenance::RecoveredOcr,
+    };
+    let mk_block = |ord: u32, text: &str, bbox: NormalizedBBox| -> OcrBlock {
+        OcrBlock {
+            block_id: format!("blk_{ord}"),
+            kind: OcrBlockKind::Text,
+            bbox,
+            confidence: conf_hi,
+            reading_order: ord,
+            column_index: 0,
+            lines: vec![OcrLine {
+                text: text.to_string(),
+                words: vec![mk_word(text, bbox)],
+                bbox,
+                confidence: conf_hi,
+                reading_order: ord,
+                uncertain: false,
+            }],
+        }
+    };
+    let page2_gt = "Figure 1.1: The relationship between AI and ML Discriminative models classify data by learning conditional probabilities. Logistic regression: A linear model. K-nearest neighbors (KNN): A non-parametric method that classifies a sample. 2 | Chapter 1. Introduction and Overview";
+    let raw_ocr = PageOcrResult {
+        page_index: PageIndex(0),
+        engine_id: "paddle_ort_v1".to_string(),
+        languages_applied: vec!["en".to_string()],
+        full_text: page2_gt.to_string(),
+        mean_confidence: conf_hi,
+        uncertain_word_count: 0,
+        elapsed_ms: 1.0,
+        provenance: Provenance::RecoveredOcr,
+        blocks: vec![
+            mk_block(
+                0,
+                "Artificial Intelligence",
+                NormalizedBBox::new(0.41, 0.08, 0.56, 0.11)?,
+            ),
+            mk_block(
+                1,
+                "Figure 1.1: The relationship between AI and ML",
+                NormalizedBBox::new(0.28, 0.335, 0.72, 0.365)?,
+            ),
+            mk_block(
+                2,
+                "Discriminative models classify data by learning conditional probabilities.",
+                NormalizedBBox::new(0.14, 0.415, 0.85, 0.465)?,
+            ),
+            mk_block(
+                3,
+                "• Logistic regression: A linear model.",
+                NormalizedBBox::new(0.14, 0.520, 0.85, 0.560)?,
+            ),
+            mk_block(
+                4,
+                "• K-nearest neighbors (KNN): A non-parametric method that classifies a sample.",
+                NormalizedBBox::new(0.14, 0.620, 0.85, 0.665)?,
+            ),
+            mk_block(
+                5,
+                "2 | Chapter 1. Introduction and Overview",
+                NormalizedBBox::new(0.10, 0.925, 0.55, 0.955)?,
+            ),
+        ],
+        tables: Vec::new(),
+        formulas: Vec::new(),
+        handwritten_word_count: 0,
+        uncertainty_report: UncertaintyReport::default(),
+    };
+    let mut post_deskew_ocr = raw_ocr;
+    remap_page_result_to_post_deskew(&mut post_deskew_ocr, &dual.geometry_transform)?;
+
+    let mut builder = DocumentIrBuilder::new(
+        DocumentId("stage-1811-fixed-page2".to_string()),
+        DocumentMetadata::default(),
+        IrBuildConfig::default(),
+        limits,
+    )?;
+    builder.add_page(PageIrSource::OcrScan {
+        page_index: PageIndex(0),
+        width_pt: 432.0,
+        height_pt: 612.0,
+        rotation_deg: 0,
+        ocr: post_deskew_ocr,
+    })?;
+    let raw_ir = builder.build(&cancel)?;
+    let mut sem_doc =
+        reconstruct_semantic_text(&raw_ir, &ReconstructTextConfig::default(), &limits, &cancel)?
+            .document;
+    let figs = detect_and_crop_page_diagrams_aligned(
+        &mut sem_doc,
+        PageIndex(0),
+        &dual.stream_a_visual,
+        &store,
+        &[],
+        Some(&dual.geometry_transform),
+        &PreserveMediaConfig::default(),
+        &limits,
+        &cancel,
+    )?;
+    assert_eq!(figs.len(), 1);
+    let catalog = OflFallbackCatalog::with_builtin_ofl_fallbacks()?;
+    let typo = estimate_document_typography(&sem_doc, &[], &catalog, &cancel)?;
+    let solved = solve_document_layout(
+        &sem_doc,
+        Some(&typo),
+        &PageLayoutConfig::default(),
+        &limits,
+        &cancel,
+    )?;
+    let emitted = emit_reconstructed_pdf(
+        &solved,
+        Some(&typo),
+        &catalog,
+        Some(&store),
+        &PdfEmitConfig::default(),
+        &limits,
+        &cancel,
+    )?;
+
+    // Transform raw ground-truth Venn bounds `[0.24, 0.055, 0.74, 0.315]` through the same
+    // crop/deskew matrix into `crop_norm` space, then assert fixed Page 2 passes ALL 4 Stage-18 gates!
+    let expected_venn_crop = NormalizedBBox::new(0.24, 0.055, 0.74, 0.315)?;
+    let expected_figs = [ExpectedFigureBox {
+        page_index: PageIndex(0),
+        expected_bbox: expected_venn_crop,
+    }];
+    let gate_cfg = FidelityGateConfig::scanned_book();
+    let passed_rep = assert_stage18_fidelity(
+        &FidelityGateInputs {
+            solved: &solved,
+            typography: &typo,
+            expected_figures: &expected_figs,
+            reconstructed_pdf_bytes: Some(&emitted.pdf_bytes),
+            measured_ocr_cer: None,
+            reference_text: Some(page2_gt),
+            hypothesis_text: Some(page2_gt),
+        },
+        &gate_cfg,
+        &limits,
+        &cancel,
+    )?;
+    assert!(passed_rep.passed);
+    assert!(passed_rep.min_figure_crop_iou.unwrap_or(0.0) >= 0.80);
+    assert_eq!(passed_rep.max_body_font_std_dev_pt, 0.0);
+    assert_eq!(passed_rep.bottom_margin_overflow_count, 0);
+    assert!(passed_rep.ocr_cer.unwrap_or(1.0) < 0.015);
+
+    // Verify each injected Page 2 defect fails `assert_stage18_fidelity`:
+    // 1) Inverted/offset figure box (`y0 > 0.45`) -> fails IoU >= 0.80
+    let mut defect_fig = solved.clone();
+    if let Some(p) = defect_fig.pages[0]
+        .body_blocks
+        .iter_mut()
+        .find(|b| matches!(b.block.kind, BlockKind::Figure { .. }))
+    {
+        p.normalized_bbox = NormalizedBBox::new(0.24, 0.50, 0.74, 0.78)?;
+    }
+    assert!(assert_stage18_fidelity(
+        &FidelityGateInputs {
+            solved: &defect_fig,
+            typography: &typo,
+            expected_figures: &expected_figs,
+            reconstructed_pdf_bytes: None,
+            measured_ocr_cer: Some(0.002),
+            reference_text: None,
+            hypothesis_text: None,
+        },
+        &gate_cfg,
+        &limits,
+        &cancel,
+    )
+    .is_err());
+
+    // 2) Body font swing (6 pt vs 12 pt) -> fails std_dev == 0.0 pt
+    let mut defect_typo = typo.clone();
+    let mut body_flip_idx = 0usize;
+    for entry in &mut defect_typo.blocks {
+        let is_body = solved.document.pages[0].blocks.iter().any(|b| {
+            b.reading_order == entry.reading_order
+                && matches!(
+                    b.kind,
+                    BlockKind::Paragraph { .. } | BlockKind::ListItem { .. }
+                )
+                && !docintel_core::reconstruct::is_figure_caption_text(
+                    &docintel_core::reconstruct::text_blocks::extract_block_plain_text(&b.kind),
+                )
+        });
+        if is_body {
+            entry.block_style.font_size_pt = if body_flip_idx.is_multiple_of(2) {
+                6.0
+            } else {
+                12.0
+            };
+            body_flip_idx += 1;
+        }
+    }
+    assert!(body_flip_idx >= 2);
+    assert!(assert_stage18_fidelity(
+        &FidelityGateInputs {
+            solved: &solved,
+            typography: &defect_typo,
+            expected_figures: &expected_figs,
+            reconstructed_pdf_bytes: None,
+            measured_ocr_cer: Some(0.002),
+            reference_text: None,
+            hypothesis_text: None,
+        },
+        &gate_cfg,
+        &limits,
+        &cancel,
+    )
+    .is_err());
+
+    // 3) Bottom-margin overflow (y1 = 0.998) -> fails bottom overflow == 0
+    let mut defect_overflow = solved.clone();
+    let h_pt = defect_overflow.pages[0].geometry.height_pt;
+    if let Some(last) = defect_overflow.pages[0].body_blocks.last_mut() {
+        last.rect_pt.top_pt = h_pt * 0.96;
+        last.rect_pt.height_pt = h_pt * 0.038;
+        last.normalized_bbox = NormalizedBBox::new(0.14, 0.96, 0.85, 0.998)?;
+    }
+    assert!(assert_stage18_fidelity(
+        &FidelityGateInputs {
+            solved: &defect_overflow,
+            typography: &typo,
+            expected_figures: &expected_figs,
+            reconstructed_pdf_bytes: None,
+            measured_ocr_cer: Some(0.002),
+            reference_text: None,
+            hypothesis_text: None,
+        },
+        &gate_cfg,
+        &limits,
+        &cancel,
+    )
+    .is_err());
+
+    // 4) Merged/truncated OCR text (`CER >= 0.015`) -> fails CER < 0.015
+    assert!(assert_stage18_fidelity(
+        &FidelityGateInputs {
+            solved: &solved,
+            typography: &typo,
+            expected_figures: &expected_figs,
+            reconstructed_pdf_bytes: Some(&emitted.pdf_bytes),
+            measured_ocr_cer: None,
+            reference_text: Some(page2_gt),
+            hypothesis_text: Some("Discrmntv mls clsify dta asample trunc"),
+        },
+        &gate_cfg,
+        &limits,
+        &cancel,
+    )
+    .is_err());
+
     Ok(())
 }

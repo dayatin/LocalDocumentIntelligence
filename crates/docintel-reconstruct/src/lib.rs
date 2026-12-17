@@ -14,9 +14,11 @@ pub mod text_blocks;
 pub mod typography;
 
 pub use diff_validator::{
-    export_diff_report_json_pretty, validate_original_vs_reconstructed, DiffHighlightReason,
-    DiffHighlightSpan, DiffValidationConfig, DiffValidationInputs, PageReconstructionDiff,
-    ReconstructionDiffReport, DIFF_REPORT_SCHEMA_VERSION,
+    assert_stage18_fidelity, evaluate_stage18_fidelity, export_diff_report_json_pretty,
+    validate_original_vs_reconstructed, DiffHighlightReason, DiffHighlightSpan,
+    DiffValidationConfig, DiffValidationInputs, ExpectedFigureBox, FidelityGateConfig,
+    FidelityGateInputs, FidelityGateProfile, FidelityGateReport, PageFidelityAudit,
+    PageReconstructionDiff, ReconstructionDiffReport, DIFF_REPORT_SCHEMA_VERSION,
 };
 
 pub use docx_emitter::{
