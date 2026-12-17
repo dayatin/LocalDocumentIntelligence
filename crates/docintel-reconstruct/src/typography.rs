@@ -1419,6 +1419,8 @@ pub fn recover_page_span_bold_weights(
     struct RawSample {
         reading_order: u32,
         word_index: usize,
+        block_word_count: usize,
+        has_leadin_colon: bool,
         text: String,
         ink_density: f32,
         local_bg_luma: f32,
@@ -1450,30 +1452,38 @@ pub fn recover_page_span_bold_weights(
             block_spans(blk).iter().collect()
         };
 
-        let mut word_index = 0usize;
+        let mut block_words: Vec<(String, NormalizedBBox)> = Vec::new();
         for sp in source_spans {
-            for (word_txt, wb) in word_boxes_for_span(sp) {
-                let non_ws_chars = word_txt.chars().filter(|c| !c.is_whitespace()).count();
-                if non_ws_chars >= 2 {
-                    if let Some((density, local_bg_luma, is_shadow)) =
-                        measure_span_foreground_ink_density(page_image, &wb)
-                    {
-                        if is_body_cluster {
-                            body_densities.push(density);
-                        }
-                        all_densities.push(density);
-                        samples.push(RawSample {
-                            reading_order: blk.reading_order,
-                            word_index,
-                            text: word_txt,
-                            ink_density: density,
-                            local_bg_luma,
-                            is_shadow_compensated: is_shadow,
-                            is_body_cluster,
-                        });
+            block_words.extend(word_boxes_for_span(sp));
+        }
+        let block_word_count = block_words.len();
+        let leadin_colon_pos = block_words
+            .iter()
+            .take(6)
+            .position(|(w, _)| w.ends_with(':') && w.len() > 1);
+
+        for (word_index, (word_txt, wb)) in block_words.into_iter().enumerate() {
+            let non_ws_chars = word_txt.chars().filter(|c| !c.is_whitespace()).count();
+            if non_ws_chars >= 2 {
+                if let Some((density, local_bg_luma, is_shadow)) =
+                    measure_span_foreground_ink_density(page_image, &wb)
+                {
+                    if is_body_cluster {
+                        body_densities.push(density);
                     }
+                    all_densities.push(density);
+                    samples.push(RawSample {
+                        reading_order: blk.reading_order,
+                        word_index,
+                        block_word_count,
+                        has_leadin_colon: leadin_colon_pos.is_some_and(|p| word_index <= p),
+                        text: word_txt,
+                        ink_density: density,
+                        local_bg_luma,
+                        is_shadow_compensated: is_shadow,
+                        is_body_cluster,
+                    });
                 }
-                word_index += 1;
             }
         }
     }
@@ -1492,8 +1502,15 @@ pub fn recover_page_span_bold_weights(
         .into_iter()
         .map(|s| {
             let ratio = s.ink_density / safe_med;
-            let _ = s.is_body_cluster;
-            let weight = if ratio > SPAN_BOLD_INK_RATIO {
+            // Require a stronger ink-density jump (`1.48x` vs `1.25x`) for mid-paragraph body words
+            // in long prose blocks (>= 10 words, outside `"Term:"` lead-ins) so uneven scanner
+            // focus/lighting never randomly bolds regular body sentences.
+            let thresh = if s.is_body_cluster && s.block_word_count >= 10 && !s.has_leadin_colon {
+                1.48
+            } else {
+                SPAN_BOLD_INK_RATIO
+            };
+            let weight = if ratio > thresh {
                 FontWeight::Bold
             } else {
                 FontWeight::Regular

@@ -798,7 +798,13 @@ fn stitch_and_deduplicate_ocr_lines(ocr_lines: &mut Vec<OcrLine>, script: OcrScr
                     right.bbox.x0 >= left.bbox.x0 - 0.010 && right.bbox.x1 <= left.bbox.x1 + 0.015;
                 let left_contained =
                     left.bbox.x0 >= right.bbox.x0 - 0.010 && left.bbox.x1 <= right.bbox.x1 + 0.015;
+                // Also detect heavily overlapping sibling lines (e.g. a garbled curved-split slice
+                // sitting on top of a clean single-line detection covering >= 55% of the same X span).
+                let overlapping_sibling_dup = x_ov / min_w >= 0.55
+                    && y_ov / min_h >= 0.45
+                    && (right_contained || left_contained || iou >= 0.38);
                 let heavy_dup = iou >= 0.55
+                    || overlapping_sibling_dup
                     || (x_ov / min_w >= 0.85
                         && y_ov / min_h >= 0.65
                         && (right_contained || left_contained));
@@ -806,12 +812,22 @@ fn stitch_and_deduplicate_ocr_lines(ocr_lines: &mut Vec<OcrLine>, script: OcrScr
                 if heavy_dup {
                     let a = &ocr_lines[i];
                     let b = &ocr_lines[j];
-                    let a_chars = a.text.trim().chars().count();
-                    let b_chars = b.text.trim().chars().count();
-                    let keep_i = if a_chars != b_chars {
-                        a_chars > b_chars
-                    } else if (a.bbox.width() - b.bbox.width()).abs() > 0.01 {
-                        a.bbox.width() > b.bbox.width()
+                    let quality_score = |ln: &OcrLine| -> f32 {
+                        let toks: Vec<&str> = ln.text.split_whitespace().collect();
+                        let valid_toks = toks
+                            .iter()
+                            .filter(|t| t.chars().filter(|c| c.is_alphabetic()).count() >= 2)
+                            .count();
+                        let garble_penalty = if ln.uncertain { 0.65 } else { 1.0 };
+                        (ln.confidence.value() * garble_penalty)
+                            + (valid_toks as f32 * 0.03).min(0.35)
+                    };
+                    let qa = quality_score(a);
+                    let qb = quality_score(b);
+                    let keep_i = if (qa - qb).abs() > 0.06 {
+                        qa > qb
+                    } else if a.text.trim().chars().count() != b.text.trim().chars().count() {
+                        a.text.trim().chars().count() > b.text.trim().chars().count()
                     } else {
                         a.confidence.value() >= b.confidence.value()
                     };
@@ -822,6 +838,54 @@ fn stitch_and_deduplicate_ocr_lines(ocr_lines: &mut Vec<OcrLine>, script: OcrScr
                     }
                     changed = true;
                     break;
+                }
+
+                // Prevent duplicate-phrase concatenation when two overlapping horizontal chunks
+                // re-read the same trailing/leading words (e.g. "capacity is measured in two ways:"
+                // + "de capacity is measured in two ways:").
+                if x_ov / min_w >= 0.30 {
+                    let l_words: Vec<String> = left
+                        .text
+                        .split_whitespace()
+                        .map(|w| {
+                            w.chars()
+                                .filter(|c| c.is_alphanumeric())
+                                .collect::<String>()
+                                .to_ascii_lowercase()
+                        })
+                        .filter(|w| w.len() >= 2)
+                        .collect();
+                    let r_words: Vec<String> = right
+                        .text
+                        .split_whitespace()
+                        .map(|w| {
+                            w.chars()
+                                .filter(|c| c.is_alphanumeric())
+                                .collect::<String>()
+                                .to_ascii_lowercase()
+                        })
+                        .filter(|w| w.len() >= 2)
+                        .collect();
+                    if l_words.len() >= 2 && r_words.len() >= 2 {
+                        let r_in_l = r_words.iter().filter(|w| l_words.contains(w)).count();
+                        let l_in_r = l_words.iter().filter(|w| r_words.contains(w)).count();
+                        if r_in_l * 100 / r_words.len() >= 65 {
+                            dropped[right_idx] = true;
+                            changed = true;
+                            if dropped[i] {
+                                break;
+                            }
+                            continue;
+                        }
+                        if l_in_r * 100 / l_words.len() >= 65 {
+                            dropped[left_idx] = true;
+                            changed = true;
+                            if dropped[i] {
+                                break;
+                            }
+                            continue;
+                        }
+                    }
                 }
 
                 // Horizontally staggered same-row fragments (overlapping OR sub-space split <= 0.4%

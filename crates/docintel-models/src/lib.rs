@@ -12,8 +12,9 @@ pub mod types;
 
 pub use curated::{
     curated_starter_pack_specs, discover_installed_layout_model_onnx,
-    discover_installed_layout_model_spec, resolve_curated_pack_manifest, spec_to_manifest,
-    CuratedFilePin, CuratedStarterPackSpec, InstalledLayoutModelSpec, LayoutModelArchitectureHint,
+    discover_installed_layout_model_spec, discover_installed_specialized_models,
+    resolve_curated_pack_manifest, spec_to_manifest, CuratedFilePin, CuratedStarterPackSpec,
+    InstalledLayoutModelSpec, InstalledSpecializedModelInventory, LayoutModelArchitectureHint,
 };
 pub use downloader::OptInHttpsDownloader;
 pub use registry::{LocalModelCatalog, DEFAULT_OFFLINE_MAX_ARTIFACT_BYTES};

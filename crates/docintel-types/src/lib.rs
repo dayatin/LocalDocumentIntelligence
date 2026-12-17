@@ -24,7 +24,7 @@ pub use job::{JobEvent, JobId};
 pub use limits::{DeviceTier, ResourceLimits};
 pub use profile::{
     ProcessingAccuracyTier, ProcessingPresetKind, ProcessingProfile, ProfileCompanionFormat,
-    ProfileCompressionKind, ProfileEpPreference, ProfileOutputMode,
+    ProfileCompressionKind, ProfileEpPreference, ProfileOutputMode, ReconstructionStrategy,
     PRESET_ID_ARCHIVAL_HIGH_ACCURACY, PRESET_ID_CLEAN_DIGITAL_BOOK, PRESET_ID_FAST_SCAN,
 };
 
@@ -56,7 +56,7 @@ mod tests {
     fn types_subsystem_is_offline_and_versioned() {
         let info = subsystem_info();
         assert_eq!(info.name, "docintel-types");
-        assert_eq!(info.version, "2.2.6");
+        assert_eq!(info.version, "2.2.7");
         assert!(!info.network_permitted);
     }
 }

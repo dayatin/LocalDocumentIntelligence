@@ -330,6 +330,105 @@ const fn tier_min_budget_hint_mb(tier: ModelTierPref) -> u32 {
     }
 }
 
+/// Document complexity signals used to select specialized local OCR, layout, table, and
+/// unwarping stages dynamically per document/page without cloud calls.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocumentComplexityHint {
+    /// Page or document contains diagrams, flowcharts, Venn graphics, or embedded figures.
+    pub has_diagrams_or_figures: bool,
+    /// Page or document contains ruled or borderless tables.
+    pub has_tables: bool,
+    /// Page exhibits camera tilt, book-spine curvature, or shadow gradients.
+    pub is_curved_or_shaded_scan: bool,
+    /// Page uses multi-column layout or dense academic typography.
+    pub is_multi_column_or_dense: bool,
+    /// Total pages in the target job (guides RSS/throughput trade-off on low-RAM tiers).
+    pub page_count: u32,
+}
+
+/// Summary of verified permissive local ONNX models currently installed in `LocalModelCatalog`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstalledSpecializedCapabilities {
+    /// At least one verified OCR bundle (`det` + `rec` + `dict`) is installed.
+    pub has_ocr_bundle: bool,
+    /// Verified `PP-DocLayout` / `DocLayout-YOLO` / `PP-PicoDet` ONNX layout model is installed.
+    pub has_layout_model: bool,
+    /// Verified table-structure ONNX model (`SLANet` / `PP-Structure`) is installed.
+    pub has_table_structure_model: bool,
+    /// Verified page-unwarping ONNX model (`UVDoc` / `DewarpNet`) is installed.
+    pub has_unwarp_model: bool,
+}
+
+/// Deterministic complexity-aware execution plan combining hardware RSS ceilings, installed
+/// local models, and document complexity signals.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpecializedPipelinePlan {
+    /// Chosen OCR accuracy tier bounded by hardware RAM & complexity.
+    pub ocr_tier: ModelTierPref,
+    /// Recommended DBNet detector maximum side length (`640` / `960` / `1280`).
+    pub det_max_side_px: u32,
+    /// Enable optional local ONNX layout detector when installed & within RSS budget.
+    pub enable_neural_layout: bool,
+    /// Enable optional local ONNX table-structure recognizer when installed & within RSS budget.
+    pub enable_neural_table_structure: bool,
+    /// Enable cylindrical book-spine dewarp + shadow flattening preprocessing.
+    pub enable_spine_dewarp: bool,
+    /// Enable per-region `#FFFFFF` Stream-A preservation for uncertain/garbled regions.
+    pub enable_region_level_preservation: bool,
+    /// Concise non-sensitive audit rationale.
+    pub rationale: String,
+}
+
+/// Plans which specialized local AI models and restoration stages to activate based on
+/// [`HardwareProfile`], [`DocumentComplexityHint`], installed models, and optional user tier override.
+#[must_use]
+pub fn plan_specialized_document_models(
+    hardware: &HardwareProfile,
+    complexity: &DocumentComplexityHint,
+    installed: &InstalledSpecializedCapabilities,
+    requested_tier: Option<ModelTierPref>,
+) -> SpecializedPipelinePlan {
+    let base_tier = requested_tier.unwrap_or(hardware.recommended_model_tier);
+    let complex_doc = complexity.has_diagrams_or_figures
+        || complexity.has_tables
+        || complexity.is_multi_column_or_dense;
+    let ocr_tier = match (hardware.device_tier, base_tier, complex_doc) {
+        (DeviceTier::LowResourceMobile, _, _) => ModelTierPref::Tiny,
+        (DeviceTier::StandardMobileOrLaptop, ModelTierPref::Accurate, _) => ModelTierPref::Standard,
+        (DeviceTier::HighSpecDesktop, ModelTierPref::Standard, true)
+            if requested_tier.is_none() =>
+        {
+            ModelTierPref::Accurate
+        }
+        (_, tier, _) => tier,
+    };
+    let det_max_side_px = match ocr_tier {
+        ModelTierPref::Tiny => 640,
+        ModelTierPref::Standard => 960,
+        ModelTierPref::Accurate => 1_280,
+    };
+    let has_headroom_for_aux = hardware.peak_rss_budget_mb >= 900;
+    let enable_neural_layout = installed.has_layout_model && has_headroom_for_aux && complex_doc;
+    let enable_neural_table_structure =
+        installed.has_table_structure_model && has_headroom_for_aux && complexity.has_tables;
+    let enable_spine_dewarp = complexity.is_curved_or_shaded_scan;
+    let enable_region_level_preservation =
+        complexity.has_diagrams_or_figures || complexity.is_curved_or_shaded_scan;
+
+    let rationale = format!(
+        "tier={ocr_tier:?} det={det_max_side_px}px layout_onnx={enable_neural_layout} table_onnx={enable_neural_table_structure} dewarp={enable_spine_dewarp} region_preserve={enable_region_level_preservation}"
+    );
+    SpecializedPipelinePlan {
+        ocr_tier,
+        det_max_side_px,
+        enable_neural_layout,
+        enable_neural_table_structure,
+        enable_spine_dewarp,
+        enable_region_level_preservation,
+        rationale,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -338,6 +437,42 @@ mod tests {
         MemoryCapabilities,
     };
     use crate::types::ExecutionProviderKind;
+
+    #[test]
+    fn specialized_model_planner_adapts_to_complexity_hardware_and_installed_bundles() {
+        let mut desktop = snapshot_with_ram(16_384, 10_000, 12);
+        desktop.device_tier = DeviceTier::HighSpecDesktop;
+        desktop.peak_rss_budget_mb = 3_072;
+        desktop.recommended_model_tier = ModelTierPref::Accurate;
+        let mobile = snapshot_with_ram(2_048, 800, 4);
+        let complex = DocumentComplexityHint {
+            has_diagrams_or_figures: true,
+            has_tables: true,
+            is_curved_or_shaded_scan: true,
+            is_multi_column_or_dense: true,
+            page_count: 351,
+        };
+        let installed = InstalledSpecializedCapabilities {
+            has_ocr_bundle: true,
+            has_layout_model: true,
+            has_table_structure_model: true,
+            has_unwarp_model: false,
+        };
+
+        let desk_plan = plan_specialized_document_models(&desktop, &complex, &installed, None);
+        assert_eq!(desk_plan.ocr_tier, ModelTierPref::Accurate);
+        assert_eq!(desk_plan.det_max_side_px, 1_280);
+        assert!(desk_plan.enable_neural_layout);
+        assert!(desk_plan.enable_neural_table_structure);
+        assert!(desk_plan.enable_spine_dewarp);
+        assert!(desk_plan.enable_region_level_preservation);
+
+        let mob_plan = plan_specialized_document_models(&mobile, &complex, &installed, None);
+        assert_eq!(mob_plan.ocr_tier, ModelTierPref::Tiny);
+        assert_eq!(mob_plan.det_max_side_px, 640);
+        assert!(!mob_plan.enable_neural_layout);
+        assert!(!mob_plan.enable_neural_table_structure);
+    }
 
     fn snapshot_with_ram(total_ram_mb: u64, available_ram_mb: u64, cores: u32) -> HardwareProfile {
         let snap = HardwareSnapshot {

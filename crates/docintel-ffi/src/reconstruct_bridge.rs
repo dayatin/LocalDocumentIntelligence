@@ -9,9 +9,10 @@ use std::time::Instant;
 
 use docintel_core::ai::{InferenceRuntime, OrtRuntime, OrtSessionOptions};
 use docintel_core::image::{
-    apply_document_white_balance, correct_uneven_illumination, dewarp_book_spine,
-    encode_image_bytes, preprocess_dual_stream, rotate_image_coarse, rotate_image_subpixel,
-    BookDewarpConfig, CoarseOrientation, ImageBuffer, ImageFormatKind, OcrPreprocessConfig,
+    apply_document_white_balance, correct_uneven_illumination, crop_image_to_bounds,
+    dewarp_book_spine, encode_image_bytes, preprocess_dual_stream, restore_diagram_figure,
+    rotate_image_coarse, rotate_image_subpixel, BookDewarpConfig, CoarseOrientation,
+    DiagramRestorationConfig, ImageBuffer, ImageFormatKind, OcrPreprocessConfig,
     ShadowRemovalConfig, WhiteBalanceConfig,
 };
 use docintel_core::ocr::{
@@ -39,7 +40,7 @@ use docintel_models::{discover_installed_layout_model_spec, LocalModelCatalog};
 use docintel_types::ir::{BlockKind, DocumentIr, DocumentMetadata, PageIr};
 use docintel_types::{
     CancelToken, DeviceTier, DocIntelError, DocIntelResult, DocumentId, PageGeometryTransform,
-    PageIndex, ResourceLimits,
+    PageIndex, ReconstructionStrategy, ResourceLimits,
 };
 
 use crate::api::open_or_reuse_pdf_for_path;
@@ -105,6 +106,7 @@ pub(crate) struct ReconstructRunConfig {
     pub(crate) emit_outlines: bool,
     pub(crate) uncertainty_threshold: f32,
     pub(crate) render_dpi: u16,
+    pub(crate) strategy: ReconstructionStrategy,
 }
 
 impl Default for ReconstructRunConfig {
@@ -117,6 +119,7 @@ impl Default for ReconstructRunConfig {
             emit_outlines: true,
             uncertainty_threshold: 0.75,
             render_dpi: 150,
+            strategy: ReconstructionStrategy::BalancedReconstruction,
         }
     }
 }
@@ -776,6 +779,7 @@ pub(crate) fn run_reconstruction_pipeline(
         &mut sem_doc,
         &page_diagram_sources,
         &page_ocr_quality,
+        run_cfg.strategy,
         &store,
         &limits,
         cancel,
@@ -1030,6 +1034,7 @@ fn apply_clean_digital_quality_gate(
     sem_doc: &mut DocumentIr,
     page_diagram_sources: &[(PageIndex, ImageBuffer, Option<PageGeometryTransform>)],
     page_ocr_quality: &HashMap<PageIndex, (f32, u32)>,
+    strategy: ReconstructionStrategy,
     store: &BlobStore,
     limits: &ResourceLimits,
     cancel: &CancelToken,
@@ -1186,7 +1191,7 @@ fn apply_clean_digital_quality_gate(
                 confidence: Confidence::new(mean_text_conf.clamp(0.25, 0.74))?,
                 provenance: Provenance::InferredLayout,
                 kind: BlockKind::Figure {
-                    blob_ref: blob.sha256,
+                    blob_ref: format!("sha256:{}", blob.sha256),
                 },
                 lines: Vec::new(),
             }];
@@ -1198,6 +1203,81 @@ fn apply_clean_digital_quality_gate(
                 uncertain_ratio * 100.0,
                 abstained_lines
             ));
+        } else if strategy != ReconstructionStrategy::FullyEditable {
+            // Region-level adaptive recovery: preserve individual severely degraded/garbled
+            // text blocks in-place as crisp `#FFFFFF` Stream-A raster crops so accurate paragraphs,
+            // headings, and tables on the same page remain 100% selectable digital text.
+            let region_conf_thresh = match strategy {
+                ReconstructionStrategy::FidelityFirst => 0.72,
+                ReconstructionStrategy::BalancedReconstruction => 0.52,
+                ReconstructionStrategy::FullyEditable => 0.0,
+            };
+            let mut preserved_regions = 0usize;
+            for blk in &mut page.blocks {
+                if !matches!(
+                    blk.kind,
+                    BlockKind::Paragraph { .. }
+                        | BlockKind::Heading { .. }
+                        | BlockKind::ListItem { .. }
+                ) {
+                    continue;
+                }
+                let txt = extract_block_plain_text(&blk.kind);
+                let tokens: Vec<&str> = txt.split_whitespace().collect();
+                let single_letter_toks = tokens
+                    .iter()
+                    .filter(|t| {
+                        let letters: Vec<char> = t.chars().filter(|c| c.is_alphabetic()).collect();
+                        letters.len() == 1
+                            && !matches!(letters[0], 'a' | 'A' | 'I' | 'X' | 'Y' | 'P' | 'N')
+                    })
+                    .count();
+                let is_garbled_region = (tokens.len() >= 3
+                    && single_letter_toks * 100 / tokens.len() >= 35)
+                    || (tokens.len() >= 8
+                        && blk.confidence.value() < 0.78
+                        && single_letter_toks * 100 / tokens.len() >= 18)
+                    || (tokens.len() == 1
+                        && txt.trim().chars().count() <= 2
+                        && blk.bbox.width() >= 0.35);
+                let low_conf_region = blk.confidence.value() < region_conf_thresh;
+                if !low_conf_region && !is_garbled_region {
+                    continue;
+                }
+
+                let crop_box = to_img_box(blk.bbox);
+                let padded = NormalizedBBox::new(
+                    (crop_box.x0 - 0.006).clamp(0.0, 0.99),
+                    (crop_box.y0 - 0.004).clamp(0.0, 0.99),
+                    (crop_box.x1 + 0.006).clamp(0.01, 1.0),
+                    (crop_box.y1 + 0.004).clamp(0.01, 1.0),
+                );
+                if let Ok(pb) = padded {
+                    if pb.width() >= 0.05 && pb.height() >= 0.012 {
+                        if let Ok(cropped) = crop_image_to_bounds(diag_img, &pb, cancel) {
+                            let restored = restore_diagram_figure(
+                                &cropped,
+                                &DiagramRestorationConfig::default(),
+                                cancel,
+                            )
+                            .map(|r| r.image)
+                            .unwrap_or(cropped);
+                            if let Ok(png) = encode_image_bytes(&restored, ImageFormatKind::Png, 95)
+                            {
+                                if let Ok(blob) = store.put_bytes(&png, limits) {
+                                    blk.kind = BlockKind::Figure {
+                                        blob_ref: format!("sha256:{}", blob.sha256),
+                                    };
+                                    blk.lines.clear();
+                                    blk.provenance = Provenance::InferredLayout;
+                                    preserved_regions += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let _ = preserved_regions;
         }
     }
 
@@ -1292,6 +1372,7 @@ mod tests {
             &mut omitted_doc,
             &sources,
             &empty_quality,
+            ReconstructionStrategy::BalancedReconstruction,
             &store,
             &limits,
             &cancel,
@@ -1378,6 +1459,7 @@ mod tests {
             &mut page5_garbled_doc,
             &sources,
             &page5_quality,
+            ReconstructionStrategy::BalancedReconstruction,
             &store,
             &limits,
             &cancel,
@@ -1424,6 +1506,7 @@ mod tests {
             &mut complete_doc,
             &sources,
             &empty_quality,
+            ReconstructionStrategy::BalancedReconstruction,
             &store,
             &limits,
             &cancel,

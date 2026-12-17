@@ -319,10 +319,14 @@ pub fn assess_page_handwriting_and_uncertainty(
     } else {
         lines.iter().map(|l| l.confidence.value()).sum::<f32>() / (lines.len() as f32)
     };
-    let clean_printed_page = lines.len() >= 5
+    let clean_printed_page = (lines.len() >= 5
         && total_word_count >= 20
         && page_mean_conf >= 0.90
-        && (high_conf_word_count * 100) / total_word_count.max(1) >= 85;
+        && (high_conf_word_count * 100) / total_word_count.max(1) >= 85)
+        || (lines.len() >= 6
+            && total_word_count >= 40
+            && page_mean_conf >= 0.78
+            && (high_conf_word_count * 100) / total_word_count.max(1) >= 68);
     let mut report = UncertaintyReport::default();
 
     for (line_idx, line) in lines.iter_mut().enumerate() {

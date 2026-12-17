@@ -455,23 +455,78 @@ pub fn detect_and_crop_page_diagrams_aligned(
 
     // Partition page blocks in exact `page_image` top-left [0..1] raster coordinates:
     // confirmed prose/captions/lists/tables/formulas stay masked during ink grouping,
-    // whereas short isolated candidate diagram labels (e.g. Venn circle labels) are
-    // preserved inside the graphic and later absorbed cleanly.
+    // whereas short isolated candidate diagram labels AND any compact labels inside a
+    // `Figure X.Y` caption corridor are preserved inside the graphic and later absorbed cleanly.
     let mut all_text_boxes: Vec<NormalizedBBox> = Vec::with_capacity(page.blocks.len());
     let mut confirmed_excluded_boxes: Vec<NormalizedBBox> = Vec::with_capacity(page.blocks.len());
     let mut caption_boxes: Vec<NormalizedBBox> = Vec::new();
     let mut short_label_boxes: Vec<NormalizedBBox> = Vec::new();
+
+    // First pass: collect Figure/Diagram/Chart captions and full-width prose bands so we know
+    // each figure's exact vertical corridor `[corridor_top .. cap.y0]`.
+    let mut full_prose_crop_boxes: Vec<NormalizedBBox> = Vec::new();
+    for blk in &page.blocks {
+        let crop_bbox = to_crop_box(blk.bbox);
+        let txt = extract_block_text(blk);
+        if is_figure_caption_text(&txt) {
+            caption_boxes.push(crop_bbox);
+        } else {
+            let line_cnt = blk.lines.len().max(1);
+            let word_cnt = txt.split_whitespace().count();
+            let is_confirmed_full_prose = matches!(
+                blk.kind,
+                BlockKind::Table { .. }
+                    | BlockKind::Formula { .. }
+                    | BlockKind::HeaderFooter { .. }
+            ) || (crop_bbox.width() >= 0.62 && word_cnt >= 10)
+                || (line_cnt >= 3 && word_cnt >= 12);
+            if is_confirmed_full_prose {
+                full_prose_crop_boxes.push(crop_bbox);
+            }
+        }
+    }
+    let caption_corridors: Vec<(f32, NormalizedBBox)> = caption_boxes
+        .iter()
+        .map(|cap| {
+            let top = full_prose_crop_boxes
+                .iter()
+                .filter(|pb| pb.y1 <= cap.y0 - 0.03)
+                .map(|pb| pb.y1)
+                .fold(0.03f32, f32::max);
+            (top, *cap)
+        })
+        .collect();
+
     for blk in &page.blocks {
         let crop_bbox = to_crop_box(blk.bbox);
         all_text_boxes.push(crop_bbox);
         let txt = extract_block_text(blk);
         if is_figure_caption_text(&txt) {
-            caption_boxes.push(crop_bbox);
-            confirmed_excluded_boxes.push(crop_bbox);
-        } else if !is_short_candidate_diagram_label(blk) {
             confirmed_excluded_boxes.push(crop_bbox);
         } else {
-            short_label_boxes.push(crop_bbox);
+            let line_cnt = blk.lines.len().max(1);
+            let word_cnt = txt.split_whitespace().count();
+            let is_tiny_corridor_list_artifact = matches!(blk.kind, BlockKind::ListItem { .. })
+                && word_cnt <= 4
+                && crop_bbox.width() <= 0.28;
+            let inside_figure_corridor = caption_corridors.iter().any(|(top, cap)| {
+                crop_bbox.y0 >= *top - 0.004
+                    && crop_bbox.y1 <= cap.y0 - 0.002
+                    && line_cnt <= 2
+                    && word_cnt <= 10
+                    && (!matches!(
+                        blk.kind,
+                        BlockKind::Table { .. }
+                            | BlockKind::Formula { .. }
+                            | BlockKind::HeaderFooter { .. }
+                            | BlockKind::ListItem { .. }
+                    ) || is_tiny_corridor_list_artifact)
+            });
+            if is_short_candidate_diagram_label(blk) || inside_figure_corridor {
+                short_label_boxes.push(crop_bbox);
+            } else {
+                confirmed_excluded_boxes.push(crop_bbox);
+            }
         }
     }
 
@@ -645,6 +700,7 @@ pub fn detect_and_crop_page_diagrams_aligned(
             let is_edge_sliver = (w < 0.035 && h > 0.35)
                 || (w < 0.085 && h > w * 2.4)
                 || (h < 0.015 && w > 0.55)
+                || (h < 0.028 && w < 0.35 && (bbox.y0 >= 0.84 || bbox.y1 <= 0.10))
                 || (h <= 0.05 && w >= 0.45 && (bbox.y0 >= 0.93 || bbox.y1 <= 0.07))
                 || (w <= 0.05 && h >= 0.45 && (bbox.x0 <= 0.07 || bbox.x1 >= 0.93));
             let standard_size =
@@ -676,6 +732,45 @@ pub fn detect_and_crop_page_diagrams_aligned(
         &confirmed_excluded_boxes,
         config,
     )?;
+
+    // Expand any detected figure inside a `Figure X.Y` caption corridor to enclose all
+    // internal corridor labels (`Books`, `GitHub`, `Internet data for chatbot`, etc.) down
+    // to just above the caption so partial graphic crops never detach lower diagram labels.
+    for (corridor_top, cap) in &caption_corridors {
+        let corridor_labels: Vec<NormalizedBBox> = short_label_boxes
+            .iter()
+            .copied()
+            .filter(|lb| lb.y0 >= *corridor_top - 0.004 && lb.y1 <= cap.y0 - 0.002)
+            .collect();
+        if corridor_labels.is_empty() {
+            continue;
+        }
+        for mb in &mut merged_boxes {
+            if mb.y0 >= *corridor_top - 0.015
+                && mb.y1 <= cap.y0 + 0.02
+                && mb.width() >= 0.15
+                && mb.height() >= 0.06
+            {
+                let mut nx0 = mb.x0;
+                let mut ny0 = mb.y0;
+                let mut nx1 = mb.x1;
+                let mut ny1 = mb.y1;
+                for lb in &corridor_labels {
+                    nx0 = nx0.min(lb.x0 - 0.008).max(0.03);
+                    ny0 = ny0.min(lb.y0 - 0.006).max(*corridor_top + 0.002);
+                    nx1 = nx1.max(lb.x1 + 0.008).min(0.97);
+                    ny1 = ny1.max(lb.y1 + 0.008).min(cap.y0 - 0.004);
+                }
+                if ny1 > ny0 + 0.04 && nx1 > nx0 + 0.08 {
+                    if let Ok(expanded) = NormalizedBBox::new(nx0, ny0, nx1, ny1) {
+                        if !is_full_page_scan_bbox(&expanded) {
+                            *mb = expanded;
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     // Caption-corridor label-anchored fallback: when a `Figure X.Y` caption has `>= 2` short
     // isolated diagram labels floating in the open corridor directly above it (e.g. faint gray

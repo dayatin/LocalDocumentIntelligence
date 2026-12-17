@@ -72,6 +72,23 @@ pub enum ProfileOutputMode {
     PreserveOriginalScan,
 }
 
+/// Adaptive per-page & per-region reconstruction strategy controlling when uncertain or
+/// degraded regions are preserved as clean `#FFFFFF` Stream-A raster crops vs digital text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum ReconstructionStrategy {
+    /// Preserve any uncertain (`conf < 0.72`) or garbled region as a clean `#FFFFFF` raster crop
+    /// in-place alongside selectable high-confidence digital text and tables.
+    FidelityFirst,
+    /// Reconstruct all readable text, headings, lists, and tables as digital typography while
+    /// preserving intact figures and replacing only severely degraded/garbled regions (`conf < 0.52`)
+    /// in-place with `#FFFFFF` Stream-A crops before any full-page fallback.
+    #[default]
+    BalancedReconstruction,
+    /// Emit 100% editable digital text/tables without region-level raster substitution (still
+    /// isolating true diagrams/figures and surfacing honest uncertainty indicators).
+    FullyEditable,
+}
+
 /// Stream compression strategy applied to raster streams / PDFs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum ProfileCompressionKind {
@@ -187,6 +204,9 @@ pub struct ProcessingProfile {
     // --- Output Mode, Companion Formats & Compression ---
     /// Default Clean `#FFFFFF` Digital Reconstructed PDF vs explicit Original Scan overlay.
     pub output_mode: ProfileOutputMode,
+    /// Adaptive per-page & per-region reconstruction strategy (`FidelityFirst`, `BalancedReconstruction`, `FullyEditable`).
+    #[serde(default)]
+    pub reconstruction_strategy: ReconstructionStrategy,
     /// Additional companion outputs written alongside the primary PDF.
     pub companion_formats: Vec<ProfileCompanionFormat>,
     /// Combine multi-image / multi-page TIFF inputs into a single multi-page PDF.
@@ -242,6 +262,7 @@ impl ProcessingProfile {
             preserve_color_regions: true,
             adaptive_threshold: false,
             output_mode: ProfileOutputMode::CleanDigitalReconstructed,
+            reconstruction_strategy: ReconstructionStrategy::BalancedReconstruction,
             companion_formats: vec![ProfileCompanionFormat::Txt],
             combine_images_into_pdf: true,
             compression: ProfileCompressionKind::Jpeg,
@@ -283,6 +304,7 @@ impl ProcessingProfile {
             preserve_color_regions: true,
             adaptive_threshold: false,
             output_mode: ProfileOutputMode::CleanDigitalReconstructed,
+            reconstruction_strategy: ReconstructionStrategy::BalancedReconstruction,
             companion_formats: vec![ProfileCompanionFormat::Txt],
             combine_images_into_pdf: true,
             compression: ProfileCompressionKind::Flate,
@@ -324,6 +346,7 @@ impl ProcessingProfile {
             preserve_color_regions: true,
             adaptive_threshold: false,
             output_mode: ProfileOutputMode::CleanDigitalReconstructed,
+            reconstruction_strategy: ReconstructionStrategy::FidelityFirst,
             companion_formats: vec![
                 ProfileCompanionFormat::Txt,
                 ProfileCompanionFormat::Docx,
