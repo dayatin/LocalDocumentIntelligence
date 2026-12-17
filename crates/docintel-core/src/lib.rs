@@ -44,8 +44,10 @@ pub use output_validator::{
     OutputValidationReport,
 };
 pub use pdf_ocr::{
-    run_pdf_ocr_service, PdfOcrMode, PdfOcrOutputArtifact, PdfOcrProgress, PdfOcrRequest,
-    PdfPageAction, PdfPageOcrSummary, PdfSynthesisMode,
+    apply_mrc_to_aligned_page, build_searchable_mrc_pdf_from_aligned_page,
+    build_searchable_mrc_pdf_from_raw_scan, run_pdf_ocr_service, EnhancedMrcPageOutput, PdfOcrMode,
+    PdfOcrOutputArtifact, PdfOcrProgress, PdfOcrRequest, PdfPageAction, PdfPageOcrSummary,
+    PdfSynthesisMode,
 };
 pub use power::{
     classify_temperature_celsius, default_model_tier_for_device, evaluate_memory_pressure,

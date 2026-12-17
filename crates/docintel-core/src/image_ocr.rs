@@ -491,6 +491,7 @@ pub fn run_image_ocr_service(
             let suffix = match request.synthesis_mode {
                 PdfSynthesisMode::CleanDigitalReconstructed => "digital",
                 PdfSynthesisMode::PreserveOriginalScan => "searchable",
+                PdfSynthesisMode::EnhancedScanMrc => "enhanced_mrc",
             };
             format!("{}_{}", sanitize_stem(first), suffix)
         });
@@ -898,6 +899,7 @@ pub fn run_image_ocr_service(
             let suffix = match request.synthesis_mode {
                 PdfSynthesisMode::CleanDigitalReconstructed => "digital",
                 PdfSynthesisMode::PreserveOriginalScan => "searchable",
+                PdfSynthesisMode::EnhancedScanMrc => "enhanced_mrc",
             };
             let pdf_path = safe_non_clobbering_path(
                 request.output_dir.join(format!("{file_stem}_{suffix}.pdf")),

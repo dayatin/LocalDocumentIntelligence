@@ -15,15 +15,20 @@ use std::time::Instant;
 
 static PDF_OCR_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
-use docintel_image::{preprocess_dual_stream, ImageBuffer, OcrPreprocessConfig, PixelFormat};
+use docintel_image::{
+    extract_mrc_background_field, preprocess_dual_stream, separate_mrc_foreground_background,
+    suppress_bleed_through, BleedSuppressionConfig, ImageBuffer, MrcLayerReport,
+    MrcSeparationConfig, OcrPreprocessConfig, PixelFormat, ShadowRemovalConfig,
+};
 use docintel_ocr::{
     export_ocr_to_json_pretty, export_ocr_to_markdown, OcrBlock, OcrBlockKind, OcrEngine, OcrLine,
     OcrOptions, OcrWord, PageOcrResult, UncertaintyReport,
 };
 use docintel_pdf::{
-    extract_page_images, extract_page_text, extract_pages_from_bytes,
-    overlay_invisible_text_layer_on_pdf, ExtractedImageObject, ExtractedPageText, PdfEngine,
-    PdfiumEngine, RenderRequest, SearchablePageTextLayer,
+    build_searchable_mrc_pdf_from_pages, extract_page_images, extract_page_text,
+    extract_pages_from_bytes, overlay_invisible_text_layer_on_pdf, ExtractedImageObject,
+    ExtractedPageText, InvisibleTextSpan, PdfEngine, PdfiumEngine, RasterImageCompression,
+    RenderRequest, SearchableMrcPage, SearchablePageTextLayer, SearchablePdfWriter,
 };
 use docintel_reconstruct::{
     absorb_internal_figure_labels, detect_and_crop_page_diagrams, emit_reconstructed_docx,
@@ -117,6 +122,158 @@ pub enum PdfSynthesisMode {
     /// Preserve the original raster scan appearance with an invisible (`3 Tr`) searchable text
     /// layer (`SearchablePdfWriter` / `overlay_invisible_text_layer_on_pdf`).
     PreserveOriginalScan,
+    /// Render each page through Stage 17.2.1 MRC foreground/background separation (`#FFFFFF`
+    /// or preserved intentional tint + bleed-suppressed, color-preserved sharpened foreground) and
+    /// embed a 1:1 coordinate-exact invisible (`3 Tr`) OCR text layer via
+    /// [`SearchablePdfWriter::push_mrc_page`] (`17.2.2`).
+    EnhancedScanMrc,
+}
+
+/// Complete output from single-page 1:1 Searchable MRC PDF restoration (`17.2.2`).
+#[derive(Debug, Clone)]
+pub struct EnhancedMrcPageOutput {
+    /// MRC-restored composited RGB/RGBA raster aligned 1:1 with `words`.
+    pub composited_image: ImageBuffer,
+    /// Detected paper background color (`[255, 255, 255]` or preserved intentional tint).
+    pub background_rgb: Option<[u8; 3]>,
+    /// Coordinate-exact invisible (`3 Tr`) OCR spans in `composited_image` crop coordinates.
+    pub words: Vec<InvisibleTextSpan>,
+    /// Unified `source <-> post_deskew <-> crop` projective geometry transform.
+    pub geometry_transform: PageGeometryTransform,
+    /// Quantitative MRC separation report.
+    pub mrc_report: MrcLayerReport,
+    /// Standalone 1-page Searchable MRC PDF bytes (`FlateDecode` / configured codec + `3 Tr`).
+    pub pdf_bytes: Vec<u8>,
+}
+
+/// Applies Stage 17.2.1 MRC foreground/background separation cleanly onto an already
+/// geometry-aligned scan buffer (e.g. `DualStreamPreprocessResult::stream_a_visual` or raw
+/// uncropped scan), preserving 1:1 pixel coordinates for text selection alignment (`17.2.2`).
+pub fn apply_mrc_to_aligned_page(
+    aligned_page: &ImageBuffer,
+    cancel: &CancelToken,
+) -> DocIntelResult<(ImageBuffer, Option<[u8; 3]>, MrcLayerReport)> {
+    let field = extract_mrc_background_field(
+        aligned_page,
+        &ShadowRemovalConfig {
+            target_paper_luma: 250,
+            ..ShadowRemovalConfig::default()
+        },
+        cancel,
+    )?;
+    let bleed = suppress_bleed_through(
+        &field.corrected_image,
+        &BleedSuppressionConfig::default(),
+        cancel,
+    )?;
+    let mrc = separate_mrc_foreground_background(
+        &bleed.image,
+        Some(field.target_background_rgb),
+        &MrcSeparationConfig::default(),
+        cancel,
+    )?;
+    let bg_rgb = Some(mrc.report.preserved_tint_rgb.unwrap_or([255, 255, 255]));
+    Ok((mrc.composited, bg_rgb, mrc.report))
+}
+
+/// Builds a standalone 1-page 1:1 Searchable MRC PDF directly from a pre-aligned raster and its
+/// matching crop-coordinate `InvisibleTextSpan`s (`17.2.2`).
+pub fn build_searchable_mrc_pdf_from_aligned_page(
+    aligned_page: &ImageBuffer,
+    ocr_crop_words: &[InvisibleTextSpan],
+    dpi: f32,
+    compression: RasterImageCompression,
+    cancel: &CancelToken,
+) -> DocIntelResult<EnhancedMrcPageOutput> {
+    let (composited_image, background_rgb, mrc_report) =
+        apply_mrc_to_aligned_page(aligned_page, cancel)?;
+    let composited_rgb = composited_image.to_rgb8();
+    let words: Vec<InvisibleTextSpan> = ocr_crop_words.to_vec();
+    let pdf_bytes = build_searchable_mrc_pdf_from_pages(
+        &[SearchableMrcPage {
+            composited_rgb: &composited_rgb,
+            background_rgb,
+            width_px: composited_image.width,
+            height_px: composited_image.height,
+            dpi,
+            words: &words,
+        }],
+        compression,
+        cancel,
+    )?;
+    let identity_tf =
+        PageGeometryTransform::identity(composited_image.width, composited_image.height);
+    Ok(EnhancedMrcPageOutput {
+        composited_image,
+        background_rgb,
+        words,
+        geometry_transform: identity_tf,
+        mrc_report,
+        pdf_bytes,
+    })
+}
+
+/// Runs unified geometry preprocessing + MRC separation + 1:1 Searchable MRC PDF assembly on a
+/// raw camera/book scan page, eliminating selection-rectangle drift across crop/deskew/dewarp (`17.2.2`).
+#[allow(clippy::too_many_arguments)]
+pub fn build_searchable_mrc_pdf_from_raw_scan(
+    source_scan: &ImageBuffer,
+    preprocess_cfg: Option<&OcrPreprocessConfig>,
+    cached_post_deskew_ocr: Option<&PageOcrResult>,
+    fresh_ocr: Option<(&dyn OcrEngine, &OcrOptions)>,
+    dpi: f32,
+    compression: RasterImageCompression,
+    limits: &ResourceLimits,
+    cancel: &CancelToken,
+) -> DocIntelResult<EnhancedMrcPageOutput> {
+    let (stream_a, stream_b_opt, geom_tf) = if let Some(pre) = preprocess_cfg {
+        let dual = preprocess_dual_stream(source_scan, pre, limits, cancel)?;
+        (
+            dual.stream_a_visual,
+            Some(dual.stream_b_ocr),
+            dual.geometry_transform,
+        )
+    } else {
+        (
+            source_scan.clone(),
+            None,
+            PageGeometryTransform::identity(source_scan.width, source_scan.height),
+        )
+    };
+
+    let words: Vec<InvisibleTextSpan> = if let Some(post_ocr) = cached_post_deskew_ocr {
+        drop(stream_b_opt);
+        let mut mapped = Vec::new();
+        for blk in &post_ocr.blocks {
+            for line in &blk.lines {
+                for w in &line.words {
+                    if let Ok(bbox) = PageGeometryTransform::map_bbox_with_matrix(
+                        w.bbox,
+                        &geom_tf.post_deskew_to_crop_norm,
+                    ) {
+                        mapped.push(InvisibleTextSpan {
+                            text: w.text.clone(),
+                            bbox,
+                        });
+                    }
+                }
+            }
+        }
+        mapped
+    } else if let Some((engine, opts)) = fresh_ocr {
+        let ocr_input = stream_b_opt.as_ref().unwrap_or(&stream_a);
+        let page_ocr = engine.recognize_page(ocr_input, opts, cancel)?;
+        drop(stream_b_opt);
+        ocr_page_to_searchable_layer(&page_ocr).words
+    } else {
+        drop(stream_b_opt);
+        Vec::new()
+    };
+
+    let mut out =
+        build_searchable_mrc_pdf_from_aligned_page(&stream_a, &words, dpi, compression, cancel)?;
+    out.geometry_transform = geom_tf;
+    Ok(out)
 }
 
 /// Request configuration for [`run_pdf_ocr_service`].
@@ -723,12 +880,44 @@ where
 
     let wants_clean_digital_pdf =
         request.synthesis_mode == PdfSynthesisMode::CleanDigitalReconstructed;
+    let wants_enhanced_mrc_pdf = request.synthesis_mode == PdfSynthesisMode::EnhancedScanMrc;
     let wants_docx = request.additional_exports.contains(&OcrExportFormat::Docx);
     let wants_html = request.additional_exports.contains(&OcrExportFormat::Html);
     let wants_tsv = request.additional_exports.contains(&OcrExportFormat::Tsv);
     let wants_xlsx = request.additional_exports.contains(&OcrExportFormat::Xlsx);
     let need_synthesis =
         wants_clean_digital_pdf || wants_docx || wants_html || wants_tsv || wants_xlsx;
+    let need_stream_a = need_synthesis || wants_enhanced_mrc_pdf;
+    let mut mrc_writer = if wants_enhanced_mrc_pdf {
+        Some(SearchablePdfWriter::new(RasterImageCompression::Flate))
+    } else {
+        None
+    };
+
+    struct MrcSlotPage {
+        composited_image: ImageBuffer,
+        background_rgb: Option<[u8; 3]>,
+        words: Vec<InvisibleTextSpan>,
+    }
+
+    let push_mrc_slot = |writer: &mut SearchablePdfWriter,
+                         slot: MrcSlotPage,
+                         dpi: f32,
+                         cancel: &CancelToken|
+     -> DocIntelResult<()> {
+        let rgb = slot.composited_image.to_rgb8();
+        writer.push_mrc_page(
+            SearchableMrcPage {
+                composited_rgb: &rgb,
+                background_rgb: slot.background_rgb,
+                width_px: slot.composited_image.width,
+                height_px: slot.composited_image.height,
+                dpi,
+                words: &slot.words,
+            },
+            cancel,
+        )
+    };
     let synth_temp = if need_synthesis {
         Some(
             TempWorkspaceManager::new(std::env::temp_dir().join("docintel_ocr_synth"))?
@@ -769,6 +958,7 @@ where
                 summary: PdfPageOcrSummary,
                 page: PageOcrResult,
                 synth: Option<SynthPageInput>,
+                mrc_page: Option<MrcSlotPage>,
             },
             Scanned(ScannedPdfSlotOutput),
         }
@@ -789,6 +979,7 @@ where
             new_cache_sha: Option<String>,
             synth: Option<SynthPageInput>,
             overlay_layer: Option<SearchablePageTextLayer>,
+            mrc_page: Option<MrcSlotPage>,
         }
 
         enum PdfCoordEvent {
@@ -855,7 +1046,7 @@ where
                                     preprocess_dual_stream(&job.rgb_img, pre_cfg, limits, cancel)?;
                                 drop(job.rgb_img);
                                 (
-                                    if store_ref.is_some() {
+                                    if need_stream_a {
                                         Some(dual.stream_a_visual)
                                     } else {
                                         drop(dual.stream_a_visual);
@@ -866,7 +1057,7 @@ where
                                 )
                             } else {
                                 (
-                                    if store_ref.is_some() {
+                                    if need_stream_a {
                                         Some(job.rgb_img.clone())
                                     } else {
                                         None
@@ -913,24 +1104,42 @@ where
                         drop(stream_b_ocr);
 
                         let synth = if let (Some(store), Some(stream_a_visual)) =
-                            (store_ref, stream_a_opt.take())
+                            (store_ref, stream_a_opt.as_ref())
                         {
                             let isolated_figures = isolate_single_ocr_page_figures(
                                 job.out_page_idx,
                                 job.dim,
                                 &page_ocr,
-                                &stream_a_visual,
+                                stream_a_visual,
                                 store,
                                 limits,
                                 cancel,
                             )?;
-                            drop(stream_a_visual);
                             Some(SynthPageInput::OcrScan {
                                 ocr: page_ocr.clone(),
                                 dim: job.dim,
                                 isolated_figures,
                             })
                         } else {
+                            None
+                        };
+
+                        let mrc_page = if wants_enhanced_mrc_pdf {
+                            if let Some(stream_a_visual) = stream_a_opt.take() {
+                                let (composited_image, background_rgb, _) =
+                                    apply_mrc_to_aligned_page(&stream_a_visual, cancel)?;
+                                drop(stream_a_visual);
+                                let words = ocr_page_to_searchable_layer(&page_ocr).words;
+                                Some(MrcSlotPage {
+                                    composited_image,
+                                    background_rgb,
+                                    words,
+                                })
+                            } else {
+                                None
+                            }
+                        } else {
+                            drop(stream_a_opt.take());
                             None
                         };
 
@@ -942,7 +1151,7 @@ where
                             .sum();
                         let mean_conf = page_ocr.mean_confidence.value();
 
-                        let overlay_layer = if !wants_clean_digital_pdf {
+                        let overlay_layer = if !wants_clean_digital_pdf && !wants_enhanced_mrc_pdf {
                             let mut layer = ocr_page_to_searchable_layer(&page_ocr);
                             if let Some(ref gt) = geometry_transform_opt {
                                 let crop_to_src = gt.crop_to_source_norm();
@@ -980,6 +1189,7 @@ where
                             new_cache_sha,
                             synth,
                             overlay_layer,
+                            mrc_page,
                         })
                     })();
 
@@ -1058,6 +1268,66 @@ where
                         } else {
                             None
                         };
+                        let mrc_page = if wants_enhanced_mrc_pdf {
+                            let mut render_req =
+                                RenderRequest::at_dpi(src_page_idx, request.render_dpi);
+                            render_req.max_width_px = request.max_render_side_px;
+                            render_req.max_height_px = request.max_render_side_px;
+                            let mrc_res = (|| -> DocIntelResult<MrcSlotPage> {
+                                let rendered =
+                                    pdf_engine.render_page(&handle, &render_req, cancel)?;
+                                let rgb_img = rgba_to_rgb_image_buffer(
+                                    rendered.width,
+                                    rendered.height,
+                                    &rendered.pixels_rgba,
+                                )?;
+                                drop(rendered);
+                                let (aligned, geom_tf) = if let Some(ref pre_cfg) =
+                                    request.preprocess
+                                {
+                                    let dual =
+                                        preprocess_dual_stream(&rgb_img, pre_cfg, limits, cancel)?;
+                                    drop(dual.stream_b_ocr);
+                                    (dual.stream_a_visual, dual.geometry_transform)
+                                } else {
+                                    let tf = PageGeometryTransform::identity(
+                                        rgb_img.width,
+                                        rgb_img.height,
+                                    );
+                                    (rgb_img, tf)
+                                };
+                                let (composited_image, background_rgb, _) =
+                                    apply_mrc_to_aligned_page(&aligned, cancel)?;
+                                let src_to_crop = geom_tf.source_to_crop_norm();
+                                let words = existing
+                                    .spans
+                                    .iter()
+                                    .map(|sp| InvisibleTextSpan {
+                                        text: sp.text.clone(),
+                                        bbox: PageGeometryTransform::map_bbox_with_matrix(
+                                            sp.bbox,
+                                            &src_to_crop,
+                                        )
+                                        .unwrap_or(sp.bbox),
+                                    })
+                                    .collect();
+                                Ok(MrcSlotPage {
+                                    composited_image,
+                                    background_rgb,
+                                    words,
+                                })
+                            })();
+                            match mrc_res {
+                                Ok(p) => Some(p),
+                                Err(err) => {
+                                    first_err = Some(err);
+                                    worker_abort.store(true, Ordering::Release);
+                                    break;
+                                }
+                            }
+                        } else {
+                            None
+                        };
                         let digital_page = match digital_text_to_page_ocr_result(
                             out_page_idx,
                             existing.full_text,
@@ -1080,6 +1350,7 @@ where
                             },
                             page: digital_page,
                             synth,
+                            mrc_page,
                         });
                         completed_count = completed_count.saturating_add(1);
                         let secs = started.elapsed().as_secs_f64().max(1e-6);
@@ -1182,10 +1453,14 @@ where
                     summary,
                     page,
                     synth,
+                    mrc_page,
                 } => {
                     digital_pages_skipped += 1;
                     if let Some(s) = synth {
                         synth_inputs.push(s);
+                    }
+                    if let (Some(ref mut writer), Some(mp)) = (&mut mrc_writer, mrc_page) {
+                        push_mrc_slot(writer, mp, f32::from(request.render_dpi), cancel)?;
                     }
                     page_summaries.push(summary);
                     pages_out.push(page);
@@ -1200,6 +1475,9 @@ where
                     }
                     if let Some(layer) = out.overlay_layer {
                         layers_to_overlay.push(layer);
+                    }
+                    if let (Some(ref mut writer), Some(mp)) = (&mut mrc_writer, out.mrc_page) {
+                        push_mrc_slot(writer, mp, f32::from(request.render_dpi), cancel)?;
                     }
                     page_summaries.push(out.summary);
                     pages_out.push(out.page);
@@ -1237,6 +1515,51 @@ where
                         dim,
                     });
                 }
+                if let Some(ref mut writer) = mrc_writer {
+                    let mut render_req = RenderRequest::at_dpi(src_page_idx, request.render_dpi);
+                    render_req.max_width_px = request.max_render_side_px;
+                    render_req.max_height_px = request.max_render_side_px;
+                    let rendered = pdf_engine.render_page(&handle, &render_req, cancel)?;
+                    let rgb_img = rgba_to_rgb_image_buffer(
+                        rendered.width,
+                        rendered.height,
+                        &rendered.pixels_rgba,
+                    )?;
+                    drop(rendered);
+                    let (aligned, geom_tf) = if let Some(ref pre_cfg) = request.preprocess {
+                        let dual = preprocess_dual_stream(&rgb_img, pre_cfg, limits, cancel)?;
+                        drop(dual.stream_b_ocr);
+                        (dual.stream_a_visual, dual.geometry_transform)
+                    } else {
+                        let tf = PageGeometryTransform::identity(rgb_img.width, rgb_img.height);
+                        (rgb_img, tf)
+                    };
+                    let (composited_image, background_rgb, _) =
+                        apply_mrc_to_aligned_page(&aligned, cancel)?;
+                    let src_to_crop = geom_tf.source_to_crop_norm();
+                    let words: Vec<InvisibleTextSpan> = existing
+                        .spans
+                        .iter()
+                        .map(|sp| InvisibleTextSpan {
+                            text: sp.text.clone(),
+                            bbox: PageGeometryTransform::map_bbox_with_matrix(
+                                sp.bbox,
+                                &src_to_crop,
+                            )
+                            .unwrap_or(sp.bbox),
+                        })
+                        .collect();
+                    push_mrc_slot(
+                        writer,
+                        MrcSlotPage {
+                            composited_image,
+                            background_rgb,
+                            words,
+                        },
+                        f32::from(request.render_dpi),
+                        cancel,
+                    )?;
+                }
                 let digital_page = digital_text_to_page_ocr_result(
                     out_page_idx,
                     existing.full_text,
@@ -1268,7 +1591,7 @@ where
                         let dual = preprocess_dual_stream(&rgb_img, pre_cfg, limits, cancel)?;
                         drop(rgb_img);
                         (
-                            if synth_store.is_some() {
+                            if need_stream_a {
                                 Some(dual.stream_a_visual)
                             } else {
                                 drop(dual.stream_a_visual);
@@ -1279,7 +1602,7 @@ where
                         )
                     } else {
                         (
-                            if synth_store.is_some() {
+                            if need_stream_a {
                                 Some(rgb_img.clone())
                             } else {
                                 None
@@ -1301,23 +1624,41 @@ where
                 drop(stream_b_ocr);
 
                 if let (Some(ref store), Some(stream_a_visual)) =
-                    (&synth_store, stream_a_opt.take())
+                    (&synth_store, stream_a_opt.as_ref())
                 {
                     let isolated_figures = isolate_single_ocr_page_figures(
                         out_page_idx,
                         dim,
                         &page_ocr,
-                        &stream_a_visual,
+                        stream_a_visual,
                         store,
                         limits,
                         cancel,
                     )?;
-                    drop(stream_a_visual);
                     synth_inputs.push(SynthPageInput::OcrScan {
                         ocr: page_ocr.clone(),
                         dim,
                         isolated_figures,
                     });
+                }
+
+                if let (Some(ref mut writer), Some(stream_a_visual)) =
+                    (&mut mrc_writer, stream_a_opt.take())
+                {
+                    let (composited_image, background_rgb, _) =
+                        apply_mrc_to_aligned_page(&stream_a_visual, cancel)?;
+                    drop(stream_a_visual);
+                    let words = ocr_page_to_searchable_layer(&page_ocr).words;
+                    push_mrc_slot(
+                        writer,
+                        MrcSlotPage {
+                            composited_image,
+                            background_rgb,
+                            words,
+                        },
+                        f32::from(request.render_dpi),
+                        cancel,
+                    )?;
                 }
 
                 scanned_pages_ocred += 1;
@@ -1332,7 +1673,7 @@ where
                     .sum();
                 let mean_conf = page_ocr.mean_confidence.value();
 
-                if !wants_clean_digital_pdf {
+                if !wants_clean_digital_pdf && !wants_enhanced_mrc_pdf {
                     let mut layer = ocr_page_to_searchable_layer(&page_ocr);
                     if let Some(ref gt) = geometry_transform_opt {
                         let crop_to_src = gt.crop_to_source_norm();
@@ -1384,6 +1725,7 @@ where
             let mode_tag = match request.synthesis_mode {
                 PdfSynthesisMode::CleanDigitalReconstructed => "digital",
                 PdfSynthesisMode::PreserveOriginalScan => "searchable",
+                PdfSynthesisMode::EnhancedScanMrc => "enhanced_mrc",
             };
             let suffix = match &request.mode {
                 PdfOcrMode::FullDocument => mode_tag.to_string(),
@@ -1419,7 +1761,9 @@ where
         SynthesizedArtifacts::default()
     };
 
-    let final_pdf_bytes = if let Some(digital_pdf) = synthesized_pdf_opt {
+    let final_pdf_bytes = if let Some(writer) = mrc_writer {
+        writer.finish()?
+    } else if let Some(digital_pdf) = synthesized_pdf_opt {
         digital_pdf
     } else {
         // Explicit "Preserve Original Scan": copy original/selected pages & overlay invisible 3 Tr text layer.
@@ -2366,6 +2710,230 @@ mod tests {
         let art2 = run_pdf_ocr_service(&req2, &engine, Some(&db), &limits, &cancel, |_| {})?;
         assert_eq!(art2.cache_hits, 4);
         assert_eq!(engine.calls.load(Ordering::Relaxed), 4);
+        Ok(())
+    }
+
+    #[test]
+    fn stage_17_2_2_searchable_mrc_pdf_aligns_selection_1_to_1_and_passes_ssim_ge_098(
+    ) -> DocIntelResult<()> {
+        let dir = tempdir().map_err(|_| DocIntelError::IoFailure {
+            code: "TEMPDIR".into(),
+        })?;
+        let limits = ResourceLimits::desktop_default();
+        let cancel = CancelToken::new();
+
+        // Build a synthetic camera-captured page with dark 5% outer margins, warm aged paper,
+        // diagonal shadow, crisp dark ink region ("ScannedMrcSample"), and saturated blue chart.
+        let (w, h) = (480_u32, 600_u32);
+        let mut rgb = vec![0_u8; (w * h * 3) as usize];
+        let is_bezel = |x: u32, y: u32| x < 24 || x >= w - 24 || y < 30 || y >= h - 30;
+        let in_word_box = |x: u32, y: u32| (108..312).contains(&x) && (120..150).contains(&y);
+        let in_blue_chart = |x: u32, y: u32| (260..400).contains(&x) && (260..400).contains(&y);
+
+        for y in 0..h {
+            let yf = f32::from(y as u16) / f32::from(h as u16);
+            for x in 0..w {
+                let xf = f32::from(x as u16) / f32::from(w as u16);
+                let off = ((y * w + x) * 3) as usize;
+                if is_bezel(x, y) {
+                    rgb[off] = 28;
+                    rgb[off + 1] = 28;
+                    rgb[off + 2] = 30;
+                    continue;
+                }
+                let illum = if xf + 0.25 * yf > 0.65 {
+                    0.56_f32
+                } else {
+                    0.94_f32
+                };
+                if in_word_box(x, y) && ((x - 108) % 16) < 11 {
+                    rgb[off] = 18;
+                    rgb[off + 1] = 20;
+                    rgb[off + 2] = 22;
+                } else if in_blue_chart(x, y) {
+                    rgb[off] = 30;
+                    rgb[off + 1] = 115;
+                    rgb[off + 2] = 230;
+                } else {
+                    rgb[off] = (232.0_f32 * illum).round() as u8;
+                    rgb[off + 1] = (214.0_f32 * illum).round() as u8;
+                    rgb[off + 2] = (182.0_f32 * illum).round() as u8;
+                }
+            }
+        }
+        let scan_buf = ImageBuffer::new(w, h, PixelFormat::Rgb8, rgb.clone(), None)?;
+        let pre_cfg = OcrPreprocessConfig::restoration_defaults();
+
+        // Mock OCR engine detecting the exact foreground dark ink strip in preprocessed `crop_norm`!
+        struct InkDetectOcr;
+        impl OcrEngine for InkDetectOcr {
+            fn engine_id(&self) -> &'static str {
+                "ink_detect_mrc_17_2_2"
+            }
+
+            fn recognize_page(
+                &self,
+                img: &ImageBuffer,
+                _opts: &OcrOptions,
+                _cancel: &CancelToken,
+            ) -> DocIntelResult<PageOcrResult> {
+                let gray = img.to_gray8();
+                let iw = img.width as usize;
+                let ih = img.height as usize;
+                let (mut x0, mut y0, mut x1, mut y1) = (iw, ih, 0usize, 0usize);
+                let x_min = iw / 10;
+                let x_max = (iw * 9) / 10;
+                let y_min = ih / 12;
+                let y_max = (ih * 3) / 8;
+                for y in y_min..y_max {
+                    for x in x_min..x_max {
+                        if gray[y * iw + x] < 90 {
+                            x0 = x0.min(x);
+                            y0 = y0.min(y);
+                            x1 = x1.max(x + 1);
+                            y1 = y1.max(y + 1);
+                        }
+                    }
+                }
+                let bbox = NormalizedBBox::new(
+                    (x0 as f32) / (iw.max(1) as f32),
+                    (y0 as f32) / (ih.max(1) as f32),
+                    (x1 as f32) / (iw.max(1) as f32),
+                    (y1 as f32) / (ih.max(1) as f32),
+                )?;
+                let text = "ScannedMrcSample".to_string();
+                let word = OcrWord {
+                    text: text.clone(),
+                    bbox,
+                    confidence: Confidence::new(0.97)?,
+                    provenance: Provenance::RecoveredOcr,
+                    uncertain: false,
+                    handwriting_suspected: false,
+                };
+                let line = OcrLine {
+                    text: text.clone(),
+                    words: vec![word],
+                    bbox,
+                    confidence: Confidence::new(0.97)?,
+                    reading_order: 0,
+                    uncertain: false,
+                };
+                let block = OcrBlock {
+                    block_id: "b0".to_string(),
+                    kind: OcrBlockKind::Text,
+                    lines: vec![line],
+                    bbox,
+                    confidence: Confidence::new(0.97)?,
+                    reading_order: 0,
+                    column_index: 0,
+                };
+                Ok(PageOcrResult {
+                    page_index: PageIndex(0),
+                    engine_id: self.engine_id().to_string(),
+                    languages_applied: vec!["en".to_string()],
+                    full_text: text,
+                    blocks: vec![block],
+                    tables: Vec::new(),
+                    formulas: Vec::new(),
+                    mean_confidence: Confidence::new(0.97)?,
+                    uncertain_word_count: 0,
+                    handwritten_word_count: 0,
+                    uncertainty_report: UncertaintyReport::default(),
+                    elapsed_ms: 1.0,
+                    provenance: Provenance::RecoveredOcr,
+                })
+            }
+        }
+
+        // 1. Single-page `build_searchable_mrc_pdf_from_raw_scan` (with bezel crop!) -> verify 1:1
+        // selection box & visual SSIM >= 0.98.
+        let engine = InkDetectOcr;
+        let mrc_out = build_searchable_mrc_pdf_from_raw_scan(
+            &scan_buf,
+            Some(&pre_cfg),
+            None,
+            Some((&engine, &OcrOptions::default())),
+            150.0,
+            RasterImageCompression::Flate,
+            &limits,
+            &cancel,
+        )?;
+        assert_eq!(mrc_out.words.len(), 1);
+        let expected_box = mrc_out.words[0].bbox;
+
+        let pdfium = PdfiumEngine::discover()?;
+        let handle = pdfium.open_bytes(mrc_out.pdf_bytes, &limits)?;
+        let ext = extract_page_text(&pdfium, &handle, PageIndex(0), &cancel)?;
+        assert!(
+            ext.full_text.contains("ScannedMrcSample"),
+            "missing ScannedMrcSample: full_text={:?}, expected_box={expected_box:?}, spans={:?}, img={}x{}",
+            ext.full_text,
+            ext.spans,
+            mrc_out.composited_image.width,
+            mrc_out.composited_image.height,
+        );
+        let span = ext
+            .spans
+            .iter()
+            .find(|s| s.text.contains("ScannedMrcSample"))
+            .ok_or_else(|| DocIntelError::invalid_input("MISSING_MRC_SPAN", "missing span"))?;
+        let cx_err =
+            ((span.bbox.x0 + span.bbox.x1) * 0.5 - (expected_box.x0 + expected_box.x1) * 0.5).abs();
+        let cy_err =
+            ((span.bbox.y0 + span.bbox.y1) * 0.5 - (expected_box.y0 + expected_box.y1) * 0.5).abs();
+        assert!(
+            cx_err <= 0.015 && cy_err <= 0.015,
+            "1:1 cropped MRC selection drift exceeded tolerance: expected={expected_box:?}, extracted={:?}",
+            span.bbox
+        );
+
+        let mut render_req = RenderRequest::at_dpi(PageIndex(0), 150);
+        render_req.max_width_px = Some(mrc_out.composited_image.width);
+        render_req.max_height_px = Some(mrc_out.composited_image.height);
+        let rendered = pdfium.render_page(&handle, &render_req, &cancel)?;
+        let rendered_rgb =
+            rgba_to_rgb_image_buffer(rendered.width, rendered.height, &rendered.pixels_rgba)?;
+        let qm = docintel_image::compute_quality_metrics(&mrc_out.composited_image, &rendered_rgb)?;
+        assert!(
+            qm.ssim >= 0.98,
+            "Searchable MRC PDF visual diff SSIM < 0.98: {:.4}",
+            qm.ssim
+        );
+
+        // Also check #FFFFFF paper corner and saturated blue chart intact inside emitted MRC PDF.
+        let rw = rendered_rgb.width as usize;
+        let corner_px = &rendered_rgb.data[(8 * rw + 8) * 3..][..3];
+        assert_eq!(corner_px, &[255, 255, 255]);
+        let has_blue = rendered_rgb
+            .data
+            .chunks_exact(3)
+            .any(|p| p[2] > 180 && p[0] < 70);
+        assert!(has_blue, "blue chart color lost in emitted MRC PDF");
+
+        // 2. Full `run_pdf_ocr_service` with `PdfSynthesisMode::EnhancedScanMrc`.
+        let src_pdf = build_searchable_pdf_from_rgb_pages(
+            &[SearchableRasterPage {
+                rgb_bytes: &rgb,
+                width_px: w,
+                height_px: h,
+                dpi: 150.0,
+                words: &[],
+            }],
+            &cancel,
+        )?;
+        let pdf_path = dir.path().join("mrc_scan.pdf");
+        fs::write(&pdf_path, &src_pdf).map_err(|_| DocIntelError::IoFailure {
+            code: "WRITE_MRC_SCAN".into(),
+        })?;
+        let mut req = PdfOcrRequest::new(pdf_path, dir.path().join("out_mrc"));
+        req.render_dpi = 150;
+        req.synthesis_mode = PdfSynthesisMode::EnhancedScanMrc;
+        req.preprocess = Some(pre_cfg);
+        let art = run_pdf_ocr_service(&req, &engine, None, &limits, &cancel, |_| {})?;
+        assert!(art.searchable_pdf_path.exists());
+        let h2 = pdfium.open(&art.searchable_pdf_path, &limits)?;
+        let ext2 = extract_page_text(&pdfium, &h2, PageIndex(0), &cancel)?;
+        assert!(ext2.full_text.contains("ScannedMrcSample"));
         Ok(())
     }
 }

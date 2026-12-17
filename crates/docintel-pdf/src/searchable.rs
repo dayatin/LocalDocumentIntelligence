@@ -70,6 +70,25 @@ pub struct SearchableRasterPage<'a> {
     pub words: &'a [InvisibleTextSpan],
 }
 
+/// Input Mixed Raster Content (MRC) restored page descriptor used by
+/// [`SearchablePdfWriter::push_mrc_page`] and [`build_searchable_mrc_pdf_from_pages`] (`17.2.2`).
+#[derive(Debug, Clone, Copy)]
+pub struct SearchableMrcPage<'a> {
+    /// MRC-restored (`#FFFFFF` or preserved tint + color-sharpened foreground) RGB8 raster bytes.
+    pub composited_rgb: &'a [u8],
+    /// Optional uniform page background color (`[255, 255, 255]` or preserved intentional tint)
+    /// drawn cleanly as a base vector rectangle beneath the MRC raster.
+    pub background_rgb: Option<[u8; 3]>,
+    /// Pixel width (>= 1).
+    pub width_px: u32,
+    /// Pixel height (>= 1).
+    pub height_px: u32,
+    /// Horizontal & vertical DPI used to compute physical PDF page size in points (`150.0` default).
+    pub dpi: f32,
+    /// Invisible (`3 Tr`) OCR word spans in top-left normalized `[0.0..=1.0]` coordinates.
+    pub words: &'a [InvisibleTextSpan],
+}
+
 /// Image compression codec used when embedding raster pages into standalone searchable PDFs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RasterImageCompression {
@@ -199,49 +218,81 @@ impl SearchablePdfWriter {
         page: SearchableRasterPage<'_>,
         cancel: &CancelToken,
     ) -> DocIntelResult<()> {
+        self.push_raster_page_internal(
+            page.rgb_bytes,
+            None,
+            page.width_px,
+            page.height_px,
+            page.dpi,
+            page.words,
+            cancel,
+        )
+    }
+
+    /// Compresses and appends a single Stage 17.2.1 MRC-restored page with a clean `#FFFFFF` (or
+    /// intentional tint) background underlay and 1:1 coordinate-exact invisible (`3 Tr`) text (`17.2.2`).
+    pub fn push_mrc_page(
+        &mut self,
+        page: SearchableMrcPage<'_>,
+        cancel: &CancelToken,
+    ) -> DocIntelResult<()> {
+        self.push_raster_page_internal(
+            page.composited_rgb,
+            page.background_rgb,
+            page.width_px,
+            page.height_px,
+            page.dpi,
+            page.words,
+            cancel,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push_raster_page_internal(
+        &mut self,
+        rgb_bytes: &[u8],
+        background_rgb: Option<[u8; 3]>,
+        width_px: u32,
+        height_px: u32,
+        dpi: f32,
+        words: &[InvisibleTextSpan],
+        cancel: &CancelToken,
+    ) -> DocIntelResult<()> {
         cancel.check("searchable_build_page")?;
-        if page.width_px == 0
-            || page.height_px == 0
-            || !page.dpi.is_finite()
-            || !(36.0..=1200.0).contains(&page.dpi)
-        {
+        if width_px == 0 || height_px == 0 || !dpi.is_finite() || !(36.0..=1200.0).contains(&dpi) {
             return Err(DocIntelError::invalid_input(
                 "INVALID_SEARCHABLE_PAGE_GEOM",
                 "page dimensions must be >= 1px and dpi within 36..=1200",
             ));
         }
-        let expected_len = (page.width_px as usize)
-            .checked_mul(page.height_px as usize)
+        let expected_len = (width_px as usize)
+            .checked_mul(height_px as usize)
             .and_then(|px| px.checked_mul(3))
             .ok_or_else(|| {
                 DocIntelError::limit_exceeded("page_rgb_bytes", u64::MAX, 200_000_000)
             })?;
-        if page.rgb_bytes.len() != expected_len {
+        if rgb_bytes.len() != expected_len {
             return Err(DocIntelError::invalid_input(
                 "INVALID_RGB_BUFFER_LEN",
                 "page rgb_bytes length does not match width * height * 3",
             ));
         }
 
-        let (encoded_img, filter) = compress_rgb_for_pdf(
-            page.rgb_bytes,
-            page.width_px,
-            page.height_px,
-            self.compression,
-        )?;
+        let (encoded_img, filter) =
+            compress_rgb_for_pdf(rgb_bytes, width_px, height_px, self.compression)?;
 
         let page_id = self.next_ref();
         let content_id = self.next_ref();
         let img_id = self.next_ref();
         self.page_refs.push(page_id);
 
-        let w_pt = (page.width_px as f32) * 72.0 / page.dpi;
-        let h_pt = (page.height_px as f32) * 72.0 / page.dpi;
+        let w_pt = (width_px as f32) * 72.0 / dpi;
+        let h_pt = (height_px as f32) * 72.0 / dpi;
 
         let mut xobj = self.pdf.image_xobject(img_id, &encoded_img);
         xobj.filter(filter);
-        xobj.width(i32::try_from(page.width_px).unwrap_or(i32::MAX));
-        xobj.height(i32::try_from(page.height_px).unwrap_or(i32::MAX));
+        xobj.width(i32::try_from(width_px).unwrap_or(i32::MAX));
+        xobj.height(i32::try_from(height_px).unwrap_or(i32::MAX));
         xobj.color_space().device_rgb();
         xobj.bits_per_component(8);
         xobj.finish();
@@ -254,7 +305,7 @@ impl SearchablePdfWriter {
             rotate_deg: 0,
         };
         let mut unicode_atlas = UnicodeType3Atlas::default();
-        let text_ops = encode_invisible_text_ops(page.words, geom, &mut unicode_atlas)?;
+        let text_ops = encode_invisible_text_ops(words, geom, &mut unicode_atlas)?;
 
         let mut alloc_id = self.alloc_id;
         let unicode_fonts = unicode_atlas.write_into_pdf_writer(&mut self.pdf, &mut || {
@@ -265,6 +316,17 @@ impl SearchablePdfWriter {
         self.alloc_id = alloc_id;
 
         let mut img_draw = PdfWriterContent::new();
+        if let Some([r, g, b]) = background_rgb {
+            img_draw.save_state();
+            img_draw.set_fill_rgb(
+                f32::from(r) / 255.0,
+                f32::from(g) / 255.0,
+                f32::from(b) / 255.0,
+            );
+            img_draw.rect(0.0, 0.0, w_pt, h_pt);
+            img_draw.fill_nonzero();
+            img_draw.restore_state();
+        }
         img_draw.save_state();
         img_draw.transform([w_pt, 0.0, 0.0, h_pt, 0.0, 0.0]);
         img_draw.x_object(Name(b"Im0"));
@@ -420,6 +482,20 @@ pub fn build_searchable_pdf_from_rgb_pages(
     let mut writer = SearchablePdfWriter::new(RasterImageCompression::Flate);
     for page in pages {
         writer.push_rgb_page(*page, cancel)?;
+    }
+    writer.finish()
+}
+
+/// Builds a standalone 1:1 Searchable MRC PDF from Stage 17.2.1 MRC-restored pages + exact OCR spans (`17.2.2`).
+pub fn build_searchable_mrc_pdf_from_pages(
+    pages: &[SearchableMrcPage<'_>],
+    compression: RasterImageCompression,
+    cancel: &CancelToken,
+) -> DocIntelResult<Vec<u8>> {
+    cancel.check("searchable_mrc_build_start")?;
+    let mut writer = SearchablePdfWriter::new(compression);
+    for page in pages {
+        writer.push_mrc_page(*page, cancel)?;
     }
     writer.finish()
 }
@@ -651,14 +727,19 @@ fn encode_invisible_text_ops(
         if trimmed.is_empty() {
             continue;
         }
-        let u_left = span.bbox.x0 * vis_w_pt;
-        let u_right = span.bbox.x1 * vis_w_pt;
-        let v_bottom = (1.0 - span.bbox.y1) * vis_h_pt;
-        let v_top = (1.0 - span.bbox.y0) * vis_h_pt;
+        let x0 = span.bbox.x0.clamp(0.0, 0.999);
+        let y0 = span.bbox.y0.clamp(0.0, 0.999);
+        let x1 = span.bbox.x1.clamp(x0 + 1e-4, 1.0);
+        let y1 = span.bbox.y1.clamp(y0 + 1e-4, 1.0);
+        let u_left = x0 * vis_w_pt;
+        let u_right = x1 * vis_w_pt;
+        let v_bottom = (1.0 - y1) * vis_h_pt;
+        let v_top = (1.0 - y0) * vis_h_pt;
         let target_w_pt = (u_right - u_left).max(1.0);
         let box_h_pt = (v_top - v_bottom).max(2.0);
-        let font_pt = (box_h_pt * 0.92).max(2.0);
-        let baseline_v = v_bottom + box_h_pt * 0.16;
+        // Align Helvetica ascender (+0.718 em) & descender (-0.207 em) 1:1 inside [v_bottom, v_top].
+        let font_pt = (box_h_pt * 1.04).max(2.0);
+        let baseline_v = v_bottom + box_h_pt * 0.21;
 
         let all_winansi = trimmed.chars().all(unicode_to_winansi_byte_is_some);
         if all_winansi {
@@ -781,14 +862,21 @@ const fn unicode_to_winansi_byte(ch: char) -> Option<u8> {
     }
 }
 
+/// Standard PDF `/BaseFont /Helvetica` WinAnsi Type1 advance widths (em-normalized) so
+/// `Tz` horizontal scaling aligns invisible `3 Tr` selection bounds 1:1 with visual glyphs.
 const fn approx_helvetica_width(ch: char) -> f32 {
     match ch {
-        'i' | 'l' | 'I' | '|' | '.' | ',' | ':' | ';' | '\'' | '!' => 0.28,
-        'f' | 'j' | 'r' | 't' | '(' | ')' | '[' | ']' => 0.34,
-        ' ' => 0.28,
-        'm' | 'w' | 'M' | 'W' => 0.80,
-        'A'..='Z' => 0.66,
-        _ => 0.54,
+        'i' | 'j' | 'l' => 0.222,
+        ' ' | '!' | '\'' | ',' | '.' | ':' | ';' | 'I' | '|' | 'f' | 't' => 0.278,
+        'r' | '(' | ')' | '[' | ']' | '-' | '/' | '\\' => 0.333,
+        '"' => 0.355,
+        's' | 'k' | 'v' | 'x' | 'y' | 'z' | 'J' => 0.500,
+        'F' | 'T' | 'Z' | 'L' => 0.611,
+        'A' | 'B' | 'E' | 'K' | 'P' | 'S' | 'V' | 'X' | 'Y' => 0.667,
+        'C' | 'D' | 'G' | 'H' | 'N' | 'O' | 'Q' | 'R' | 'U' | 'w' => 0.722,
+        'm' | 'M' => 0.833,
+        'W' => 0.944,
+        _ => 0.556,
     }
 }
 
@@ -1453,5 +1541,137 @@ mod tests {
             assert!(p1.full_text.contains("StreamPage2"));
         }
         Ok(())
+    }
+
+    #[test]
+    fn mrc_searchable_pdf_writer_preserves_pixel_ssim_and_1_to_1_selection_boxes(
+    ) -> DocIntelResult<()> {
+        let cancel = CancelToken::new();
+        let pdfium = PdfiumEngine::discover()?;
+        let limits = ResourceLimits::default();
+
+        let (w, h) = (640_u32, 480_u32);
+        let mut rgb = vec![255_u8; (w * h * 3) as usize];
+        // Draw two dark ink word blocks + blue diagram bar cleanly on #FFFFFF paper.
+        for y in 96..126_u32 {
+            for x in 64..180_u32 {
+                let off = ((y * w + x) * 3) as usize;
+                rgb[off] = 18;
+                rgb[off + 1] = 18;
+                rgb[off + 2] = 20;
+            }
+            for x in 204..340_u32 {
+                let off = ((y * w + x) * 3) as usize;
+                rgb[off] = 18;
+                rgb[off + 1] = 18;
+                rgb[off + 2] = 20;
+            }
+        }
+        for y in 220..320_u32 {
+            for x in 420..560_u32 {
+                let off = ((y * w + x) * 3) as usize;
+                rgb[off] = 30;
+                rgb[off + 1] = 115;
+                rgb[off + 2] = 230;
+            }
+        }
+
+        let span1 = InvisibleTextSpan {
+            text: "classifies".to_string(),
+            bbox: NormalizedBBox::new(64.0 / 640.0, 96.0 / 480.0, 180.0 / 640.0, 126.0 / 480.0)?,
+        };
+        let span2 = InvisibleTextSpan {
+            text: "P(Y|X)".to_string(),
+            bbox: NormalizedBBox::new(204.0 / 640.0, 96.0 / 480.0, 340.0 / 640.0, 126.0 / 480.0)?,
+        };
+        let span_utf8 = InvisibleTextSpan {
+            text: "α≤1".to_string(),
+            bbox: NormalizedBBox::new(0.10, 0.34, 0.25, 0.40)?,
+        };
+
+        let pdf_bytes = build_searchable_mrc_pdf_from_pages(
+            &[SearchableMrcPage {
+                composited_rgb: &rgb,
+                background_rgb: Some([255, 255, 255]),
+                width_px: w,
+                height_px: h,
+                dpi: 150.0,
+                words: &[span1.clone(), span2.clone(), span_utf8],
+            }],
+            RasterImageCompression::Flate,
+            &cancel,
+        )?;
+
+        let handle = pdfium.open_bytes(pdf_bytes, &limits)?;
+        let ext = extract_page_text(&pdfium, &handle, PageIndex(0), &cancel)?;
+        assert!(ext.full_text.contains("classifies"));
+        assert!(ext.full_text.contains("P(Y|X)"));
+        assert!(ext.full_text.contains("α≤1"));
+
+        // Verify 1:1 bounding-box parity on PDFium extracted selection spans vs visual span bounds.
+        for expected in [&span1, &span2] {
+            let matching: Vec<_> = ext
+                .spans
+                .iter()
+                .filter(|s| {
+                    s.text.contains(&expected.text) || expected.text.contains(s.text.trim())
+                })
+                .collect();
+            assert!(!matching.is_empty(), "missing span for {:?}", expected.text);
+            let bx0 = matching.iter().map(|s| s.bbox.x0).fold(1.0_f32, f32::min);
+            let by0 = matching.iter().map(|s| s.bbox.y0).fold(1.0_f32, f32::min);
+            let bx1 = matching.iter().map(|s| s.bbox.x1).fold(0.0_f32, f32::max);
+            let by1 = matching.iter().map(|s| s.bbox.y1).fold(0.0_f32, f32::max);
+            let cx_err = ((bx0 + bx1) * 0.5 - (expected.bbox.x0 + expected.bbox.x1) * 0.5).abs();
+            let cy_err = ((by0 + by1) * 0.5 - (expected.bbox.y0 + expected.bbox.y1) * 0.5).abs();
+            assert!(
+                cx_err <= 0.015 && cy_err <= 0.015,
+                "selection bbox drifted for {:?}: expected={:?}, extracted=({bx0:.3},{by0:.3},{bx1:.3},{by1:.3})",
+                expected.text,
+                expected.bbox
+            );
+        }
+
+        // Verify rendered visual diff vs MRC source buffer achieves SSIM >= 0.98.
+        let mut req = crate::engine::RenderRequest::at_dpi(PageIndex(0), 150);
+        req.max_width_px = Some(w);
+        req.max_height_px = Some(h);
+        let rendered = pdfium.render_page(&handle, &req, &cancel)?;
+        assert_eq!(rendered.width, w);
+        assert_eq!(rendered.height, h);
+        let ssim = compute_rgb_vs_rgba_ssim(&rgb, &rendered.pixels_rgba);
+        assert!(
+            ssim >= 0.98,
+            "MRC Flate PDF raster visual diff SSIM dropped below 0.98: ssim={ssim:.4}"
+        );
+        Ok(())
+    }
+
+    fn compute_rgb_vs_rgba_ssim(rgb: &[u8], rgba: &[u8]) -> f64 {
+        let to_luma = |r: u8, g: u8, b: u8| -> f64 {
+            0.299 * f64::from(r) + 0.587 * f64::from(g) + 0.114 * f64::from(b)
+        };
+        let n = rgb.chunks_exact(3).len().min(rgba.chunks_exact(4).len()) as f64;
+        let (mut mx, mut my) = (0.0_f64, 0.0_f64);
+        for (a, b) in rgb.chunks_exact(3).zip(rgba.chunks_exact(4)) {
+            mx += to_luma(a[0], a[1], a[2]);
+            my += to_luma(b[0], b[1], b[2]);
+        }
+        mx /= n.max(1.0);
+        my /= n.max(1.0);
+        let (mut vx, mut vy, mut cxy) = (0.0_f64, 0.0_f64, 0.0_f64);
+        for (a, b) in rgb.chunks_exact(3).zip(rgba.chunks_exact(4)) {
+            let dx = to_luma(a[0], a[1], a[2]) - mx;
+            let dy = to_luma(b[0], b[1], b[2]) - my;
+            vx += dx * dx;
+            vy += dy * dy;
+            cxy += dx * dy;
+        }
+        vx /= n.max(1.0);
+        vy /= n.max(1.0);
+        cxy /= n.max(1.0);
+        let c1 = (0.01_f64 * 255.0).powi(2);
+        let c2 = (0.03_f64 * 255.0).powi(2);
+        ((2.0 * mx * my + c1) * (2.0 * cxy + c2)) / ((mx * mx + my * my + c1) * (vx + vy + c2))
     }
 }

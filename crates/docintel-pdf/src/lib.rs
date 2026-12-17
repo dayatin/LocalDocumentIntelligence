@@ -51,8 +51,9 @@ pub use redaction::{
     PdfRedactionResult,
 };
 pub use searchable::{
-    build_searchable_pdf_from_rgb_pages, overlay_invisible_text_layer_on_pdf, InvisibleTextSpan,
-    RasterImageCompression, SearchablePageTextLayer, SearchablePdfWriter, SearchableRasterPage,
+    build_searchable_mrc_pdf_from_pages, build_searchable_pdf_from_rgb_pages,
+    overlay_invisible_text_layer_on_pdf, InvisibleTextSpan, RasterImageCompression,
+    SearchableMrcPage, SearchablePageTextLayer, SearchablePdfWriter, SearchableRasterPage,
 };
 pub use tile_cache::{TileCache, TileCacheStats, TileKey};
 pub use tiled_renderer::{
