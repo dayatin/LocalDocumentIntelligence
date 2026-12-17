@@ -250,10 +250,14 @@ pub fn extract_dbnet_regions(
 
             let area = rect.width * rect.height;
             let perimeter = 2.0 * (rect.width + rect.height);
+            // Cap DBNet unclip expansion to <= 2.5% of map height (min 8px) so normal single
+            // text lines get full unclipping while accidental multi-line blobs can never
+            // explode by 100+ px across entire paragraphs or diagrams.
+            let max_expand = (map_h as f64 * 0.025).max(8.0);
             let expand = if config.unclip_ratio <= 1.001 || perimeter <= 1e-6 {
                 0.0
             } else {
-                (area * f64::from(config.unclip_ratio)) / perimeter
+                ((area * f64::from(config.unclip_ratio)) / perimeter).min(max_expand)
             };
 
             let unclipped_w = rect.width + 2.0 * expand;
@@ -541,14 +545,21 @@ pub fn split_multiline_dbnet_regions(
     for reg in &regions {
         let h = reg.bbox.height();
         let w = reg.bbox.width();
-        let tall_candidate = (regions.len() >= 3 && h >= median_h * 1.50)
-            || (regions.len() < 3 && (h * img.height as f32) >= 28.0 && w > h * 1.8);
+        let px_w = w * img.width as f32;
+        let px_h = h * img.height as f32;
+        // Giant multi-paragraph / multi-line blobs (`>= 6%` page height and `>= 24px` wide)
+        // often have a 90° vertical rotating-calipers major axis or `h >= w`; always attempt
+        // horizontal-line valley splitting on them instead of feeding 15+ stacked lines to SVTR!
+        let is_giant_blob = h >= 0.06 && px_w >= 24.0 && px_h >= (median_h_px * 1.8).max(24.0);
+        let tall_candidate = is_giant_blob
+            || (regions.len() >= 3 && h >= median_h * 1.50)
+            || (regions.len() < 3 && px_h >= 28.0 && px_w >= 24.0);
         // Normalize rotating-calipers angle modulo 180° so ±180° horizontal boxes are not skipped!
         let tilt_deg = {
             let a = reg.angle_deg.rem_euclid(180.0);
             a.min(180.0 - a)
         };
-        if !tall_candidate || w <= h * 1.10 || tilt_deg > 15.0 {
+        if !tall_candidate || (!is_giant_blob && (w <= h * 1.10 || tilt_deg > 15.0)) {
             out.push(*reg);
             continue;
         }
@@ -1209,6 +1220,42 @@ mod tests {
         );
         assert!(out[3].bbox.height() < 0.065);
         assert!(out[4].bbox.height() < 0.065);
+        Ok(())
+    }
+
+    #[test]
+    fn split_multiline_dbnet_regions_splits_giant_60pct_page_blob_with_90deg_axis(
+    ) -> DocIntelResult<()> {
+        // Reproduce Page 7's failure mode: 1 giant DBNet box spanning 58% of page height
+        // with a 90° rotating-calipers major axis covering 6 stacked prose lines.
+        let w = 400u32;
+        let h = 500u32;
+        let mut data = vec![255u8; (w * h) as usize];
+        for i in 0..6u32 {
+            let ry0 = 150 + i * 26;
+            for y in ry0..(ry0 + 10) {
+                for x in 36..364 {
+                    data[(y * w + x) as usize] = 25;
+                }
+            }
+        }
+        let img = ImageBuffer::new(w, h, PixelFormat::Gray8, data, None)?;
+        let mut giant = mk_region(0.05, 0.28, 0.95, 0.86, 0.88)?;
+        giant.angle_deg = 90.0; // vertical major axis!
+
+        let out = split_multiline_dbnet_regions(&img, vec![giant], 0.45);
+        assert_eq!(
+            out.len(),
+            6,
+            "giant 58%-page 90°-axis blob must split cleanly into all 6 single lines, got {out:?}"
+        );
+        for reg in &out {
+            assert!(
+                reg.bbox.height() < 0.05,
+                "split line height must be single-line, got {:?}",
+                reg.bbox
+            );
+        }
         Ok(())
     }
 }
