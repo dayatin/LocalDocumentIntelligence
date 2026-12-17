@@ -2354,8 +2354,17 @@ fn estimate_block_size_pt(
             } else {
                 scale_pt
             };
+            // Cap heading font size to a sane typographic ceiling relative to `page_body_pt`
+            // so a tall merged OCR bounding box can never explode to 40pt+ and clip off-page.
+            let ceil_mult = match *level {
+                1 => 2.25,
+                2 => 1.75,
+                3 => 1.45,
+                _ => 1.30,
+            };
+            let ceil_pt = (page_body_pt * ceil_mult).max(floor_pt).min(max_pt);
             raw_med_pt
-                .map(|raw_pt| raw_pt.max(floor_pt).clamp(min_pt, max_pt))
+                .map(|raw_pt| raw_pt.clamp(floor_pt, ceil_pt).clamp(min_pt, max_pt))
                 .unwrap_or_else(|| floor_pt.clamp(min_pt, max_pt))
         }
         BlockKind::HeaderFooter { .. } => {

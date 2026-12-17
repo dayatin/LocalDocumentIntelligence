@@ -5,7 +5,7 @@ class AppInfo {
   static const String appName = 'DocIntel';
   static const String appSubtitle =
       'Local-First Cross-Platform Document Intelligence';
-  static const String version = '2.2.3';
+  static const String version = '2.2.4';
   static const bool zeroDocumentEgress = true;
 
   static const List<String> targetPlatforms = <String>[

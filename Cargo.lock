@@ -597,7 +597,7 @@ dependencies = [
 
 [[package]]
 name = "docintel-ai"
-version = "2.2.3"
+version = "2.2.4"
 dependencies = [
  "docintel-types",
  "ndarray",
@@ -608,7 +608,7 @@ dependencies = [
 
 [[package]]
 name = "docintel-bench"
-version = "2.2.3"
+version = "2.2.4"
 dependencies = [
  "criterion",
  "docintel-ai",
@@ -623,7 +623,7 @@ dependencies = [
 
 [[package]]
 name = "docintel-core"
-version = "2.2.3"
+version = "2.2.4"
 dependencies = [
  "crc32fast",
  "docintel-ai",
@@ -643,7 +643,7 @@ dependencies = [
 
 [[package]]
 name = "docintel-ffi"
-version = "2.2.3"
+version = "2.2.4"
 dependencies = [
  "docintel-core",
  "docintel-models",
@@ -653,7 +653,7 @@ dependencies = [
 
 [[package]]
 name = "docintel-image"
-version = "2.2.3"
+version = "2.2.4"
 dependencies = [
  "docintel-types",
  "image",
@@ -663,7 +663,7 @@ dependencies = [
 
 [[package]]
 name = "docintel-models"
-version = "2.2.3"
+version = "2.2.4"
 dependencies = [
  "docintel-types",
  "ed25519-dalek",
@@ -678,7 +678,7 @@ dependencies = [
 
 [[package]]
 name = "docintel-ocr"
-version = "2.2.3"
+version = "2.2.4"
 dependencies = [
  "docintel-ai",
  "docintel-image",
@@ -692,7 +692,7 @@ dependencies = [
 
 [[package]]
 name = "docintel-pdf"
-version = "2.2.3"
+version = "2.2.4"
 dependencies = [
  "docintel-types",
  "flate2",
@@ -707,7 +707,7 @@ dependencies = [
 
 [[package]]
 name = "docintel-reconstruct"
-version = "2.2.3"
+version = "2.2.4"
 dependencies = [
  "crc32fast",
  "docintel-image",
@@ -726,7 +726,7 @@ dependencies = [
 
 [[package]]
 name = "docintel-storage"
-version = "2.2.3"
+version = "2.2.4"
 dependencies = [
  "aes-gcm",
  "docintel-types",
@@ -740,7 +740,7 @@ dependencies = [
 
 [[package]]
 name = "docintel-types"
-version = "2.2.3"
+version = "2.2.4"
 dependencies = [
  "serde",
  "serde_json",

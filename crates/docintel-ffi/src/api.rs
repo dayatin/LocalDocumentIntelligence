@@ -2914,6 +2914,15 @@ pub fn inspect_pdf_page_processing(
         let image_objs = extract_page_images(&engine, &handle, target_idx, &cancel)?;
         let has_native_text = !text_page.spans.is_empty();
         let has_embedded_images = !image_objs.is_empty();
+        let cached_ocr = if !has_native_text {
+            ocr_bridge::get_latest_cached_page_artifacts(src_path, page_index)
+        } else {
+            None
+        };
+        let has_ocr_cache = cached_ocr.is_some();
+        let cached_uncertainty = cached_ocr
+            .as_ref()
+            .map(|c| c.source_ocr.uncertainty_report.clone());
         let full_scan_fallback_bbox = image_objs
             .iter()
             .find(|img| docintel_core::reconstruct::is_full_page_scan_bbox(&img.bbox))
@@ -2933,15 +2942,27 @@ pub fn inspect_pdf_page_processing(
             IrBuildConfig::default(),
             limits,
         )?;
-        builder.add_page(PageIrSource::NativePdf {
-            page_index: target_idx,
-            width_pt: w_pt,
-            height_pt: h_pt,
-            rotation_deg: 0,
-            text: text_page,
-            images: image_objs,
-            figure_blob_refs: HashMap::new(),
-        })?;
+        if let Some(cached) = cached_ocr {
+            let mut ocr_page = cached.source_ocr;
+            ocr_page.page_index = target_idx;
+            builder.add_page(PageIrSource::OcrScan {
+                page_index: target_idx,
+                width_pt: w_pt,
+                height_pt: h_pt,
+                rotation_deg: 0,
+                ocr: ocr_page,
+            })?;
+        } else {
+            builder.add_page(PageIrSource::NativePdf {
+                page_index: target_idx,
+                width_pt: w_pt,
+                height_pt: h_pt,
+                rotation_deg: 0,
+                text: text_page,
+                images: image_objs,
+                figure_blob_refs: HashMap::new(),
+            })?;
+        }
         let raw_ir = builder.build(&cancel)?;
         let semantic_ir = reconstruct_semantic_text(
             &raw_ir,
@@ -2964,7 +2985,9 @@ pub fn inspect_pdf_page_processing(
             })
             .unwrap_or_default();
 
-        let hw_report = if text_regions.is_empty() {
+        let hw_report = if let Some(rep) = cached_uncertainty {
+            rep
+        } else if text_regions.is_empty() {
             docintel_core::ocr::UncertaintyReport::default()
         } else {
             let rendered = engine.render_page(
@@ -3101,7 +3124,7 @@ pub fn inspect_pdf_page_processing(
         // If scanned/image-only page produced zero IR blocks (full-page scan wrappers are suppressed
         // from DocumentIr), preserve the clear OCR-pending notice for un-OCR'd scans or morphology boxes.
         if overlay_blocks.is_empty() {
-            if !has_native_text && has_embedded_images {
+            if !has_native_text && !has_ocr_cache && has_embedded_images {
                 let bbox = match full_scan_fallback_bbox {
                     Some(b) => b,
                     None => NormalizedBBox::new(0.0, 0.0, 1.0, 1.0)?,

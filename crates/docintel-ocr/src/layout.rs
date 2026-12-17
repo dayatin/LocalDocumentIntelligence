@@ -779,22 +779,43 @@ fn classify_block_kind(lines: &[OcrLine], median_h: f32, config: &LayoutConfig) 
     if starts_with_caption_prefix(first_text) {
         return OcrBlockKind::Caption;
     }
-    let mean_h = lines.iter().map(|l| l.bbox.height()).sum::<f32>() / (lines.len() as f32);
-    let words: usize = lines
-        .iter()
-        .map(|l| l.text.split_whitespace().count())
-        .sum();
-    if lines.len() <= 3 && words <= 14 && mean_h >= median_h * config.heading_height_ratio {
-        return OcrBlockKind::Heading;
-    }
-    if starts_with_list_marker(first_text) {
-        return OcrBlockKind::ListItem;
-    }
     let joined: String = lines
         .iter()
         .map(|l| l.text.as_str())
         .collect::<Vec<_>>()
         .join(" ");
+    let trimmed_joined = joined.trim();
+    let starts_lower = trimmed_joined
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_lowercase());
+    let starts_unordered_bullet = trimmed_joined.starts_with("• ")
+        || trimmed_joined.starts_with("- ")
+        || trimmed_joined.starts_with("* ");
+    let looks_like_footer_bar = trimmed_joined.contains('|')
+        && trimmed_joined.split('|').any(|seg| {
+            let s = seg.trim();
+            !s.is_empty() && s.len() <= 6 && s.chars().all(|c| c.is_ascii_digit())
+        });
+    let mean_h = lines.iter().map(|l| l.bbox.height()).sum::<f32>() / (lines.len() as f32);
+    let words: usize = lines
+        .iter()
+        .map(|l| l.text.split_whitespace().count())
+        .sum();
+    let ends_period_prose = trimmed_joined.ends_with('.') && words >= 5;
+    if !starts_lower
+        && !starts_unordered_bullet
+        && !looks_like_footer_bar
+        && !ends_period_prose
+        && lines.len() <= 3
+        && words <= 14
+        && mean_h >= median_h * config.heading_height_ratio
+    {
+        return OcrBlockKind::Heading;
+    }
+    if starts_with_list_marker(first_text) {
+        return OcrBlockKind::ListItem;
+    }
     if contains_formula_markers(&joined) {
         return OcrBlockKind::Formula;
     }

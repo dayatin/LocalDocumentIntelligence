@@ -1412,7 +1412,7 @@ fn classify_document_headings(
             let is_all_bold = all_bold_blocks.contains(&(page.index.0, blk.reading_order));
 
             let promote = if is_existing_heading {
-                true
+                !should_demote_false_heading(&text, prev_is_list || next_is_list)
             } else {
                 is_heading_candidate(
                     &text,
@@ -1466,8 +1466,10 @@ fn classify_document_headings(
             let text = join_lines_plain_text(&lines);
             let h_pt = representative_span_height_pt(&spans_ref, page.height_pt);
             let is_all_bold = all_bold_blocks.contains(&(page.index.0, blk.reading_order));
-            let promote = is_existing_heading
-                || is_heading_candidate(
+            let promote = if is_existing_heading {
+                !should_demote_false_heading(&text, list_neighbor[b_idx])
+            } else {
+                is_heading_candidate(
                     &text,
                     lines.len(),
                     h_pt,
@@ -1475,9 +1477,13 @@ fn classify_document_headings(
                     list_neighbor[b_idx],
                     is_all_bold,
                     config,
-                );
+                )
+            };
 
             if !promote {
+                if is_existing_heading {
+                    blk.kind = BlockKind::Paragraph { spans: spans_ref };
+                }
                 continue;
             }
 
@@ -1510,6 +1516,25 @@ fn classify_document_headings(
             stats.headings_by_level[bucket] = stats.headings_by_level[bucket].saturating_add(1);
         }
     }
+}
+
+fn should_demote_false_heading(text: &str, has_list_neighbor: bool) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let words = trimmed.split_whitespace().count();
+    let dotted = dotted_section_depth(trimmed);
+    starts_with_lowercase_alpha(trimmed)
+        || looks_like_running_margin_bar(trimmed)
+        || is_caption_text(trimmed)
+        || starts_with_list_definition_lead_in(trimmed)
+        || has_internal_sentence_break(trimmed)
+        || (ends_with_sentence_terminal(trimmed)
+            && !trimmed.ends_with('?')
+            && dotted.is_none()
+            && words >= 5)
+        || (has_list_neighbor && parse_list_marker(trimmed).is_some())
 }
 
 fn starts_with_list_definition_lead_in(text: &str) -> bool {

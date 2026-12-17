@@ -1118,7 +1118,7 @@ fn is_short_candidate_diagram_label(blk: &BlockIr) -> bool {
     {
         return false;
     }
-    blk.bbox.width() <= 0.38 && blk.bbox.height() <= 0.06
+    blk.bbox.width() <= 0.38 && blk.bbox.height() <= 0.10
 }
 
 fn count_non_text_ink_in_box(

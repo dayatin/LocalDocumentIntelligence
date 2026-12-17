@@ -416,7 +416,11 @@ pub fn split_multiline_dbnet_regions(
         horiz_heights = regions.iter().map(|r| r.bbox.height()).collect();
     }
     horiz_heights.sort_by(f32::total_cmp);
-    let median_h = horiz_heights[horiz_heights.len() / 2].max(0.008);
+    // Use the 25th-percentile height (not 50th) as the single-line reference so pages where
+    // half or more DBNet boxes accidentally merged 2-4 lines (e.g. dense book scans) do NOT
+    // poison the reference height and skip splitting!
+    let p25_idx = horiz_heights.len() / 4;
+    let median_h = horiz_heights[p25_idx].clamp(0.008, 0.032);
     let median_h_px = (median_h * img.height as f32).max(6.0);
 
     let img_w = img.width as usize;
@@ -523,7 +527,7 @@ pub fn split_multiline_dbnet_regions(
                 .copied()
                 .fold(f32::INFINITY, f32::min);
             let ratio = min_valley / peak_ink.max(1e-5);
-            if ratio > 0.20 {
+            if ratio > 0.26 {
                 return None;
             }
             worst_valley_ratio = worst_valley_ratio.max(ratio);
