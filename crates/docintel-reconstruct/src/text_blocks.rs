@@ -680,7 +680,7 @@ fn reconstruct_page_blocks(
             let txt = extract_block_ir_plain_text(blk);
             let has_leadin_bold = leadin_bold_blocks.contains(&(page.index.0, blk.reading_order));
             let is_def = starts_with_list_definition_lead_in(&txt)
-                || (has_leadin_bold && txt.contains(": "));
+                || (has_leadin_bold && (txt.contains(": ") || txt.split_whitespace().count() >= 5));
             let mut promote = false;
             if let Some((list_x0, prev_y1)) = prev_unordered_list {
                 let gap = blk.bbox.y0 - prev_y1;
@@ -688,6 +688,11 @@ fn reconstruct_page_blocks(
                     blk.bbox.x0 >= list_x0 - 0.025 && blk.bbox.x0 <= list_x0 + 0.065;
                 if gap <= 0.06 && same_list_col && is_def {
                     promote = true;
+                } else if gap <= 0.06 && same_list_col && next_is_list_or_def {
+                    // Keep the unordered list chain alive across a single OCR-damaged line
+                    // (e.g. a dropped colon) when the very next block is a clear definition item.
+                    prev_unordered_list = Some((list_x0, blk.bbox.y1));
+                    reset_list = false;
                 }
             } else if let Some((intro_x0, intro_y1)) = prev_list_intro {
                 let gap = blk.bbox.y0 - intro_y1;
@@ -1581,6 +1586,12 @@ fn is_heading_candidate(
     }
 
     if ratio >= config.min_heading_height_ratio {
+        // Guard against long body/list lines with inflated OCR bounding boxes:
+        // a 10+ word block is only a true heading if prominently larger (>= 1.55x)
+        // and not adjacent to a list.
+        if words.len() >= 10 && (ratio < 1.55 || has_list_neighbor) {
+            return false;
+        }
         return true;
     }
 

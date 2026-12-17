@@ -146,7 +146,7 @@ def main() -> int:
     check("../Frameworks" in pdf_eng and "pdfium.framework" in pdf_eng, "docintel-pdf engine missing Apple Frameworks discovery")
     check("../Frameworks" in dart_ffi and "ExternalLibrary.process" in dart_ffi, "docintel_ffi_service.dart missing macOS Frameworks & iOS process loader")
 
-    # 7. CI, sidecar verification, ADR-011 & 2.2.1 manifest alignment
+    # 7. CI, sidecar verification, ADR-011 & 2.2.2 manifest alignment
     ci_wf = read_text(".github/workflows/ci.yml")
     build_wf = read_text(".github/workflows/build-platforms.yml")
     rel_wf = read_text(".github/workflows/release.yml")
@@ -165,7 +165,7 @@ def main() -> int:
     check("android-x64" in build_wf and "-t arm64-v8a -t x86_64" in build_wf, "build-android missing dual arm64-v8a+x86_64 build")
     check(".xcarchive.tar.gz" in build_wf, "build-ios missing tarball archive for release upload")
     check("settings-ep-nnapi" not in settings_dart, "SettingsScreen must not expose deprecated NNAPI (ADR-006)")
-    check("2.2.1" in sbom_md and "384" in sbom_md, "SBOM.md inventory stale vs 2.2.1")
+    check("2.2.2" in sbom_md and "384" in sbom_md, "SBOM.md inventory stale vs 2.2.2")
     check("--build-name=" in build_wf and "--build-number=" in build_wf, "build-platforms.yml missing --build-name/--build-number propagation")
     check("onnxruntime_providers_shared.dll" in build_wf and "libonnxruntime_providers_shared.so" in build_wf, "CI missing ORT sidecar presence assertions")
     check(
@@ -176,10 +176,10 @@ def main() -> int:
         and "MimeType=application/pdf;image/png;image/jpeg;image/tiff;image/webp;" in build_wf,
         "build-platforms.yml missing Windows Inno .iss or Linux .desktop file associations",
     )
-    check("version = \"2.2.1\"" in cargo_toml, "Cargo.toml workspace version != 2.2.1")
-    check("version: 2.2.1+13" in pubspec, "app/pubspec.yaml version != 2.2.1+13")
-    check("version = '2.2.1'" in app_info, "app/lib/core/config/app_info.dart version != 2.2.1")
-    check("default: '2.2.1'" in build_wf and "default: '2.2.1'" in rel_wf, "Workflows default version_label != 2.2.1")
+    check("version = \"2.2.2\"" in cargo_toml, "Cargo.toml workspace version != 2.2.2")
+    check("version: 2.2.2+14" in pubspec, "app/pubspec.yaml version != 2.2.2+14")
+    check("version = '2.2.2'" in app_info, "app/lib/core/config/app_info.dart version != 2.2.2")
+    check("default: '2.2.2'" in build_wf and "default: '2.2.2'" in rel_wf, "Workflows default version_label != 2.2.2")
     check("ADR-011" in decisions, "DECISIONS.md missing ADR-011 sandbox/network alignment")
 
     if errors:

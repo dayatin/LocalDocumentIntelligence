@@ -1353,10 +1353,14 @@ pub fn measure_span_foreground_ink_density(
         return None;
     }
 
-    let tight_area = ((max_ix - min_ix + 1) * (max_iy - min_iy + 1)).max(1);
-    let density = (fg_count as f32) / (tight_area as f32);
-    // Reject solid dark smudges (> 0.78 fill) or blank paper dust (< 0.04).
-    if !(0.04..=0.78).contains(&density) {
+    // Normalize foreground ink against the word's horizontal ink span times the FULL
+    // line-box height `bh` (NOT per-word tight ink height `max_iy - min_iy`), so short
+    // x-height-only stop-words ("on", "an", "as", "can", "be") without ascenders/descenders
+    // do not get artificially inflated density above regular words with tall ascenders.
+    let norm_area = ((max_ix - min_ix + 1) * bh).max(1);
+    let density = (fg_count as f32) / (norm_area as f32);
+    // Reject solid dark smudges (> 0.78 fill) or blank paper dust (< 0.03).
+    if !(0.03..=0.78).contains(&density) {
         return None;
     }
     Some((density, local_bg_luma, is_shadow_compensated))
@@ -1546,6 +1550,13 @@ pub fn estimate_document_typography_with_rasters(
                 if let Some(mut indices) = bold_by_block.remove(&bt.reading_order) {
                     indices.sort_unstable();
                     indices.dedup();
+                    if let Some(blk) = page
+                        .blocks
+                        .iter()
+                        .find(|b| b.reading_order == bt.reading_order)
+                    {
+                        filter_coherent_block_bold_indices(blk, &mut indices);
+                    }
                     bt.bold_word_indices = indices;
                 }
             }
@@ -1553,6 +1564,111 @@ pub fn estimate_document_typography_with_rasters(
     }
 
     Ok(map)
+}
+
+/// Suppresses isolated 1-word false-positive bold spikes on lowercase function/stop-words
+/// inside body `Paragraph` and `ListItem` prose (after any bold lead-in prefix) while
+/// preserving real bold headings, bold bullet lead-ins (`"Logistic regression:"`), and
+/// contiguous multi-word bold phrases.
+fn filter_coherent_block_bold_indices(blk: &BlockIr, indices: &mut Vec<usize>) {
+    if indices.is_empty()
+        || !matches!(
+            blk.kind,
+            BlockKind::Paragraph { .. } | BlockKind::ListItem { .. }
+        )
+    {
+        return;
+    }
+    let source_spans: Vec<&TextSpan> = if !blk.lines.is_empty() {
+        blk.lines.iter().flat_map(|l| l.spans.iter()).collect()
+    } else {
+        block_spans(blk).iter().collect()
+    };
+    let mut words: Vec<String> = Vec::new();
+    for sp in source_spans {
+        for (w, _) in word_boxes_for_span(sp) {
+            words.push(w);
+        }
+    }
+    if words.len() < 4 {
+        return;
+    }
+
+    // Identify optional definition lead-in prefix (`"Term ...:"` within first 6 words).
+    let leadin_colon_idx = words
+        .iter()
+        .take(6)
+        .position(|w| w.ends_with(':') && w.len() > 1);
+
+    let orig_set: std::collections::HashSet<usize> = indices.iter().copied().collect();
+    let is_stopword = |w: &str| -> bool {
+        let clean = w.trim_matches(|c: char| !c.is_alphabetic());
+        if clean.is_empty() {
+            return true;
+        }
+        // Only suppress lowercase function/stop-words; keep capitalized terms intact.
+        if clean.chars().next().is_some_and(char::is_uppercase) {
+            return false;
+        }
+        matches!(
+            clean,
+            "a" | "an"
+                | "as"
+                | "at"
+                | "be"
+                | "by"
+                | "in"
+                | "is"
+                | "it"
+                | "of"
+                | "on"
+                | "or"
+                | "to"
+                | "and"
+                | "are"
+                | "can"
+                | "for"
+                | "its"
+                | "the"
+                | "use"
+                | "based"
+                | "from"
+                | "into"
+                | "such"
+                | "that"
+                | "this"
+                | "with"
+        )
+    };
+
+    indices.retain(|&idx| {
+        if let Some(c_idx) = leadin_colon_idx {
+            if idx <= c_idx {
+                return true;
+            }
+        }
+        let has_bold_neighbor =
+            (idx > 0 && orig_set.contains(&(idx - 1))) || orig_set.contains(&(idx + 1));
+        if has_bold_neighbor {
+            // Even in a 2-word pair like "can be" or "based on", suppress if BOTH words are stop-words.
+            let cur_sw = words.get(idx).is_some_and(|w| is_stopword(w));
+            if !cur_sw {
+                return true;
+            }
+            let prev_non_sw = idx > 0
+                && orig_set.contains(&(idx - 1))
+                && words.get(idx - 1).is_some_and(|w| !is_stopword(w));
+            let next_non_sw = orig_set.contains(&(idx + 1))
+                && words.get(idx + 1).is_some_and(|w| !is_stopword(w));
+            return prev_non_sw || next_non_sw;
+        }
+        // Isolated single bold word in middle of a long regular paragraph -> suppress stop-words
+        // and short lowercase words (real inline emphasis in body prose is either a bold lead-in,
+        // a capitalized term, or >= 2 adjacent bold words).
+        words
+            .get(idx)
+            .is_some_and(|w| !is_stopword(w) && w.chars().next().is_some_and(char::is_uppercase))
+    });
 }
 
 /// Aggregate counters tracking recovered vs inferred typography across a document.
