@@ -641,43 +641,42 @@ pub fn estimate_skew_angle(
     let max_edge = config.analysis_max_edge_px.clamp(96, 768);
     let (w, h, gray) = downsample_luma_area(&gray_full, image.width, image.height, max_edge);
 
-    let otsu = otsu_threshold(&gray);
-    // Focus strictly on dark foreground strokes inside the inner frame (ignore border artifacts).
+    // Focus strictly on sharp dark foreground strokes inside the inner frame using local
+    // background subtraction (separable box mean), so smooth cast book-spine shadows or
+    // dark page corners (`luma 120..165`) are never mistaken for foreground text ink and
+    // cannot cause false ±15° rotations on upright scanned pages.
     let x_min = (w as f32 * 0.05) as usize;
     let x_max = (w as f32 * 0.95) as usize;
     let y_min = (h as f32 * 0.05) as usize;
     let y_max = (h as f32 * 0.95) as usize;
 
-    let ink_thresh = otsu.min(185);
+    let bg_radius = (w.min(h) / 24).clamp(5, 13);
+    let local_bg = box_mean_gray8(&gray, w, h, bg_radius);
+    let otsu = otsu_threshold(&gray);
+    let global_cap = otsu.min(205);
     let cx = w as f32 * 0.5;
     let cy = h as f32 * 0.5;
 
     let mut ink_pts = Vec::new();
-    let mut sum_luma = 0_u64;
-    let mut count_luma = 0_u64;
     for y in y_min..y_max {
+        let row = y * w;
         for x in x_min..x_max {
-            let p = gray[y * w + x];
-            sum_luma += u64::from(p);
-            count_luma += 1;
-            if p <= ink_thresh {
+            let p = gray[row + x];
+            let bg = local_bg[row + x];
+            if bg.saturating_sub(p) >= 18 && p <= global_cap {
                 ink_pts.push((x as f32 - cx, y as f32 - cy));
             }
         }
     }
 
-    let mean_luma = if count_luma > 0 {
-        (sum_luma as f32 / count_luma as f32) as u8
-    } else {
-        200
-    };
-    let dark_thresh = ink_thresh.min(mean_luma.saturating_sub(18));
-    if ink_pts.len() > (w * h) / 2 {
-        // Re-filter against stricter dark threshold if background was relatively dim.
+    if ink_pts.len() < 24 {
+        // Fallback for ultra-low-contrast clean synthetic scans where local contrast is gentle.
+        let ink_thresh = otsu.min(185);
         ink_pts.clear();
         for y in y_min..y_max {
+            let row = y * w;
             for x in x_min..x_max {
-                if gray[y * w + x] <= dark_thresh {
+                if gray[row + x] <= ink_thresh {
                     ink_pts.push((x as f32 - cx, y as f32 - cy));
                 }
             }
@@ -788,8 +787,10 @@ pub fn estimate_skew_angle(
     let sharpness_ratio = ((best_fine_score / mean_score) - 1.0).max(0.0);
     let confidence = (sharpness_ratio / (sharpness_ratio + 0.5)).clamp(0.0, 0.99) as f32;
 
-    // Preserve crisp upright pages when a tiny off-zero variance ripple offers <= 2% gain over 0°.
-    if best_fine_score <= score_at_zero * 1.02 {
+    // Preserve crisp upright pages when an off-zero variance ripple offers minimal gain over 0°,
+    // and require a decisive peak (`>= 1.25x` over 0°) before applying large rotations (`> 6°`).
+    let min_gain = if final_deg.abs() > 6.0 { 1.25 } else { 1.02 };
+    if best_fine_score <= score_at_zero * min_gain {
         return Ok(SkewEstimate {
             skew_angle_deg: 0.0,
             confidence,
@@ -802,6 +803,43 @@ pub fn estimate_skew_angle(
         confidence,
         foreground_samples: samples.len(),
     })
+}
+
+/// Fast separable `O(W*H)` local box mean for shadow-immune foreground ink extraction.
+fn box_mean_gray8(gray: &[u8], w: usize, h: usize, radius: usize) -> Vec<u8> {
+    if w == 0 || h == 0 || radius == 0 {
+        return gray.to_vec();
+    }
+    let mut horiz = vec![0u32; w * h];
+    let mut prefix = vec![0u32; w + 1];
+    for y in 0..h {
+        let row = y * w;
+        prefix[0] = 0;
+        for x in 0..w {
+            prefix[x + 1] = prefix[x] + u32::from(gray[row + x]);
+        }
+        for x in 0..w {
+            let x0 = x.saturating_sub(radius);
+            let x1 = (x + radius + 1).min(w);
+            let cnt = (x1 - x0) as u32;
+            horiz[row + x] = (prefix[x1] - prefix[x0]) / cnt.max(1);
+        }
+    }
+    let mut out = vec![0u8; w * h];
+    let mut col_prefix = vec![0u32; h + 1];
+    for x in 0..w {
+        col_prefix[0] = 0;
+        for y in 0..h {
+            col_prefix[y + 1] = col_prefix[y] + horiz[y * w + x];
+        }
+        for y in 0..h {
+            let y0 = y.saturating_sub(radius);
+            let y1 = (y + radius + 1).min(h);
+            let cnt = (y1 - y0) as u32;
+            out[y * w + x] = ((col_prefix[y1] - col_prefix[y0]) / cnt.max(1)).min(255) as u8;
+        }
+    }
+    out
 }
 
 /// Estimates fine page skew and applies subpixel rotation (preserving canvas size & paper tone)
@@ -1661,6 +1699,48 @@ mod tests {
         assert!(
             energy_after > energy_before * 1.15,
             "dewarped baselines must sharpen horizontal projection variance: before={energy_before:.1}, after={energy_after:.1}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn estimate_skew_angle_ignores_diagonal_cast_shadow_on_upright_page() -> DocIntelResult<()> {
+        let cancel = CancelToken::new();
+        let w = 400usize;
+        let h = 560usize;
+        let mut gray = vec![240u8; w * h];
+
+        // Paint a large dark diagonal book-spine/corner cast shadow (`luma 120..165`) across
+        // the lower-right ~40% of the page (reproducing Page 5's camera scan shading).
+        for y in 0..h {
+            for x in 0..w {
+                let diag_metric = (x as f32 / w as f32) * 0.65 + (y as f32 / h as f32) * 0.75;
+                if diag_metric > 0.78 {
+                    let depth = ((diag_metric - 0.78) * 180.0).clamp(0.0, 115.0) as u8;
+                    gray[y * w + x] = 240u8.saturating_sub(depth);
+                }
+            }
+        }
+
+        // Paint 14 crisp upright (`0°`) text lines on top of both bright and shaded paper.
+        for line in 0..14usize {
+            let ly = 50 + line * 32;
+            for y in ly..(ly + 7).min(h) {
+                for x in 36..356 {
+                    if (x % 9) < 6 {
+                        gray[y * w + x] = gray[y * w + x].saturating_sub(110).max(20);
+                    }
+                }
+            }
+        }
+
+        let img = ImageBuffer::new(w as u32, h as u32, PixelFormat::Gray8, gray, None)?;
+        let est = estimate_skew_angle(&img, &DeskewConfig::default(), &cancel)?;
+        assert!(
+            est.skew_angle_deg.abs() < 0.5,
+            "upright page with heavy diagonal cast shadow must not falsely deskew, got {:.2}° (conf={:.2})",
+            est.skew_angle_deg,
+            est.confidence
         );
         Ok(())
     }

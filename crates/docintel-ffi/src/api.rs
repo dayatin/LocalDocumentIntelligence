@@ -3068,13 +3068,10 @@ pub fn inspect_pdf_page_processing(
                 } else {
                     blk.confidence.value()
                 };
+                // Do not flag high-confidence (>= 0.75) semantic layout blocks as uncertain
+                // merely because `reconstruct_semantic_text` tagged them `InferredLayout`.
                 let uncertain = conf < 0.75
                     || is_handwritten
-                    || matches!(
-                        prov,
-                        FfiInspectorProvenance::InferredLayout
-                            | FfiInspectorProvenance::InferredTypography
-                    )
                     || overlapping_ind.is_some_and(|ind| ind.abstained);
 
                 if uncertain {

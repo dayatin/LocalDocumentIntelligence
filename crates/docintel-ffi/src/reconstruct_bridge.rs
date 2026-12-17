@@ -335,6 +335,7 @@ pub(crate) fn run_reconstruction_pipeline(
     let mut extracted_page_images: Vec<(PageIndex, Vec<ExtractedImageObject>)> = Vec::new();
     let mut page_diagram_sources: Vec<(PageIndex, ImageBuffer, Option<PageGeometryTransform>)> =
         Vec::new();
+    let mut page_ocr_quality: HashMap<PageIndex, (f32, u32)> = HashMap::new();
     let raw_ir: DocumentIr;
 
     if pdf_mode {
@@ -537,6 +538,13 @@ pub(crate) fn run_reconstruction_pipeline(
                         90 | 270 => (h_pt, w_pt),
                         _ => (w_pt, h_pt),
                     };
+                    page_ocr_quality.insert(
+                        page_idx,
+                        (
+                            ocr_res.mean_confidence.value(),
+                            ocr_res.uncertainty_report.abstained_line_count,
+                        ),
+                    );
                     ocr_res.page_index = page_idx;
                     builder.add_page(PageIrSource::HybridPdfAndOcr {
                         page_index: page_idx,
@@ -767,6 +775,7 @@ pub(crate) fn run_reconstruction_pipeline(
     let quality_gate_warnings = apply_clean_digital_quality_gate(
         &mut sem_doc,
         &page_diagram_sources,
+        &page_ocr_quality,
         &store,
         &limits,
         cancel,
@@ -1020,6 +1029,7 @@ pub(crate) fn append_reconstructed_figure_and_table_overlays(
 fn apply_clean_digital_quality_gate(
     sem_doc: &mut DocumentIr,
     page_diagram_sources: &[(PageIndex, ImageBuffer, Option<PageGeometryTransform>)],
+    page_ocr_quality: &HashMap<PageIndex, (f32, u32)>,
     store: &BlobStore,
     limits: &ResourceLimits,
     cancel: &CancelToken,
@@ -1054,20 +1064,35 @@ fn apply_clean_digital_quality_gate(
         let mut covered_boxes: Vec<NormalizedBBox> = Vec::with_capacity(page.blocks.len());
         for blk in &page.blocks {
             let mb = to_img_box(blk.bbox);
-            covered_boxes.push(mb);
-            if !matches!(blk.kind, BlockKind::Figure { .. }) {
+            if matches!(blk.kind, BlockKind::Figure { .. }) {
+                covered_boxes.push(mb);
+            } else {
                 text_block_count += 1;
                 let c = blk.confidence.value();
                 text_conf_sum += c;
                 if c < 0.72 {
                     uncertain_text_blocks += 1;
                 }
+                // Only count readable blocks (`conf >= 0.55`) toward foreground ink coverage so
+                // a giant 27%-40% garbled box cannot mask omitted paragraphs!
+                if c >= 0.55 {
+                    covered_boxes.push(mb);
+                }
             }
         }
-        let mean_text_conf = if text_block_count > 0 {
+        let block_mean_conf = if text_block_count > 0 {
             text_conf_sum / (text_block_count as f32)
         } else {
             0.0
+        };
+        let (ocr_mean_conf, abstained_lines) = page_ocr_quality
+            .get(pidx)
+            .copied()
+            .unwrap_or((block_mean_conf, 0));
+        let mean_text_conf = if text_block_count > 0 {
+            block_mean_conf.min(ocr_mean_conf)
+        } else {
+            ocr_mean_conf
         };
         let uncertain_ratio = if text_block_count > 0 {
             (uncertain_text_blocks as f32) / (text_block_count as f32)
@@ -1147,10 +1172,11 @@ fn apply_clean_digital_quality_gate(
         };
 
         let severe_omission = total_ink_cells >= 24 && ink_coverage < 0.35;
+        let has_abstained_regions = abstained_lines >= 2;
         let severe_garble =
-            text_block_count >= 3 && mean_text_conf < 0.62 && uncertain_ratio >= 0.50;
+            text_block_count >= 3 && mean_text_conf < 0.72 && uncertain_ratio >= 0.50;
 
-        if severe_omission || severe_garble {
+        if severe_omission || has_abstained_regions || severe_garble {
             let png = encode_image_bytes(diag_img, ImageFormatKind::Png, 95)?;
             let blob = store.put_bytes(&png, limits)?;
             let fallback_bbox = NormalizedBBox::new(0.02, 0.02, 0.98, 0.98)?;
@@ -1165,11 +1191,12 @@ fn apply_clean_digital_quality_gate(
                 lines: Vec::new(),
             }];
             warnings.push(format!(
-                "Page {} failed Clean Digital quality gate (ink_coverage={:.0}%, mean_conf={:.0}%, uncertain={:.0}%); fell back to Enhanced #FFFFFF Scan to prevent content loss.",
+                "Page {} failed Clean Digital quality gate (ink_coverage={:.0}%, mean_conf={:.0}%, uncertain={:.0}%, abstained={}); fell back to Enhanced #FFFFFF Scan to prevent content loss.",
                 pidx.0 + 1,
                 ink_coverage * 100.0,
                 mean_text_conf * 100.0,
-                uncertain_ratio * 100.0
+                uncertain_ratio * 100.0,
+                abstained_lines
             ));
         }
     }
@@ -1260,8 +1287,15 @@ mod tests {
             }],
         };
         let sources = vec![(PageIndex(0), img.clone(), None)];
-        let warns =
-            apply_clean_digital_quality_gate(&mut omitted_doc, &sources, &store, &limits, &cancel)?;
+        let empty_quality: HashMap<PageIndex, (f32, u32)> = HashMap::new();
+        let warns = apply_clean_digital_quality_gate(
+            &mut omitted_doc,
+            &sources,
+            &empty_quality,
+            &store,
+            &limits,
+            &cancel,
+        )?;
         assert_eq!(
             warns.len(),
             1,
@@ -1275,7 +1309,90 @@ mod tests {
             "failed page must fall back to Enhanced #FFFFFF Scan Figure"
         );
 
-        // Case 2: Complete page covering all 4 paragraphs -> MUST pass cleanly!
+        // Case 2: Page 5 failure state (63% mean confidence + 2 abstained unreadable regions) -> MUST fall back!
+        let mut page5_garbled_doc = DocumentIr {
+            schema_version: docintel_types::ir::CURRENT_IR_SCHEMA_VERSION,
+            doc_id: DocumentId("qgate-page5-abstained".to_string()),
+            metadata: DocumentMetadata::default(),
+            pages: vec![PageIr {
+                index: PageIndex(0),
+                width_pt: 595.0,
+                height_pt: 842.0,
+                rotation_deg: 0,
+                blocks: vec![
+                    BlockIr {
+                        reading_order: 0,
+                        bbox: NormalizedBBox::new(0.08, 0.14, 0.92, 0.40)?,
+                        confidence: Confidence::new(0.40)?,
+                        provenance: Provenance::InferredLayout,
+                        kind: BlockKind::Heading {
+                            level: 1,
+                            spans: vec![TextSpan {
+                                text: "C".to_string(),
+                                bbox: NormalizedBBox::new(0.08, 0.14, 0.92, 0.40)?,
+                                confidence: Confidence::new(0.40)?,
+                                provenance: Provenance::RecoveredOcr,
+                                is_handwritten: false,
+                            }],
+                        },
+                        lines: Vec::new(),
+                    },
+                    BlockIr {
+                        reading_order: 1,
+                        bbox: NormalizedBBox::new(0.08, 0.42, 0.92, 0.65)?,
+                        confidence: Confidence::new(0.65)?,
+                        provenance: Provenance::InferredLayout,
+                        kind: BlockKind::Paragraph {
+                            spans: vec![TextSpan {
+                                text: "Dtadel apacit".to_string(),
+                                bbox: NormalizedBBox::new(0.08, 0.42, 0.92, 0.65)?,
+                                confidence: Confidence::new(0.65)?,
+                                provenance: Provenance::RecoveredOcr,
+                                is_handwritten: false,
+                            }],
+                        },
+                        lines: Vec::new(),
+                    },
+                    BlockIr {
+                        reading_order: 2,
+                        bbox: NormalizedBBox::new(0.08, 0.66, 0.92, 0.88)?,
+                        confidence: Confidence::new(0.68)?,
+                        provenance: Provenance::InferredLayout,
+                        kind: BlockKind::Paragraph {
+                            spans: vec![TextSpan {
+                                text: "Internet data fo cha ween training".to_string(),
+                                bbox: NormalizedBBox::new(0.08, 0.66, 0.92, 0.88)?,
+                                confidence: Confidence::new(0.68)?,
+                                provenance: Provenance::RecoveredOcr,
+                                is_handwritten: false,
+                            }],
+                        },
+                        lines: Vec::new(),
+                    },
+                ],
+            }],
+        };
+        let mut page5_quality = HashMap::new();
+        page5_quality.insert(PageIndex(0), (0.63f32, 2u32));
+        let warns_p5 = apply_clean_digital_quality_gate(
+            &mut page5_garbled_doc,
+            &sources,
+            &page5_quality,
+            &store,
+            &limits,
+            &cancel,
+        )?;
+        assert_eq!(
+            warns_p5.len(),
+            1,
+            "63% confidence + 2 abstained regions must trigger Clean Digital fallback"
+        );
+        assert!(matches!(
+            page5_garbled_doc.pages[0].blocks[0].kind,
+            BlockKind::Figure { .. }
+        ));
+
+        // Case 3: Complete page covering all 4 paragraphs -> MUST pass cleanly!
         let mut complete_doc = DocumentIr {
             schema_version: docintel_types::ir::CURRENT_IR_SCHEMA_VERSION,
             doc_id: DocumentId("qgate-complete".to_string()),
@@ -1306,6 +1423,7 @@ mod tests {
         let warns_ok = apply_clean_digital_quality_gate(
             &mut complete_doc,
             &sources,
+            &empty_quality,
             &store,
             &limits,
             &cancel,

@@ -643,6 +643,7 @@ pub fn detect_and_crop_page_diagrams_aligned(
             let w = bbox.width();
             let h = bbox.height();
             let is_edge_sliver = (w < 0.035 && h > 0.35)
+                || (w < 0.085 && h > w * 2.4)
                 || (h < 0.015 && w > 0.55)
                 || (h <= 0.05 && w >= 0.45 && (bbox.y0 >= 0.93 || bbox.y1 <= 0.07))
                 || (w <= 0.05 && h >= 0.45 && (bbox.x0 <= 0.07 || bbox.x1 >= 0.93));
