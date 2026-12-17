@@ -777,7 +777,11 @@ fn detect_header_footer_candidate(
     }
 
     let blk_h_pt = representative_span_height_pt(spans, page_height_pt);
-    let is_compact_font = blk_h_pt <= body_height_pt * 1.15;
+    let running_bar = looks_like_running_margin_bar(&text);
+    // Allow running book footers/headers (`"4 | Chapter 1..."`) up to `1.45x` body height
+    // because bottom-edge scan curvature can slightly inflate OCR box height.
+    let max_hf_ratio = if running_bar { 1.45 } else { 1.15 };
+    let is_compact_font = blk_h_pt <= body_height_pt * max_hf_ratio;
     if !is_compact_font {
         return None;
     }
@@ -787,7 +791,6 @@ fn detect_header_footer_candidate(
         .copied()
         .unwrap_or(0)
         >= 2;
-    let running_bar = looks_like_running_margin_bar(&text);
     let is_page_num = looks_like_page_number(&text) || running_bar;
 
     if blk.bbox.y1 <= config.header_band_max_y
@@ -1125,7 +1128,31 @@ fn should_merge_paragraphs(
         || (prev_lines.len() == 1 && prev.bbox.width() < 0.55))
         && ends_with_sentence_terminal(&prev_text);
 
-    !(next_indented || ended_short)
+    // Distinct full-width paragraphs separated by an inter-paragraph vertical gap
+    // (wider than the internal line-to-line gap inside `prev`) must stay separate.
+    let inter_paragraph_gap =
+        if ends_with_sentence_terminal(&prev_text) && !starts_with_lowercase_alpha(&next_text) {
+            let mut inner_gaps: Vec<f32> = prev_lines
+                .windows(2)
+                .filter_map(|pair| {
+                    let y1_a = pair[0].iter().map(|s| s.bbox.y1).fold(0.0f32, f32::max);
+                    let y0_b = pair[1].iter().map(|s| s.bbox.y0).fold(1.0f32, f32::min);
+                    let g = y0_b - y1_a;
+                    (g >= 0.0).then_some(g)
+                })
+                .collect();
+            if !inner_gaps.is_empty() {
+                inner_gaps.sort_by(f32::total_cmp);
+                let med_inner_gap = inner_gaps[inner_gaps.len() / 2];
+                gap > (med_inner_gap * 1.45).max(line_h_norm * 0.45)
+            } else {
+                gap > line_h_norm * 0.65
+            }
+        } else {
+            false
+        };
+
+    !(next_indented || ended_short || inter_paragraph_gap)
 }
 
 fn looks_like_leadin_item_text(text: &str) -> bool {
@@ -1546,6 +1573,7 @@ fn is_heading_candidate(
         || trimmed.chars().count() > config.max_heading_chars
         || is_caption_text(trimmed)
         || starts_with_list_definition_lead_in(trimmed)
+        || starts_with_lowercase_alpha(trimmed)
     {
         return false;
     }
@@ -1558,11 +1586,18 @@ fn is_heading_candidate(
     let ratio = h_pt / body_height_pt.max(1.0);
     let dotted = dotted_section_depth(trimmed);
     let all_caps = is_short_all_caps_heading(trimmed, words.len());
+    let is_question_heading = line_count == 1
+        && trimmed.ends_with('?')
+        && words.len() <= 12
+        && !has_internal_sentence_break(trimmed)
+        && trimmed.chars().next().is_some_and(|c| c.is_uppercase())
+        && (is_all_bold || ratio >= 1.05 || !has_list_neighbor);
 
-    // Sentences ending in period/question/exclamation (unless dotted section header),
+    // Sentences ending in period/exclamation (unless dotted section header or question heading),
     // multi-sentence blocks (internal ". Capital" breaks), and multi-word `"Term: Description..."`
     // lead-ins (especially near list items) are prose, never headings.
     if (ends_with_sentence_terminal(trimmed)
+        && !is_question_heading
         && dotted.is_none()
         && (ratio < 1.50 || words.len() > 8))
         || has_internal_sentence_break(trimmed)
@@ -1572,6 +1607,10 @@ fn is_heading_candidate(
             && (words.len() >= 6 || trimmed.contains(": ") || trimmed.ends_with('.')))
     {
         return false;
+    }
+
+    if is_question_heading {
+        return true;
     }
 
     // Dotted multi-level section headings (`1.1 Methods`, `2.3.1 Budget`) work even near body font size.

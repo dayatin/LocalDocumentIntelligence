@@ -56,7 +56,7 @@ mod tests {
     fn types_subsystem_is_offline_and_versioned() {
         let info = subsystem_info();
         assert_eq!(info.name, "docintel-types");
-        assert_eq!(info.version, "2.2.2");
+        assert_eq!(info.version, "2.2.3");
         assert!(!info.network_permitted);
     }
 }
