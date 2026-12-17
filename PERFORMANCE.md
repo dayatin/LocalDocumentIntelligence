@@ -120,3 +120,13 @@
 | **`camera_capture` (shaded vignette)** | `1.00` / `1.00` | `1.00` / `0.00 px` | `0.000` / `0.863` / `0.097` | `235.2` / `32.78 ms` | **PASS** |
 | **`low_quality_scan` (faded/low-contrast)** | `1.00` / `1.00` | `1.00` / `0.00 px` | `0.000` / `0.988` / `0.003` | `249.3` / `30.75 ms` | **PASS** |
 | **8-Genre Aggregate (`stage14_fidelity_bench`)** | **`1.00`** / **`1.00`** | **`1.0000`** / **`0.450 px < 2px`** | **`0.0058`** / **`0.9646`** / **`0.0242`** | **`646.17 ms` total / `23.12 MB` RSS (`<= 450 MB`)** | **PASS** |
+
+## Stage 18 351-Page Book, Tier-A MRC & OCR Pool Verification (`18.1.2` — 2026-12-17)
+
+> Measured after Stages 15–17 coordinate unification, body font quantization, CTC padding/spacing, and MRC separation via `cargo test -p docintel-core --test stage4_351p_book_acceptance --locked` and `cargo run --release --locked -p docintel-bench --example stage8_ocr_pool_bench` (Windows 11 x64, `14` logical cores).
+
+| Benchmark / Acceptance Gate | Measured Performance / Memory | Budget / Gate | Status |
+|---|---|---|---|
+| **351-Page Clean Digital Book E2E (`stage4_351p_book_acceptance`)** | **`81.38 MB`** Peak RSS, **`0`** full-page figure leaks across 351 pages | Peak RSS `<= 450 MB`, `0` figure leaks | **PASS** |
+| **351-Page Tier-A MRC (`EnhancedScanMrc`, `1` worker)** | **`74.91 MB`** Peak RSS across 351 pages, `1:1` PDFium text + clean `#FFFFFF` paper | Peak RSS `<= 450 MB` (`16.6%`) | **PASS** |
+| **24-Page A4 150 DPI OCR Pool (`stage8_ocr_pool_bench` `--release`)** | Seq `5445.80 ms` (`4.41 p/s`) → Par **`1283.54 ms` (`18.70 p/s`, `4.24x` speedup)**, Cache `1257.50 ms` (`24/24` hits), **`43.77 MB`** Peak RSS | Speedup `>= 2.00x`, Peak RSS `<= 450 MB` (`9.7%`) | **PASS** |

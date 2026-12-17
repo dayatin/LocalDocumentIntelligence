@@ -16,8 +16,8 @@ use docintel_core::ocr::{
     PaddleOcrEngine, PaddleOrtRuntimeLink, PageOcrResult, UncertaintyReport,
 };
 use docintel_core::pdf::{
-    build_searchable_pdf_from_rgb_pages, extract_page_text, PdfEngine, PdfiumEngine, RenderRequest,
-    SearchableRasterPage,
+    build_searchable_pdf_from_rgb_pages, extract_page_images, extract_page_text, PdfEngine,
+    PdfiumEngine, RenderRequest, SearchableRasterPage,
 };
 use docintel_core::reconstruct::{
     detect_and_crop_page_diagrams, emit_reconstructed_pdf, is_full_page_scan_bbox,
@@ -671,11 +671,110 @@ fn stage4_351_page_scanned_book_e2e_streams_clean_white_digital_pdf_within_tier_
     })?;
     assert!(html_text.starts_with("<!DOCTYPE html>") && html_text.contains("Generative"));
 
+    let mut full_page_figure_leaks = 0usize;
+    for p in 0..351_u32 {
+        let imgs = extract_page_images(&pdf_engine, &out_handle, PageIndex(p), &cancel)?;
+        for im in imgs {
+            if is_full_page_scan_bbox(&im.bbox) {
+                full_page_figure_leaks += 1;
+            }
+        }
+    }
+    assert_eq!(
+        full_page_figure_leaks, 0,
+        "detected {full_page_figure_leaks} full-page figure leaks across 351p Clean Digital PDF"
+    );
+
     if let Some(rss_bytes) = sample_process_rss_bytes() {
         let rss_mb = rss_bytes as f64 / (1024.0 * 1024.0);
+        eprintln!(
+            "[STAGE 18.1.2 351p CleanDigital RSS] {rss_mb:.2} MB (budget <= 450 MB, leaks=0)"
+        );
         assert!(
-            rss_mb < 450.0,
+            rss_mb <= 450.0,
             "351-page E2E peak RSS {rss_mb:.1} MB exceeded Tier A 450 MB cap"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn stage_18_1_2_tier_a_mrc_351_page_rss_and_zero_figure_leaks() -> DocIntelResult<()> {
+    let tmp = tempdir().map_err(|_| DocIntelError::IoFailure { code: "TMP".into() })?;
+    let book_pdf = tmp.path().join("scanned_351p_mrc_book.pdf");
+    let out_dir = tmp.path().join("mrc_351p_out");
+    fs::create_dir_all(&out_dir).map_err(|_| DocIntelError::IoFailure {
+        code: "MKDIR".into(),
+    })?;
+
+    let scan_variants: Vec<Vec<u8>> = (0..12_u32)
+        .map(|seed| build_book_scan_rgb(288, 396, seed))
+        .collect();
+    let pages: Vec<SearchableRasterPage<'_>> = (0..351)
+        .map(|idx| SearchableRasterPage {
+            rgb_bytes: &scan_variants[idx % scan_variants.len()],
+            width_px: 288,
+            height_px: 396,
+            dpi: 36.0,
+            words: &[],
+        })
+        .collect();
+    let pdf_bytes = build_searchable_pdf_from_rgb_pages(&pages, &CancelToken::new())?;
+    fs::write(&book_pdf, &pdf_bytes).map_err(|_| DocIntelError::IoFailure {
+        code: "WRITE_PDF".into(),
+    })?;
+
+    let limits = ResourceLimits::for_tier(DeviceTier::LowResourceMobile);
+    let cancel = CancelToken::new();
+    let mut profile = ProcessingProfile::clean_digital_book();
+    profile.render_dpi = 72;
+    profile.companion_formats.clear();
+
+    let mut req = PdfOcrRequest::new(book_pdf, out_dir).with_processing_profile(&profile);
+    req.mode = PdfOcrMode::FullDocument;
+    req.synthesis_mode = PdfSynthesisMode::EnhancedScanMrc;
+    req.max_render_side_px = Some(220);
+    req.worker_threads = 1;
+    req.device_tier_hint = Some(DeviceTier::LowResourceMobile);
+
+    let db = LocalDatabase::open_in_memory()?;
+    let ocr_engine = Book351OcrEngine::new();
+    let artifact = run_pdf_ocr_service(&req, &ocr_engine, Some(&db), &limits, &cancel, |_| {})?;
+
+    assert_eq!(artifact.total_source_pages, 351);
+    assert_eq!(artifact.output_page_count, 351);
+    assert_eq!(artifact.scanned_pages_ocred, 351);
+    assert!(artifact.validation.as_ref().is_some_and(|v| v.passed));
+
+    let pdf_engine = PdfiumEngine::discover()?;
+    let out_handle = pdf_engine.open(&artifact.searchable_pdf_path, &limits)?;
+    assert_eq!(pdf_engine.page_count(&out_handle)?, 351);
+    for check_page in [0_u32, 175, 350] {
+        let extracted =
+            extract_page_text(&pdf_engine, &out_handle, PageIndex(check_page), &cancel)?;
+        assert!(
+            extracted.full_text.contains("Generative"),
+            "Tier A MRC 351p PDF page {check_page} lost searchable text: {:?}",
+            extracted.full_text
+        );
+        let bmp = pdf_engine.render_page(
+            &out_handle,
+            &RenderRequest::at_dpi(PageIndex(check_page), 72),
+            &cancel,
+        )?;
+        let (luma, white) = rgba_white_paper_stats(&bmp.pixels_rgba);
+        assert!(
+            luma >= 235.0 && white >= 0.78,
+            "Tier A MRC 351p PDF page {check_page} lost clean paper restoration: luma={luma:.1}, white={white:.3}"
+        );
+    }
+
+    if let Some(rss_bytes) = sample_process_rss_bytes() {
+        let rss_mb = rss_bytes as f64 / (1024.0 * 1024.0);
+        eprintln!("[STAGE 18.1.2 351p Tier-A MRC RSS] {rss_mb:.2} MB (budget <= 450 MB)");
+        assert!(
+            rss_mb <= 450.0,
+            "351-page Tier A MRC peak RSS {rss_mb:.1} MB exceeded 450 MB cap"
         );
     }
     Ok(())
