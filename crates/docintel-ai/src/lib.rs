@@ -38,9 +38,10 @@ pub use intelligence::{
     InferenceBackendMode, OnnxDocumentModelsSpec, SummarySentence,
 };
 pub use model_selector::{
-    default_max_loaded_sessions, estimate_onnx_runtime_ram_mb, recommend_model_tier,
-    select_adaptive_model_candidate, tier_distance_score, tier_priority_order, AdaptiveModelPolicy,
-    AdaptiveSelectionDecision, ModelFootprintSpec,
+    default_max_loaded_sessions, estimate_onnx_runtime_ram_mb, plan_specialized_document_models,
+    recommend_model_tier, select_adaptive_model_candidate, tier_distance_score,
+    tier_priority_order, AdaptiveModelPolicy, AdaptiveSelectionDecision, DocumentComplexityHint,
+    InstalledSpecializedCapabilities, ModelFootprintSpec, SpecializedPipelinePlan,
 };
 pub use pruning::{
     build_ort_pruning_report, export_ort_pruning_config, inspect_onnx_bytes, inspect_onnx_file,

@@ -4823,6 +4823,12 @@ impl From<FfiProcessingProfile> for ProcessingProfile {
             preserve_color_regions: p.preserve_color_regions,
             adaptive_threshold: p.adaptive_threshold,
             output_mode: p.output_mode.into(),
+            reconstruction_strategy: match p.preset {
+                FfiProcessingPresetKind::ArchivalHighAccuracy => {
+                    docintel_types::ReconstructionStrategy::FidelityFirst
+                }
+                _ => docintel_types::ReconstructionStrategy::BalancedReconstruction,
+            },
             companion_formats: p.companion_formats.into_iter().map(Into::into).collect(),
             combine_images_into_pdf: p.combine_images_into_pdf,
             compression: p.compression.into(),
@@ -6999,6 +7005,7 @@ fn to_run_config(
         emit_outlines: options.emit_outlines,
         uncertainty_threshold: options.uncertainty_threshold,
         render_dpi: u16::try_from(options.render_dpi.clamp(72, 300)).unwrap_or(150),
+        strategy: docintel_types::ReconstructionStrategy::BalancedReconstruction,
     }
 }
 

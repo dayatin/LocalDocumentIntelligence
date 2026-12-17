@@ -420,6 +420,65 @@ pub fn discover_installed_layout_model_onnx(catalog: &crate::LocalModelCatalog) 
     discover_installed_layout_model_spec(catalog).map(|s| s.onnx_path)
 }
 
+/// Complete inventory of verified permissive local specialized AI models currently installed
+/// in [`crate::LocalModelCatalog`] (`OCR`, `PP-DocLayout`/`DocLayout-YOLO`, table structure
+/// `SLANet`/`PP-Structure`, and document unwarping `UVDoc`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InstalledSpecializedModelInventory {
+    /// Number of verified OCR bundle packages installed.
+    pub ocr_bundle_count: usize,
+    /// Optional verified document layout ONNX detector (`PP-DocLayout` / `DocLayout-YOLO`).
+    pub layout_model: Option<InstalledLayoutModelSpec>,
+    /// Optional verified table structure ONNX model (`slanet.onnx` / `table_structure.onnx`).
+    pub table_structure_onnx: Option<PathBuf>,
+    /// Optional verified page unwarping ONNX model (`uvdoc.onnx` / `unwarp.onnx`).
+    pub unwarp_onnx: Option<PathBuf>,
+}
+
+/// Scans `catalog` for all verified permissive (`Apache-2.0`/`MIT`) specialized local ONNX models
+/// without performing any network activity.
+#[must_use]
+pub fn discover_installed_specialized_models(
+    catalog: &crate::LocalModelCatalog,
+) -> InstalledSpecializedModelInventory {
+    let mut inv = InstalledSpecializedModelInventory {
+        layout_model: discover_installed_layout_model_spec(catalog),
+        ..InstalledSpecializedModelInventory::default()
+    };
+    let Ok(packages) = catalog.list_installed() else {
+        return inv;
+    };
+    for pkg in packages {
+        if validate_permissive_license(&pkg.package_id, &pkg.license).is_err()
+            || !pkg.install_dir.is_dir()
+        {
+            continue;
+        }
+        if pkg.kind == ModelPackageKind::OcrBundle {
+            inv.ocr_bundle_count = inv.ocr_bundle_count.saturating_add(1);
+            continue;
+        }
+        for name in [
+            "slanet.onnx",
+            "slanet_plus.onnx",
+            "pp_structure_table.onnx",
+            "table_structure.onnx",
+        ] {
+            let cand = pkg.install_dir.join(name);
+            if inv.table_structure_onnx.is_none() && cand.is_file() {
+                inv.table_structure_onnx = Some(cand);
+            }
+        }
+        for name in ["uvdoc.onnx", "doc_unwarp.onnx", "unwarp.onnx"] {
+            let cand = pkg.install_dir.join(name);
+            if inv.unwarp_onnx.is_none() && cand.is_file() {
+                inv.unwarp_onnx = Some(cand);
+            }
+        }
+    }
+    inv
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -312,22 +312,54 @@ pub fn extract_dbnet_regions(
     }
 
     regions = apply_dbnet_iou_nms(regions, config.nms_iou_threshold);
-
-    // Sort top-to-bottom in reading bands, left-to-right within the same line band.
-    regions.sort_by(|a, b| {
-        let ay = (a.bbox.y0 + a.bbox.y1) * 0.5;
-        let by = (b.bbox.y0 + b.bbox.y1) * 0.5;
-        let row_a = (ay / 0.02).round() as i32;
-        let row_b = (by / 0.02).round() as i32;
-        row_a
-            .cmp(&row_b)
-            .then_with(|| a.bbox.x0.total_cmp(&b.bbox.x0))
-    });
+    sort_regions_reading_order(&mut regions);
 
     if regions.len() > config.max_candidates {
         regions.truncate(config.max_candidates);
     }
     Ok(regions)
+}
+
+/// Sorts detected text regions in true top-to-bottom, left-to-right reading order without
+/// fixed `0.02`-band quantization glitches that swap left/right halves of slightly tilted lines.
+fn sort_regions_reading_order(regions: &mut [DetectedTextRegion]) {
+    if regions.len() < 2 {
+        return;
+    }
+    // Initial sort by top-to-bottom vertical center.
+    regions.sort_by(|a, b| {
+        let ay = (a.bbox.y0 + a.bbox.y1) * 0.5;
+        let by = (b.bbox.y0 + b.bbox.y1) * 0.5;
+        ay.total_cmp(&by)
+            .then_with(|| a.bbox.x0.total_cmp(&b.bbox.x0))
+    });
+    // Group into same-baseline bands whenever vertical overlap >= 45% of min height
+    // or center distance <= 0.50 * min height, then sort each band strictly left-to-right.
+    let mut i = 0usize;
+    while i < regions.len() {
+        let mut band_y0 = regions[i].bbox.y0;
+        let mut band_y1 = regions[i].bbox.y1;
+        let mut j = i + 1;
+        while j < regions.len() {
+            let bh = (band_y1 - band_y0).max(1e-4);
+            let rh = regions[j].bbox.height().max(1e-4);
+            let min_h = bh.min(rh);
+            let y_ov = (band_y1.min(regions[j].bbox.y1) - band_y0.max(regions[j].bbox.y0)).max(0.0);
+            let band_cy = (band_y0 + band_y1) * 0.5;
+            let reg_cy = (regions[j].bbox.y0 + regions[j].bbox.y1) * 0.5;
+            if y_ov / min_h >= 0.45 || (reg_cy - band_cy).abs() <= min_h * 0.50 {
+                band_y0 = band_y0.min(regions[j].bbox.y0);
+                band_y1 = band_y1.max(regions[j].bbox.y1);
+                j += 1;
+            } else {
+                break;
+            }
+        }
+        if j - i > 1 {
+            regions[i..j].sort_by(|a, b| a.bbox.x0.total_cmp(&b.bbox.x0));
+        }
+        i = j;
+    }
 }
 
 /// Applies non-maximum suppression over DBNet candidate regions using bounding-box `IoU`
@@ -457,7 +489,8 @@ pub fn split_multiline_dbnet_regions(
                                 y1: usize,
                                 ink_thresh: u8,
                                 max_single_h: usize,
-                                min_band_h: usize|
+                                min_band_h: usize,
+                                max_valley_ratio: f32|
      -> Option<(Vec<(usize, usize)>, f32)> {
         let sw = sx1.saturating_sub(sx0);
         let ch = y1.saturating_sub(y0);
@@ -483,7 +516,7 @@ pub fn split_multiline_dbnet_regions(
             return None;
         }
 
-        let active_thresh = (peak_ink * 0.14).max(0.008);
+        let active_thresh = (peak_ink * 0.16).max(0.008);
         let mut raw_bands: Vec<(usize, usize)> = Vec::new();
         let mut in_band = false;
         let mut b_start = 0usize;
@@ -531,12 +564,91 @@ pub fn split_multiline_dbnet_regions(
                 .copied()
                 .fold(f32::INFINITY, f32::min);
             let ratio = min_valley / peak_ink.max(1e-5);
-            if ratio > 0.26 {
+            if ratio > max_valley_ratio {
                 return None;
             }
             worst_valley_ratio = worst_valley_ratio.max(ratio);
         }
         Some((bands, worst_valley_ratio))
+    };
+
+    // Fallback valley-minima splitter for stubborn 2-4 line dense boxes where ascenders/descenders
+    // or mild curvature keep inter-line ink slightly above `active_thresh`.
+    let find_valley_minima_bands = |sx0: usize,
+                                    sx1: usize,
+                                    y0: usize,
+                                    y1: usize,
+                                    ink_thresh: u8,
+                                    est_line_h: f32,
+                                    min_band_h: usize|
+     -> Option<Vec<(usize, usize)>> {
+        let sw = sx1.saturating_sub(sx0);
+        let ch = y1.saturating_sub(y0);
+        if sw < 12 || (ch as f32) < est_line_h * 1.75 {
+            return None;
+        }
+        let expected_lines = ((ch as f32) / est_line_h).round().clamp(2.0, 12.0) as usize;
+        let mut row_ink = vec![0.0f32; ch];
+        let mut peak_ink = 0.0f32;
+        for (ry, y) in (y0..y1).enumerate() {
+            let mut dark = 0u32;
+            for x in sx0..sx1 {
+                if pixel_luma(x, y) < ink_thresh {
+                    dark += 1;
+                }
+            }
+            let frac = dark as f32 / sw as f32;
+            row_ink[ry] = frac;
+            if frac > peak_ink {
+                peak_ink = frac;
+            }
+        }
+        if peak_ink < 0.02 {
+            return None;
+        }
+        // 3-row box smooth to suppress 1px grain while preserving inter-line valleys.
+        let mut smooth = vec![0.0f32; ch];
+        for ry in 0..ch {
+            let a = row_ink[ry.saturating_sub(1)];
+            let b = row_ink[ry];
+            let c = row_ink[(ry + 1).min(ch - 1)];
+            smooth[ry] = (a + 2.0 * b + c) * 0.25;
+        }
+        let step = (ch as f32) / (expected_lines as f32);
+        let search_rad = (step * 0.32).max(3.0) as usize;
+        let mut cuts: Vec<usize> = Vec::with_capacity(expected_lines - 1);
+        for k in 1..expected_lines {
+            let target = (k as f32 * step).round() as usize;
+            let lo = target.saturating_sub(search_rad).max(min_band_h);
+            let hi = (target + search_rad).min(ch.saturating_sub(min_band_h + 1));
+            if lo >= hi {
+                return None;
+            }
+            let mut best_y = lo;
+            let mut best_val = f32::INFINITY;
+            for (ry, &val) in smooth.iter().enumerate().take(hi + 1).skip(lo) {
+                if val < best_val {
+                    best_val = val;
+                    best_y = ry;
+                }
+            }
+            if best_val / peak_ink > 0.28 {
+                return None;
+            }
+            cuts.push(best_y);
+        }
+        let mut bands = Vec::with_capacity(expected_lines);
+        let mut start = 0usize;
+        for cut in cuts {
+            if cut > start + min_band_h {
+                bands.push((start, cut.saturating_sub(1)));
+            }
+            start = (cut + 1).min(ch - 1);
+        }
+        if ch > start + min_band_h {
+            bands.push((start, ch - 1));
+        }
+        (bands.len() >= 2).then_some(bands)
     };
 
     let mut split_any = false;
@@ -595,22 +707,35 @@ pub fn split_multiline_dbnet_regions(
         let min_band_h = ((median_h_px * 0.32).round() as usize).max(4);
 
         // Try full-width horizontal projection first; if slight page curvature/skew bridged
-        // the full-width valley, fall back to 3 horizontal strips (left/middle/right) where
-        // local tilt is < 1px.
+        // the full-width valley, probe 5 narrow horizontal strips (20% width each) and track
+        // cross-strip vertical slope `dy/dx` so split quads follow tilted/curved book lines
+        // without slicing diagonally through adjacent lines.
+        let mut band_slope_dy_per_px = 0.0f32;
+        let mut band_anchor_x = (x0 + x1) as f32 * 0.5;
         let chosen_bands =
-            find_bands_in_xrange(x0, x1, y0, y1, ink_thresh, max_single_h, min_band_h)
+            find_bands_in_xrange(x0, x1, y0, y1, ink_thresh, max_single_h, min_band_h, 0.26)
                 .map(|(b, _)| b)
                 .or_else(|| {
                     if crop_w < 48 {
                         return None;
                     }
-                    let strips = [
-                        (x0, x0 + (crop_w * 2) / 5),
-                        (x0 + (crop_w * 3) / 10, x0 + (crop_w * 7) / 10),
-                        (x0 + (crop_w * 3) / 5, x1),
-                    ];
-                    let mut best: Option<(Vec<(usize, usize)>, f32)> = None;
-                    for (sx0, sx1) in strips {
+                    type StripBandResult = (f32, Vec<(usize, usize)>, f32);
+                    let num_strips = if crop_w >= 260 { 5usize } else { 3usize };
+                    let mut strip_results: Vec<StripBandResult> = Vec::new();
+                    for si in 0..num_strips {
+                        let (sx0, sx1) = if num_strips == 5 {
+                            (x0 + (crop_w * si) / 5, x0 + (crop_w * (si + 1)) / 5)
+                        } else {
+                            match si {
+                                0 => (x0, x0 + (crop_w * 2) / 5),
+                                1 => (x0 + (crop_w * 3) / 10, x0 + (crop_w * 7) / 10),
+                                _ => (x0 + (crop_w * 3) / 5, x1),
+                            }
+                        };
+                        if sx1.saturating_sub(sx0) < 32 {
+                            continue;
+                        }
+                        let scx = (sx0 + sx1) as f32 * 0.5;
                         if let Some((b, v_ratio)) = find_bands_in_xrange(
                             sx0,
                             sx1,
@@ -619,15 +744,71 @@ pub fn split_multiline_dbnet_regions(
                             ink_thresh,
                             max_single_h,
                             min_band_h,
+                            0.28,
                         ) {
-                            if best.as_ref().is_none_or(|(bb, bv)| {
-                                b.len() > bb.len() || (b.len() == bb.len() && v_ratio < *bv)
-                            }) {
-                                best = Some((b, v_ratio));
+                            strip_results.push((scx, b, v_ratio));
+                        }
+                    }
+                    // Require at least 2 strips to agree on >= 2 bands when splitting small/medium boxes
+                    // (prevents a single hollow glyph like 'o'/'0' in one strip from splitting a 1-line word).
+                    if strip_results.len() < 2 && regions.len() < 4 {
+                        strip_results.clear();
+                    }
+                    if strip_results.is_empty()
+                        && regions.len() >= 4
+                        && (crop_h as f32) >= median_h_px * 2.05
+                    {
+                        // Last resort for clearly multi-line dense blobs (>= 2.05x body median height):
+                        // local-minimum valley search across left, center, and right strips.
+                        let est_h = median_h_px.max(10.0);
+                        let strips = [
+                            (x0, x0 + crop_w / 3),
+                            (x0 + crop_w / 3, x0 + (crop_w * 2) / 3),
+                            (x0 + (crop_w * 2) / 3, x1),
+                        ];
+                        for (sx0, sx1) in strips {
+                            if let Some(b) = find_valley_minima_bands(
+                                sx0, sx1, y0, y1, ink_thresh, est_h, min_band_h,
+                            ) {
+                                strip_results.push(((sx0 + sx1) as f32 * 0.5, b, 0.28));
                             }
                         }
                     }
-                    best.map(|(b, _)| b)
+                    if strip_results.is_empty() {
+                        return None;
+                    }
+                    // Pick the cleanest strip (preferring highest consistent band count, then lowest valley ratio).
+                    let best_idx = strip_results
+                        .iter()
+                        .enumerate()
+                        .max_by(|(_, a), (_, b)| {
+                            a.1.len().cmp(&b.1.len()).then_with(|| b.2.total_cmp(&a.2))
+                        })
+                        .map(|(i, _)| i)?;
+                    let target_len = strip_results[best_idx].1.len();
+                    let same_len: Vec<&StripBandResult> = strip_results
+                        .iter()
+                        .filter(|s| s.1.len() == target_len)
+                        .collect();
+                    if same_len.len() >= 2 && crop_w >= 120 {
+                        let first = same_len[0];
+                        let last = same_len[same_len.len() - 1];
+                        let dx = (last.0 - first.0).max(1.0);
+                        let mut sum_dy = 0.0f32;
+                        for k in 0..target_len {
+                            let c0 = (first.1[k].0 + first.1[k].1) as f32 * 0.5;
+                            let c1 = (last.1[k].0 + last.1[k].1) as f32 * 0.5;
+                            sum_dy += c1 - c0;
+                        }
+                        let avg_dy = sum_dy / (target_len as f32);
+                        if avg_dy.abs() >= 2.0 {
+                            // Clamp slope to +-2.2 degrees so tilted book lines track cleanly
+                            // without inflating axis-aligned box heights.
+                            band_slope_dy_per_px = (avg_dy / dx).clamp(-0.038, 0.038);
+                        }
+                    }
+                    band_anchor_x = strip_results[best_idx].0;
+                    Some(strip_results[best_idx].1.clone())
                 });
 
         let Some(bands) = chosen_bands else {
@@ -650,18 +831,23 @@ pub fn split_multiline_dbnet_regions(
             } else {
                 (bands[bi + 1].0.saturating_sub(be + 1) / 2).min(2)
             };
-            let abs_y0 = (y0 + bs.saturating_sub(pad_up)).min(img_h.saturating_sub(1));
-            let abs_y1 = (y0 + be + 1 + pad_dn).clamp(abs_y0 + 1, img_h);
+            let abs_y0_anchor = (y0 + bs.saturating_sub(pad_up)) as f32;
+            let abs_y1_anchor = (y0 + be + 1 + pad_dn).min(img_h) as f32;
 
-            // Tighten horizontal extent for this specific split line so short tail lines
-            // (e.g. "functions [2].") get an accurate width rather than spanning the full paragraph.
+            // Tighten horizontal extent along the slanted band so short tail lines
+            // get an accurate width without clipping slanted ends.
             let mut lx0 = x1;
             let mut lx1 = x0;
-            for y in (y0 + bs)..=(y0 + be) {
-                for x in x0..x1 {
+            for x in x0..x1 {
+                let dy = ((x as f32 - band_anchor_x) * band_slope_dy_per_px).round() as isize;
+                let sy0 = ((y0 + bs) as isize + dy).clamp(0, img_h as isize - 1) as usize;
+                let sy1 =
+                    ((y0 + be) as isize + dy).clamp(sy0 as isize, img_h as isize - 1) as usize;
+                for y in sy0..=sy1 {
                     if pixel_luma(x, y) < ink_thresh {
                         lx0 = lx0.min(x);
                         lx1 = lx1.max(x + 1);
+                        break;
                     }
                 }
             }
@@ -671,21 +857,34 @@ pub fn split_multiline_dbnet_regions(
                 (x0, x1)
             };
 
+            let dy_left = (final_x0 as f32 - band_anchor_x) * band_slope_dy_per_px;
+            let dy_right = (final_x1 as f32 - band_anchor_x) * band_slope_dy_per_px;
+            let tl_y = ((abs_y0_anchor + dy_left) * h_inv).clamp(0.0, 0.999);
+            let tr_y = ((abs_y0_anchor + dy_right) * h_inv).clamp(0.0, 0.999);
+            let br_y = ((abs_y1_anchor + dy_right) * h_inv).clamp(tr_y + 1e-4, 1.0);
+            let bl_y = ((abs_y1_anchor + dy_left) * h_inv).clamp(tl_y + 1e-4, 1.0);
+
             let nx0 = (final_x0 as f32 * w_inv).clamp(0.0, 0.999);
-            let ny0 = (abs_y0 as f32 * h_inv).clamp(0.0, 0.999);
             let nx1 = (final_x1 as f32 * w_inv).clamp(nx0 + 1e-4, 1.0);
-            let ny1 = (abs_y1 as f32 * h_inv).clamp(ny0 + 1e-4, 1.0);
+            // Keep `bbox` height anchored to the true line height (centered at the quad midpoint)
+            // so mild page tilt stored in `quad` does not inflate `bbox.height()` and poison
+            // downstream typography/heading size estimation.
+            let mid_y0 = (tl_y + tr_y) * 0.5;
+            let mid_y1 = (bl_y + br_y) * 0.5;
+            let ny0 = mid_y0.clamp(0.0, 0.999);
+            let ny1 = mid_y1.clamp(ny0 + 1e-4, 1.0);
+            let quad_angle = band_slope_dy_per_px.atan().to_degrees();
             if let Ok(sub_bbox) = NormalizedBBox::new(nx0, ny0, nx1, ny1) {
                 out.push(DetectedTextRegion {
                     bbox: sub_bbox,
                     quad: [
-                        Point2f { x: nx0, y: ny0 },
-                        Point2f { x: nx1, y: ny0 },
-                        Point2f { x: nx1, y: ny1 },
-                        Point2f { x: nx0, y: ny1 },
+                        Point2f { x: nx0, y: tl_y },
+                        Point2f { x: nx1, y: tr_y },
+                        Point2f { x: nx1, y: br_y },
+                        Point2f { x: nx0, y: bl_y },
                     ],
                     score: reg.score,
-                    angle_deg: reg.angle_deg,
+                    angle_deg: quad_angle,
                 });
             }
         }
@@ -696,15 +895,7 @@ pub fn split_multiline_dbnet_regions(
     }
 
     let mut deduped = apply_dbnet_iou_nms(out, nms_iou_threshold);
-    deduped.sort_by(|a, b| {
-        let ay = (a.bbox.y0 + a.bbox.y1) * 0.5;
-        let by = (b.bbox.y0 + b.bbox.y1) * 0.5;
-        let row_a = (ay / 0.015).round() as i32;
-        let row_b = (by / 0.015).round() as i32;
-        row_a
-            .cmp(&row_b)
-            .then_with(|| a.bbox.x0.total_cmp(&b.bbox.x0))
-    });
+    sort_regions_reading_order(&mut deduped);
     deduped
 }
 

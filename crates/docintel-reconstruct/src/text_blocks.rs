@@ -778,9 +778,9 @@ fn detect_header_footer_candidate(
 
     let blk_h_pt = representative_span_height_pt(spans, page_height_pt);
     let running_bar = looks_like_running_margin_bar(&text);
-    // Allow running book footers/headers (`"4 | Chapter 1..."`) up to `1.45x` body height
+    // Allow running book footers/headers (`"4 | Chapter 1..."`) up to `2.20x` body height
     // because bottom-edge scan curvature can slightly inflate OCR box height.
-    let max_hf_ratio = if running_bar { 1.45 } else { 1.15 };
+    let max_hf_ratio = if running_bar { 2.20 } else { 1.15 };
     let is_compact_font = blk_h_pt <= body_height_pt * max_hf_ratio;
     if !is_compact_font {
         return None;
@@ -1523,13 +1523,44 @@ fn should_demote_false_heading(text: &str, has_list_neighbor: bool) -> bool {
     if trimmed.is_empty() {
         return true;
     }
-    let words = trimmed.split_whitespace().count();
+    let words_vec: Vec<&str> = trimmed.split_whitespace().collect();
+    let words = words_vec.len();
     let dotted = dotted_section_depth(trimmed);
+    let dangling_prose_tail = words >= 6
+        && words_vec.last().is_some_and(|w| {
+            let clean = w
+                .trim_matches(|c: char| !c.is_alphabetic())
+                .to_ascii_lowercase();
+            matches!(
+                clean.as_str(),
+                "a" | "an"
+                    | "and"
+                    | "are"
+                    | "as"
+                    | "at"
+                    | "by"
+                    | "for"
+                    | "from"
+                    | "in"
+                    | "is"
+                    | "of"
+                    | "on"
+                    | "or"
+                    | "that"
+                    | "the"
+                    | "to"
+                    | "which"
+                    | "with"
+            )
+        });
     starts_with_lowercase_alpha(trimmed)
         || looks_like_running_margin_bar(trimmed)
         || is_caption_text(trimmed)
         || starts_with_list_definition_lead_in(trimmed)
         || has_internal_sentence_break(trimmed)
+        || trimmed.ends_with(',')
+        || dangling_prose_tail
+        || (words >= 12 && dotted.is_none() && !trimmed.ends_with('?'))
         || (ends_with_sentence_terminal(trimmed)
             && !trimmed.ends_with('?')
             && dotted.is_none()
