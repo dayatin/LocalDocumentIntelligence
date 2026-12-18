@@ -296,12 +296,13 @@ pub fn resolve_block_ir_line_runs(
         }
         let line_runs = match &blk.kind {
             BlockKind::Heading { level, .. } => {
+                let heading_is_bold = pres.runs.first().map(|r| r.is_bold).unwrap_or(true);
                 let italic_h6 = *level >= 6 || pres.base_role.is_italic();
-                let h_role = pres.base_role.with_style(true, italic_h6);
+                let h_role = pres.base_role.with_style(heading_is_bold, italic_h6);
                 vec![InlineTextRun {
                     text: trimmed.to_string(),
                     role: h_role,
-                    is_bold: true,
+                    is_bold: heading_is_bold,
                     is_italic: italic_h6,
                     is_monospace: h_role.generic_family() == FontGenericFamily::Monospace,
                     is_underline: false,
@@ -415,23 +416,31 @@ fn resolve_block_presentation_with_text(
         BlockKind::Heading { level, .. } => {
             let lvl = (*level).clamp(1, 6);
             let italic_h6 = lvl >= 6;
-            base_role = base_role.with_style(true, italic_h6 || base_role.is_italic());
+            let guarded_heading = typo.is_some_and(|t| {
+                !t.block_style.is_bold && (t.block_style.font_size_pt - body_base).abs() <= 0.5
+            });
+            let heading_is_bold = !guarded_heading;
+            base_role = base_role.with_style(heading_is_bold, italic_h6 || base_role.is_italic());
             let scale_pt = heading_font_size_pt(lvl, body_base);
             let tier_floor = if lvl <= 3 {
                 scale_pt.max(body_base * 1.16)
             } else {
                 scale_pt
             };
-            let font_size_pt = typo
-                .map(|t| t.block_style.font_size_pt)
-                .map(|sz| {
-                    if lvl <= 3 {
-                        sz.max(tier_floor)
-                    } else {
-                        scale_pt
-                    }
-                })
-                .unwrap_or(tier_floor);
+            let font_size_pt = if guarded_heading {
+                typo.map(|t| t.block_style.font_size_pt)
+                    .unwrap_or(body_base)
+            } else {
+                typo.map(|t| t.block_style.font_size_pt)
+                    .map(|sz| {
+                        if lvl <= 3 {
+                            sz.max(tier_floor)
+                        } else {
+                            scale_pt
+                        }
+                    })
+                    .unwrap_or(tier_floor)
+            };
             let text = if plain_override.is_empty() {
                 extract_block_plain_text(kind)
             } else {
@@ -443,11 +452,15 @@ fn resolve_block_presentation_with_text(
                 vec![InlineTextRun {
                     text,
                     role: base_role,
-                    is_bold: true,
+                    is_bold: heading_is_bold,
                     is_italic: italic_h6 || base_role.is_italic(),
                     is_monospace: base_role.generic_family() == FontGenericFamily::Monospace,
                     is_underline: false,
-                    color_rgb: INK_HEADING,
+                    color_rgb: if guarded_heading {
+                        INK_BODY
+                    } else {
+                        INK_HEADING
+                    },
                 }]
             };
             ResolvedBlockPresentation {
@@ -480,14 +493,27 @@ fn resolve_block_presentation_with_text(
             let raw_content = parsed
                 .map(|m| m.content_text)
                 .unwrap_or_else(|| plain.trim().to_string());
-            // Strip stray OCR bullet-confusion leading punctuation (`. `, `: `, `· `) after list marker.
-            let content = raw_content
-                .strip_prefix(". ")
-                .or_else(|| raw_content.strip_prefix(": "))
-                .or_else(|| raw_content.strip_prefix("· "))
-                .map(|s| s.trim_start().to_string())
-                .filter(|s| !s.is_empty())
-                .unwrap_or(raw_content);
+            // Strip up to 2 stray OCR bullet-confusion leading punctuation chars (`:`, `;`, `.`, `-`, `·`) after list marker.
+            let mut stripped_slice = raw_content.trim_start();
+            for _ in 0..2 {
+                if let Some(ch) = stripped_slice.chars().next() {
+                    if matches!(ch, ':' | ';' | '.' | '-' | '·') {
+                        let cand = stripped_slice[ch.len_utf8()..].trim_start();
+                        if !cand.is_empty()
+                            && cand.chars().next().is_some_and(|c| c.is_alphanumeric())
+                        {
+                            stripped_slice = cand;
+                            continue;
+                        }
+                    }
+                }
+                break;
+            }
+            let content = if stripped_slice.is_empty() {
+                raw_content
+            } else {
+                stripped_slice.to_string()
+            };
             let body_role = base_role.with_style(false, base_role.is_italic());
             let font_size_pt = typo
                 .map(|t| t.block_style.font_size_pt)
@@ -1857,13 +1883,15 @@ pub fn estimate_document_typography(
         cancel.check("typography_estimate_page")?;
         let native_page = native_by_page.get(&page.index.0).copied();
 
-        for blk in &page.blocks {
+        for (blk_idx, blk) in page.blocks.iter().enumerate() {
+            let guarded_false_heading = is_guarded_false_heading(Some(page), Some(blk_idx), blk);
             let block_style = resolve_block_style(
                 blk,
                 page.height_pt,
                 page_body_pt,
                 page_median_line_pt,
                 native_page,
+                guarded_false_heading,
             )?;
             let plain_text = extract_block_ir_plain_text(blk);
             let asset = catalog.resolve_for_style(&block_style);
@@ -1937,12 +1965,47 @@ pub fn estimate_document_typography(
     })
 }
 
+fn is_guarded_false_heading(page: Option<&PageIr>, idx: Option<usize>, blk: &BlockIr) -> bool {
+    if !matches!(blk.kind, BlockKind::Heading { .. })
+        || blk.provenance == Provenance::RecoveredDirect
+    {
+        return false;
+    }
+    if blk.confidence.value() < 0.80
+        || blk.lines.iter().any(|l| {
+            l.confidence.value() < 0.80
+                || l.spans
+                    .iter()
+                    .any(|s| s.confidence.value() < 0.80 || s.is_handwritten)
+        })
+        || block_spans(blk)
+            .iter()
+            .any(|s| s.confidence.value() < 0.80 || s.is_handwritten)
+    {
+        return true;
+    }
+    if let (Some(p), Some(i)) = (page, idx) {
+        if i > 0 && i + 1 < p.blocks.len() {
+            let prev = &p.blocks[i - 1];
+            let next = &p.blocks[i + 1];
+            if matches!(prev.kind, BlockKind::ListItem { .. })
+                && matches!(next.kind, BlockKind::ListItem { .. })
+                && (prev.bbox.x0 - next.bbox.x0).abs() <= 0.045
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn resolve_block_style(
     blk: &BlockIr,
     page_height_pt: f32,
     page_body_font_size_pt: f32,
     page_median_line_pt: f32,
     native_page: Option<&ExtractedPageText>,
+    guarded_false_heading: bool,
 ) -> DocIntelResult<FontStyleSpec> {
     // 1. Check matching native PDF span metadata when block or child spans trace to RecoveredDirect.
     if let Some(np) = native_page {
@@ -1953,6 +2016,7 @@ fn resolve_block_style(
                     page_height_pt,
                     page_body_font_size_pt,
                     page_median_line_pt,
+                    guarded_false_heading,
                 )
             });
             return parse_pdf_font_descriptor(
@@ -1970,6 +2034,7 @@ fn resolve_block_style(
         page_height_pt,
         page_body_font_size_pt,
         page_median_line_pt,
+        guarded_false_heading,
     );
     let is_formula = matches!(blk.kind, BlockKind::Formula { .. });
     let text = crate::text_blocks::extract_block_plain_text(&blk.kind);
@@ -1981,18 +2046,22 @@ fn resolve_block_style(
         FontGenericFamily::SansSerif
     };
 
-    let (is_bold, weight_class) = match &blk.kind {
-        BlockKind::Heading { level, .. } => {
-            if *level <= 3 {
-                (true, 700)
-            } else {
-                (true, 600)
+    let (is_bold, weight_class) = if guarded_false_heading {
+        (false, 400)
+    } else {
+        match &blk.kind {
+            BlockKind::Heading { level, .. } => {
+                if *level <= 3 {
+                    (true, 700)
+                } else {
+                    (true, 600)
+                }
             }
-        }
-        BlockKind::Paragraph { .. } | BlockKind::ListItem { .. } => (false, 400),
-        _ => {
-            let scaled_bold = size_pt >= page_body_font_size_pt * 1.18;
-            (scaled_bold, if scaled_bold { 700 } else { 400 })
+            BlockKind::Paragraph { .. } | BlockKind::ListItem { .. } => (false, 400),
+            _ => {
+                let scaled_bold = size_pt >= page_body_font_size_pt * 1.18;
+                (scaled_bold, if scaled_bold { 700 } else { 400 })
+            }
         }
     };
 
@@ -2340,7 +2409,11 @@ fn estimate_block_size_pt(
     page_height_pt: f32,
     page_body_pt: f32,
     page_median_line_pt: f32,
+    guarded_false_heading: bool,
 ) -> f32 {
+    if guarded_false_heading {
+        return page_body_pt;
+    }
     let page_scale = (page_height_pt.max(120.0) / 842.0).clamp(0.70, 5.0);
     let min_pt = (6.0 * page_scale).max(5.0);
     let max_pt = (96.0 * page_scale).max(96.0);
@@ -4189,6 +4262,103 @@ mod tests {
             "shadowed body prose runs must all be Regular: {:?}",
             sh_pres.runs
         );
+        Ok(())
+    }
+
+    #[test]
+    fn stage_19_2_1_typography_guards_uncertain_low_conf_and_list_sandwiched_headings(
+    ) -> DocIntelResult<()> {
+        let cancel = CancelToken::new();
+        let catalog = OflFallbackCatalog::with_builtin_ofl_fallbacks()?;
+        let hi = Confidence::new(0.95)?;
+        let low = Confidence::new(0.65)?;
+        let mk_span = |t: &str, bb: NormalizedBBox, c: Confidence| TextSpan {
+            text: t.to_string(),
+            bbox: bb,
+            confidence: c,
+            provenance: Provenance::RecoveredOcr,
+            is_handwritten: false,
+        };
+        let b0 = NormalizedBBox::new(0.10, 0.10, 0.85, 0.118)?;
+        let b1 = NormalizedBBox::new(0.14, 0.20, 0.65, 0.220)?;
+        let b2 = NormalizedBBox::new(0.14, 0.24, 0.65, 0.285)?;
+        let b3 = NormalizedBBox::new(0.14, 0.30, 0.65, 0.320)?;
+        let doc = DocumentIr {
+            schema_version: docintel_types::ir::CURRENT_IR_SCHEMA_VERSION,
+            doc_id: DocumentId("typo-19-2-1-guard".to_string()),
+            metadata: DocumentMetadata::default(),
+            pages: vec![PageIr {
+                index: PageIndex(0),
+                width_pt: 595.0,
+                height_pt: 842.0,
+                rotation_deg: 0,
+                blocks: vec![
+                    BlockIr {
+                        reading_order: 0,
+                        bbox: b0,
+                        confidence: hi,
+                        provenance: Provenance::RecoveredOcr,
+                        kind: BlockKind::Paragraph {
+                            spans: vec![mk_span("Regular body sentence on page.", b0, hi)],
+                        },
+                        lines: Vec::new(),
+                    },
+                    BlockIr {
+                        reading_order: 1,
+                        bbox: b1,
+                        confidence: hi,
+                        provenance: Provenance::RecoveredOcr,
+                        kind: BlockKind::ListItem {
+                            ordered: false,
+                            spans: vec![mk_span("• Decision trees: Trees", b1, hi)],
+                        },
+                        lines: Vec::new(),
+                    },
+                    BlockIr {
+                        reading_order: 2,
+                        bbox: b2,
+                        confidence: low,
+                        provenance: Provenance::InferredLayout,
+                        kind: BlockKind::Heading {
+                            level: 2,
+                            spans: vec![mk_span("Kne -p meric tt csi ple aed", b2, low)],
+                        },
+                        lines: vec![docintel_types::ir::TextLine {
+                            spans: vec![mk_span("Kne -p meric tt csi ple aed", b2, low)],
+                            bbox: b2,
+                            baseline_y: b2.y1,
+                            indent_x0: b2.x0,
+                            reading_order: 2,
+                            confidence: low,
+                        }],
+                    },
+                    BlockIr {
+                        reading_order: 3,
+                        bbox: b3,
+                        confidence: hi,
+                        provenance: Provenance::RecoveredOcr,
+                        kind: BlockKind::ListItem {
+                            ordered: false,
+                            spans: vec![mk_span("• Neural networks: Layers", b3, hi)],
+                        },
+                        lines: Vec::new(),
+                    },
+                ],
+            }],
+        };
+
+        let map = estimate_document_typography(&doc, &[], &catalog, &cancel)?;
+        let guarded_typo = &map.blocks[2];
+        assert!(!guarded_typo.block_style.is_bold);
+        assert!((guarded_typo.block_style.font_size_pt - map.body_font_size_pt).abs() <= 0.01);
+        let pres = resolve_block_ir_presentation(
+            &doc.pages[0].blocks[2],
+            Some(guarded_typo),
+            0.10,
+            map.body_font_size_pt,
+        );
+        assert!(pres.runs.iter().all(|r| !r.is_bold));
+        assert!((pres.font_size_pt - map.body_font_size_pt).abs() <= 0.01);
         Ok(())
     }
 }

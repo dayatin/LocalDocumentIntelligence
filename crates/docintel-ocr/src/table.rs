@@ -634,6 +634,9 @@ fn assemble_ruled_grids(
 
         let row_edges: Vec<f32> = y_coords.iter().map(|&y| (y / hf).clamp(0.0, 1.0)).collect();
         let col_edges: Vec<f32> = x_coords.iter().map(|&x| (x / wf).clamp(0.0, 1.0)).collect();
+        if !is_contiguous_shared_vertex_grid(&h_runs, &v_runs, &x_coords, &y_coords, tol) {
+            continue;
+        }
         let bbox =
             NormalizedBBox::new(col_edges[0], row_edges[0], col_edges[cols], row_edges[rows])?;
 
@@ -674,6 +677,210 @@ fn unique_sorted_band_centers(runs: &mut [RuleRun]) -> Vec<f32> {
         centers.push(mid);
     }
     centers
+}
+
+fn max_contiguous_interval_len(
+    mut intervals: Vec<(u32, u32)>,
+    clamp_min: u32,
+    clamp_max: u32,
+) -> f32 {
+    if clamp_max <= clamp_min {
+        return 0.0;
+    }
+    intervals.retain_mut(|(s, e)| {
+        *s = (*s).max(clamp_min);
+        *e = (*e).min(clamp_max);
+        *e > *s
+    });
+    if intervals.is_empty() {
+        return 0.0;
+    }
+    intervals.sort_unstable();
+    let mut best = 0u32;
+    let mut cur_s = intervals[0].0;
+    let mut cur_e = intervals[0].1;
+    for (s, e) in intervals.into_iter().skip(1) {
+        if s <= cur_e + 6 {
+            cur_e = cur_e.max(e);
+        } else {
+            best = best.max(cur_e - cur_s);
+            cur_s = s;
+            cur_e = e;
+        }
+    }
+    best = best.max(cur_e - cur_s);
+    best as f32
+}
+
+/// Validates that a ruled grid forms a genuine contiguous shared-vertex table perimeter and
+/// internal lattice rather than disconnected flowchart boxes bridged by arrows/tree stems (`20.2.1`).
+fn is_contiguous_shared_vertex_grid(
+    h_runs: &[RuleRun],
+    v_runs: &[RuleRun],
+    x_coords: &[f32],
+    y_coords: &[f32],
+    tol: u32,
+) -> bool {
+    if x_coords.len() < 3 || y_coords.len() < 3 {
+        return false;
+    }
+    let gx0 = x_coords[0];
+    let gx1 = x_coords[x_coords.len() - 1];
+    let gy0 = y_coords[0];
+    let gy1 = y_coords[y_coords.len() - 1];
+    let gw = (gx1 - gx0).max(1.0);
+    let gh = (gy1 - gy0).max(1.0);
+    let tol_f = tol as f32 + 1.5;
+    let min_row_gap = y_coords
+        .windows(2)
+        .map(|w| w[1] - w[0])
+        .fold(f32::MAX, f32::min);
+    let min_col_gap = x_coords
+        .windows(2)
+        .map(|w| w[1] - w[0])
+        .fold(f32::MAX, f32::min);
+    let h_band_tol = (gh * 0.04)
+        .clamp(tol_f, 12.0)
+        .min((min_row_gap * 0.45).max(tol_f));
+    let v_band_tol = (gw * 0.04)
+        .clamp(tol_f, 12.0)
+        .min((min_col_gap * 0.45).max(tol_f));
+
+    let top_cov = max_contiguous_interval_len(
+        h_runs
+            .iter()
+            .filter(|r| (((r.band_start + r.band_end) as f32 * 0.5) - gy0).abs() <= h_band_tol)
+            .map(|r| (r.span_start, r.span_end))
+            .collect(),
+        gx0.round() as u32,
+        gx1.round() as u32,
+    ) / gw;
+    let bot_cov = max_contiguous_interval_len(
+        h_runs
+            .iter()
+            .filter(|r| (((r.band_start + r.band_end) as f32 * 0.5) - gy1).abs() <= h_band_tol)
+            .map(|r| (r.span_start, r.span_end))
+            .collect(),
+        gx0.round() as u32,
+        gx1.round() as u32,
+    ) / gw;
+    let left_cov = max_contiguous_interval_len(
+        v_runs
+            .iter()
+            .filter(|r| (((r.band_start + r.band_end) as f32 * 0.5) - gx0).abs() <= v_band_tol)
+            .map(|r| (r.span_start, r.span_end))
+            .collect(),
+        gy0.round() as u32,
+        gy1.round() as u32,
+    ) / gh;
+    let right_cov = max_contiguous_interval_len(
+        v_runs
+            .iter()
+            .filter(|r| (((r.band_start + r.band_end) as f32 * 0.5) - gx1).abs() <= v_band_tol)
+            .map(|r| (r.span_start, r.span_end))
+            .collect(),
+        gy0.round() as u32,
+        gy1.round() as u32,
+    ) / gh;
+
+    if top_cov < 0.55
+        || bot_cov < 0.55
+        || left_cov < 0.50
+        || right_cov < 0.50
+        || (top_cov + bot_cov) * 0.5 < 0.65
+    {
+        return false;
+    }
+
+    // Reject if any internal horizontal run bridges an inter-box whitespace column where outer
+    // top/bottom perimeter rules and interior vertical dividers are absent (inter-cell arrow).
+    for hr in h_runs {
+        let ym = (hr.band_start + hr.band_end) as f32 * 0.5;
+        if (ym - gy0).abs() <= h_band_tol || (ym - gy1).abs() <= h_band_tol {
+            continue;
+        }
+        let mid_x = (hr.span_start + hr.span_end) as f32 * 0.5;
+        let has_top_at_mid = h_runs.iter().any(|tr| {
+            let tym = (tr.band_start + tr.band_end) as f32 * 0.5;
+            (tym - gy0).abs() <= h_band_tol
+                && (tr.span_start as f32) <= mid_x
+                && (tr.span_end as f32) >= mid_x
+        });
+        let has_bot_at_mid = h_runs.iter().any(|br| {
+            let bym = (br.band_start + br.band_end) as f32 * 0.5;
+            (bym - gy1).abs() <= h_band_tol
+                && (br.span_start as f32) <= mid_x
+                && (br.span_end as f32) >= mid_x
+        });
+        let crosses_interior_v = v_runs.iter().any(|vr| {
+            let xm = (vr.band_start + vr.band_end) as f32 * 0.5;
+            xm > (hr.span_start as f32) + tol_f
+                && xm < (hr.span_end as f32) - tol_f
+                && (vr.span_start as f32) <= ym + tol_f
+                && (vr.span_end as f32) >= ym - tol_f
+        });
+        if !has_top_at_mid && !has_bot_at_mid && !crosses_interior_v {
+            return false;
+        }
+    }
+
+    // Require at least one shared internal vertex where horizontal & vertical dividers cross cleanly.
+    let mut shared_vertices = 0usize;
+    for &xc in &x_coords[1..x_coords.len() - 1] {
+        for &yc in &y_coords[1..y_coords.len() - 1] {
+            let h_hits = h_runs.iter().any(|hr| {
+                let ym = (hr.band_start + hr.band_end) as f32 * 0.5;
+                (ym - yc).abs() <= h_band_tol
+                    && (hr.span_start as f32) <= xc + tol_f
+                    && (hr.span_end as f32) >= xc - tol_f
+            });
+            let v_hits = v_runs.iter().any(|vr| {
+                let xm = (vr.band_start + vr.band_end) as f32 * 0.5;
+                (xm - xc).abs() <= v_band_tol
+                    && (vr.span_start as f32) <= yc + tol_f
+                    && (vr.span_end as f32) >= yc - tol_f
+            });
+            if h_hits && v_hits {
+                shared_vertices += 1;
+            }
+        }
+    }
+    if shared_vertices == 0 {
+        return false;
+    }
+
+    // Reject if multiple completely unanchored connector/arrow runs float inside without touching
+    // any vertical divider along either end or across their interior.
+    let mut unanchored_internal = 0usize;
+    for hr in h_runs {
+        let ym = (hr.band_start + hr.band_end) as f32 * 0.5;
+        if (ym - gy0).abs() <= h_band_tol || (ym - gy1).abs() <= h_band_tol {
+            continue;
+        }
+        let start_anchored = v_runs.iter().any(|vr| {
+            let xm = (vr.band_start + vr.band_end) as f32 * 0.5;
+            (xm - hr.span_start as f32).abs() <= v_band_tol
+                && (vr.span_start as f32) <= ym + h_band_tol
+                && (vr.span_end as f32) >= ym - h_band_tol
+        });
+        let end_anchored = v_runs.iter().any(|vr| {
+            let xm = (vr.band_start + vr.band_end) as f32 * 0.5;
+            (xm - hr.span_end as f32).abs() <= v_band_tol
+                && (vr.span_start as f32) <= ym + h_band_tol
+                && (vr.span_end as f32) >= ym - h_band_tol
+        });
+        let crosses_interior_v = v_runs.iter().any(|vr| {
+            let xm = (vr.band_start + vr.band_end) as f32 * 0.5;
+            xm > (hr.span_start as f32) + tol_f
+                && xm < (hr.span_end as f32) - tol_f
+                && (vr.span_start as f32) <= ym + h_band_tol
+                && (vr.span_end as f32) >= ym - h_band_tol
+        });
+        if !start_anchored && !end_anchored && !crosses_interior_v {
+            unanchored_internal += 1;
+        }
+    }
+    unanchored_internal < 2
 }
 
 /// Masks straight continuous ruling-line strokes from a copy of `img` so OCR detectors
@@ -758,10 +965,50 @@ pub fn extract_tables_from_page(
             .enumerate()
             .filter(|(idx, _)| !consumed.contains(idx))
             .collect();
-        let borderless = detect_borderless_tables(&remaining, rtl, config, tbl_seq, &mut consumed)?;
+        let mut figure_caption_boxes: Vec<NormalizedBBox> = Vec::new();
+        let mut table_caption_boxes: Vec<NormalizedBBox> = Vec::new();
+        for l in lines {
+            let lower = l.text.trim_start().to_ascii_lowercase();
+            if lower.starts_with("figure ")
+                || lower.starts_with("fig. ")
+                || lower.starts_with("diagram ")
+                || lower.starts_with("chart ")
+            {
+                figure_caption_boxes.push(l.bbox);
+            } else if lower.starts_with("table ") {
+                table_caption_boxes.push(l.bbox);
+            }
+        }
+        let mut borderless_consumed = BTreeSet::new();
+        let borderless =
+            detect_borderless_tables(&remaining, rtl, config, tbl_seq, &mut borderless_consumed)?;
         for t in borderless {
             if tables.len() >= config.max_tables_per_page {
                 break;
+            }
+            let near_fig_cap = figure_caption_boxes.iter().any(|cap| {
+                cap.y0 >= t.bbox.y1 - 0.015
+                    && cap.y0 <= t.bbox.y1 + 0.16
+                    && cap.x1 >= t.bbox.x0 - 0.25
+                    && cap.x0 <= t.bbox.x1 + 0.25
+            });
+            let near_tbl_cap = table_caption_boxes.iter().any(|cap| {
+                (cap.y0 >= t.bbox.y1 - 0.02 && cap.y0 <= t.bbox.y1 + 0.12)
+                    || (cap.y1 <= t.bbox.y0 + 0.02 && cap.y1 >= t.bbox.y0 - 0.12)
+            });
+            if (near_fig_cap && !near_tbl_cap) || table_has_inter_cell_arrows(&t, lines) {
+                continue;
+            }
+            for &li in &borderless_consumed {
+                let lb = lines[li].bbox;
+                if lb.iou(&t.bbox) > 0.0
+                    || (lb.y0 >= t.bbox.y0 - 0.005
+                        && lb.y1 <= t.bbox.y1 + 0.005
+                        && lb.x0 >= t.bbox.x0 - 0.005
+                        && lb.x1 <= t.bbox.x1 + 0.005)
+                {
+                    consumed.insert(li);
+                }
             }
             tables.push(t);
         }
@@ -1023,6 +1270,7 @@ fn detect_borderless_tables(
         if end - r_idx >= config.min_borderless_rows
             && !looks_like_two_column_prose(&rows[r_idx..end])
             && !looks_like_inline_prose_split(&rows[r_idx..end])
+            && !looks_like_flowchart_or_arrow_rows(&rows[r_idx..end])
         {
             if let Some(tbl) = build_borderless_table(&rows[r_idx..end], rtl, tbl_seq, consumed)? {
                 tbl_seq += 1;
@@ -1175,6 +1423,100 @@ fn looks_like_inline_prose_split(rows: &[TabularRow]) -> bool {
     // and lack numeric/short tabular cell dominance.
     (prose_phrase_cells >= 2 && prose_phrase_cells * 3 >= total_cells)
         || (max_words_in_cell >= 4 && short_code_or_num_cells * 2 < total_cells)
+}
+
+/// Returns `true` when any text token indicates an arrow/connector glyph (`→`, `->`, etc.).
+#[must_use]
+pub fn text_contains_diagram_arrow(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    trimmed.chars().any(|c| {
+        matches!(
+            c,
+            '→' | '←'
+                | '↑'
+                | '↓'
+                | '↔'
+                | '↕'
+                | '⇒'
+                | '⇐'
+                | '⇔'
+                | '⟶'
+                | '⟵'
+                | '➜'
+                | '➤'
+        )
+    }) || trimmed.contains("->")
+        || trimmed.contains("<-")
+        || trimmed.contains("-->")
+        || trimmed.contains("<--")
+}
+
+/// Returns `true` when an extracted table contains inter-cell arrow glyphs or is spanned by
+/// neighboring OCR connector arrows (`20.2.1`).
+#[must_use]
+pub fn table_has_inter_cell_arrows(table: &ExtractedTable, page_lines: &[OcrLine]) -> bool {
+    if table
+        .cells
+        .iter()
+        .any(|c| text_contains_diagram_arrow(&c.text))
+    {
+        return true;
+    }
+    page_lines.iter().any(|ln| {
+        ln.bbox.y0 >= table.bbox.y0 - 0.015
+            && ln.bbox.y1 <= table.bbox.y1 + 0.015
+            && ln.bbox.x0 >= table.bbox.x0 - 0.02
+            && ln.bbox.x1 <= table.bbox.x1 + 0.02
+            && text_contains_diagram_arrow(&ln.text)
+    })
+}
+
+fn looks_like_flowchart_or_arrow_rows(rows: &[TabularRow]) -> bool {
+    if rows.is_empty() {
+        return false;
+    }
+    let mut bullet_cells_in_non_first_cols = 0usize;
+    let mut arrow_hits = 0usize;
+    for r in rows {
+        for (c_idx, c) in r.clusters.iter().enumerate() {
+            let trimmed = c.text.trim_start();
+            if text_contains_diagram_arrow(trimmed) {
+                arrow_hits += 1;
+            }
+            if c_idx > 0
+                && (trimmed.starts_with("• ") || trimmed.starts_with("- ") || trimmed == "•")
+            {
+                bullet_cells_in_non_first_cols += 1;
+            }
+        }
+    }
+    if arrow_hits > 0 || bullet_cells_in_non_first_cols >= 2 {
+        return true;
+    }
+
+    // Verify column-lane consistency across >= 2 aligned rows: flowchart nodes with
+    // ragged alternating counts or weak X-lane alignment (`< 65%`) fail strict table rules.
+    let ref_clusters = &rows[0].clusters;
+    let mut total_cands = 0usize;
+    let mut well_aligned = 0usize;
+    for r in rows.iter().skip(1) {
+        for c in &r.clusters {
+            total_cands += 1;
+            let cx = (c.bbox.x0 + c.bbox.x1) * 0.5;
+            let aligned = ref_clusters.iter().any(|rc| {
+                let ov = (rc.bbox.x1.min(c.bbox.x1) - rc.bbox.x0.max(c.bbox.x0)).max(0.0);
+                let min_w = rc.bbox.width().min(c.bbox.width()).max(1e-4);
+                (ov / min_w) >= 0.35 || (cx >= rc.bbox.x0 - 0.025 && cx <= rc.bbox.x1 + 0.025)
+            });
+            if aligned {
+                well_aligned += 1;
+            }
+        }
+    }
+    total_cands > 0 && well_aligned * 100 < total_cands * 65
 }
 
 fn build_borderless_table(
@@ -1757,6 +2099,69 @@ mod tests {
         assert_eq!(words.len(), 24);
         sort_words_in_cell_reading_order(&mut words, true);
         assert_eq!(words.len(), 24);
+        Ok(())
+    }
+
+    #[test]
+    fn stage_20_2_1_rejects_arrow_linked_flowchart_boxes_and_keeps_contiguous_tables(
+    ) -> DocIntelResult<()> {
+        let cancel = CancelToken::new();
+
+        // 1. Disconnected boxes linked by horizontal arrows (Page 10 Figure 1.6 style):
+        //    no contiguous top/bottom spanning table perimeter + arrow connector at mid-Y -> MUST NOT detect ruled table!
+        let w = 420u32;
+        let h = 160u32;
+        let mut flow_rgb = vec![248u8; (w * h * 3) as usize];
+        // Three boxes at y = 40..100: [20..110], [155..245], [290..380]
+        for &(bx0, bx1) in &[(20usize, 110usize), (155, 245), (290, 380)] {
+            draw_rect_line(&mut flow_rgb, w as usize, bx0, 40, bx1, 42);
+            draw_rect_line(&mut flow_rgb, w as usize, bx0, 98, bx1, 100);
+            draw_rect_line(&mut flow_rgb, w as usize, bx0, 40, bx0 + 2, 100);
+            draw_rect_line(&mut flow_rgb, w as usize, bx1 - 2, 40, bx1, 100);
+        }
+        // Horizontal connector arrows bridging gaps at mid-Y = 70
+        draw_rect_line(&mut flow_rgb, w as usize, 110, 69, 155, 71);
+        draw_rect_line(&mut flow_rgb, w as usize, 245, 69, 290, 71);
+        let flow_img = ImageBuffer::new(w, h, PixelFormat::Rgb8, flow_rgb, None)?;
+        let grids = detect_ruled_table_grids(&flow_img, &TableConfig::default(), &cancel)?;
+        assert!(
+            grids.is_empty(),
+            "arrow-linked flowchart boxes without contiguous shared-vertex grid must not detect ruled table: {grids:?}"
+        );
+
+        // 2. Borderless OCR nodes containing inter-cell arrows (`->` / `→`) or scattered `•` box
+        //    labels above Figure caption must yield 0 false tables.
+        let arrow_lines = vec![
+            mk_line_words(vec![
+                mk_word("Requirements", 0.12, 0.34, 0.23, 0.37, 0.96)?,
+                mk_word("->", 0.24, 0.34, 0.27, 0.37, 0.94)?,
+                mk_word("Preparation", 0.30, 0.34, 0.42, 0.37, 0.96)?,
+                mk_word("->", 0.44, 0.34, 0.47, 0.37, 0.94)?,
+                mk_word("Development", 0.50, 0.34, 0.62, 0.37, 0.96)?,
+            ])?,
+            mk_line_words(vec![
+                mk_word("Problem", 0.12, 0.38, 0.23, 0.41, 0.95)?,
+                mk_word("•", 0.29, 0.38, 0.31, 0.41, 0.95)?,
+                mk_word("Evaluation", 0.32, 0.38, 0.43, 0.41, 0.95)?,
+                mk_word("•", 0.49, 0.38, 0.51, 0.41, 0.95)?,
+                mk_word("Monitoring", 0.52, 0.38, 0.63, 0.41, 0.95)?,
+            ])?,
+            mk_line_words(vec![mk_word(
+                "Figure 1.6: ML system design steps",
+                0.30,
+                0.44,
+                0.60,
+                0.47,
+                0.98,
+            )?])?,
+        ];
+        let arrow_res =
+            extract_tables_from_page(&arrow_lines, &[], false, &TableConfig::default(), &cancel)?;
+        assert!(
+            arrow_res.tables.is_empty(),
+            "arrow-linked / Figure-captioned flowchart nodes must emit 0 tables, got {:?}",
+            arrow_res.tables
+        );
         Ok(())
     }
 }

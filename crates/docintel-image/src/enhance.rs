@@ -959,6 +959,104 @@ fn enhance_diagram_luma_and_colors(
     Ok((img, is_chromatic_vec, color_pixels_preserved))
 }
 
+fn compute_local_paper_median_grid(
+    wb_gray: &[u8],
+    is_chromatic: &[bool],
+    protected_halo: &[bool],
+    w_px: usize,
+    h_px: usize,
+    fallback_paper_luma: u8,
+    min_paper_floor: u8,
+) -> (Vec<f32>, usize, usize, usize) {
+    let tile = (w_px.min(h_px) / 5).clamp(24, 64);
+    let cols = w_px.div_ceil(tile).max(1);
+    let rows = h_px.div_ceil(tile).max(1);
+    let mut grid = vec![f32::from(fallback_paper_luma.max(min_paper_floor)); rows * cols];
+
+    for tr in 0..rows {
+        let y0 = tr * tile;
+        let y1 = ((tr + 1) * tile).min(h_px);
+        for tc in 0..cols {
+            let x0 = tc * tile;
+            let x1 = ((tc + 1) * tile).min(w_px);
+            let mut hist = [0u32; 256];
+            let mut count = 0u32;
+            let mut broad_hist = [0u32; 256];
+            let mut broad_count = 0u32;
+
+            for y in y0..y1 {
+                let row_off = y * w_px;
+                for x in x0..x1 {
+                    let idx = row_off + x;
+                    if is_chromatic[idx] {
+                        continue;
+                    }
+                    let l = wb_gray[idx];
+                    if l >= min_paper_floor {
+                        broad_hist[l as usize] += 1;
+                        broad_count += 1;
+                        if !protected_halo[idx] {
+                            hist[l as usize] += 1;
+                            count += 1;
+                        }
+                    }
+                }
+            }
+
+            let median_u8 = if count >= 16 {
+                histogram_median(&hist, count)
+            } else if broad_count >= 16 {
+                histogram_median(&broad_hist, broad_count)
+            } else {
+                fallback_paper_luma.max(min_paper_floor)
+            };
+            grid[tr * cols + tc] = f32::from(median_u8.max(min_paper_floor));
+        }
+    }
+
+    (grid, cols, rows, tile)
+}
+
+fn histogram_median(hist: &[u32; 256], total: u32) -> u8 {
+    let target = total.div_ceil(2);
+    let mut acc = 0u32;
+    for (bin, &c) in hist.iter().enumerate() {
+        acc += c;
+        if acc >= target {
+            return bin as u8;
+        }
+    }
+    255
+}
+
+fn sample_bilinear_paper_luma(
+    grid: &[f32],
+    cols: usize,
+    rows: usize,
+    tile: usize,
+    x: usize,
+    y: usize,
+) -> u8 {
+    let tile_f = tile as f32;
+    let gx = (x as f32 + 0.5) / tile_f - 0.5;
+    let gy = (y as f32 + 0.5) / tile_f - 0.5;
+    let c0 = (gx.floor().max(0.0) as usize).min(cols - 1);
+    let r0 = (gy.floor().max(0.0) as usize).min(rows - 1);
+    let c1 = (c0 + 1).min(cols - 1);
+    let r1 = (r0 + 1).min(rows - 1);
+    let tx = (gx - c0 as f32).clamp(0.0, 1.0);
+    let ty = (gy - r0 as f32).clamp(0.0, 1.0);
+
+    let v00 = grid[r0 * cols + c0];
+    let v10 = grid[r0 * cols + c1];
+    let v01 = grid[r1 * cols + c0];
+    let v11 = grid[r1 * cols + c1];
+    let top = v00 + (v10 - v00) * tx;
+    let bot = v01 + (v11 - v01) * tx;
+    (top + (bot - top) * ty).round().clamp(0.0, 255.0) as u8
+}
+
+#[allow(clippy::too_many_arguments)]
 fn whiten_flat_diagram_paper(
     image: &ImageBuffer,
     wb_gray: &[u8],
@@ -969,18 +1067,27 @@ fn whiten_flat_diagram_paper(
     cancel: &CancelToken,
 ) -> DocIntelResult<ImageBuffer> {
     let ch = image.format.channels();
-    let paper_floor = paper_luma_wb
-        .saturating_sub(config.paper_whiten_margin)
-        .max(config.white_snap_luma_floor);
-    // Faint reverse-side bleed-through / paper grain within 12 luma levels of white paper
-    // (`>= 234`) and pale cool-blue scanner edge tints (`luma >= 232`, `cmin >= 218`, `chroma <= 26`,
-    // `b > r`) lift cleanly to `#FFFFFF` while preserving crisp diagram strokes, labels, and
-    // intentional shaded Venn / color fills.
-    let ghost_bleed_floor = paper_luma_wb.saturating_sub(12).max(234);
     let w_px = image.width as usize;
     let h_px = image.height as usize;
     let edge_x = (w_px * 15) / 100;
     let edge_y = (h_px * 15) / 100;
+
+    // Local paper-median luma $L_paper$ (`19.2.2`): adapts smoothly across shaded/uneven
+    // regions instead of using a fixed `234` cutoff, lifting neutral ghost bleed-through
+    // within `L_paper - 18` to `#FFFFFF` while preserving high-gradient diagram strokes.
+    let min_paper_floor = config.white_snap_luma_floor.min(198);
+    let (paper_grid, grid_cols, grid_rows, tile_px) = compute_local_paper_median_grid(
+        wb_gray,
+        is_chromatic,
+        protected_halo,
+        w_px,
+        h_px,
+        paper_luma_wb,
+        config.white_snap_luma_floor,
+    );
+    let high_grad_thresh = config.edge_preserve_gradient.saturating_mul(3).max(26);
+    let shoulder_grad_thresh = config.edge_preserve_gradient.saturating_mul(2).max(16);
+
     let mut out = image.data.clone();
     for (idx, px) in out.chunks_exact_mut(ch).enumerate() {
         if idx % 65_536 == 0 {
@@ -1002,8 +1109,36 @@ fn whiten_flat_diagram_paper(
         if is_chromatic[idx] && !is_pale_scanner_tint {
             continue;
         }
-        let is_ghost_speck = wb_gray[idx] >= ghost_bleed_floor || is_pale_scanner_tint;
-        if !is_ghost_speck && (protected_halo[idx] || wb_gray[idx] < paper_floor) {
+
+        let local_l_paper =
+            sample_bilinear_paper_luma(&paper_grid, grid_cols, grid_rows, tile_px, x, y);
+        let paper_floor = local_l_paper
+            .saturating_sub(config.paper_whiten_margin)
+            .max(config.white_snap_luma_floor);
+        let ghost_bleed_floor = local_l_paper.saturating_sub(18).max(min_paper_floor);
+
+        let cur = wb_gray[idx];
+        let mut max_step = 0u8;
+        let mut min_nbr = cur;
+        let y_lo = y.saturating_sub(1);
+        let y_hi = (y + 1).min(h_px.saturating_sub(1));
+        let x_lo = x.saturating_sub(1);
+        let x_hi = (x + 1).min(w_px.saturating_sub(1));
+        for ny in y_lo..=y_hi {
+            let row_off = ny * w_px;
+            for nx in x_lo..=x_hi {
+                let nb = wb_gray[row_off + nx];
+                max_step = max_step.max(cur.abs_diff(nb));
+                min_nbr = min_nbr.min(nb);
+            }
+        }
+        let touches_deep_stroke =
+            min_nbr < local_l_paper.saturating_sub(28) && max_step >= shoulder_grad_thresh;
+        let is_high_gradient_stroke = max_step >= high_grad_thresh || touches_deep_stroke;
+
+        let is_neutral_ghost =
+            (cur >= ghost_bleed_floor && !is_high_gradient_stroke) || is_pale_scanner_tint;
+        if !is_neutral_ghost && (protected_halo[idx] || cur < paper_floor) {
             continue;
         }
         if ch == 1 {
@@ -2383,6 +2518,77 @@ mod tests {
         assert_eq!(tinted_res.report.preserved_tint_rgb, Some([206, 230, 250]));
         let bg_sample = &tinted_res.composited.data[((10 * w + 10) * 3) as usize..][..3];
         assert_eq!(bg_sample, &[206, 230, 250]);
+        Ok(())
+    }
+
+    #[test]
+    fn stage_19_2_2_whiten_diagram_lifts_local_paper_ghost_bleed_preserving_strokes(
+    ) -> DocIntelResult<()> {
+        let cancel = CancelToken::new();
+        let w = 160usize;
+        let h = 120usize;
+        let n = w * h;
+
+        // Shaded off-white local paper (`224` on left, `246` on right — left is below old `234` cutoff).
+        let mut wb_gray = vec![246u8; n];
+        let mut rgb = vec![0u8; n * 3];
+        let mut protected_halo = vec![false; n];
+        let is_chromatic = vec![false; n];
+
+        for y in 0..h {
+            for x in 0..w {
+                let idx = y * w + x;
+                let base_paper = if x < w / 2 { 224u8 } else { 246u8 };
+                let mut g = base_paper;
+                // Reverse-page faint ghost bleed on left (`224 - 14 = 210` < old 234!) and right (`246 - 15 = 231`).
+                if (40..62).contains(&y) && (20..50).contains(&x) {
+                    g = 210;
+                    protected_halo[idx] = true;
+                } else if (40..62).contains(&y) && (100..130).contains(&x) {
+                    g = 231;
+                    protected_halo[idx] = true;
+                }
+                // High-gradient diagram circle stroke at y = 85 (`92` ink -> strong step > 26).
+                if (84..=86).contains(&y) && (24..136).contains(&x) {
+                    g = 92;
+                    protected_halo[idx] = true;
+                }
+                wb_gray[idx] = g;
+                rgb[idx * 3] = g;
+                rgb[idx * 3 + 1] = g;
+                rgb[idx * 3 + 2] = g;
+            }
+        }
+
+        let buf = ImageBuffer::new(w as u32, h as u32, PixelFormat::Rgb8, rgb, None)?;
+        let out = whiten_flat_diagram_paper(
+            &buf,
+            &wb_gray,
+            246,
+            &is_chromatic,
+            &protected_halo,
+            &DiagramRestorationConfig::default(),
+            &cancel,
+        )?;
+
+        let left_ghost_off = (50 * w + 35) * 3;
+        assert_eq!(
+            &out.data[left_ghost_off..left_ghost_off + 3],
+            &[255, 255, 255],
+            "left shaded-paper ghost bleed (`210` within `224 - 18`) must lift to #FFFFFF"
+        );
+        let right_ghost_off = (50 * w + 115) * 3;
+        assert_eq!(
+            &out.data[right_ghost_off..right_ghost_off + 3],
+            &[255, 255, 255],
+            "right ghost bleed (`231` within `246 - 18`) must lift to #FFFFFF"
+        );
+        let stroke_off = (85 * w + 80) * 3;
+        assert!(
+            out.data[stroke_off] <= 110,
+            "high-gradient diagram stroke must stay dark, got {}",
+            out.data[stroke_off]
+        );
         Ok(())
     }
 }

@@ -6,6 +6,7 @@ import 'dart:ui' as ui;
 
 import 'package:docintel_app/app.dart';
 import 'package:docintel_app/core/ffi/docintel_ffi_service.dart';
+import 'package:docintel_app/core/ffi/generated/api.dart';
 import 'package:docintel_app/core/platform/file_picker_service.dart';
 import 'package:docintel_app/features/library/library_controller.dart';
 import 'package:docintel_app/features/viewer/document_viewer_controller.dart';
@@ -1546,9 +1547,11 @@ void main() {
     expect(blk2Rect.width, closeTo(0.80 * paperRect.width, 0.5));
     expect(blk2Rect.height, closeTo(0.20 * paperRect.height, 0.5));
 
-    // Reading-order badges are visible and toggle cleanly.
+    // Reading-order badges are visible and toggle cleanly from Blocks & Diagnostics tab.
     expect(find.byKey(const Key('viewer-overlay-order-1')), findsOneWidget);
     expect(find.byKey(const Key('viewer-overlay-order-2')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('inspector-tab-blocks')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('inspector-reading-order-toggle')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('viewer-overlay-order-1')), findsNothing);
@@ -3027,6 +3030,8 @@ void main() {
 
     await tester.tap(find.byKey(const Key('viewer-toggle-inspector-button')));
     await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('inspector-tab-blocks')));
+    await tester.pumpAndSettle();
 
     for (final Key toggleKey in <Key>[
       const Key('inspector-diag-ocr-lines-toggle'),
@@ -3161,6 +3166,8 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('viewer-toggle-inspector-button')));
     await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('inspector-tab-blocks')));
+    await tester.pumpAndSettle();
 
     final Finder figToggle =
         find.byKey(const Key('inspector-diag-figures-toggle'));
@@ -3169,6 +3176,8 @@ void main() {
     await tester.pumpAndSettle();
 
     // Run OCR Page while Enhanced Scan is active -> stays on Enhanced Scan (MRC) and shows accurate counts!
+    await tester.tap(find.byKey(const Key('inspector-tab-actions')));
+    await tester.pumpAndSettle();
     final Finder ocrBtn = find.byKey(const Key('inspector-ocr-page-button'));
     await tester.ensureVisible(ocrBtn);
     await tester.tap(ocrBtn);
@@ -3181,6 +3190,8 @@ void main() {
 
     // Internal Venn label `Artificial Intelligence` is deduplicated against diagnostic Figure (0.14..0.72),
     // leaving 1 Figure (`Fig 1`), 2 Paragraphs (caption + body), and 3 non-empty Lines!
+    await tester.tap(find.byKey(const Key('inspector-tab-blocks')));
+    await tester.pumpAndSettle();
     expect(find.byKey(const Key('inspector-figure-count-chip')), findsOneWidget);
     expect(find.text('Figures 1'), findsOneWidget);
     expect(find.text('Paragraphs 2'), findsOneWidget);
@@ -3199,6 +3210,227 @@ void main() {
     expect(find.text('Figures 1'), findsOneWidget);
     expect(find.text('Paragraphs 2'), findsOneWidget);
     expect(find.text('Lines 3'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'DocumentViewerScreen determinate progress banner displays StreamSink<FfiJobEvent> Page X / N (YY%), stage, ETA, and cancels cleanly (22.1.1)',
+      (WidgetTester tester) async {
+    final _TestPdfViewerBackend backend = _TestPdfViewerBackend();
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    late ProviderContainer containerRef;
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          pdfViewerBackendProvider.overrideWithValue(backend),
+          rgbaImageDecoderProvider.overrideWithValue(_testSyncImageDecoder),
+          libraryWorkspaceDirOverrideProvider.overrideWithValue('C:/tmp/ws'),
+          modelsDirOverrideProvider.overrideWithValue('C:/tmp/models'),
+        ],
+        child: MaterialApp(
+          home: Scaffold(
+            body: Consumer(
+              builder: (BuildContext context, WidgetRef ref, _) {
+                containerRef = ProviderScope.containerOf(context);
+                return const DocumentViewerScreen(
+                  filePath: 'C:/docs/progress_probe.pdf',
+                  displayName: 'progress_probe.pdf',
+                  docId: 'doc-progress-1',
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('viewer-progress-banner')), findsNothing);
+
+    final StreamController<FfiJobEvent> jobEvents =
+        StreamController<FfiJobEvent>();
+    addTearDown(jobEvents.close);
+    final DocumentViewerController ctrl =
+        containerRef.read(documentViewerProvider.notifier);
+
+    final Future<void> boundFuture = ctrl.bindJobEventStream(
+      jobEvents.stream,
+      initialStage: 'Initializing OCR...',
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 20));
+
+    expect(find.byKey(const Key('viewer-progress-banner')), findsOneWidget);
+
+    jobEvents.add(const FfiJobEvent.started(jobId: 'job-22-1', totalSteps: 4));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 20));
+    expect(find.text('Page 0 / 4 (0%)'), findsOneWidget);
+    expect(find.byKey(const Key('viewer-progress-stage')), findsOneWidget);
+    expect(find.byKey(const Key('viewer-progress-eta')), findsOneWidget);
+
+    jobEvents.add(
+      const FfiJobEvent.progress(
+        jobId: 'job-22-1',
+        completedSteps: 2,
+        totalSteps: 4,
+        stageLabel: 'Decoding SVTR lines (2/4)',
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 20));
+
+    expect(find.text('Page 2 / 4 (50%)'), findsOneWidget);
+    expect(find.text('Decoding SVTR lines (2/4)'), findsOneWidget);
+    final LinearProgressIndicator progressBar =
+        tester.widget<LinearProgressIndicator>(
+      find.byKey(const Key('viewer-progress-bar')),
+    );
+    expect(progressBar.value, closeTo(0.5, 0.01));
+
+    // Clicking Cancel requests backend cancellation, tears down banner cleanly, and surfaces message.
+    await tester.tap(find.byKey(const Key('viewer-progress-cancel-button')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    await boundFuture.timeout(const Duration(seconds: 2));
+    await tester.pumpAndSettle();
+
+    expect(backend.lastCancelledOcrJobId, 'job-22-1');
+    expect(find.byKey(const Key('viewer-progress-banner')), findsNothing);
+    expect(
+      containerRef.read(documentViewerProvider).ocrStatusMessage,
+      'Operation cancelled.',
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'DocumentViewerScreen top toolbar groups Navigation, Zoom/Fit, and Primary Actions (OCR, Export, More v) with tooltips cleanly (22.1.2)',
+      (WidgetTester tester) async {
+    final _TestPdfViewerBackend backend = _TestPdfViewerBackend();
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          pdfViewerBackendProvider.overrideWithValue(backend),
+          rgbaImageDecoderProvider.overrideWithValue(_testSyncImageDecoder),
+          libraryWorkspaceDirOverrideProvider.overrideWithValue('C:/tmp/ws'),
+          modelsDirOverrideProvider.overrideWithValue('C:/tmp/models'),
+        ],
+        child: const MaterialApp(
+          home: Scaffold(
+            body: DocumentViewerScreen(
+              filePath: 'C:/docs/toolbar_clusters.pdf',
+              displayName: 'toolbar_clusters.pdf',
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const Key('viewer-toolbar-cluster-navigation')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const Key('viewer-toolbar-cluster-zoom')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const Key('viewer-toolbar-cluster-actions')),
+      findsOneWidget,
+    );
+    expect(find.byTooltip('Navigation (Page X / Y)'), findsOneWidget);
+    expect(find.byTooltip('Zoom & Fit'), findsOneWidget);
+    expect(find.byTooltip('Primary Actions (OCR, Export, More)'), findsOneWidget);
+
+    expect(find.text('OCR'), findsOneWidget);
+    expect(find.text('Export'), findsOneWidget);
+    expect(find.text('More'), findsOneWidget);
+
+    // Verify More menu opens cleanly and triggers Find in Document without error.
+    await tester.tap(find.byKey(const Key('viewer-more-actions-menu-button')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('viewer-more-find-menuitem')), findsOneWidget);
+    expect(
+      find.byKey(const Key('viewer-more-thumbnails-menuitem')),
+      findsOneWidget,
+    );
+    await tester.tap(find.byKey(const Key('viewer-more-find-menuitem')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('viewer-find-bar')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'DocumentViewerScreen removes duplicate mode toggle from Inspector and switches between Actions & Profile and Blocks & Diagnostics tabs cleanly (22.2.1)',
+      (WidgetTester tester) async {
+    final _TestPdfViewerBackend backend = _TestPdfViewerBackend();
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          pdfViewerBackendProvider.overrideWithValue(backend),
+          rgbaImageDecoderProvider.overrideWithValue(_testSyncImageDecoder),
+          libraryWorkspaceDirOverrideProvider.overrideWithValue('C:/tmp/ws'),
+          modelsDirOverrideProvider.overrideWithValue('C:/tmp/models'),
+        ],
+        child: const MaterialApp(
+          home: Scaffold(
+            body: DocumentViewerScreen(
+              filePath: 'C:/docs/inspector_tabs.pdf',
+              displayName: 'inspector_tabs.pdf',
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Open Processing Inspector.
+    await tester.tap(find.byKey(const Key('viewer-toggle-inspector-button')));
+    await tester.pumpAndSettle();
+
+    // Zero duplicate canvas-mode chips exist inside Inspector; mode toggle lives in canvas header only.
+    expect(find.byKey(const Key('viewer-canvas-mode-original')), findsOneWidget);
+    expect(find.byKey(const Key('viewer-canvas-mode-enhanced')), findsOneWidget);
+    expect(find.byKey(const Key('viewer-canvas-mode-clean')), findsOneWidget);
+    expect(find.byKey(const Key('viewer-view-mode-original-chip')), findsNothing);
+    expect(find.byKey(const Key('viewer-view-mode-enhanced-chip')), findsNothing);
+    expect(find.byKey(const Key('viewer-view-mode-clean-chip')), findsNothing);
+
+    // Default tab: Actions & Profile.
+    expect(find.byKey(const Key('inspector-tab-actions')), findsOneWidget);
+    expect(find.byKey(const Key('inspector-tab-blocks')), findsOneWidget);
+    expect(find.byKey(const Key('inspector-actions-tab-view')), findsOneWidget);
+    expect(find.byKey(const Key('inspector-blocks-tab-view')), findsNothing);
+    expect(find.byKey(const Key('inspector-ocr-page-button')), findsOneWidget);
+
+    // Switch to Blocks & Diagnostics tab and back cleanly.
+    await tester.tap(find.byKey(const Key('inspector-tab-blocks')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('inspector-blocks-tab-view')), findsOneWidget);
+    expect(find.byKey(const Key('inspector-actions-tab-view')), findsNothing);
+    expect(find.byKey(const Key('inspector-reading-order-toggle')), findsOneWidget);
+    expect(
+      find.byKey(const Key('viewer-inspector-diagnostics-section')),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.byKey(const Key('inspector-tab-actions')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('inspector-actions-tab-view')), findsOneWidget);
+    expect(find.byKey(const Key('inspector-blocks-tab-view')), findsNothing);
     expect(tester.takeException(), isNull);
   });
 }

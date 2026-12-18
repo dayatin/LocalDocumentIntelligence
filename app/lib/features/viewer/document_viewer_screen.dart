@@ -1048,8 +1048,8 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
               color: colors.surfaceContainerLow,
               child: Padding(
                 padding: const EdgeInsets.symmetric(
-                  horizontal: AppTokens.spaceMd,
-                  vertical: AppTokens.spaceSm,
+                  horizontal: AppTokens.spaceSm,
+                  vertical: AppTokens.spaceXs,
                 ),
                 child: Builder(
                   builder: (BuildContext context) {
@@ -1092,479 +1092,802 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                       ],
                     );
 
-                    final List<Widget> controlItems = <Widget>[
-                      IconButton(
-                        key: const Key('viewer-prev-page-button'),
-                        tooltip: 'Previous page',
-                        onPressed: viewState.currentPageIndex > 0
-                            ? controller.previousPage
-                            : null,
-                        icon: const Icon(Icons.chevron_left),
-                      ),
-                      if (_isEditingPageJump)
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: <Widget>[
-                            SizedBox(
-                              width: 52,
-                              child: TextField(
-                                key: const Key('viewer-page-jump-input'),
-                                controller: _pageJumpCtrl,
-                                focusNode: _pageJumpFocusNode,
-                                keyboardType: TextInputType.number,
-                                textAlign: TextAlign.center,
-                                style: text.labelLarge,
-                                decoration: const InputDecoration(
-                                  isDense: true,
-                                  contentPadding: EdgeInsets.symmetric(
-                                    horizontal: 6,
-                                    vertical: 6,
-                                  ),
-                                  border: OutlineInputBorder(),
-                                ),
-                                onSubmitted: (_) => _commitPageJump(),
-                              ),
-                            ),
-                            Padding(
-                              padding: const EdgeInsets.symmetric(horizontal: 6),
-                              child: Text(
-                                '/ ${viewState.pageCount}',
-                                style: text.labelLarge,
-                              ),
-                            ),
-                          ],
-                        )
-                      else
-                        TextButton(
-                          key: const Key('viewer-page-indicator'),
-                          onPressed: viewState.pageCount > 0
-                              ? () => _startPageJump(viewState)
-                              : null,
-                          style: TextButton.styleFrom(
-                            minimumSize: const Size(48, 48),
-                            padding: const EdgeInsets.symmetric(horizontal: 8),
-                          ),
-                          child: Text(
-                            viewState.pageCount > 0
-                                ? 'Page ${viewState.currentPageIndex + 1} / ${viewState.pageCount}'
-                                : 'Page —',
-                            style: text.labelLarge?.copyWith(
-                              fontFeatures: const <FontFeature>[
-                                FontFeature.tabularFigures(),
-                              ],
-                            ),
-                          ),
-                        ),
-                      IconButton(
-                        key: const Key('viewer-next-page-button'),
-                        tooltip: 'Next page',
-                        onPressed: viewState.currentPageIndex + 1 <
-                                viewState.pageCount
-                            ? controller.nextPage
-                            : null,
-                        icon: const Icon(Icons.chevron_right),
-                      ),
-                      const SizedBox(
-                        height: 24,
-                        child: VerticalDivider(width: 12),
-                      ),
-                      IconButton(
-                        key: const Key('viewer-zoom-out-button'),
-                        tooltip: 'Zoom out',
-                        onPressed:
-                            viewState.zoom > DocumentViewerController.minZoom
-                                ? () => _stepZoom(-0.25)
-                                : null,
-                        icon: const Icon(Icons.zoom_out),
-                      ),
-                      Tooltip(
-                        message: 'Reset zoom to 100%',
-                        child: ActionChip(
-                          key: const Key('viewer-zoom-reset-button'),
-                          label: Text(
-                            '${(viewState.zoom * 100).round()}%',
-                            style: const TextStyle(
-                              fontFeatures: <FontFeature>[
-                                FontFeature.tabularFigures(),
-                              ],
-                            ),
-                          ),
-                          onPressed: _applyFitPage,
-                        ),
-                      ),
-                      IconButton(
-                        key: const Key('viewer-zoom-in-button'),
-                        tooltip: 'Zoom in',
-                        onPressed:
-                            viewState.zoom < DocumentViewerController.maxZoom
-                                ? () => _stepZoom(0.25)
-                                : null,
-                        icon: const Icon(Icons.zoom_in),
-                      ),
-                      IconButton(
-                        key: const Key('viewer-fit-width-button'),
-                        tooltip: 'Fit width',
-                        isSelected: viewState.fitMode == ViewerFitMode.fitWidth,
-                        onPressed: viewState.pageCount > 0 ? _applyFitWidth : null,
-                        icon: const Icon(Icons.fit_screen_outlined),
-                      ),
-                      IconButton(
-                        key: const Key('viewer-fit-page-button'),
-                        tooltip: 'Fit whole page',
-                        isSelected: viewState.fitMode == ViewerFitMode.fitPage,
-                        onPressed: viewState.pageCount > 0 ? _applyFitPage : null,
-                        icon: const Icon(Icons.crop_free_outlined),
-                      ),
-                      const SizedBox(
-                        height: 24,
-                        child: VerticalDivider(width: 12),
-                      ),
-                      IconButton(
-                        key: const Key('viewer-toggle-find-button'),
-                        tooltip: 'Find in document (Ctrl/Cmd+F)',
-                        isSelected: viewState.showSearchBar,
-                        onPressed: viewState.filePath != null
-                            ? () {
-                                if (viewState.showSearchBar) {
-                                  controller.closeDocSearchBar();
-                                } else {
-                                  _openDocSearch();
-                                }
-                              }
-                            : null,
-                        icon: const Icon(Icons.search_outlined),
-                      ),
-                      IconButton(
-                        key: const Key('viewer-toggle-thumbnails-button'),
-                        tooltip: 'Toggle thumbnails',
-                        isSelected: viewState.showThumbnails,
-                        onPressed: controller.toggleThumbnails,
-                        icon: const Icon(Icons.view_sidebar_outlined),
-                      ),
-                      IconButton(
-                        key: const Key('viewer-toggle-annotations-button'),
-                        tooltip: 'Annotations',
-                        isSelected: viewState.showAnnotationsPanel,
-                        onPressed: controller.toggleAnnotationsPanel,
-                        icon: const Icon(Icons.edit_note_outlined),
-                      ),
-                      IconButton(
-                        key: const Key('viewer-toggle-outline-button'),
-                        tooltip: 'Toggle outline & metadata',
-                        isSelected: viewState.showOutline,
-                        onPressed: controller.toggleOutline,
-                        icon: const Icon(Icons.account_tree_outlined),
-                      ),
-                      IconButton(
-                        key: const Key('viewer-toggle-inspector-button'),
-                        tooltip: 'Processing inspector & confidence overlays',
-                        isSelected: viewState.showInspector,
-                        onPressed: viewState.document != null
-                            ? controller.toggleInspector
-                            : null,
-                        icon: const Icon(Icons.troubleshoot_outlined),
-                      ),
-                      IconButton(
-                        key: const Key('viewer-toggle-reconstruct-button'),
-                        tooltip: 'Reconstruct & diff (.docx, PDF, Markdown)',
-                        isSelected: viewState.showReconstructPanel,
-                        onPressed: viewState.document != null &&
-                                !viewState.isImageDocument
-                            ? () => _toggleReconstructPanel(viewState)
-                            : null,
-                        icon: const Icon(Icons.difference_outlined),
-                      ),
-                      IconButton(
-                        key: const Key('viewer-toggle-local-ai-button'),
-                        tooltip: 'Local AI summary, KV, translation & split',
-                        isSelected: viewState.showLocalAiPanel,
-                        onPressed: viewState.document != null ||
-                                viewState.isImageDocument
-                            ? () => _toggleLocalAiPanel(viewState)
-                            : null,
-                        icon: const Icon(Icons.auto_awesome_outlined),
-                      ),
-                      const SizedBox(
-                        height: 24,
-                        child: VerticalDivider(width: 12),
-                      ),
-                      PopupMenuButton<String>(
-                        key: const Key('viewer-page-tools-menu-button'),
-                        tooltip: 'Page operations & metadata',
-                        enabled: viewState.document != null &&
-                            !viewState.isSavingAnnotation,
-                        icon: const Icon(Icons.tune_outlined),
-                        onSelected: (String action) {
-                          switch (action) {
-                            case 'rot_l':
-                              controller.rotateCurrentPage(-90);
-                            case 'rot_r':
-                              controller.rotateCurrentPage(90);
-                            case 'move_up':
-                              controller.moveCurrentPage(-1);
-                            case 'move_down':
-                              controller.moveCurrentPage(1);
-                            case 'delete':
-                              controller.deleteCurrentPage();
-                            case 'extract':
-                              _promptAndExtractPages(viewState);
-                            case 'meta':
-                              _promptAndEditMetadata(viewState);
+                    final bool enabledDocOrImg =
+                        viewState.document != null || viewState.isImageDocument;
+                    final bool canRunOcr = enabledDocOrImg &&
+                        !viewState.isRunningOcr &&
+                        !viewState.isSavingAnnotation;
+
+                    void handleMoreAction(String action) {
+                      switch (action) {
+                        case 'find':
+                          if (viewState.showSearchBar) {
+                            controller.closeDocSearchBar();
+                          } else {
+                            _openDocSearch();
                           }
-                        },
-                        itemBuilder: (BuildContext context) =>
-                            <PopupMenuEntry<String>>[
-                          const PopupMenuItem<String>(
-                            key: Key('viewer-rotate-left-button'),
-                            value: 'rot_l',
-                            child: ListTile(
-                              dense: true,
-                              contentPadding: EdgeInsets.zero,
-                              leading: Icon(Icons.rotate_left),
-                              title: Text('Rotate 90° CCW'),
-                            ),
-                          ),
-                          const PopupMenuItem<String>(
-                            key: Key('viewer-rotate-right-button'),
-                            value: 'rot_r',
-                            child: ListTile(
-                              dense: true,
-                              contentPadding: EdgeInsets.zero,
-                              leading: Icon(Icons.rotate_right),
-                              title: Text('Rotate 90° CW'),
-                            ),
-                          ),
-                          PopupMenuItem<String>(
-                            key: const Key('viewer-move-page-up-button'),
-                            value: 'move_up',
-                            enabled: viewState.currentPageIndex > 0,
-                            child: const ListTile(
-                              dense: true,
-                              contentPadding: EdgeInsets.zero,
-                              leading: Icon(Icons.arrow_upward),
-                              title: Text('Move Page Earlier'),
-                            ),
-                          ),
-                          PopupMenuItem<String>(
-                            key: const Key('viewer-move-page-down-button'),
-                            value: 'move_down',
-                            enabled: viewState.currentPageIndex + 1 <
-                                viewState.pageCount,
-                            child: const ListTile(
-                              dense: true,
-                              contentPadding: EdgeInsets.zero,
-                              leading: Icon(Icons.arrow_downward),
-                              title: Text('Move Page Later'),
-                            ),
-                          ),
-                          const PopupMenuDivider(),
-                          const PopupMenuItem<String>(
-                            key: Key('viewer-extract-pages-button'),
-                            value: 'extract',
-                            child: ListTile(
-                              dense: true,
-                              contentPadding: EdgeInsets.zero,
-                              leading: Icon(Icons.content_cut_outlined),
-                              title: Text('Extract Page Range...'),
-                            ),
-                          ),
-                          const PopupMenuItem<String>(
-                            key: Key('viewer-edit-metadata-button'),
-                            value: 'meta',
-                            child: ListTile(
-                              dense: true,
-                              contentPadding: EdgeInsets.zero,
-                              leading: Icon(Icons.info_outline),
-                              title: Text('Edit PDF Metadata...'),
-                            ),
-                          ),
-                          PopupMenuItem<String>(
-                            key: const Key('viewer-delete-page-button'),
-                            value: 'delete',
-                            enabled: viewState.pageCount > 1,
-                            child: const ListTile(
-                              dense: true,
-                              contentPadding: EdgeInsets.zero,
-                              leading: Icon(Icons.delete_sweep_outlined),
-                              title: Text('Delete Current Page'),
-                            ),
-                          ),
-                        ],
-                      ),
-                      IconButton(
-                        key: const Key('viewer-export-button'),
-                        tooltip: 'Export document',
-                        onPressed: viewState.document != null &&
-                                !viewState.isSavingAnnotation
-                            ? () => _promptAndExport(viewState)
-                            : null,
-                        icon: const Icon(Icons.file_download_outlined),
-                      ),
-                      PopupMenuButton<String>(
-                        key: const Key('viewer-ocr-menu-button'),
-                        tooltip: 'Local OCR & Searchable PDF',
-                        enabled: (viewState.document != null ||
-                                viewState.isImageDocument) &&
-                            !viewState.isRunningOcr &&
-                            !viewState.isSavingAnnotation,
-                        icon: const Icon(Icons.document_scanner_outlined),
-                        onSelected: (String action) {
-                          switch (action) {
-                            case 'page':
-                              _runOcrCurrentPage();
-                            case 'selected':
-                              _promptAndOcrSelectedPages(viewState);
-                            case 'all':
-                              _runOcrFullDocument();
-                            case 'searchable':
-                              _promptAndExportSearchablePdf(viewState);
-                            case 'searchable_scan':
-                              _promptAndExportSearchablePdf(
-                                viewState,
-                                preserveOriginalScan: true,
-                              );
-                            case 'text':
-                              _showExtractedTextDialog(viewState);
+                        case 'thumbnails':
+                          controller.toggleThumbnails();
+                        case 'annotations':
+                          controller.toggleAnnotationsPanel();
+                        case 'outline':
+                          controller.toggleOutline();
+                        case 'inspector':
+                          if (viewState.document != null) {
+                            controller.toggleInspector();
                           }
-                        },
-                        itemBuilder: (BuildContext context) =>
-                            <PopupMenuEntry<String>>[
-                          const PopupMenuItem<String>(
-                            key: Key('viewer-ocr-page-menuitem'),
-                            value: 'page',
-                            child: ListTile(
-                              dense: true,
-                              contentPadding: EdgeInsets.zero,
-                              leading: Icon(Icons.document_scanner_outlined),
-                              title: Text('OCR Current Page'),
-                            ),
-                          ),
-                          if (!viewState.isImageDocument &&
-                              viewState.document != null)
-                            const PopupMenuItem<String>(
-                              key: Key('viewer-ocr-selected-menuitem'),
-                              value: 'selected',
-                              child: ListTile(
-                                dense: true,
-                                contentPadding: EdgeInsets.zero,
-                                leading: Icon(Icons.filter_none_outlined),
-                                title: Text('OCR Selected Pages...'),
-                              ),
-                            ),
-                          if (!viewState.isImageDocument &&
-                              viewState.workspaceDocId != null)
-                            const PopupMenuItem<String>(
-                              key: Key('viewer-ocr-all-menuitem'),
-                              value: 'all',
-                              child: ListTile(
-                                dense: true,
-                                contentPadding: EdgeInsets.zero,
-                                leading: Icon(Icons.auto_stories_outlined),
-                                title: Text('OCR Full Document (FTS5)'),
-                              ),
-                            ),
-                          if (viewState.document != null ||
-                              viewState.isImageDocument)
-                            const PopupMenuItem<String>(
-                              key: Key('viewer-export-searchable-menuitem'),
-                              value: 'searchable',
-                              child: ListTile(
-                                dense: true,
-                                contentPadding: EdgeInsets.zero,
-                                leading: Icon(Icons.picture_as_pdf_outlined),
-                                title: Text('Export Clean Digital PDF'),
-                              ),
-                            ),
-                          if (viewState.document != null ||
-                              viewState.isImageDocument)
-                            const PopupMenuItem<String>(
-                              key: Key('viewer-export-preserve-scan-menuitem'),
-                              value: 'searchable_scan',
-                              child: ListTile(
-                                dense: true,
-                                contentPadding: EdgeInsets.zero,
-                                leading: Icon(Icons.layers_outlined),
-                                title: Text(
-                                  'Export Searchable PDF (Preserve Original Scan)',
-                                ),
-                              ),
-                            ),
-                          const PopupMenuItem<String>(
-                            key: Key('viewer-view-extracted-text-menuitem'),
-                            value: 'text',
-                            child: ListTile(
-                              dense: true,
-                              contentPadding: EdgeInsets.zero,
-                              leading: Icon(Icons.text_snippet_outlined),
-                              title: Text('View Extracted Text'),
-                            ),
-                          ),
-                        ],
-                      ),
-                      IconButton(
-                        key: const Key('viewer-reader-sepia-toggle'),
-                        tooltip: readerColors.readerSepiaActive
-                            ? 'Disable Warm Paper Sepia reader mode'
-                            : 'Enable Warm Paper Sepia reader mode',
-                        isSelected: readerColors.readerSepiaActive,
-                        style: readerColors.readerSepiaActive
-                            ? IconButton.styleFrom(
-                                backgroundColor: colors.primaryContainer,
-                                foregroundColor: colors.onPrimaryContainer,
-                              )
-                            : null,
-                        onPressed: () {
+                        case 'reconstruct':
+                          if (viewState.document != null &&
+                              !viewState.isImageDocument) {
+                            _toggleReconstructPanel(viewState);
+                          }
+                        case 'local_ai':
+                          if (enabledDocOrImg) {
+                            _toggleLocalAiPanel(viewState);
+                          }
+                        case 'rot_l':
+                          controller.rotateCurrentPage(-90);
+                        case 'rot_r':
+                          controller.rotateCurrentPage(90);
+                        case 'move_up':
+                          controller.moveCurrentPage(-1);
+                        case 'move_down':
+                          controller.moveCurrentPage(1);
+                        case 'delete':
+                          controller.deleteCurrentPage();
+                        case 'extract':
+                          _promptAndExtractPages(viewState);
+                        case 'meta':
+                          _promptAndEditMetadata(viewState);
+                        case 'sepia':
                           ref
                               .read(appSettingsProvider.notifier)
                               .toggleReaderSepia();
-                        },
-                        icon: Icon(
-                          readerColors.readerSepiaActive
-                              ? Icons.menu_book
-                              : Icons.menu_book_outlined,
-                        ),
-                      ),
-                      if (viewState.filePath != null)
+                        case 'studio':
+                          final String? targetPath = viewState.filePath;
+                          if (targetPath == null) {
+                            return;
+                          }
+                          if (viewState.isImageDocument) {
+                            final File ioFile = File(targetPath);
+                            ref
+                                .read(batchRestorationProvider.notifier)
+                                .addFiles(
+                              <SelectedDocumentFile>[
+                                SelectedDocumentFile(
+                                  name: viewState.displayName,
+                                  path: targetPath,
+                                  sizeBytes: ioFile.existsSync()
+                                      ? ioFile.lengthSync()
+                                      : 0,
+                                ),
+                              ],
+                            );
+                          } else {
+                            ref
+                                .read(batchRestorationProvider.notifier)
+                                .loadPdfSource(
+                                  path: targetPath,
+                                  title: viewState.displayName,
+                                  pageCount: viewState.pageCount > 0
+                                      ? viewState.pageCount
+                                      : 1,
+                                  initialPageIndex:
+                                      viewState.currentPageIndex,
+                                  docId: viewState.workspaceDocId,
+                                );
+                          }
+                          context.go('/batch');
+                      }
+                    }
+
+                    final Widget navigationCluster = _ToolbarCluster(
+                      key: const Key('viewer-toolbar-cluster-navigation'),
+                      tooltip: 'Navigation (Page X / Y)',
+                      compact: isCompact,
+                      children: <Widget>[
                         IconButton(
-                          key: const Key('viewer-queue-image-batch-button'),
-                          tooltip: viewState.isImageDocument
-                              ? 'Open Image in Scan Restoration Studio'
-                              : 'Open PDF Page in Scan Restoration Studio',
-                          onPressed: () {
-                            final String targetPath = viewState.filePath!;
-                            if (viewState.isImageDocument) {
-                              final File ioFile = File(targetPath);
-                              ref
-                                  .read(batchRestorationProvider.notifier)
-                                  .addFiles(
-                                <SelectedDocumentFile>[
-                                  SelectedDocumentFile(
-                                    name: viewState.displayName,
-                                    path: targetPath,
-                                    sizeBytes: ioFile.existsSync()
-                                        ? ioFile.lengthSync()
-                                        : 0,
+                          key: const Key('viewer-prev-page-button'),
+                          tooltip: 'Previous page',
+                          onPressed: viewState.currentPageIndex > 0
+                              ? controller.previousPage
+                              : null,
+                          icon: const Icon(Icons.chevron_left),
+                        ),
+                        if (_isEditingPageJump)
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              SizedBox(
+                                width: 52,
+                                child: TextField(
+                                  key: const Key('viewer-page-jump-input'),
+                                  controller: _pageJumpCtrl,
+                                  focusNode: _pageJumpFocusNode,
+                                  keyboardType: TextInputType.number,
+                                  textAlign: TextAlign.center,
+                                  style: text.labelLarge,
+                                  decoration: const InputDecoration(
+                                    isDense: true,
+                                    contentPadding: EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 6,
+                                    ),
+                                    border: OutlineInputBorder(),
+                                  ),
+                                  onSubmitted: (_) => _commitPageJump(),
+                                ),
+                              ),
+                              Padding(
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 6),
+                                child: Text(
+                                  '/ ${viewState.pageCount}',
+                                  style: text.labelLarge,
+                                ),
+                              ),
+                            ],
+                          )
+                        else
+                          Tooltip(
+                            message: 'Jump to page (Ctrl/Cmd+G)',
+                            child: TextButton(
+                              key: const Key('viewer-page-indicator'),
+                              onPressed: viewState.pageCount > 0
+                                  ? () => _startPageJump(viewState)
+                                  : null,
+                              style: TextButton.styleFrom(
+                                minimumSize: const Size(48, 48),
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 4),
+                              ),
+                              child: Text(
+                                viewState.pageCount > 0
+                                    ? 'Page ${viewState.currentPageIndex + 1} / ${viewState.pageCount}'
+                                    : 'Page —',
+                                style: text.labelLarge?.copyWith(
+                                  fontFeatures: const <FontFeature>[
+                                    FontFeature.tabularFigures(),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        IconButton(
+                          key: const Key('viewer-next-page-button'),
+                          tooltip: 'Next page',
+                          onPressed: viewState.currentPageIndex + 1 <
+                                  viewState.pageCount
+                              ? controller.nextPage
+                              : null,
+                          icon: const Icon(Icons.chevron_right),
+                        ),
+                      ],
+                    );
+
+                    final Widget zoomCluster = _ToolbarCluster(
+                      key: const Key('viewer-toolbar-cluster-zoom'),
+                      tooltip: 'Zoom & Fit',
+                      compact: isCompact,
+                      children: <Widget>[
+                        IconButton(
+                          key: const Key('viewer-zoom-out-button'),
+                          tooltip: 'Zoom out',
+                          onPressed:
+                              viewState.zoom > DocumentViewerController.minZoom
+                                  ? () => _stepZoom(-0.25)
+                                  : null,
+                          icon: const Icon(Icons.zoom_out),
+                        ),
+                        Tooltip(
+                          message: 'Reset zoom to 100%',
+                          child: ActionChip(
+                            key: const Key('viewer-zoom-reset-button'),
+                            labelPadding:
+                                const EdgeInsets.symmetric(horizontal: 2),
+                            padding: const EdgeInsets.symmetric(horizontal: 4),
+                            label: Text(
+                              '${(viewState.zoom * 100).round()}%',
+                              style: const TextStyle(
+                                fontFeatures: <FontFeature>[
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
+                            ),
+                            onPressed: _applyFitPage,
+                          ),
+                        ),
+                        IconButton(
+                          key: const Key('viewer-zoom-in-button'),
+                          tooltip: 'Zoom in',
+                          onPressed:
+                              viewState.zoom < DocumentViewerController.maxZoom
+                                  ? () => _stepZoom(0.25)
+                                  : null,
+                          icon: const Icon(Icons.zoom_in),
+                        ),
+                        IconButton(
+                          key: const Key('viewer-fit-width-button'),
+                          tooltip: 'Fit width',
+                          isSelected:
+                              viewState.fitMode == ViewerFitMode.fitWidth,
+                          onPressed:
+                              viewState.pageCount > 0 ? _applyFitWidth : null,
+                          icon: const Icon(Icons.fit_screen_outlined),
+                        ),
+                        IconButton(
+                          key: const Key('viewer-fit-page-button'),
+                          tooltip: 'Fit whole page',
+                          isSelected:
+                              viewState.fitMode == ViewerFitMode.fitPage,
+                          onPressed:
+                              viewState.pageCount > 0 ? _applyFitPage : null,
+                          icon: const Icon(Icons.crop_free_outlined),
+                        ),
+                      ],
+                    );
+
+                    final Widget actionsCluster = _ToolbarCluster(
+                      key: const Key('viewer-toolbar-cluster-actions'),
+                      tooltip: 'Primary Actions (OCR, Export, More)',
+                      compact: isCompact,
+                      children: <Widget>[
+                        PopupMenuButton<String>(
+                          key: const Key('viewer-ocr-menu-button'),
+                          tooltip: 'Local OCR & Searchable PDF',
+                          enabled: canRunOcr,
+                          onSelected: (String action) {
+                            switch (action) {
+                              case 'page':
+                                _runOcrCurrentPage();
+                              case 'selected':
+                                _promptAndOcrSelectedPages(viewState);
+                              case 'all':
+                                _runOcrFullDocument();
+                              case 'searchable':
+                                _promptAndExportSearchablePdf(viewState);
+                              case 'searchable_scan':
+                                _promptAndExportSearchablePdf(
+                                  viewState,
+                                  preserveOriginalScan: true,
+                                );
+                              case 'text':
+                                _showExtractedTextDialog(viewState);
+                            }
+                          },
+                          itemBuilder: (BuildContext context) =>
+                              <PopupMenuEntry<String>>[
+                            const PopupMenuItem<String>(
+                              key: Key('viewer-ocr-page-menuitem'),
+                              value: 'page',
+                              child: ListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                leading: Icon(Icons.document_scanner_outlined),
+                                title: Text('OCR Current Page'),
+                              ),
+                            ),
+                            if (!viewState.isImageDocument &&
+                                viewState.document != null)
+                              const PopupMenuItem<String>(
+                                key: Key('viewer-ocr-selected-menuitem'),
+                                value: 'selected',
+                                child: ListTile(
+                                  dense: true,
+                                  contentPadding: EdgeInsets.zero,
+                                  leading: Icon(Icons.filter_none_outlined),
+                                  title: Text('OCR Selected Pages...'),
+                                ),
+                              ),
+                            if (!viewState.isImageDocument &&
+                                viewState.workspaceDocId != null)
+                              const PopupMenuItem<String>(
+                                key: Key('viewer-ocr-all-menuitem'),
+                                value: 'all',
+                                child: ListTile(
+                                  dense: true,
+                                  contentPadding: EdgeInsets.zero,
+                                  leading: Icon(Icons.auto_stories_outlined),
+                                  title: Text('OCR Full Document (FTS5)'),
+                                ),
+                              ),
+                            if (enabledDocOrImg)
+                              const PopupMenuItem<String>(
+                                key: Key('viewer-export-searchable-menuitem'),
+                                value: 'searchable',
+                                child: ListTile(
+                                  dense: true,
+                                  contentPadding: EdgeInsets.zero,
+                                  leading: Icon(Icons.picture_as_pdf_outlined),
+                                  title: Text('Export Clean Digital PDF'),
+                                ),
+                              ),
+                            if (enabledDocOrImg)
+                              const PopupMenuItem<String>(
+                                key: Key('viewer-export-preserve-scan-menuitem'),
+                                value: 'searchable_scan',
+                                child: ListTile(
+                                  dense: true,
+                                  contentPadding: EdgeInsets.zero,
+                                  leading: Icon(Icons.layers_outlined),
+                                  title: Text(
+                                    'Export Searchable PDF (Preserve Original Scan)',
+                                  ),
+                                ),
+                              ),
+                            const PopupMenuItem<String>(
+                              key: Key('viewer-view-extracted-text-menuitem'),
+                              value: 'text',
+                              child: ListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                leading: Icon(Icons.text_snippet_outlined),
+                                title: Text('View Extracted Text'),
+                              ),
+                            ),
+                          ],
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(
+                              minWidth: 48,
+                              minHeight: 48,
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: <Widget>[
+                                  Icon(
+                                    Icons.document_scanner_outlined,
+                                    size: 18,
+                                    color: canRunOcr
+                                        ? colors.primary
+                                        : colors.onSurface.withValues(
+                                            alpha: 0.38,
+                                          ),
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    'OCR',
+                                    style: text.labelLarge?.copyWith(
+                                      color: canRunOcr
+                                          ? colors.onSurface
+                                          : colors.onSurface.withValues(
+                                              alpha: 0.38,
+                                            ),
+                                    ),
                                   ),
                                 ],
-                              );
-                            } else {
-                              ref
-                                  .read(batchRestorationProvider.notifier)
-                                  .loadPdfSource(
-                                    path: targetPath,
-                                    title: viewState.displayName,
-                                    pageCount: viewState.pageCount > 0
-                                        ? viewState.pageCount
-                                        : 1,
-                                    initialPageIndex:
-                                        viewState.currentPageIndex,
-                                    docId: viewState.workspaceDocId,
-                                  );
-                            }
-                            context.go('/batch');
-                          },
-                          icon: const Icon(Icons.auto_fix_high_outlined),
+                              ),
+                            ),
+                          ),
                         ),
+                        Tooltip(
+                          message: 'Export document',
+                          child: TextButton(
+                            key: const Key('viewer-export-button'),
+                            style: TextButton.styleFrom(
+                              minimumSize: const Size(48, 48),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                              ),
+                            ),
+                            onPressed: viewState.document != null &&
+                                    !viewState.isSavingAnnotation
+                                ? () => _promptAndExport(viewState)
+                                : null,
+                            child: const Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: <Widget>[
+                                Icon(Icons.file_download_outlined, size: 18),
+                                SizedBox(width: 4),
+                                Text('Export'),
+                              ],
+                            ),
+                          ),
+                        ),
+                        PopupMenuButton<String>(
+                          key: const Key('viewer-more-actions-menu-button'),
+                          tooltip: 'More panels & page tools',
+                          onSelected: handleMoreAction,
+                          itemBuilder: (BuildContext context) =>
+                              <PopupMenuEntry<String>>[
+                            PopupMenuItem<String>(
+                              key: const Key('viewer-more-find-menuitem'),
+                              value: 'find',
+                              enabled: viewState.filePath != null,
+                              child: const ListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                leading: Icon(Icons.search_outlined),
+                                title: Text('Find in Document (Ctrl/Cmd+F)'),
+                              ),
+                            ),
+                            const PopupMenuItem<String>(
+                              key: Key('viewer-more-thumbnails-menuitem'),
+                              value: 'thumbnails',
+                              child: ListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                leading: Icon(Icons.view_sidebar_outlined),
+                                title: Text('Toggle Thumbnails'),
+                              ),
+                            ),
+                            const PopupMenuItem<String>(
+                              key: Key('viewer-more-annotations-menuitem'),
+                              value: 'annotations',
+                              child: ListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                leading: Icon(Icons.edit_note_outlined),
+                                title: Text('Annotations'),
+                              ),
+                            ),
+                            const PopupMenuItem<String>(
+                              key: Key('viewer-more-outline-menuitem'),
+                              value: 'outline',
+                              child: ListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                leading: Icon(Icons.account_tree_outlined),
+                                title: Text('Outline & Metadata'),
+                              ),
+                            ),
+                            PopupMenuItem<String>(
+                              key: const Key('viewer-more-inspector-menuitem'),
+                              value: 'inspector',
+                              enabled: viewState.document != null,
+                              child: const ListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                leading: Icon(Icons.troubleshoot_outlined),
+                                title: Text('Processing Inspector'),
+                              ),
+                            ),
+                            PopupMenuItem<String>(
+                              key: const Key(
+                                'viewer-more-reconstruct-menuitem',
+                              ),
+                              value: 'reconstruct',
+                              enabled: viewState.document != null &&
+                                  !viewState.isImageDocument,
+                              child: const ListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                leading: Icon(Icons.difference_outlined),
+                                title: Text('Reconstruct & Diff'),
+                              ),
+                            ),
+                            PopupMenuItem<String>(
+                              key: const Key('viewer-more-local-ai-menuitem'),
+                              value: 'local_ai',
+                              enabled: enabledDocOrImg,
+                              child: const ListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                leading: Icon(Icons.auto_awesome_outlined),
+                                title: Text('Local AI Summary & Translate'),
+                              ),
+                            ),
+                            if (viewState.document != null &&
+                                !viewState.isSavingAnnotation) ...<
+                                PopupMenuEntry<String>>[
+                              const PopupMenuDivider(),
+                              const PopupMenuItem<String>(
+                                value: 'rot_l',
+                                child: ListTile(
+                                  dense: true,
+                                  contentPadding: EdgeInsets.zero,
+                                  leading: Icon(Icons.rotate_left),
+                                  title: Text('Rotate 90° CCW'),
+                                ),
+                              ),
+                              const PopupMenuItem<String>(
+                                value: 'rot_r',
+                                child: ListTile(
+                                  dense: true,
+                                  contentPadding: EdgeInsets.zero,
+                                  leading: Icon(Icons.rotate_right),
+                                  title: Text('Rotate 90° CW'),
+                                ),
+                              ),
+                              PopupMenuItem<String>(
+                                value: 'move_up',
+                                enabled: viewState.currentPageIndex > 0,
+                                child: const ListTile(
+                                  dense: true,
+                                  contentPadding: EdgeInsets.zero,
+                                  leading: Icon(Icons.arrow_upward),
+                                  title: Text('Move Page Earlier'),
+                                ),
+                              ),
+                              PopupMenuItem<String>(
+                                value: 'move_down',
+                                enabled: viewState.currentPageIndex + 1 <
+                                    viewState.pageCount,
+                                child: const ListTile(
+                                  dense: true,
+                                  contentPadding: EdgeInsets.zero,
+                                  leading: Icon(Icons.arrow_downward),
+                                  title: Text('Move Page Later'),
+                                ),
+                              ),
+                              const PopupMenuItem<String>(
+                                value: 'extract',
+                                child: ListTile(
+                                  dense: true,
+                                  contentPadding: EdgeInsets.zero,
+                                  leading: Icon(Icons.content_cut_outlined),
+                                  title: Text('Extract Page Range...'),
+                                ),
+                              ),
+                              const PopupMenuItem<String>(
+                                value: 'meta',
+                                child: ListTile(
+                                  dense: true,
+                                  contentPadding: EdgeInsets.zero,
+                                  leading: Icon(Icons.info_outline),
+                                  title: Text('Edit PDF Metadata...'),
+                                ),
+                              ),
+                              PopupMenuItem<String>(
+                                value: 'delete',
+                                enabled: viewState.pageCount > 1,
+                                child: const ListTile(
+                                  dense: true,
+                                  contentPadding: EdgeInsets.zero,
+                                  leading: Icon(Icons.delete_sweep_outlined),
+                                  title: Text('Delete Current Page'),
+                                ),
+                              ),
+                            ],
+                            const PopupMenuDivider(),
+                            PopupMenuItem<String>(
+                              key: const Key('viewer-more-sepia-menuitem'),
+                              value: 'sepia',
+                              child: ListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                leading: Icon(
+                                  readerColors.readerSepiaActive
+                                      ? Icons.menu_book
+                                      : Icons.menu_book_outlined,
+                                ),
+                                title: Text(
+                                  readerColors.readerSepiaActive
+                                      ? 'Disable Warm Paper Sepia'
+                                      : 'Enable Warm Paper Sepia',
+                                ),
+                              ),
+                            ),
+                            if (viewState.filePath != null)
+                              PopupMenuItem<String>(
+                                key: const Key('viewer-more-studio-menuitem'),
+                                value: 'studio',
+                                child: ListTile(
+                                  dense: true,
+                                  contentPadding: EdgeInsets.zero,
+                                  leading:
+                                      const Icon(Icons.auto_fix_high_outlined),
+                                  title: Text(
+                                    viewState.isImageDocument
+                                        ? 'Open Image in Restoration Studio'
+                                        : 'Open Page in Restoration Studio',
+                                  ),
+                                ),
+                              ),
+                          ],
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(
+                              minWidth: 48,
+                              minHeight: 48,
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: <Widget>[
+                                  Text(
+                                    'More',
+                                    style: text.labelLarge,
+                                  ),
+                                  const Icon(Icons.arrow_drop_down, size: 18),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(
+                          height: 24,
+                          child: VerticalDivider(width: 6),
+                        ),
+                        IconButton(
+                          key: const Key('viewer-toggle-find-button'),
+                          tooltip: 'Find in document (Ctrl/Cmd+F)',
+                          isSelected: viewState.showSearchBar,
+                          onPressed: viewState.filePath != null
+                              ? () {
+                                  if (viewState.showSearchBar) {
+                                    controller.closeDocSearchBar();
+                                  } else {
+                                    _openDocSearch();
+                                  }
+                                }
+                              : null,
+                          icon: const Icon(Icons.search_outlined),
+                        ),
+                        IconButton(
+                          key: const Key('viewer-toggle-annotations-button'),
+                          tooltip: 'Annotations',
+                          isSelected: viewState.showAnnotationsPanel,
+                          onPressed: controller.toggleAnnotationsPanel,
+                          icon: const Icon(Icons.edit_note_outlined),
+                        ),
+                        IconButton(
+                          key: const Key('viewer-toggle-outline-button'),
+                          tooltip: 'Toggle outline & metadata',
+                          isSelected: viewState.showOutline,
+                          onPressed: controller.toggleOutline,
+                          icon: const Icon(Icons.account_tree_outlined),
+                        ),
+                        IconButton(
+                          key: const Key('viewer-toggle-inspector-button'),
+                          tooltip: 'Processing inspector & confidence overlays',
+                          isSelected: viewState.showInspector,
+                          onPressed: viewState.document != null
+                              ? controller.toggleInspector
+                              : null,
+                          icon: const Icon(Icons.troubleshoot_outlined),
+                        ),
+                        IconButton(
+                          key: const Key('viewer-toggle-reconstruct-button'),
+                          tooltip: 'Reconstruct & diff (.docx, PDF, Markdown)',
+                          isSelected: viewState.showReconstructPanel,
+                          onPressed: viewState.document != null &&
+                                  !viewState.isImageDocument
+                              ? () => _toggleReconstructPanel(viewState)
+                              : null,
+                          icon: const Icon(Icons.difference_outlined),
+                        ),
+                        IconButton(
+                          key: const Key('viewer-toggle-local-ai-button'),
+                          tooltip: 'Local AI summary, KV, translation & split',
+                          isSelected: viewState.showLocalAiPanel,
+                          onPressed: enabledDocOrImg
+                              ? () => _toggleLocalAiPanel(viewState)
+                              : null,
+                          icon: const Icon(Icons.auto_awesome_outlined),
+                        ),
+                        PopupMenuButton<String>(
+                          key: const Key('viewer-page-tools-menu-button'),
+                          tooltip: 'Page operations & metadata',
+                          enabled: viewState.document != null &&
+                              !viewState.isSavingAnnotation,
+                          icon: const Icon(Icons.tune_outlined),
+                          onSelected: handleMoreAction,
+                          itemBuilder: (BuildContext context) =>
+                              <PopupMenuEntry<String>>[
+                            const PopupMenuItem<String>(
+                              key: Key('viewer-rotate-left-button'),
+                              value: 'rot_l',
+                              child: ListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                leading: Icon(Icons.rotate_left),
+                                title: Text('Rotate 90° CCW'),
+                              ),
+                            ),
+                            const PopupMenuItem<String>(
+                              key: Key('viewer-rotate-right-button'),
+                              value: 'rot_r',
+                              child: ListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                leading: Icon(Icons.rotate_right),
+                                title: Text('Rotate 90° CW'),
+                              ),
+                            ),
+                            PopupMenuItem<String>(
+                              key: const Key('viewer-move-page-up-button'),
+                              value: 'move_up',
+                              enabled: viewState.currentPageIndex > 0,
+                              child: const ListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                leading: Icon(Icons.arrow_upward),
+                                title: Text('Move Page Earlier'),
+                              ),
+                            ),
+                            PopupMenuItem<String>(
+                              key: const Key('viewer-move-page-down-button'),
+                              value: 'move_down',
+                              enabled: viewState.currentPageIndex + 1 <
+                                  viewState.pageCount,
+                              child: const ListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                leading: Icon(Icons.arrow_downward),
+                                title: Text('Move Page Later'),
+                              ),
+                            ),
+                            const PopupMenuDivider(),
+                            const PopupMenuItem<String>(
+                              key: Key('viewer-extract-pages-button'),
+                              value: 'extract',
+                              child: ListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                leading: Icon(Icons.content_cut_outlined),
+                                title: Text('Extract Page Range...'),
+                              ),
+                            ),
+                            const PopupMenuItem<String>(
+                              key: Key('viewer-edit-metadata-button'),
+                              value: 'meta',
+                              child: ListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                leading: Icon(Icons.info_outline),
+                                title: Text('Edit PDF Metadata...'),
+                              ),
+                            ),
+                            PopupMenuItem<String>(
+                              key: const Key('viewer-delete-page-button'),
+                              value: 'delete',
+                              enabled: viewState.pageCount > 1,
+                              child: const ListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                leading: Icon(Icons.delete_sweep_outlined),
+                                title: Text('Delete Current Page'),
+                              ),
+                            ),
+                          ],
+                        ),
+                        IconButton(
+                          key: const Key('viewer-reader-sepia-toggle'),
+                          tooltip: readerColors.readerSepiaActive
+                              ? 'Disable Warm Paper Sepia reader mode'
+                              : 'Enable Warm Paper Sepia reader mode',
+                          isSelected: readerColors.readerSepiaActive,
+                          style: readerColors.readerSepiaActive
+                              ? IconButton.styleFrom(
+                                  backgroundColor: colors.primaryContainer,
+                                  foregroundColor: colors.onPrimaryContainer,
+                                )
+                              : null,
+                          onPressed: () {
+                            ref
+                                .read(appSettingsProvider.notifier)
+                                .toggleReaderSepia();
+                          },
+                          icon: Icon(
+                            readerColors.readerSepiaActive
+                                ? Icons.menu_book
+                                : Icons.menu_book_outlined,
+                          ),
+                        ),
+                        if (viewState.filePath != null)
+                          IconButton(
+                            key: const Key('viewer-queue-image-batch-button'),
+                            tooltip: viewState.isImageDocument
+                                ? 'Open Image in Scan Restoration Studio'
+                                : 'Open PDF Page in Scan Restoration Studio',
+                            onPressed: () => handleMoreAction('studio'),
+                            icon: const Icon(Icons.auto_fix_high_outlined),
+                          ),
+                      ],
+                    );
+
+                    final List<Widget> toolbarClusters = <Widget>[
+                      navigationCluster,
+                      const SizedBox(width: 4),
+                      zoomCluster,
+                      const SizedBox(width: 4),
+                      actionsCluster,
                     ];
 
                     if (isCompact) {
@@ -1572,9 +1895,16 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: <Widget>[
                           backAndTitle,
+                          const SizedBox(height: AppTokens.spaceXs),
                           Wrap(
+                            spacing: AppTokens.spaceXs,
+                            runSpacing: AppTokens.spaceXs,
                             crossAxisAlignment: WrapCrossAlignment.center,
-                            children: controlItems,
+                            children: <Widget>[
+                              navigationCluster,
+                              zoomCluster,
+                              actionsCluster,
+                            ],
                           ),
                         ],
                       );
@@ -1584,10 +1914,10 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                       crossAxisAlignment: CrossAxisAlignment.center,
                       children: <Widget>[
                         ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 184),
+                          constraints: const BoxConstraints(maxWidth: 120),
                           child: backAndTitle,
                         ),
-                        const SizedBox(width: AppTokens.spaceXs),
+                        const SizedBox(width: 4),
                         Expanded(
                           child: Align(
                             alignment: Alignment.centerRight,
@@ -1597,7 +1927,7 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                               child: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 crossAxisAlignment: CrossAxisAlignment.center,
-                                children: controlItems,
+                                children: toolbarClusters,
                               ),
                             ),
                           ),
@@ -1686,7 +2016,12 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                 ),
               ),
             const Divider(height: 1),
-            if (viewState.isLoading ||
+            if (viewState.hasActiveProgressBanner)
+              _ViewerProgressBanner(
+                viewState: viewState,
+                onCancel: () => unawaited(controller.cancelActiveJob()),
+              )
+            else if (viewState.isLoading ||
                 viewState.isRenderingPage ||
                 viewState.isSavingAnnotation ||
                 viewState.isInspectingPage ||
@@ -2048,8 +2383,6 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
                                           viewState,
                                           preserveOriginalScan: true,
                                         ),
-                                        onSelectCanvasMode:
-                                            _selectViewerCanvasMode,
                                         onToggleDiagnostic: _toggleDiagOverlay,
                                         onExportEnhancedPdf: () =>
                                             _promptAndExportEnhancedPdf(
@@ -3955,7 +4288,7 @@ class _ExtractPagesDialogState extends State<_ExtractPagesDialog> {
   }
 }
 
-class _ProcessingInspectorPanel extends StatelessWidget {
+class _ProcessingInspectorPanel extends StatefulWidget {
   const _ProcessingInspectorPanel({
     required this.viewState,
     required this.onRefresh,
@@ -3970,7 +4303,6 @@ class _ProcessingInspectorPanel extends StatelessWidget {
     required this.onExportSearchablePdf,
     this.onExportPreserveScanPdf,
     this.onExportEnhancedPdf,
-    required this.onSelectCanvasMode,
     required this.onToggleDiagnostic,
   });
 
@@ -3987,7 +4319,6 @@ class _ProcessingInspectorPanel extends StatelessWidget {
   final VoidCallback onExportSearchablePdf;
   final VoidCallback? onExportPreserveScanPdf;
   final VoidCallback? onExportEnhancedPdf;
-  final ValueChanged<ViewerCanvasMode> onSelectCanvasMode;
   final Future<void> Function({
     bool? ocrLines,
     bool? layoutRegions,
@@ -3995,6 +4326,14 @@ class _ProcessingInspectorPanel extends StatelessWidget {
     bool? tables,
     bool? transformHud,
   }) onToggleDiagnostic;
+
+  @override
+  State<_ProcessingInspectorPanel> createState() =>
+      _ProcessingInspectorPanelState();
+}
+
+class _ProcessingInspectorPanelState extends State<_ProcessingInspectorPanel> {
+  int _selectedTabIndex = 0;
 
   String _kindLabel(FfiInspectorBlockKind kind) => switch (kind) {
         FfiInspectorBlockKind.heading => 'Heading',
@@ -4018,6 +4357,7 @@ class _ProcessingInspectorPanel extends StatelessWidget {
   Widget build(BuildContext context) {
     final ColorScheme colors = Theme.of(context).colorScheme;
     final TextTheme text = Theme.of(context).textTheme;
+    final DocumentViewerState viewState = widget.viewState;
     final FfiPageProcessingInspection? inspection =
         viewState.pageInspection?.pageIndex == viewState.currentPageIndex
             ? viewState.pageInspection
@@ -4035,59 +4375,72 @@ class _ProcessingInspectorPanel extends StatelessWidget {
     final bool ocrCompletedForPage =
         viewState.lastOcrPageResult?.pageIndex == viewState.currentPageIndex &&
             viewState.lastOcrPageResult!.fullText.trim().isNotEmpty;
+    final bool isPendingScannedPage = inspection != null &&
+        !ocrCompletedForPage &&
+        inspection.blocks.isNotEmpty &&
+        inspection.blocks.every(
+          (FfiInspectorOverlayBlock b) =>
+              b.kind == FfiInspectorBlockKind.figure &&
+              b.textPreview.startsWith('Scanned page'),
+        );
 
     return ColoredBox(
       key: const Key('viewer-inspector-panel'),
       color: colors.surfaceContainerLow,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          Padding(
-            padding: const EdgeInsets.fromLTRB(
-              AppTokens.spaceSm,
-              AppTokens.spaceSm,
-              AppTokens.spaceXs,
-              AppTokens.spaceXs,
-            ),
-            child: Row(
-              children: <Widget>[
-                Expanded(
-                  child: Text(
-                    'Processing Inspector',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: text.titleSmall,
-                  ),
-                ),
-                IconButton(
-                  key: const Key('inspector-refresh-button'),
-                  tooltip: 'Re-inspect current page',
-                  onPressed: viewState.isInspectingPage ? null : onRefresh,
-                  icon: const Icon(Icons.refresh, size: 18),
-                ),
-              ],
-            ),
-          ),
-          const Divider(height: 1),
-          Expanded(
-            child: SingleChildScrollView(
-              key: const Key('viewer-inspector-scroll'),
-              padding: const EdgeInsets.all(AppTokens.spaceSm),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
+      child: DefaultTabController(
+        length: 2,
+        initialIndex: _selectedTabIndex,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                AppTokens.spaceSm,
+                AppTokens.spaceSm,
+                AppTokens.spaceXs,
+                AppTokens.spaceXs,
+              ),
+              child: Row(
                 children: <Widget>[
-                if (ocrCompletedForPage) ...<Widget>[
-                  Container(
-                    key: const Key('inspector-clean-digital-ready-banner'),
-                    padding: const EdgeInsets.all(AppTokens.spaceSm),
-                    decoration: BoxDecoration(
-                      color: colors.primaryContainer,
-                      borderRadius: BorderRadius.circular(AppTokens.radiusSm),
+                  Expanded(
+                    child: Text(
+                      'Processing Inspector',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: text.titleSmall,
                     ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        Row(
+                  ),
+                  IconButton(
+                    key: const Key('inspector-refresh-button'),
+                    tooltip: 'Re-inspect current page',
+                    onPressed:
+                        viewState.isInspectingPage ? null : widget.onRefresh,
+                    icon: const Icon(Icons.refresh, size: 18),
+                  ),
+                ],
+              ),
+            ),
+            if (ocrCompletedForPage || inspection != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(
+                  AppTokens.spaceSm,
+                  0,
+                  AppTokens.spaceSm,
+                  AppTokens.spaceXs,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    if (ocrCompletedForPage) ...<Widget>[
+                      Container(
+                        key: const Key('inspector-clean-digital-ready-banner'),
+                        padding: const EdgeInsets.all(AppTokens.spaceSm),
+                        decoration: BoxDecoration(
+                          color: colors.primaryContainer,
+                          borderRadius:
+                              BorderRadius.circular(AppTokens.radiusSm),
+                        ),
+                        child: Row(
                           children: <Widget>[
                             Icon(
                               Icons.auto_fix_high_outlined,
@@ -4113,643 +4466,697 @@ class _ProcessingInspectorPanel extends StatelessWidget {
                             ),
                           ],
                         ),
-                        const SizedBox(height: 6),
-                        FittedBox(
-                          fit: BoxFit.scaleDown,
-                          alignment: Alignment.centerLeft,
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: <Widget>[
-                              ChoiceChip(
-                                key: const Key(
-                                  'viewer-view-mode-original-chip',
-                                ),
-                                visualDensity: VisualDensity.compact,
-                                materialTapTargetSize:
-                                    MaterialTapTargetSize.shrinkWrap,
-                                label: const Text('Original Scan'),
-                                selected: viewState.canvasMode ==
-                                    ViewerCanvasMode.originalScan,
-                                onSelected: viewState.isRunningOcr
-                                    ? null
-                                    : (_) => onSelectCanvasMode(
-                                          ViewerCanvasMode.originalScan,
-                                        ),
-                              ),
-                              const SizedBox(width: 6),
-                              ChoiceChip(
-                                key: const Key(
-                                  'viewer-view-mode-enhanced-chip',
-                                ),
-                                visualDensity: VisualDensity.compact,
-                                materialTapTargetSize:
-                                    MaterialTapTargetSize.shrinkWrap,
-                                label: const Text('Enhanced Scan'),
-                                selected: viewState.canvasMode ==
-                                    ViewerCanvasMode.enhancedScan,
-                                onSelected: viewState.isRunningOcr
-                                    ? null
-                                    : (_) => onSelectCanvasMode(
-                                          ViewerCanvasMode.enhancedScan,
-                                        ),
-                              ),
-                              const SizedBox(width: 6),
-                              ChoiceChip(
-                                key: const Key('viewer-view-mode-clean-chip'),
-                                visualDensity: VisualDensity.compact,
-                                materialTapTargetSize:
-                                    MaterialTapTargetSize.shrinkWrap,
-                                label: const Text('Clean Digital'),
-                                selected: viewState.canvasMode ==
-                                    ViewerCanvasMode.cleanDigital,
-                                onSelected: viewState.isRunningOcr
-                                    ? null
-                                    : (_) => onSelectCanvasMode(
-                                          ViewerCanvasMode.cleanDigital,
-                                        ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: AppTokens.spaceXs),
-                ],
-                if (inspection != null) ...<Widget>[
-                  if (!ocrCompletedForPage &&
-                      inspection.blocks.isNotEmpty &&
-                      inspection.blocks.every(
-                        (FfiInspectorOverlayBlock b) =>
-                            b.kind == FfiInspectorBlockKind.figure &&
-                            b.textPreview.startsWith('Scanned page'),
-                      ))
-                    Container(
-                      key: const Key('inspector-scanned-pending-ocr-banner'),
-                      padding: const EdgeInsets.all(AppTokens.spaceSm),
-                      decoration: BoxDecoration(
-                        color: colors.secondaryContainer,
-                        borderRadius: BorderRadius.circular(AppTokens.radiusSm),
                       ),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: <Widget>[
-                          Icon(
-                            Icons.document_scanner_outlined,
-                            size: 18,
-                            color: colors.onSecondaryContainer,
-                          ),
-                          const SizedBox(width: AppTokens.spaceXs),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: <Widget>[
-                                Text(
-                                  'Scanned page — OCR pending',
-                                  style: text.labelMedium?.copyWith(
-                                    color: colors.onSecondaryContainer,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  'No embedded text layer found. Local OCR is needed to extract text, layout, and tables.',
-                                  style: text.bodySmall?.copyWith(
-                                    color: colors.onSecondaryContainer,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                    )
-                  else
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        alignment: Alignment.centerLeft,
-                        child: OcrUncertaintyBadge(
-                          report: inspection.uncertaintyReport,
-                          meanConfidence: inspection.meanConfidence,
-                          uncertainRegionCount: inspection.uncertainCount,
-                        ),
-                      ),
-                    ),
-                  const SizedBox(height: AppTokens.spaceXs),
-                  Wrap(
-                    spacing: AppTokens.spaceXs,
-                    runSpacing: AppTokens.spaceXs,
-                    children: <Widget>[
-                      Chip(
-                        visualDensity: VisualDensity.compact,
-                        label: Text(
-                          'Mean ${(inspection.meanConfidence * 100).round()}%',
-                        ),
-                      ),
-                      Chip(
-                        visualDensity: VisualDensity.compact,
-                        label: Text('Direct ${inspection.recoveredDirectCount}'),
-                      ),
-                      if (inspection.recoveredOcrCount > 0)
-                        Chip(
-                          visualDensity: VisualDensity.compact,
-                          label: Text('OCR ${inspection.recoveredOcrCount}'),
-                        ),
-                      Chip(
-                        visualDensity: VisualDensity.compact,
-                        label: Text('Inferred ${inspection.inferredCount}'),
-                      ),
-                      Chip(
-                        visualDensity: VisualDensity.compact,
-                        label: Text('Uncertain ${inspection.uncertainCount}'),
-                      ),
+                      const SizedBox(height: AppTokens.spaceXs),
                     ],
-                  ),
-                  const SizedBox(height: AppTokens.spaceXs),
-                ],
-                Row(
-                  children: <Widget>[
-                    Expanded(
-                      child: Text(
-                        'Reading order',
-                        style: text.bodySmall,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    Switch(
-                      key: const Key('inspector-reading-order-toggle'),
-                      value: viewState.showReadingOrderOverlay,
-                      onChanged: onToggleReadingOrder,
-                    ),
-                  ],
-                ),
-                Row(
-                  children: <Widget>[
-                    Expanded(
-                      child: Text(
-                        'Uncertain only',
-                        style: text.bodySmall,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    Switch(
-                      key: const Key('inspector-uncertain-only-toggle'),
-                      value: viewState.showUncertaintyOnly,
-                      onChanged: onToggleUncertainOnly,
-                    ),
-                  ],
-                ),
-                const SizedBox(height: AppTokens.spaceXs),
-                Wrap(
-                  spacing: AppTokens.spaceXs,
-                  runSpacing: AppTokens.spaceXs,
-                  children: <Widget>[
-                    FilledButton.tonalIcon(
-                      key: const Key('inspector-ocr-page-button'),
-                      onPressed: viewState.isRunningOcr ? null : onRunOcrPage,
-                      icon: const Icon(Icons.document_scanner_outlined, size: 16),
-                      label: const Text('OCR Page'),
-                    ),
-                    if (!viewState.isImageDocument &&
-                        viewState.workspaceDocId != null)
-                      OutlinedButton.icon(
-                        key: const Key('inspector-ocr-all-button'),
-                        onPressed: viewState.isRunningOcr ? null : onRunOcrAll,
-                        icon: const Icon(Icons.auto_stories_outlined, size: 16),
-                        label: const Text('OCR All'),
-                      ),
-                    if (!viewState.isImageDocument &&
-                        viewState.document != null &&
-                        onRunOcrSelected != null)
-                      OutlinedButton.icon(
-                        key: const Key('inspector-ocr-selected-button'),
-                        onPressed:
-                            viewState.isRunningOcr ? null : onRunOcrSelected,
-                        icon: const Icon(Icons.filter_none_outlined, size: 16),
-                        label: const Text('OCR Selected'),
-                      ),
-                    if (viewState.document != null || viewState.isImageDocument)
-                      OutlinedButton.icon(
-                        key: const Key('inspector-export-searchable-button'),
-                        onPressed: viewState.isRunningOcr
-                            ? null
-                            : onExportSearchablePdf,
-                        icon: const Icon(Icons.picture_as_pdf_outlined, size: 16),
-                        label: const Text('Clean Digital PDF'),
-                      ),
-                    if ((viewState.document != null || viewState.isImageDocument) &&
-                        onExportPreserveScanPdf != null)
-                      OutlinedButton.icon(
-                        key: const Key('inspector-export-preserve-scan-button'),
-                        onPressed: viewState.isRunningOcr
-                            ? null
-                            : onExportPreserveScanPdf,
-                        icon: const Icon(Icons.layers_outlined, size: 16),
-                        label: const Text('Preserve Scan'),
-                      ),
-                    if (onViewExtractedText != null)
-                      OutlinedButton.icon(
-                        key: const Key('inspector-view-text-button'),
-                        onPressed: onViewExtractedText,
-                        icon: const Icon(Icons.text_snippet_outlined, size: 16),
-                        label: const Text('View Text'),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: AppTokens.spaceXs),
-                const ProcessingProfileSelectorBar(compact: true),
-                if (viewState.isRunningOcr) ...<Widget>[
-                  const SizedBox(height: AppTokens.spaceXs),
-                  Container(
-                    key: const Key('inspector-ocr-progress-banner'),
-                    padding: const EdgeInsets.all(AppTokens.spaceXs),
-                    decoration: BoxDecoration(
-                      color: colors.surfaceContainerHighest,
-                      borderRadius: BorderRadius.circular(AppTokens.radiusSm),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: <Widget>[
-                        Row(
-                          children: <Widget>[
-                            Expanded(
-                              child: Text(
-                                viewState.ocrTotalPages > 0
-                                    ? 'OCR ${viewState.ocrCompletedPages}/${viewState.ocrTotalPages} pages...'
-                                    : 'Running offline OCR...',
-                                style: text.labelSmall,
-                              ),
-                            ),
-                            if (viewState.activeOcrJobId != null)
-                              TextButton(
-                                key: const Key('inspector-ocr-cancel-button'),
-                                onPressed: onCancelOcr,
-                                child: const Text('Cancel'),
-                              ),
-                          ],
-                        ),
-                        LinearProgressIndicator(
-                          value: viewState.ocrTotalPages > 0
-                              ? (viewState.ocrCompletedPages /
-                                      viewState.ocrTotalPages)
-                                  .clamp(0.0, 1.0)
-                              : null,
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-                if (viewState.ocrStatusMessage != null) ...<Widget>[
-                  const SizedBox(height: AppTokens.spaceXs),
-                  Container(
-                    key: const Key('inspector-ocr-status-banner'),
-                    padding: const EdgeInsets.all(AppTokens.spaceXs),
-                    decoration: BoxDecoration(
-                      color: colors.surfaceContainerHighest,
-                      borderRadius: BorderRadius.circular(AppTokens.radiusSm),
-                    ),
-                    child: Text(
-                      viewState.ocrStatusMessage!,
-                      style: text.bodySmall,
-                    ),
-                  ),
-                ],
-                if (viewState.lastOcrPageResult != null &&
-                    viewState.lastOcrPageResult!.pageIndex ==
-                        viewState.currentPageIndex) ...<Widget>[
-                  const SizedBox(height: AppTokens.spaceXs),
-                  Container(
-                    key: const Key('inspector-ocr-result-card'),
-                    constraints: const BoxConstraints(maxHeight: 140),
-                    padding: const EdgeInsets.all(AppTokens.spaceXs),
-                    decoration: BoxDecoration(
-                      color: colors.surface,
-                      border: Border.all(color: colors.outlineVariant),
-                      borderRadius: BorderRadius.circular(AppTokens.radiusSm),
-                    ),
-                    child: SingleChildScrollView(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: <Widget>[
-                          Text(
-                            'OCR Text (${viewState.lastOcrPageResult!.engineId} · ${(viewState.lastOcrPageResult!.meanConfidence * 100).round()}%${viewState.lastOcrPageResult!.indexedInFts ? ' · FTS5' : ''})',
-                            style: text.labelSmall?.copyWith(
-                              fontWeight: FontWeight.w600,
-                            ),
+                    if (inspection != null) ...<Widget>[
+                      if (isPendingScannedPage)
+                        Container(
+                          key: const Key(
+                            'inspector-scanned-pending-ocr-banner',
                           ),
-                          const SizedBox(height: 4),
-                          SelectableText(
-                            viewState.lastOcrPageResult!.fullText.trim().isEmpty
-                                ? '(No text blocks recovered on this page)'
-                                : viewState.lastOcrPageResult!.fullText,
-                            style: text.bodySmall,
+                          padding: const EdgeInsets.all(AppTokens.spaceSm),
+                          decoration: BoxDecoration(
+                            color: colors.secondaryContainer,
+                            borderRadius:
+                                BorderRadius.circular(AppTokens.radiusSm),
                           ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
-                  const Divider(height: 1),
-                  const SizedBox(height: AppTokens.spaceXs),
-                  if (viewState.isInspectingPage && inspection == null)
-                    const Padding(
-                      padding: EdgeInsets.symmetric(vertical: AppTokens.spaceLg),
-                      child: Center(child: CircularProgressIndicator()),
-                    )
-                  else if (inspection == null)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(
-                        vertical: AppTokens.spaceMd,
-                      ),
-                      child: Center(
-                        child: Text(
-                          'Tap refresh to inspect OCR, layout blocks, and confidence overlays.',
-                          style: text.bodySmall?.copyWith(
-                            color: colors.onSurfaceVariant,
-                          ),
-                        ),
-                      ),
-                    )
-                  else if (visibleBlocks.isEmpty)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(
-                        vertical: AppTokens.spaceMd,
-                      ),
-                      child: Center(
-                        child: Text(
-                          viewState.showUncertaintyOnly
-                              ? 'No uncertain or handwritten regions detected on this page.'
-                              : 'No layout blocks detected on this page.',
-                          style: text.bodySmall?.copyWith(
-                            color: colors.onSurfaceVariant,
-                          ),
-                        ),
-                      ),
-                    )
-                  else
-                    for (int index = 0; index < visibleBlocks.length; index++) ...<Widget>[
-                      if (index > 0) const SizedBox(height: AppTokens.spaceXs),
-                      Builder(
-                        builder: (BuildContext context) {
-                          final FfiInspectorOverlayBlock blk =
-                              visibleBlocks[index];
-                          final bool selected =
-                              viewState.highlightedBlockOrder ==
-                                  blk.readingOrder;
-                          final Color accent = _inspectorOverlayColor(blk);
-                          return Material(
-                            key: Key(
-                              'inspector-block-item-${blk.readingOrder}',
-                            ),
-                            color: selected
-                                ? accent.withValues(alpha: 0.14)
-                                : colors.surface,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(
-                                AppTokens.radiusSm,
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
+                              Icon(
+                                Icons.document_scanner_outlined,
+                                size: 18,
+                                color: colors.onSecondaryContainer,
                               ),
-                              side: BorderSide(
-                                color:
-                                    selected ? accent : colors.outlineVariant,
-                                width: selected ? 1.5 : 1,
-                              ),
-                            ),
-                            child: InkWell(
-                              borderRadius: BorderRadius.circular(
-                                AppTokens.radiusSm,
-                              ),
-                              onTap: () => onSelectBlock(blk.readingOrder),
-                              child: Padding(
-                                padding:
-                                    const EdgeInsets.all(AppTokens.spaceXs),
+                              const SizedBox(width: AppTokens.spaceXs),
+                              Expanded(
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: <Widget>[
-                                    Wrap(
-                                      spacing: AppTokens.spaceXs,
-                                      crossAxisAlignment:
-                                          WrapCrossAlignment.center,
-                                      children: <Widget>[
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 5,
-                                            vertical: 1,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            color: accent,
-                                            borderRadius:
-                                                BorderRadius.circular(4),
-                                          ),
-                                          child: Text(
-                                            '#${blk.readingOrder + 1}',
-                                            style: const TextStyle(
-                                              color: Colors.white,
-                                              fontSize: 11,
-                                              fontWeight: FontWeight.w700,
-                                            ),
-                                          ),
-                                        ),
-                                        Text(
-                                          _kindLabel(blk.kind),
-                                          style: text.labelMedium?.copyWith(
-                                            fontWeight: FontWeight.w600,
-                                          ),
-                                        ),
-                                        Text(
-                                          '${(blk.confidence * 100).round()}%',
-                                          style: text.labelSmall?.copyWith(
-                                            color: accent,
-                                            fontWeight: FontWeight.w700,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                    const SizedBox(height: 3),
                                     Text(
-                                      _provenanceLabel(blk.provenance),
-                                      style: text.labelSmall?.copyWith(
-                                        color: colors.onSurfaceVariant,
+                                      'Scanned page — OCR pending',
+                                      style: text.labelMedium?.copyWith(
+                                        color: colors.onSecondaryContainer,
+                                        fontWeight: FontWeight.w600,
                                       ),
                                     ),
-                                    if (blk.textPreview.isNotEmpty) ...<Widget>[
-                                      const SizedBox(height: 3),
-                                      Text(
-                                        blk.textPreview,
-                                        maxLines: 2,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: text.bodySmall,
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      'No embedded text layer found. Local OCR is needed to extract text, layout, and tables.',
+                                      style: text.bodySmall?.copyWith(
+                                        color: colors.onSecondaryContainer,
                                       ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        )
+                      else
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerLeft,
+                            child: OcrUncertaintyBadge(
+                              report: inspection.uncertaintyReport,
+                              meanConfidence: inspection.meanConfidence,
+                              uncertainRegionCount: inspection.uncertainCount,
+                            ),
+                          ),
+                        ),
+                      const SizedBox(height: AppTokens.spaceXs),
+                      Wrap(
+                        spacing: AppTokens.spaceXs,
+                        runSpacing: AppTokens.spaceXs,
+                        children: <Widget>[
+                          Chip(
+                            visualDensity: VisualDensity.compact,
+                            label: Text(
+                              'Mean ${(inspection.meanConfidence * 100).round()}%',
+                            ),
+                          ),
+                          Chip(
+                            visualDensity: VisualDensity.compact,
+                            label: Text(
+                              'Direct ${inspection.recoveredDirectCount}',
+                            ),
+                          ),
+                          if (inspection.recoveredOcrCount > 0)
+                            Chip(
+                              visualDensity: VisualDensity.compact,
+                              label: Text('OCR ${inspection.recoveredOcrCount}'),
+                            ),
+                          Chip(
+                            visualDensity: VisualDensity.compact,
+                            label: Text('Inferred ${inspection.inferredCount}'),
+                          ),
+                          Chip(
+                            visualDensity: VisualDensity.compact,
+                            label: Text(
+                              'Uncertain ${inspection.uncertainCount}',
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            const Divider(height: 1),
+            TabBar(
+              key: const Key('viewer-inspector-tabs'),
+              labelPadding: const EdgeInsets.symmetric(horizontal: 6),
+              onTap: (int idx) {
+                setState(() => _selectedTabIndex = idx);
+              },
+              tabs: const <Widget>[
+                Tab(
+                  key: Key('inspector-tab-actions'),
+                  child: Text(
+                    'Actions & Profile',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                Tab(
+                  key: Key('inspector-tab-blocks'),
+                  child: Text(
+                    'Blocks & Diagnostics',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
+            Expanded(
+              child: SingleChildScrollView(
+                key: const Key('viewer-inspector-scroll'),
+                padding: const EdgeInsets.all(AppTokens.spaceSm),
+                child: _selectedTabIndex == 0
+                    ? Column(
+                        key: const Key('inspector-actions-tab-view'),
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: <Widget>[
+                          Wrap(
+                            spacing: AppTokens.spaceXs,
+                            runSpacing: AppTokens.spaceXs,
+                            children: <Widget>[
+                              FilledButton.tonalIcon(
+                                key: const Key('inspector-ocr-page-button'),
+                                onPressed: viewState.isRunningOcr
+                                    ? null
+                                    : widget.onRunOcrPage,
+                                icon: const Icon(
+                                  Icons.document_scanner_outlined,
+                                  size: 16,
+                                ),
+                                label: const Text('OCR Page'),
+                              ),
+                              if (!viewState.isImageDocument &&
+                                  viewState.workspaceDocId != null)
+                                OutlinedButton.icon(
+                                  key: const Key('inspector-ocr-all-button'),
+                                  onPressed: viewState.isRunningOcr
+                                      ? null
+                                      : widget.onRunOcrAll,
+                                  icon: const Icon(
+                                    Icons.auto_stories_outlined,
+                                    size: 16,
+                                  ),
+                                  label: const Text('OCR All'),
+                                ),
+                              if (!viewState.isImageDocument &&
+                                  viewState.document != null &&
+                                  widget.onRunOcrSelected != null)
+                                OutlinedButton.icon(
+                                  key: const Key(
+                                    'inspector-ocr-selected-button',
+                                  ),
+                                  onPressed: viewState.isRunningOcr
+                                      ? null
+                                      : widget.onRunOcrSelected,
+                                  icon: const Icon(
+                                    Icons.filter_none_outlined,
+                                    size: 16,
+                                  ),
+                                  label: const Text('OCR Selected'),
+                                ),
+                              if (viewState.document != null ||
+                                  viewState.isImageDocument)
+                                OutlinedButton.icon(
+                                  key: const Key(
+                                    'inspector-export-searchable-button',
+                                  ),
+                                  onPressed: viewState.isRunningOcr
+                                      ? null
+                                      : widget.onExportSearchablePdf,
+                                  icon: const Icon(
+                                    Icons.picture_as_pdf_outlined,
+                                    size: 16,
+                                  ),
+                                  label: const Text('Clean Digital PDF'),
+                                ),
+                              if ((viewState.document != null ||
+                                      viewState.isImageDocument) &&
+                                  widget.onExportPreserveScanPdf != null)
+                                OutlinedButton.icon(
+                                  key: const Key(
+                                    'inspector-export-preserve-scan-button',
+                                  ),
+                                  onPressed: viewState.isRunningOcr
+                                      ? null
+                                      : widget.onExportPreserveScanPdf,
+                                  icon: const Icon(
+                                    Icons.layers_outlined,
+                                    size: 16,
+                                  ),
+                                  label: const Text('Preserve Scan'),
+                                ),
+                              if ((viewState.document != null ||
+                                      viewState.isImageDocument) &&
+                                  widget.onExportEnhancedPdf != null)
+                                OutlinedButton.icon(
+                                  key: const Key(
+                                    'inspector-export-enhanced-button',
+                                  ),
+                                  onPressed: viewState.isRunningOcr
+                                      ? null
+                                      : widget.onExportEnhancedPdf,
+                                  icon: const Icon(
+                                    Icons.tune_outlined,
+                                    size: 16,
+                                  ),
+                                  label: const Text('Enhanced 3 Tr PDF'),
+                                ),
+                              if (widget.onViewExtractedText != null)
+                                OutlinedButton.icon(
+                                  key: const Key('inspector-view-text-button'),
+                                  onPressed: widget.onViewExtractedText,
+                                  icon: const Icon(
+                                    Icons.text_snippet_outlined,
+                                    size: 16,
+                                  ),
+                                  label: const Text('View Text'),
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: AppTokens.spaceXs),
+                          const ProcessingProfileSelectorBar(compact: true),
+                          if (viewState.isRunningOcr) ...<Widget>[
+                            const SizedBox(height: AppTokens.spaceXs),
+                            Container(
+                              key: const Key('inspector-ocr-progress-banner'),
+                              padding: const EdgeInsets.all(AppTokens.spaceXs),
+                              decoration: BoxDecoration(
+                                color: colors.surfaceContainerHighest,
+                                borderRadius:
+                                    BorderRadius.circular(AppTokens.radiusSm),
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: <Widget>[
+                                  Row(
+                                    children: <Widget>[
+                                      Expanded(
+                                        child: Text(
+                                          viewState.ocrTotalPages > 0
+                                              ? 'OCR ${viewState.ocrCompletedPages}/${viewState.ocrTotalPages} pages...'
+                                              : 'Running offline OCR...',
+                                          style: text.labelSmall,
+                                        ),
+                                      ),
+                                      if (viewState.activeOcrJobId != null)
+                                        TextButton(
+                                          key: const Key(
+                                            'inspector-ocr-cancel-button',
+                                          ),
+                                          onPressed: widget.onCancelOcr,
+                                          child: const Text('Cancel'),
+                                        ),
                                     ],
+                                  ),
+                                  LinearProgressIndicator(
+                                    value: viewState.ocrTotalPages > 0
+                                        ? (viewState.ocrCompletedPages /
+                                                viewState.ocrTotalPages)
+                                            .clamp(0.0, 1.0)
+                                        : null,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                          if (viewState.ocrStatusMessage != null) ...<Widget>[
+                            const SizedBox(height: AppTokens.spaceXs),
+                            Container(
+                              key: const Key('inspector-ocr-status-banner'),
+                              padding: const EdgeInsets.all(AppTokens.spaceXs),
+                              decoration: BoxDecoration(
+                                color: colors.surfaceContainerHighest,
+                                borderRadius:
+                                    BorderRadius.circular(AppTokens.radiusSm),
+                              ),
+                              child: Text(
+                                viewState.ocrStatusMessage!,
+                                style: text.bodySmall,
+                              ),
+                            ),
+                          ],
+                          if (viewState.lastOcrPageResult != null &&
+                              viewState.lastOcrPageResult!.pageIndex ==
+                                  viewState.currentPageIndex) ...<Widget>[
+                            const SizedBox(height: AppTokens.spaceXs),
+                            Container(
+                              key: const Key('inspector-ocr-result-card'),
+                              constraints: const BoxConstraints(maxHeight: 160),
+                              padding: const EdgeInsets.all(AppTokens.spaceXs),
+                              decoration: BoxDecoration(
+                                color: colors.surface,
+                                border: Border.all(
+                                  color: colors.outlineVariant,
+                                ),
+                                borderRadius:
+                                    BorderRadius.circular(AppTokens.radiusSm),
+                              ),
+                              child: SingleChildScrollView(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: <Widget>[
+                                    Text(
+                                      'OCR Text (${viewState.lastOcrPageResult!.engineId} · ${(viewState.lastOcrPageResult!.meanConfidence * 100).round()}%${viewState.lastOcrPageResult!.indexedInFts ? ' · FTS5' : ''})',
+                                      style: text.labelSmall?.copyWith(
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 4),
+                                    SelectableText(
+                                      viewState.lastOcrPageResult!.fullText
+                                              .trim()
+                                              .isEmpty
+                                          ? '(No text blocks recovered on this page)'
+                                          : viewState
+                                              .lastOcrPageResult!.fullText,
+                                      style: text.bodySmall,
+                                    ),
                                   ],
                                 ),
                               ),
                             ),
-                          );
-                        },
-                      ),
-                    ],
-                  const Divider(height: 16),
-                  Text(
-                    'Diagnostic Overlays',
-                    key: const Key('viewer-inspector-diagnostics-section'),
-                    style:
-                        text.labelMedium?.copyWith(fontWeight: FontWeight.w600),
-                  ),
-                  if (inspection != null &&
-                      !(!ocrCompletedForPage &&
-                          inspection.blocks.isNotEmpty &&
-                          inspection.blocks.every(
-                            (FfiInspectorOverlayBlock b) =>
-                                b.kind == FfiInspectorBlockKind.figure &&
-                                b.textPreview.startsWith('Scanned page'),
-                          ))) ...<Widget>[
-                    const SizedBox(height: 4),
-                    Builder(
-                      builder: (BuildContext context) {
-                        final ViewerPageStructureCounts counts =
-                            viewState.structureCounts;
-                        Widget buildCountPill(Key key, String label) {
-                          return Container(
-                            key: key,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 3,
-                            ),
-                            decoration: BoxDecoration(
-                              color: colors.surfaceContainerHighest,
-                              borderRadius: BorderRadius.circular(
-                                AppTokens.radiusSm,
+                          ],
+                        ],
+                      )
+                    : Column(
+                        key: const Key('inspector-blocks-tab-view'),
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: <Widget>[
+                          Row(
+                            children: <Widget>[
+                              Expanded(
+                                child: Text(
+                                  'Reading order',
+                                  style: text.bodySmall,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
                               ),
+                              Switch(
+                                key: const Key(
+                                  'inspector-reading-order-toggle',
+                                ),
+                                value: viewState.showReadingOrderOverlay,
+                                onChanged: widget.onToggleReadingOrder,
+                              ),
+                            ],
+                          ),
+                          Row(
+                            children: <Widget>[
+                              Expanded(
+                                child: Text(
+                                  'Uncertain only',
+                                  style: text.bodySmall,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              Switch(
+                                key: const Key(
+                                  'inspector-uncertain-only-toggle',
+                                ),
+                                value: viewState.showUncertaintyOnly,
+                                onChanged: widget.onToggleUncertainOnly,
+                              ),
+                            ],
+                          ),
+                          const Divider(height: 12),
+                          if (viewState.isInspectingPage && inspection == null)
+                            const Padding(
+                              padding: EdgeInsets.symmetric(
+                                vertical: AppTokens.spaceLg,
+                              ),
+                              child: Center(child: CircularProgressIndicator()),
+                            )
+                          else if (inspection == null)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                vertical: AppTokens.spaceMd,
+                              ),
+                              child: Center(
+                                child: Text(
+                                  'Tap refresh to inspect OCR, layout blocks, and confidence overlays.',
+                                  style: text.bodySmall?.copyWith(
+                                    color: colors.onSurfaceVariant,
+                                  ),
+                                ),
+                              ),
+                            )
+                          else if (visibleBlocks.isEmpty)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                vertical: AppTokens.spaceMd,
+                              ),
+                              child: Center(
+                                child: Text(
+                                  viewState.showUncertaintyOnly
+                                      ? 'No uncertain or handwritten regions detected on this page.'
+                                      : 'No layout blocks detected on this page.',
+                                  style: text.bodySmall?.copyWith(
+                                    color: colors.onSurfaceVariant,
+                                  ),
+                                ),
+                              ),
+                            )
+                          else
+                            for (int index = 0;
+                                index < visibleBlocks.length;
+                                index++) ...<Widget>[
+                              if (index > 0)
+                                const SizedBox(height: AppTokens.spaceXs),
+                              Builder(
+                                builder: (BuildContext context) {
+                                  final FfiInspectorOverlayBlock blk =
+                                      visibleBlocks[index];
+                                  final bool selected =
+                                      viewState.highlightedBlockOrder ==
+                                          blk.readingOrder;
+                                  final Color accent =
+                                      _inspectorOverlayColor(blk);
+                                  return Material(
+                                    key: Key(
+                                      'inspector-block-item-${blk.readingOrder}',
+                                    ),
+                                    color: selected
+                                        ? accent.withValues(alpha: 0.14)
+                                        : colors.surface,
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(
+                                        AppTokens.radiusSm,
+                                      ),
+                                      side: BorderSide(
+                                        color: selected
+                                            ? accent
+                                            : colors.outlineVariant,
+                                        width: selected ? 1.5 : 1,
+                                      ),
+                                    ),
+                                    child: InkWell(
+                                      borderRadius: BorderRadius.circular(
+                                        AppTokens.radiusSm,
+                                      ),
+                                      onTap: () => widget
+                                          .onSelectBlock(blk.readingOrder),
+                                      child: Padding(
+                                        padding: const EdgeInsets.all(
+                                          AppTokens.spaceXs,
+                                        ),
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: <Widget>[
+                                            Wrap(
+                                              spacing: AppTokens.spaceXs,
+                                              crossAxisAlignment:
+                                                  WrapCrossAlignment.center,
+                                              children: <Widget>[
+                                                Container(
+                                                  padding: const EdgeInsets
+                                                      .symmetric(
+                                                    horizontal: 5,
+                                                    vertical: 1,
+                                                  ),
+                                                  decoration: BoxDecoration(
+                                                    color: accent,
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                      4,
+                                                    ),
+                                                  ),
+                                                  child: Text(
+                                                    '#${blk.readingOrder + 1}',
+                                                    style: const TextStyle(
+                                                      color: Colors.white,
+                                                      fontSize: 11,
+                                                      fontWeight:
+                                                          FontWeight.w700,
+                                                    ),
+                                                  ),
+                                                ),
+                                                Text(
+                                                  _kindLabel(blk.kind),
+                                                  style: text.labelMedium
+                                                      ?.copyWith(
+                                                    fontWeight: FontWeight.w600,
+                                                  ),
+                                                ),
+                                                Text(
+                                                  '${(blk.confidence * 100).round()}%',
+                                                  style:
+                                                      text.labelSmall?.copyWith(
+                                                    color: accent,
+                                                    fontWeight: FontWeight.w700,
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                            const SizedBox(height: 3),
+                                            Text(
+                                              _provenanceLabel(blk.provenance),
+                                              style: text.labelSmall?.copyWith(
+                                                color: colors.onSurfaceVariant,
+                                              ),
+                                            ),
+                                            if (blk.textPreview
+                                                .isNotEmpty) ...<Widget>[
+                                              const SizedBox(height: 3),
+                                              Text(
+                                                blk.textPreview,
+                                                maxLines: 2,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: text.bodySmall,
+                                              ),
+                                            ],
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  );
+                                },
+                              ),
+                            ],
+                          const Divider(height: 16),
+                          Text(
+                            'Diagnostic Overlays',
+                            key: const Key(
+                              'viewer-inspector-diagnostics-section',
                             ),
-                            child: Text(
-                              label,
-                              style: text.labelSmall,
-                            ),
-                          );
-                        }
+                            style: text.labelMedium
+                                ?.copyWith(fontWeight: FontWeight.w600),
+                          ),
+                          if (inspection != null &&
+                              !isPendingScannedPage) ...<Widget>[
+                            const SizedBox(height: 4),
+                            Builder(
+                              builder: (BuildContext context) {
+                                final ViewerPageStructureCounts counts =
+                                    viewState.structureCounts;
+                                Widget buildCountPill(Key key, String label) {
+                                  return Container(
+                                    key: key,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 3,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: colors.surfaceContainerHighest,
+                                      borderRadius: BorderRadius.circular(
+                                        AppTokens.radiusSm,
+                                      ),
+                                    ),
+                                    child: Text(
+                                      label,
+                                      style: text.labelSmall,
+                                    ),
+                                  );
+                                }
 
-                        return Wrap(
-                          spacing: AppTokens.spaceXs,
-                          runSpacing: 4,
-                          children: <Widget>[
-                            buildCountPill(
-                              const Key('inspector-figure-count-chip'),
-                              'Figures ${counts.figureCount}',
-                            ),
-                            buildCountPill(
-                              const Key('inspector-paragraph-count-chip'),
-                              'Paragraphs ${counts.paragraphCount}',
-                            ),
-                            buildCountPill(
-                              const Key('inspector-line-count-chip'),
-                              'Lines ${counts.lineCount}',
+                                return Wrap(
+                                  spacing: AppTokens.spaceXs,
+                                  runSpacing: 4,
+                                  children: <Widget>[
+                                    buildCountPill(
+                                      const Key('inspector-figure-count-chip'),
+                                      'Figures ${counts.figureCount}',
+                                    ),
+                                    buildCountPill(
+                                      const Key(
+                                        'inspector-paragraph-count-chip',
+                                      ),
+                                      'Paragraphs ${counts.paragraphCount}',
+                                    ),
+                                    buildCountPill(
+                                      const Key('inspector-line-count-chip'),
+                                      'Lines ${counts.lineCount}',
+                                    ),
+                                  ],
+                                );
+                              },
                             ),
                           ],
-                        );
-                      },
-                    ),
-                  ],
-                  Row(
-                    children: <Widget>[
-                      Expanded(
-                        child: Text(
-                          'OCR lines (DBNet)',
-                          style: text.bodySmall,
-                          overflow: TextOverflow.ellipsis,
-                        ),
+                          Row(
+                            children: <Widget>[
+                              Expanded(
+                                child: Text(
+                                  'OCR lines (DBNet)',
+                                  style: text.bodySmall,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              Switch(
+                                key: const Key(
+                                  'inspector-diag-ocr-lines-toggle',
+                                ),
+                                value: viewState.showDiagOcrLines,
+                                onChanged: (bool v) =>
+                                    widget.onToggleDiagnostic(ocrLines: v),
+                              ),
+                            ],
+                          ),
+                          Row(
+                            children: <Widget>[
+                              Expanded(
+                                child: Text(
+                                  'Layout regions',
+                                  style: text.bodySmall,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              Switch(
+                                key: const Key('inspector-diag-layout-toggle'),
+                                value: viewState.showDiagLayoutRegions,
+                                onChanged: (bool v) =>
+                                    widget.onToggleDiagnostic(layoutRegions: v),
+                              ),
+                            ],
+                          ),
+                          Row(
+                            children: <Widget>[
+                              Expanded(
+                                child: Text(
+                                  'Figure regions',
+                                  style: text.bodySmall,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              Switch(
+                                key: const Key('inspector-diag-figures-toggle'),
+                                value: viewState.showDiagFigures,
+                                onChanged: (bool v) =>
+                                    widget.onToggleDiagnostic(figures: v),
+                              ),
+                            ],
+                          ),
+                          Row(
+                            children: <Widget>[
+                              Expanded(
+                                child: Text(
+                                  'Table regions',
+                                  style: text.bodySmall,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              Switch(
+                                key: const Key('inspector-diag-tables-toggle'),
+                                value: viewState.showDiagTables,
+                                onChanged: (bool v) =>
+                                    widget.onToggleDiagnostic(tables: v),
+                              ),
+                            ],
+                          ),
+                          Row(
+                            children: <Widget>[
+                              Expanded(
+                                child: Text(
+                                  'Coord transform HUD',
+                                  style: text.bodySmall,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              Switch(
+                                key: const Key(
+                                  'inspector-diag-transform-toggle',
+                                ),
+                                value: viewState.showDiagTransformHud,
+                                onChanged: (bool v) =>
+                                    widget.onToggleDiagnostic(transformHud: v),
+                              ),
+                            ],
+                          ),
+                        ],
                       ),
-                      Switch(
-                        key: const Key('inspector-diag-ocr-lines-toggle'),
-                        value: viewState.showDiagOcrLines,
-                        onChanged: (bool v) => onToggleDiagnostic(ocrLines: v),
-                      ),
-                    ],
-                  ),
-                  Row(
-                    children: <Widget>[
-                      Expanded(
-                        child: Text(
-                          'Layout regions',
-                          style: text.bodySmall,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                      Switch(
-                        key: const Key('inspector-diag-layout-toggle'),
-                        value: viewState.showDiagLayoutRegions,
-                        onChanged: (bool v) =>
-                            onToggleDiagnostic(layoutRegions: v),
-                      ),
-                    ],
-                  ),
-                  Row(
-                    children: <Widget>[
-                      Expanded(
-                        child: Text(
-                          'Figure regions',
-                          style: text.bodySmall,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                      Switch(
-                        key: const Key('inspector-diag-figures-toggle'),
-                        value: viewState.showDiagFigures,
-                        onChanged: (bool v) => onToggleDiagnostic(figures: v),
-                      ),
-                    ],
-                  ),
-                  Row(
-                    children: <Widget>[
-                      Expanded(
-                        child: Text(
-                          'Table regions',
-                          style: text.bodySmall,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                      Switch(
-                        key: const Key('inspector-diag-tables-toggle'),
-                        value: viewState.showDiagTables,
-                        onChanged: (bool v) => onToggleDiagnostic(tables: v),
-                      ),
-                    ],
-                  ),
-                  Row(
-                    children: <Widget>[
-                      Expanded(
-                        child: Text(
-                          'Coord transform HUD',
-                          style: text.bodySmall,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                      Switch(
-                        key: const Key('inspector-diag-transform-toggle'),
-                        value: viewState.showDiagTransformHud,
-                        onChanged: (bool v) =>
-                            onToggleDiagnostic(transformHud: v),
-                      ),
-                    ],
-                  ),
-                  if ((viewState.document != null ||
-                          viewState.isImageDocument) &&
-                      onExportEnhancedPdf != null) ...<Widget>[
-                    const SizedBox(height: AppTokens.spaceXs),
-                    OutlinedButton.icon(
-                      key: const Key('inspector-export-enhanced-button'),
-                      onPressed:
-                          viewState.isRunningOcr ? null : onExportEnhancedPdf,
-                      icon: const Icon(Icons.tune_outlined, size: 16),
-                      label: const Text('Enhanced 3 Tr PDF'),
-                    ),
-                  ],
-                ],
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -6167,6 +6574,154 @@ class _SplitDiffComparisonPane extends StatelessWidget {
             onSyncZoomChanged: onSyncZoomChanged,
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _ToolbarCluster extends StatelessWidget {
+  const _ToolbarCluster({
+    super.key,
+    required this.tooltip,
+    required this.compact,
+    required this.children,
+  });
+
+  final String tooltip;
+  final bool compact;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    return Semantics(
+      container: true,
+      label: tooltip,
+      child: Tooltip(
+        message: tooltip,
+        waitDuration: const Duration(milliseconds: 700),
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: colors.surfaceContainer,
+            borderRadius: BorderRadius.circular(AppTokens.radiusMd),
+            border: Border.all(
+              color: colors.outlineVariant.withValues(alpha: 0.7),
+            ),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+            child: compact
+                ? Wrap(
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: children,
+                  )
+                : Row(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: children,
+                  ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ViewerProgressBanner extends StatelessWidget {
+  const _ViewerProgressBanner({
+    required this.viewState,
+    required this.onCancel,
+  });
+
+  final DocumentViewerState viewState;
+  final VoidCallback onCancel;
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    final TextTheme text = Theme.of(context).textTheme;
+    final String stage =
+        viewState.jobStageLabel ?? viewState.ocrStatusMessage ?? 'Processing...';
+
+    return Material(
+      color: colors.surfaceContainerHigh,
+      child: Container(
+        key: const Key('viewer-progress-banner'),
+        decoration: BoxDecoration(
+          border: Border(
+            bottom: BorderSide(color: colors.outlineVariant),
+          ),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Padding(
+              padding: const EdgeInsets.symmetric(
+                horizontal: AppTokens.spaceMd,
+                vertical: AppTokens.spaceXs,
+              ),
+              child: Row(
+                children: <Widget>[
+                  SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: colors.primary,
+                    ),
+                  ),
+                  const SizedBox(width: AppTokens.spaceSm),
+                  Text(
+                    viewState.jobProgressPageLabel,
+                    key: const Key('viewer-progress-text'),
+                    style: text.labelLarge?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(width: AppTokens.spaceSm),
+                  Expanded(
+                    child: Text(
+                      stage,
+                      key: const Key('viewer-progress-stage'),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: text.bodySmall?.copyWith(
+                        color: colors.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: AppTokens.spaceSm),
+                  Text(
+                    viewState.jobEtaLabel,
+                    key: const Key('viewer-progress-eta'),
+                    style: text.labelSmall?.copyWith(
+                      color: colors.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(width: AppTokens.spaceSm),
+                  TextButton.icon(
+                    key: const Key('viewer-progress-cancel-button'),
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      foregroundColor: colors.error,
+                    ),
+                    onPressed: viewState.isCancellingJob ? null : onCancel,
+                    icon: const Icon(Icons.close, size: 16),
+                    label: Text(
+                      viewState.isCancellingJob ? 'Cancelling...' : 'Cancel',
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            LinearProgressIndicator(
+              key: const Key('viewer-progress-bar'),
+              minHeight: 4,
+              value: viewState.jobProgressRatio,
+            ),
+          ],
+        ),
       ),
     );
   }

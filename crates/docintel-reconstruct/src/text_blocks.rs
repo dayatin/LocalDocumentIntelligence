@@ -201,7 +201,21 @@ pub fn parse_list_marker(line: &str) -> Option<ParsedListMarker> {
     const BULLET_CHARS: [char; 7] = ['•', '◦', '▪', '▫', '‣', '⁃', '●'];
     if let Some(first) = trimmed.chars().next() {
         if BULLET_CHARS.contains(&first) {
-            let rest = trimmed[first.len_utf8()..].trim_start();
+            let mut rest = trimmed[first.len_utf8()..].trim_start();
+            for _ in 0..2 {
+                if let Some(ch) = rest.chars().next() {
+                    if matches!(ch, ':' | ';' | '.' | '-' | '·') {
+                        let cand = rest[ch.len_utf8()..].trim_start();
+                        if !cand.is_empty()
+                            && cand.chars().next().is_some_and(|c| c.is_alphanumeric())
+                        {
+                            rest = cand;
+                            continue;
+                        }
+                    }
+                }
+                break;
+            }
             if !rest.is_empty() {
                 return Some(ParsedListMarker {
                     ordered: false,
@@ -952,16 +966,31 @@ fn looks_like_page_number(text: &str) -> bool {
     !digits_only.is_empty() && letters_only.is_empty() && t.len() <= 12
 }
 
-/// Recognizes single-page running book footers/headers like `"2 | Chapter 1. Introduction"` or `"Appendix A | 14"`.
+/// Recognizes single-page running book footers/headers like `"2 | Chapter 1. Introduction"`,
+/// `"Appendix A | 14"`, or OCR'd vertical-bar variants like `"... interviews I 13"`.
 fn looks_like_running_margin_bar(text: &str) -> bool {
     let t = text.trim();
-    if !t.contains('|') {
-        return false;
+    if t.contains('|')
+        && t.split('|').any(|seg| {
+            let s = seg.trim();
+            !s.is_empty() && s.len() <= 6 && s.chars().all(|c| c.is_ascii_digit())
+        })
+    {
+        return true;
     }
-    t.split('|').any(|seg| {
-        let s = seg.trim();
-        !s.is_empty() && s.len() <= 6 && s.chars().all(|c| c.is_ascii_digit())
-    })
+    let tokens: Vec<&str> = t.split_whitespace().collect();
+    if tokens.len() >= 3 {
+        let is_short_page_num = |s: &str| -> bool {
+            !s.is_empty() && s.len() <= 4 && s.chars().all(|c| c.is_ascii_digit())
+        };
+        let is_bar_sep = |s: &str| -> bool { matches!(s, "|" | "I" | "l" | "/" | "!") };
+        if (is_short_page_num(tokens[0]) && is_bar_sep(tokens[1]))
+            || (is_bar_sep(tokens[tokens.len() - 2]) && is_short_page_num(tokens[tokens.len() - 1]))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn split_paragraph_lists(
@@ -1440,6 +1469,37 @@ fn dehyphenate_block_spans(blk: &mut BlockIr, stats: &mut SemanticTextStats) -> 
     Ok(())
 }
 
+fn block_is_uncertain_or_low_conf(blk: &BlockIr) -> bool {
+    if blk.confidence.value() < 0.80
+        || blk.lines.iter().any(|l| {
+            l.confidence.value() < 0.80
+                || l.spans
+                    .iter()
+                    .any(|s| s.confidence.value() < 0.80 || s.is_handwritten)
+        })
+    {
+        return true;
+    }
+    match &blk.kind {
+        BlockKind::Heading { spans, .. }
+        | BlockKind::Paragraph { spans }
+        | BlockKind::ListItem { spans, .. }
+        | BlockKind::HeaderFooter { spans, .. } => spans
+            .iter()
+            .any(|s| s.confidence.value() < 0.80 || s.is_handwritten),
+        _ => false,
+    }
+}
+
+fn block_sits_between_matching_indent_lists(blocks: &[BlockIr], idx: usize) -> bool {
+    if idx == 0 || idx + 1 >= blocks.len() {
+        return false;
+    }
+    matches!(blocks[idx - 1].kind, BlockKind::ListItem { .. })
+        && matches!(blocks[idx + 1].kind, BlockKind::ListItem { .. })
+        && (blocks[idx - 1].bbox.x0 - blocks[idx + 1].bbox.x0).abs() <= 0.045
+}
+
 fn classify_document_headings(
     doc: &mut DocumentIr,
     body_height_pt: f32,
@@ -1459,13 +1519,22 @@ fn classify_document_headings(
                 idx > 0 && matches!(page.blocks[idx - 1].kind, BlockKind::ListItem { .. });
             let next_is_list = idx + 1 < n_blocks
                 && matches!(page.blocks[idx + 1].kind, BlockKind::ListItem { .. });
+            let between_matching_lists =
+                block_sits_between_matching_indent_lists(&page.blocks, idx);
 
             let blk = &page.blocks[idx];
+            let uncertain_or_low = block_is_uncertain_or_low_conf(blk);
             let (is_existing_heading, spans) = match &blk.kind {
                 BlockKind::Heading { spans, .. } => (true, spans),
                 BlockKind::Paragraph { spans } => (false, spans),
                 _ => continue,
             };
+
+            if between_matching_lists
+                || (uncertain_or_low && blk.provenance != Provenance::RecoveredDirect)
+            {
+                continue;
+            }
 
             let lines = extract_block_lines(blk);
             let text = join_lines_plain_text(&lines);
@@ -1515,13 +1584,26 @@ fn classify_document_headings(
                         && matches!(page.blocks[i + 1].kind, BlockKind::ListItem { .. }))
             })
             .collect();
+        let between_lists: Vec<bool> = (0..n_blocks)
+            .map(|i| block_sits_between_matching_indent_lists(&page.blocks, i))
+            .collect();
 
         for (b_idx, blk) in page.blocks.iter_mut().enumerate() {
+            let uncertain_or_low = block_is_uncertain_or_low_conf(blk);
+            let blocked_by_guard = between_lists[b_idx]
+                || (uncertain_or_low && blk.provenance != Provenance::RecoveredDirect);
             let (is_existing_heading, spans_ref) = match &blk.kind {
                 BlockKind::Heading { spans, .. } => (true, spans.clone()),
                 BlockKind::Paragraph { spans } => (false, spans.clone()),
                 _ => continue,
             };
+
+            if blocked_by_guard {
+                if is_existing_heading {
+                    blk.kind = BlockKind::Paragraph { spans: spans_ref };
+                }
+                continue;
+            }
 
             let lines = extract_block_lines(blk);
             let text = join_lines_plain_text(&lines);
@@ -3179,6 +3261,108 @@ mod tests {
             ),
             "missed-bullet definition lead-in following list must recover as ListItem: {:?}",
             out_blocks[3].kind
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn stage_19_2_1_heading_guards_block_uncertain_low_conf_and_list_sandwiched_titles(
+    ) -> DocIntelResult<()> {
+        let cancel = CancelToken::new();
+        let limits = ResourceLimits::default();
+        let hi = Confidence::new(0.95)?;
+        let low = Confidence::new(0.62)?;
+
+        let mk_block = |ord: u32,
+                        text: &str,
+                        y0: f32,
+                        y1: f32,
+                        x0: f32,
+                        conf: Confidence|
+         -> DocIntelResult<BlockIr> {
+            let bb = NormalizedBBox::new(x0, y0, 0.85, y1)?;
+            let sp = TextSpan {
+                text: text.to_string(),
+                bbox: bb,
+                confidence: conf,
+                provenance: Provenance::RecoveredOcr,
+                is_handwritten: false,
+            };
+            Ok(BlockIr {
+                reading_order: ord,
+                bbox: bb,
+                confidence: conf,
+                provenance: Provenance::RecoveredOcr,
+                kind: BlockKind::Paragraph {
+                    spans: vec![sp.clone()],
+                },
+                lines: vec![docintel_types::ir::TextLine {
+                    spans: vec![sp],
+                    bbox: bb,
+                    baseline_y: y1,
+                    indent_x0: x0,
+                    reading_order: ord,
+                    confidence: conf,
+                }],
+            })
+        };
+
+        let doc = DocumentIr {
+            schema_version: docintel_types::ir::CURRENT_IR_SCHEMA_VERSION,
+            doc_id: DocumentId("stage-19-2-1-heading-guards".to_string()),
+            metadata: DocumentMetadata::default(),
+            pages: vec![PageIr {
+                index: PageIndex(0),
+                width_pt: 595.0,
+                height_pt: 842.0,
+                rotation_deg: 0,
+                blocks: vec![
+                    mk_block(
+                        0,
+                        "Body prose establishing standard height across this page.",
+                        0.10,
+                        0.118,
+                        0.10,
+                        hi,
+                    )?,
+                    mk_block(1, "Kne -p meric tt csi ple aed", 0.20, 0.245, 0.12, low)?,
+                    mk_block(
+                        2,
+                        "• Decision trees: Tree-based classifiers",
+                        0.30,
+                        0.320,
+                        0.14,
+                        hi,
+                    )?,
+                    mk_block(3, "K-nearest neighbors", 0.34, 0.375, 0.14, hi)?,
+                    mk_block(
+                        4,
+                        "• Neural networks: Layered architectures",
+                        0.40,
+                        0.420,
+                        0.14,
+                        hi,
+                    )?,
+                ],
+            }],
+        };
+
+        let res =
+            reconstruct_semantic_text(&doc, &ReconstructTextConfig::default(), &limits, &cancel)?;
+        let out = &res.document.pages[0].blocks;
+        assert!(
+            matches!(out[1].kind, BlockKind::Paragraph { .. }),
+            "uncertain/low-conf garbled block must never promote to Heading: {:?}",
+            out[1].kind
+        );
+        let middle = out
+            .iter()
+            .find(|b| extract_block_plain_text(&b.kind).contains("K-nearest"))
+            .ok_or_else(|| DocIntelError::invalid_input("MISSING", "missing middle block"))?;
+        assert!(
+            !matches!(middle.kind, BlockKind::Heading { .. }),
+            "block sandwiched between matching-indent ListItems must not promote to Heading: {:?}",
+            middle.kind
         );
         Ok(())
     }

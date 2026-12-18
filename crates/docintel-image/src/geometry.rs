@@ -616,6 +616,55 @@ pub fn rectify_perspective(
     Ok(img)
 }
 
+fn downsample_image_luma(image: &ImageBuffer, max_edge: u32) -> (usize, usize, Vec<u8>) {
+    let w = image.width as usize;
+    let h = image.height as usize;
+    let me = max_edge.max(1) as usize;
+    if w.max(h) <= me || w == 0 || h == 0 {
+        return (w, h, image.to_gray8());
+    }
+    let scale = (me as f64) / (w.max(h) as f64);
+    let dw = ((w as f64) * scale).round().max(1.0) as usize;
+    let dh = ((h as f64) * scale).round().max(1.0) as usize;
+    let ch = image.format.channels();
+    let mut out = vec![0u8; dw * dh];
+
+    for dy in 0..dh {
+        let sy0 = (dy * h) / dh;
+        let sy1 = (((dy + 1) * h) / dh).max(sy0 + 1).min(h);
+        let y_step = ((sy1 - sy0) / 2).max(1);
+        for dx in 0..dw {
+            let sx0 = (dx * w) / dw;
+            let sx1 = (((dx + 1) * w) / dw).max(sx0 + 1).min(w);
+            let x_step = ((sx1 - sx0) / 2).max(1);
+            let mut sum = 0u32;
+            let mut cnt = 0u32;
+            let mut sy = sy0;
+            while sy < sy1 {
+                let row_off = sy * w;
+                let mut sx = sx0;
+                while sx < sx1 {
+                    let p = (row_off + sx) * ch;
+                    let y_val = if ch >= 3 {
+                        (u32::from(image.data[p]) * 77
+                            + u32::from(image.data[p + 1]) * 150
+                            + u32::from(image.data[p + 2]) * 29)
+                            >> 8
+                    } else {
+                        u32::from(image.data[p])
+                    };
+                    sum += y_val;
+                    cnt += 1;
+                    sx += x_step;
+                }
+                sy += y_step;
+            }
+            out[dy * dw + dx] = (sum / cnt.max(1)) as u8;
+        }
+    }
+    (dw, dh, out)
+}
+
 /// Estimates document skew angle (`-max_abs_angle_deg..=+max_abs_angle_deg`) via multi-scale
 /// projection-profile variance maximization over dark foreground strokes.
 pub fn estimate_skew_angle(
@@ -637,9 +686,8 @@ pub fn estimate_skew_angle(
         ));
     }
 
-    let gray_full = image.to_gray8();
     let max_edge = config.analysis_max_edge_px.clamp(96, 768);
-    let (w, h, gray) = downsample_luma_area(&gray_full, image.width, image.height, max_edge);
+    let (w, h, gray) = downsample_image_luma(image, max_edge);
 
     // Focus strictly on sharp dark foreground strokes inside the inner frame using local
     // background subtraction (separable box mean), so smooth cast book-spine shadows or
@@ -931,10 +979,12 @@ pub fn rotate_image_subpixel(
     )
 }
 
-/// Estimates and gently corrects cylindrical book-spine / page-curl baseline curvature (`6.2.1`).
+/// Estimates and corrects 2D cylindrical / conical book-spine baseline curvature (`6.2.1`, `21.1.1`).
 ///
-/// Flat pages, pure affine tilts, diagrams, or low-confidence scans fall back safely with
-/// `applied_dewarp = false` and exact original pixels preserved.
+/// Tracks shadow-adaptive horizontal text-line strip baselines across overlapping vertical bands,
+/// removes uniform rigid tilt and per-run vertical offsets, fits a smooth 2D polynomial surface
+/// $dy(u, v) = P_0(u) + v P_1(u) + v^2 P_2(u)$ across $(u, v) \in [-1, 1]^2$, and unwarps curved
+/// paragraphs cleanly (`< 0.5°` residual) while leaving flat or rigidly rotated scans untouched.
 pub fn dewarp_book_spine(
     image: &ImageBuffer,
     config: &BookDewarpConfig,
@@ -958,206 +1008,274 @@ pub fn dewarp_book_spine(
         return Ok(clean_fallback(0.0, 0.0));
     }
 
-    // Downsample luma up to ~560px longest edge so curl estimation finishes in ~2 ms
-    // while keeping subpixel strip-correlation accuracy cleanly within +/-0.2 px.
-    let full_gray = image.to_gray8();
-    let (ds_w, ds_h, ds_gray, scale_y) = if w.max(h) > 560 {
-        let (dw, dh, buf) = downsample_luma_area(&full_gray, image.width, image.height, 560);
-        (dw, dh, buf, (h as f64) / (dh.max(1) as f64))
-    } else {
-        (w, h, full_gray, 1.0)
-    };
+    // Downsample luma up to ~600px longest edge (~1ms on A4 150 DPI without allocating full gray8)
+    // and precompute a single shadow-immune vertical high-pass ink mask shared across bands.
+    let (ds_w, ds_h, ds_gray) = downsample_image_luma(image, 600);
+    let scale_y = (h as f64) / (ds_h.max(1) as f64);
     let otsu = otsu_threshold(&ds_gray);
-    let ink_thresh = otsu.min(205);
+    let global_cap_sub45 = otsu.min(225).saturating_sub(45);
+    let stroke_r = ((ds_h as f32) * 0.014).round().clamp(3.0, 8.0) as usize;
+    let mut ds_ink = vec![0u8; ds_w * ds_h];
+    for y in 0..ds_h {
+        let ya = y.saturating_sub(stroke_r);
+        let yb = (y + stroke_r).min(ds_h - 1);
+        let row_off = y * ds_w;
+        let row = &ds_gray[row_off..row_off + ds_w];
+        let row_a = &ds_gray[ya * ds_w..ya * ds_w + ds_w];
+        let row_b = &ds_gray[yb * ds_w..yb * ds_w + ds_w];
+        for (dst, (&px, (&pa, &pb))) in ds_ink[row_off..row_off + ds_w]
+            .iter_mut()
+            .zip(row.iter().zip(row_a.iter().zip(row_b.iter())))
+        {
+            let local_band_floor = pa.min(pb);
+            if local_band_floor.saturating_sub(px) >= 40
+                || (px <= global_cap_sub45 && local_band_floor >= px + 18)
+            {
+                *dst = 1;
+            }
+        }
+    }
 
-    // Ignore narrow outer edge strips so borders/binding edges do not skew strip correlations.
+    // Ignore narrow outer edge strips so dark margins/gutters do not skew strip correlations.
     let x_start = ds_w / 24;
     let x_end = ds_w.saturating_sub(ds_w / 24);
     let span_w = x_end.saturating_sub(x_start);
-    if span_w < num_strips * 3 || ds_h < 32 {
+    if span_w < num_strips * 3 || ds_h < 36 {
         return Ok(clean_fallback(0.0, 0.0));
     }
 
-    let mut strip_profiles: Vec<Vec<f32>> = Vec::with_capacity(num_strips);
-    let mut strip_centers_u: Vec<f64> = Vec::with_capacity(num_strips);
-    let mut strip_active: Vec<bool> = Vec::with_capacity(num_strips);
-    let mut strip_means: Vec<f64> = Vec::with_capacity(num_strips);
-
-    for s in 0..num_strips {
-        let sx0 = x_start + (s * span_w) / num_strips;
-        let sx1 = x_start + ((s + 1) * span_w) / num_strips;
-        let sw = sx1.saturating_sub(sx0).max(1) as f32;
-        let cx = 0.5 * ((sx0 + sx1) as f64);
-        strip_centers_u.push(2.0 * (cx / (ds_w as f64)) - 1.0);
-
-        let mut prof = vec![0.0f32; ds_h];
-        let mut total_ink = 0.0f64;
-        for (y, row_acc) in prof.iter_mut().enumerate() {
-            let row = &ds_gray[y * ds_w + sx0..y * ds_w + sx1];
-            let count = row.iter().filter(|&&v| v <= ink_thresh).count() as f32;
-            let density = count / sw;
-            *row_acc = density;
-            total_ink += f64::from(density);
-        }
-        let mean = total_ink / (ds_h as f64);
-        // Require non-trivial but non-solid text density in active strips.
-        let active = (0.003..=0.45).contains(&mean);
-        strip_means.push(mean);
-        strip_active.push(active);
-        strip_profiles.push(prof);
-    }
-
-    let max_step = ((ds_h as f32) * config.max_curl_height_ratio / 4.0)
-        .round()
-        .clamp(2.0, 10.0) as isize;
-    let mut rel_y = vec![0.0f64; num_strips];
-    let mut strip_conf = vec![0.0f64; num_strips];
-    strip_conf[0] = if strip_active[0] { 1.0 } else { 0.0 };
-
-    let y_margin = (ds_h / 12).max(max_step as usize + 1);
-    if y_margin * 2 >= ds_h {
-        return Ok(clean_fallback(0.0, 0.0));
-    }
-
-    let mut valid_links = 0usize;
-    for s in 0..(num_strips - 1) {
-        if s % 4 == 0 {
-            cancel.check("book_dewarp_correlate")?;
-        }
-        if !strip_active[s] || !strip_active[s + 1] {
-            rel_y[s + 1] = rel_y[s];
-            continue;
-        }
-        let a = &strip_profiles[s];
-        let b = &strip_profiles[s + 1];
-        let ma = strip_means[s] as f32;
-        let mb = strip_means[s + 1] as f32;
-
-        let mut best_dy = 0isize;
-        let mut best_corr = -1.0f64;
-        let mut zero_corr = 0.0f64;
-        let mut corr_scores = Vec::with_capacity((2 * max_step + 1) as usize);
-
-        for dy in -max_step..=max_step {
-            let b_start = (y_margin as isize + dy) as usize;
-            let b_end = (ds_h as isize - y_margin as isize + dy) as usize;
-            let mut num = 0.0f64;
-            let mut da2 = 0.0f64;
-            let mut db2 = 0.0f64;
-            for (&av, &bv) in a[y_margin..(ds_h - y_margin)]
-                .iter()
-                .zip(b[b_start..b_end].iter())
-            {
-                let va = f64::from(av - ma);
-                let vb = f64::from(bv - mb);
-                num += va * vb;
-                da2 += va * va;
-                db2 += vb * vb;
-            }
-            let denom = (da2 * db2).sqrt();
-            let corr = if denom > 1e-6 { num / denom } else { 0.0 };
-            if dy == 0 {
-                zero_corr = corr;
-            }
-            corr_scores.push((dy, corr));
-            if corr > best_corr {
-                best_corr = corr;
-                best_dy = dy;
-            }
-        }
-
-        // Refine peak via 3-point quadratic subpixel interpolation.
-        let mut refined_dy = best_dy as f64;
-        if let Some(pos) = corr_scores.iter().position(|&(d, _)| d == best_dy) {
-            if pos > 0 && pos + 1 < corr_scores.len() {
-                let c0 = corr_scores[pos - 1].1;
-                let c1 = corr_scores[pos].1;
-                let c2 = corr_scores[pos + 1].1;
-                let den = c0 - 2.0 * c1 + c2;
-                if den.abs() > 1e-9 {
-                    refined_dy += (0.5 * (c0 - c2) / den).clamp(-0.5, 0.5);
-                }
-            }
-        }
-        // Keep exact zero step if off-zero offers negligible gain (avoids jitter on flat scans).
-        if best_corr <= zero_corr + 0.008 {
-            refined_dy = 0.0;
-        }
-
-        if best_corr >= f64::from(config.min_strip_correlation) {
-            rel_y[s + 1] = rel_y[s] + refined_dy * scale_y;
-            strip_conf[s + 1] = best_corr;
-            valid_links += 1;
-        } else {
-            rel_y[s + 1] = rel_y[s];
-            strip_conf[s + 1] = 0.0;
-        }
-    }
-
-    if valid_links < (num_strips / 2).max(5) {
-        return Ok(clean_fallback(0.0, 0.0));
-    }
-
-    // Orthogonalize against global linear slope + offset so affine tilt is untouched.
-    let mut sw = 0.0f64;
-    let mut su = 0.0f64;
-    let mut sy = 0.0f64;
-    let mut suu = 0.0f64;
-    let mut suy = 0.0f64;
-    for s in 0..num_strips {
-        let wt = strip_conf[s];
-        if wt <= 0.0 {
-            continue;
-        }
-        let u = strip_centers_u[s];
-        let y = rel_y[s];
-        sw += wt;
-        su += wt * u;
-        sy += wt * y;
-        suu += wt * u * u;
-        suy += wt * u * y;
-    }
-    if sw <= 1.0 {
-        return Ok(clean_fallback(0.0, 0.0));
-    }
-    let denom = sw * suu - su * su;
-    let (slope, intercept) = if denom.abs() > 1e-9 {
-        let m = (sw * suy - su * sy) / denom;
-        let b = (sy - m * su) / sw;
-        (m, b)
-    } else {
-        (0.0, sy / sw)
-    };
-
-    let pure_curl: Vec<f64> = (0..num_strips)
-        .map(|s| rel_y[s] - (slope * strip_centers_u[s] + intercept))
+    let strip_centers_u: Vec<f64> = (0..num_strips)
+        .map(|s| {
+            let sx0 = x_start + (s * span_w) / num_strips;
+            let sx1 = x_start + ((s + 1) * span_w) / num_strips;
+            let cx = 0.5 * ((sx0 + sx1) as f64);
+            2.0 * (cx / (ds_w as f64)) - 1.0
+        })
         .collect();
 
-    // Fit smooth cubic polynomial `c0 + c1*u + c2*u^2 + c3*u^3` to pure_curl.
-    let Some(coeffs) = fit_weighted_cubic_polynomial(&strip_centers_u, &pure_curl, &strip_conf)
-    else {
+    // Partition height into overlapping vertical windows so top, middle, and bottom curved
+    // paragraphs can be tracked independently without cancelling opposite top/bottom curl.
+    let num_bands = 5usize;
+    let band_h = ((ds_h as f32) * 0.28)
+        .round()
+        .clamp(28.0, ds_h as f32 * 0.55) as usize;
+    let band_top_min = ds_h / 25;
+    let band_bot_max = ds_h.saturating_sub(ds_h / 25).max(band_top_min + band_h);
+    let span_band_y = band_bot_max.saturating_sub(band_top_min + band_h);
+    let band_pad = ((ds_h as f32) * config.max_curl_height_ratio / 3.2)
+        .round()
+        .clamp(2.0, 12.0) as isize;
+    let band_pad = band_pad.min(((band_h as isize) - 10).max(1) / 3);
+    if band_pad < 2 {
+        return Ok(clean_fallback(0.0, 0.0));
+    }
+
+    struct BaselineRun {
+        v_band: f64,
+        samples: Vec<(f64, f64, f64)>, // (u_s, y_px, weight)
+    }
+
+    let min_link_corr = f64::from(config.min_strip_correlation) * 0.90;
+    let mut runs: Vec<BaselineRun> = Vec::new();
+
+    for b in 0..num_bands {
+        cancel.check("book_dewarp_band")?;
+        let y0_b = if num_bands > 1 {
+            band_top_min + (b * span_band_y) / (num_bands - 1)
+        } else {
+            band_top_min
+        };
+        let y1_b = (y0_b + band_h).min(ds_h);
+        let bh = y1_b.saturating_sub(y0_b);
+        if bh < (band_pad as usize) * 2 + 8 {
+            continue;
+        }
+        let v_band = 2.0 * (0.5 * ((y0_b + y1_b) as f64) / (ds_h as f64)) - 1.0;
+
+        let mut strip_profiles: Vec<Vec<f32>> = Vec::with_capacity(num_strips);
+        let mut strip_active = Vec::with_capacity(num_strips);
+        let mut strip_means = Vec::with_capacity(num_strips);
+
+        for s in 0..num_strips {
+            let sx0 = x_start + (s * span_w) / num_strips;
+            let sx1 = x_start + ((s + 1) * span_w) / num_strips;
+            let sw = sx1.saturating_sub(sx0).max(1) as f32;
+
+            let mut prof = vec![0.0f32; bh];
+            let mut sum = 0.0f64;
+            let mut sum2 = 0.0f64;
+            for (local_y, row_acc) in prof.iter_mut().enumerate() {
+                let row = &ds_ink[(y0_b + local_y) * ds_w + sx0..(y0_b + local_y) * ds_w + sx1];
+                let count = row.iter().map(|&v| u32::from(v)).sum::<u32>() as f32;
+                let density = count / sw;
+                *row_acc = density;
+                let d64 = f64::from(density);
+                sum += d64;
+                sum2 += d64 * d64;
+            }
+            let mean = sum / (bh as f64);
+            let var = (sum2 / (bh as f64) - mean * mean).max(0.0);
+            let active = (0.004..=0.45).contains(&mean) && var.sqrt() >= 0.014;
+            strip_means.push(mean);
+            strip_active.push(active);
+            strip_profiles.push(prof);
+        }
+
+        let bp = band_pad as usize;
+        let mut s = 0usize;
+        while s + 1 < num_strips {
+            if !strip_active[s] {
+                s += 1;
+                continue;
+            }
+            let mut cur_y = 0.0f64;
+            let mut run_samples: Vec<(f64, f64, f64)> = vec![(strip_centers_u[s], 0.0, 1.0)];
+            let mut min_corr_seen = 1.0f64;
+
+            while s + 1 < num_strips && strip_active[s] && strip_active[s + 1] {
+                let (best_corr, refined_dy) = correlate_adjacent_strip_profiles(
+                    &strip_profiles[s],
+                    strip_means[s] as f32,
+                    &strip_profiles[s + 1],
+                    strip_means[s + 1] as f32,
+                    bp,
+                    band_pad,
+                );
+                if best_corr < min_link_corr {
+                    break;
+                }
+                cur_y += refined_dy * scale_y;
+                min_corr_seen = min_corr_seen.min(best_corr);
+                run_samples.push((strip_centers_u[s + 1], cur_y, best_corr));
+                s += 1;
+            }
+
+            if run_samples.len() >= 5 {
+                let u_span = run_samples
+                    .last()
+                    .and_then(|last| run_samples.first().map(|first| (last.0 - first.0).abs()))
+                    .unwrap_or(0.0);
+                // Anchor initial sample weight to its neighbor correlation and filter narrow graphic runs.
+                run_samples[0].2 = run_samples[1].2;
+                if u_span >= 0.50 && run_fits_smooth_baseline_curve(&run_samples) {
+                    runs.push(BaselineRun {
+                        v_band,
+                        samples: run_samples,
+                    });
+                }
+            }
+            s += 1;
+        }
+    }
+
+    if runs.is_empty() {
+        return Ok(clean_fallback(0.0, 0.0));
+    }
+
+    // Solve within-run-centered 2D regression separating uniform rigid tilt `alpha * u` from
+    // pure 2D baseline curl `[u^2, u^3, u*v, u^2*v, u^3*v, u*v^2, u^2*v^2]`.
+    let (total_samples, total_w, v_spread) = {
+        let mut cnt = 0usize;
+        let mut tw = 0.0f64;
+        let mut vmin = f64::INFINITY;
+        let mut vmax = f64::NEG_INFINITY;
+        for run in &runs {
+            cnt += run.samples.len();
+            vmin = vmin.min(run.v_band);
+            vmax = vmax.max(run.v_band);
+            for &(_, _, wt) in &run.samples {
+                tw += wt;
+            }
+        }
+        (cnt, tw, (vmax - vmin).max(0.0))
+    };
+    if total_samples < 8 || total_w <= 2.0 {
+        return Ok(clean_fallback(0.0, 0.0));
+    }
+
+    let use_2d_v = runs.len() >= 2 && v_spread >= 0.25;
+    let mut mat = [[0.0f64; 9]; 8];
+    let mut centered_obs: Vec<(f64, [f64; 8], f64)> = Vec::with_capacity(total_samples);
+
+    for run in &runs {
+        let mut w_sum = 0.0f64;
+        let mut y_sum = 0.0f64;
+        let mut x_sum = [0.0f64; 8];
+        let mut row_feats: Vec<([f64; 8], f64, f64)> = Vec::with_capacity(run.samples.len());
+        let v = if use_2d_v { run.v_band } else { 0.0 };
+        let v2 = v * v;
+
+        for &(u, y, wt) in &run.samples {
+            let u2 = u * u;
+            let u3 = u2 * u;
+            let feat = [u, u2, u3, u * v, u2 * v, u3 * v, u * v2, u2 * v2];
+            w_sum += wt;
+            y_sum += wt * y;
+            for j in 0..8 {
+                x_sum[j] += wt * feat[j];
+            }
+            row_feats.push((feat, y, wt));
+        }
+        if w_sum <= 1e-6 {
+            continue;
+        }
+        let y_bar = y_sum / w_sum;
+        let mut x_bar = [0.0f64; 8];
+        for j in 0..8 {
+            x_bar[j] = x_sum[j] / w_sum;
+        }
+        for (feat, y, wt) in row_feats {
+            let yc = y - y_bar;
+            let mut xc = [0.0f64; 8];
+            for j in 0..8 {
+                xc[j] = feat[j] - x_bar[j];
+            }
+            for r in 0..8 {
+                for c in 0..8 {
+                    mat[r][c] += wt * xc[r] * xc[c];
+                }
+                mat[r][8] += wt * xc[r] * yc;
+            }
+            centered_obs.push((yc, xc, wt));
+        }
+    }
+
+    // Light ridge stabilization protects higher-order v-cross terms when fewer vertical bands are dense.
+    let ridge_v1 = if use_2d_v {
+        total_w * 2e-4
+    } else {
+        total_w * 1e4
+    };
+    let ridge_v2 = if use_2d_v && v_spread >= 0.55 {
+        total_w * 6e-4
+    } else {
+        total_w * 1e4
+    };
+    mat[3][3] += ridge_v1;
+    mat[4][4] += ridge_v1;
+    mat[5][5] += ridge_v2;
+    mat[6][6] += ridge_v2;
+    mat[7][7] += ridge_v2;
+
+    let Some(beta) = solve_linear_system_8(mat) else {
         return Ok(clean_fallback(0.0, 0.0));
     };
 
-    // Measure R^2 goodness of fit over active strips.
+    // Strip out global rigid linear slope `beta[0] * u` and score R^2 against pure 2D curl.
+    let alpha_rigid = beta[0];
+    let theta = [
+        beta[1], beta[2], beta[3], beta[4], beta[5], beta[6], beta[7],
+    ];
     let mut ss_res = 0.0f64;
     let mut ss_tot = 0.0f64;
-    let mean_curl = {
-        let mut s_num = 0.0f64;
-        for (i, &c) in pure_curl.iter().enumerate() {
-            s_num += strip_conf[i] * c;
+    for &(yc, xc, wt) in &centered_obs {
+        let pure_y = yc - alpha_rigid * xc[0];
+        let mut pred = 0.0f64;
+        for j in 0..7 {
+            pred += theta[j] * xc[j + 1];
         }
-        s_num / sw
-    };
-    for (i, &c) in pure_curl.iter().enumerate() {
-        let wt = strip_conf[i];
-        if wt <= 0.0 {
-            continue;
-        }
-        let u = strip_centers_u[i];
-        let pred = coeffs[0] + u * (coeffs[1] + u * (coeffs[2] + u * coeffs[3]));
-        ss_res += wt * (c - pred).powi(2);
-        ss_tot += wt * (c - mean_curl).powi(2);
+        ss_res += wt * (pure_y - pred).powi(2);
+        ss_tot += wt * pure_y * pure_y;
     }
     let r2 = if ss_tot > 1e-9 {
         (1.0 - ss_res / ss_tot).clamp(0.0, 1.0)
@@ -1165,37 +1283,66 @@ pub fn dewarp_book_spine(
         0.0
     };
 
+    // Center the 2D displacement field vertically to preserve page framing inside `[0..h]`.
+    let eval_curl = |u: f64, v: f64| -> f64 {
+        let u2 = u * u;
+        let u3 = u2 * u;
+        let v2 = v * v;
+        theta[0] * u2
+            + theta[1] * u3
+            + v * (theta[2] * u + theta[3] * u2 + theta[4] * u3)
+            + v2 * (theta[5] * u + theta[6] * u2)
+    };
+    let mut grid_mean = 0.0f64;
+    for gi in -2..=2 {
+        for gj in -2..=2 {
+            grid_mean += eval_curl((gi as f64) * 0.4, (gj as f64) * 0.4);
+        }
+    }
+    grid_mean /= 25.0;
+
     let max_allowed = (h as f64) * f64::from(config.max_curl_height_ratio.clamp(0.005, 0.06));
-    let mut col_shifts = Vec::with_capacity(w);
+    let mut p0 = Vec::with_capacity(w);
+    let mut p1 = Vec::with_capacity(w);
+    let mut p2 = Vec::with_capacity(w);
     let mut max_abs_curl = 0.0f64;
+
     for dx in 0..w {
         let u = 2.0 * ((dx as f64 + 0.5) / (w as f64)) - 1.0;
-        let shift = (coeffs[0] + u * (coeffs[1] + u * (coeffs[2] + u * coeffs[3])))
-            .clamp(-max_allowed, max_allowed);
-        let mag = shift.abs();
-        if mag > max_abs_curl {
-            max_abs_curl = mag;
+        let u2 = u * u;
+        let u3 = u2 * u;
+        let c0 = theta[0] * u2 + theta[1] * u3 - grid_mean;
+        let c1 = theta[2] * u + theta[3] * u2 + theta[4] * u3;
+        let c2 = theta[5] * u + theta[6] * u2;
+        for &v_sample in &[-1.0f64, 0.0, 1.0] {
+            let s_val = (c0 + v_sample * (c1 + v_sample * c2)).clamp(-max_allowed, max_allowed);
+            max_abs_curl = max_abs_curl.max(s_val.abs());
         }
-        col_shifts.push(shift);
+        p0.push(c0);
+        p1.push(c1);
+        p2.push(c2);
     }
 
     if (max_abs_curl as f32) < config.min_apply_curl_px || (r2 as f32) < config.min_curve_r2 {
         return Ok(clean_fallback(max_abs_curl as f32, r2 as f32));
     }
 
-    // Apply vertical columnar resampling preserving clean margins via border fill.
+    // Fast 2D bilinear resampling using precomputed horizontal slice polynomials `p0, p1, p2`.
     let ch = image.format.channels();
     let bg = estimate_border_fill(image);
     let max_y_f = f64::from(image.height.saturating_sub(1));
+    let h_f = h as f64;
     let mut out = vec![0u8; w * h * ch];
 
     for dy in 0..h {
         if dy % 128 == 0 {
             cancel.check("book_dewarp_resample")?;
         }
+        let v = 2.0 * ((dy as f64 + 0.5) / h_f) - 1.0;
         let row_off = dy * w * ch;
         let dy_f = dy as f64;
-        for (dx, &shift_y) in col_shifts.iter().enumerate() {
+        for dx in 0..w {
+            let shift_y = (p0[dx] + v * (p1[dx] + v * p2[dx])).clamp(-max_allowed, max_allowed);
             let sy = dy_f + shift_y;
             let px_off = row_off + dx * ch;
             if sy >= 0.0 && sy <= max_y_f {
@@ -1219,6 +1366,136 @@ pub fn dewarp_book_spine(
         curve_fit_r2: r2 as f32,
         applied_dewarp: true,
     })
+}
+
+fn correlate_adjacent_strip_profiles(
+    a: &[f32],
+    ma: f32,
+    b: &[f32],
+    mb: f32,
+    bp: usize,
+    max_step: isize,
+) -> (f64, f64) {
+    let len = a.len();
+    let mut best_dy = 0isize;
+    let mut best_corr = -1.0f64;
+    let mut zero_corr = 0.0f64;
+    let mut corr_scores = Vec::with_capacity((2 * max_step + 1) as usize);
+
+    for dy in -max_step..=max_step {
+        let b_start = (bp as isize + dy) as usize;
+        let b_end = (len as isize - bp as isize + dy) as usize;
+        let mut num = 0.0f64;
+        let mut da2 = 0.0f64;
+        let mut db2 = 0.0f64;
+        for (&av, &bv) in a[bp..(len - bp)].iter().zip(b[b_start..b_end].iter()) {
+            let va = f64::from(av - ma);
+            let vb = f64::from(bv - mb);
+            num += va * vb;
+            da2 += va * va;
+            db2 += vb * vb;
+        }
+        let denom = (da2 * db2).sqrt();
+        let corr = if denom > 1e-6 { num / denom } else { 0.0 };
+        if dy == 0 {
+            zero_corr = corr;
+        }
+        corr_scores.push((dy, corr));
+        if corr > best_corr {
+            best_corr = corr;
+            best_dy = dy;
+        }
+    }
+
+    let mut refined_dy = best_dy as f64;
+    if let Some(pos) = corr_scores.iter().position(|&(d, _)| d == best_dy) {
+        if pos > 0 && pos + 1 < corr_scores.len() {
+            let c0 = corr_scores[pos - 1].1;
+            let c1 = corr_scores[pos].1;
+            let c2 = corr_scores[pos + 1].1;
+            let den = c0 - 2.0 * c1 + c2;
+            if den < -1e-5 && (best_dy != 0 || (c1 < 0.992 && (c0 - c2).abs() >= 0.015)) {
+                refined_dy += (0.5 * (c0 - c2) / den).clamp(-0.5, 0.5);
+            }
+        }
+    }
+    if best_dy != 0 && best_corr <= zero_corr + 0.005 {
+        refined_dy = 0.0;
+    }
+    (best_corr, refined_dy)
+}
+
+fn run_fits_smooth_baseline_curve(samples: &[(f64, f64, f64)]) -> bool {
+    let n = samples.len();
+    if n < 4 {
+        return false;
+    }
+    let u: Vec<f64> = samples.iter().map(|s| s.0).collect();
+    let y: Vec<f64> = samples.iter().map(|s| s.1).collect();
+    let w: Vec<f64> = samples.iter().map(|s| s.2).collect();
+    let Some(coeffs) = fit_weighted_cubic_polynomial(&u, &y, &w) else {
+        return true;
+    };
+    let mut w_sum = 0.0f64;
+    let mut y_sum = 0.0f64;
+    let mut y_min = f64::INFINITY;
+    let mut y_max = f64::NEG_INFINITY;
+    for (&yi, &wi) in y.iter().zip(w.iter()) {
+        w_sum += wi;
+        y_sum += wi * yi;
+        y_min = y_min.min(yi);
+        y_max = y_max.max(yi);
+    }
+    if (y_max - y_min) < 2.2 || w_sum <= 0.0 {
+        return true;
+    }
+    let mean_y = y_sum / w_sum;
+    let mut ss_res = 0.0f64;
+    let mut ss_tot = 0.0f64;
+    for ((&ui, &yi), &wi) in u.iter().zip(y.iter()).zip(w.iter()) {
+        let pred = coeffs[0] + ui * (coeffs[1] + ui * (coeffs[2] + ui * coeffs[3]));
+        ss_res += wi * (yi - pred).powi(2);
+        ss_tot += wi * (yi - mean_y).powi(2);
+    }
+    ss_tot <= 1e-6 || (1.0 - ss_res / ss_tot) >= 0.42
+}
+
+fn solve_linear_system_8(mut mat: [[f64; 9]; 8]) -> Option<[f64; 8]> {
+    for col in 0..8 {
+        let mut pivot_row = col;
+        let mut max_val = mat[col][col].abs();
+        for (r, row) in mat.iter().enumerate().skip(col + 1) {
+            if row[col].abs() > max_val {
+                max_val = row[col].abs();
+                pivot_row = r;
+            }
+        }
+        if max_val <= 1e-10 || !max_val.is_finite() {
+            return None;
+        }
+        if pivot_row != col {
+            mat.swap(col, pivot_row);
+        }
+        let pivot = mat[col][col];
+        for val in &mut mat[col][col..9] {
+            *val /= pivot;
+        }
+        for r in 0..8 {
+            if r == col {
+                continue;
+            }
+            let factor = mat[r][col];
+            if factor.abs() <= 1e-12 {
+                continue;
+            }
+            for c in col..9 {
+                mat[r][c] -= factor * mat[col][c];
+            }
+        }
+    }
+    Some([
+        mat[0][8], mat[1][8], mat[2][8], mat[3][8], mat[4][8], mat[5][8], mat[6][8], mat[7][8],
+    ])
 }
 
 fn fit_weighted_cubic_polynomial(u: &[f64], y: &[f64], w: &[f64]) -> Option<[f64; 4]> {
@@ -1741,6 +2018,107 @@ mod tests {
             "upright page with heavy diagonal cast shadow must not falsely deskew, got {:.2}° (conf={:.2})",
             est.skew_angle_deg,
             est.confidence
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn stage_21_1_1_2d_polynomial_dewarp_straightens_top_bottom_book_spine_curl_within_half_deg(
+    ) -> DocIntelResult<()> {
+        let limits = ResourceLimits::desktop_default();
+        let cancel = CancelToken::new();
+        let cfg = BookDewarpConfig::default();
+
+        // 1. Flat rotated scan (`2.2°`) must NOT be distorted by 2D dewarp (rigid skew stays decoupled).
+        let clean = build_synthetic_text_page(420, 560)?;
+        let tilted = rotate_image_subpixel(&clean, 2.2, &limits, &cancel)?;
+        let tilted_out = dewarp_book_spine(&tilted, &cfg, &limits, &cancel)?;
+        assert!(
+            !tilted_out.applied_dewarp,
+            "rigid affine rotation must remain untouched by 2D baseline curve dewarp (curl={:.2}, r2={:.3})",
+            tilted_out.estimated_max_curl_px,
+            tilted_out.curve_fit_r2
+        );
+
+        // 2. Opposing top-vs-bottom 2D book-spine curl (top curves up near spine/edges; bottom
+        //    curves downward near spine/edges) + right-margin spine cast shadow.
+        let (w, h) = (480usize, 640usize);
+        let mut img_rgb = vec![246u8; w * h * 3];
+        for y in 0..h {
+            for x in 0..w {
+                let u = (x as f64) / (w as f64);
+                let shade = if u > 0.72 {
+                    (1.0 - (u - 0.72) * 0.95).max(0.65)
+                } else {
+                    1.0
+                };
+                let off = (y * w + x) * 3;
+                img_rgb[off] = (244.0 * shade) as u8;
+                img_rgb[off + 1] = (244.0 * shade) as u8;
+                img_rgb[off + 2] = (242.0 * shade) as u8;
+            }
+        }
+        for line in 0..14usize {
+            let base_y = 44.0 + (line as f64) * 40.0;
+            let v = 2.0 * (base_y / (h as f64)) - 1.0;
+            for x in 32..(w - 28) {
+                let u = 2.0 * ((x as f64) / (w as f64)) - 1.0;
+                // True 2D surface curl: `dy(u, v) = (-9.0 * v) * u^2 + (5.0 * v) * u^3` (top bows
+                // sharply upward toward right spine; bottom bows downward in the opposite sense!).
+                let curl_dy = (-9.0 * v) * u * u + (4.5 * v) * u * u * u;
+                let cy = (base_y + curl_dy).round() as usize;
+                for dy in 0..6usize {
+                    let yy = cy + dy;
+                    if yy < h && (x / 9) % 5 != 0 {
+                        let off = (yy * w + x) * 3;
+                        img_rgb[off] = img_rgb[off].saturating_sub(150);
+                        img_rgb[off + 1] = img_rgb[off + 1].saturating_sub(150);
+                        img_rgb[off + 2] = img_rgb[off + 2].saturating_sub(150);
+                    }
+                }
+            }
+        }
+        let curved = ImageBuffer::new(w as u32, h as u32, PixelFormat::Rgb8, img_rgb, None)?;
+        let res = dewarp_book_spine(&curved, &cfg, &limits, &cancel)?;
+        assert!(
+            res.applied_dewarp,
+            "2D top-vs-bottom spine curl must trigger dewarp (curl={:.2}, r2={:.3})",
+            res.estimated_max_curl_px, res.curve_fit_r2
+        );
+        assert!(
+            res.curve_fit_r2 >= cfg.min_curve_r2,
+            "2D polynomial R^2 too low: {:.3}",
+            res.curve_fit_r2
+        );
+
+        // Measure residual baseline slope (< 0.5°) independently in TOP band (`y < 0.35*h`) and
+        // BOTTOM band (`y > 0.65*h`) using dark-pixel Y centroid left-half vs right-half or skew.
+        let gray = res.image.to_gray8();
+        let top_band = ImageBuffer::new(
+            w as u32,
+            (h / 3) as u32,
+            PixelFormat::Gray8,
+            gray[0..w * (h / 3)].to_vec(),
+            None,
+        )?;
+        let bot_start = (h * 2) / 3;
+        let bot_h = h - bot_start;
+        let bot_band = ImageBuffer::new(
+            w as u32,
+            bot_h as u32,
+            PixelFormat::Gray8,
+            gray[bot_start * w..].to_vec(),
+            None,
+        )?;
+        let top_res_deg = estimate_skew_angle(&top_band, &DeskewConfig::default(), &cancel)?
+            .skew_angle_deg
+            .abs();
+        let bot_res_deg = estimate_skew_angle(&bot_band, &DeskewConfig::default(), &cancel)?
+            .skew_angle_deg
+            .abs();
+        assert!(
+            top_res_deg < 0.5 && bot_res_deg < 0.5,
+            "2D dewarped top ({top_res_deg:.3}°) and bottom ({bot_res_deg:.3}°) bands must straighten within 0.5°"
         );
         Ok(())
     }

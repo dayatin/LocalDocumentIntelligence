@@ -998,36 +998,24 @@ fn coalesce_bullet_markers_and_normalize_prefixes(ocr_lines: &mut Vec<OcrLine>) 
                 continue;
             }
             let trimmed = ocr_lines[target_idx].text.trim_start().to_string();
-            // Strip any leading OCR bullet-confusion punctuation (`. `, `: `, `· `) before prepending `• `.
-            let cleaned_body = trimmed
-                .strip_prefix(". ")
-                .or_else(|| trimmed.strip_prefix(": "))
-                .or_else(|| trimmed.strip_prefix("· "))
-                .or_else(|| trimmed.strip_prefix('.'))
-                .or_else(|| trimmed.strip_prefix(':'))
-                .map(str::trim_start)
-                .filter(|s| !s.is_empty() && s.chars().next().is_some_and(|c| c.is_alphanumeric()))
-                .unwrap_or(trimmed.as_str());
-            if !trimmed.starts_with('•') && !trimmed.starts_with("- ") && !trimmed.starts_with("* ")
+            let rest_after_bullet = trimmed.strip_prefix('•').unwrap_or(&trimmed);
+            let cleaned_body = strip_stray_bullet_lead_punct(rest_after_bullet);
+            let cleaned_owned = if !cleaned_body.is_empty()
+                && cleaned_body
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_alphanumeric())
             {
-                ocr_lines[target_idx].text = format!("• {cleaned_body}");
-                if let Some(first_w) = ocr_lines[target_idx].words.first_mut() {
-                    let wt = first_w.text.trim_start();
-                    if matches!(wt, "." | ":" | "·" | "•") && ocr_lines[target_idx].words.len() > 1
-                    {
-                        ocr_lines[target_idx].words.remove(0);
-                    }
-                }
-                if let Some(first_w) = ocr_lines[target_idx].words.first_mut() {
-                    let wt = first_w
-                        .text
-                        .trim_start()
-                        .trim_start_matches(['.', ':', '·'])
-                        .trim_start();
-                    if !wt.starts_with('•') {
-                        first_w.text = format!("• {wt}");
-                    }
-                }
+                cleaned_body.to_string()
+            } else {
+                trimmed.clone()
+            };
+            if (!trimmed.starts_with('•')
+                && !trimmed.starts_with("- ")
+                && !trimmed.starts_with("* "))
+                || (trimmed.starts_with('•') && cleaned_owned != rest_after_bullet.trim_start())
+            {
+                apply_clean_bullet_to_line(&mut ocr_lines[target_idx], &cleaned_owned);
             }
             if let Ok(merged_box) = NormalizedBBox::new(
                 ocr_lines[target_idx].bbox.x0.min(dot_box.x0),
@@ -1061,78 +1049,110 @@ fn coalesce_bullet_markers_and_normalize_prefixes(ocr_lines: &mut Vec<OcrLine>) 
         });
     }
 
-    // Normalize leading `:Capital`, `.Capital`, or `• . Capital` OCR bullet confusions
-    // back to canonical `"• Capital"` list items, while never mutating math formulas (`=`, `|`).
+    // Normalize leading `:Capital`, `;Capital`, `.Capital`, `- Capital`, or `• : Capital` OCR
+    // bullet confusions within 2 chars of a bullet glyph back to canonical `"• Capital"`,
+    // while never mutating math formulas (`=`, `|`) or negative numbers (`-5`).
     for line in ocr_lines.iter_mut() {
-        let trimmed = line.text.trim_start();
-        if looks_like_math_expression(trimmed) {
+        let trimmed = line.text.trim_start().to_string();
+        if looks_like_math_expression(&trimmed) {
             continue;
         }
         if let Some(after_bullet) = trimmed.strip_prefix('•') {
-            let after_ws = after_bullet.trim_start();
-            if let Some(after_punct) = after_ws
-                .strip_prefix('.')
-                .or_else(|| after_ws.strip_prefix(':'))
-                .or_else(|| after_ws.strip_prefix('·'))
+            let cleaned = strip_stray_bullet_lead_punct(after_bullet);
+            if cleaned != after_bullet.trim_start()
+                && cleaned.chars().next().is_some_and(|c| c.is_alphanumeric())
             {
-                let rest_t = after_punct.trim_start();
-                if rest_t.chars().next().is_some_and(|c| c.is_alphanumeric()) {
-                    line.text = format!("• {rest_t}");
-                    if line.words.len() >= 2 && matches!(line.words[1].text.trim(), "." | ":" | "·")
-                    {
-                        line.words.remove(1);
-                    }
-                    if let Some(fw) = line.words.first_mut() {
-                        let cleaned = fw
-                            .text
-                            .trim_start()
-                            .trim_start_matches('•')
-                            .trim_start()
-                            .trim_start_matches(['.', ':', '·'])
-                            .trim_start();
-                        if !cleaned.is_empty() {
-                            fw.text = format!("• {cleaned}");
-                        }
-                    }
+                apply_clean_bullet_to_line(line, cleaned);
+            } else {
+                // Still sanitize `line.words` if `words` kept a stray punct token or prefix.
+                let clean_owned = cleaned.to_string();
+                if !clean_owned.is_empty() {
+                    sync_bullet_words(line, &clean_owned);
                 }
             }
             continue;
         }
-        let rest_opt = if let Some(after) = trimmed.strip_prefix(':') {
-            after.strip_prefix(' ').or(Some(after))
-        } else if let Some(after) = trimmed.strip_prefix('.') {
-            if !after.starts_with('.') {
-                after.strip_prefix(' ').or(Some(after))
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-        if let Some(rest) = rest_opt {
-            let rest_t = rest.trim_start();
-            let looks_like_fn_notation =
-                rest_t.contains('(') && !rest_t.split('(').next().unwrap_or("").contains(' ');
-            if rest_t
+        let cleaned = strip_stray_bullet_lead_punct(&trimmed);
+        if cleaned.len() < trimmed.len() && cleaned.len() >= 3 {
+            let prefix_removed = &trimmed[..trimmed.len() - cleaned.len()];
+            let punct_count = prefix_removed
                 .chars()
-                .next()
-                .is_some_and(|c| c.is_ascii_uppercase())
-                && rest_t.len() >= 3
+                .filter(|c| !c.is_whitespace())
+                .count();
+            let looks_like_fn_notation =
+                cleaned.contains('(') && !cleaned.split('(').next().unwrap_or("").contains(' ');
+            // Guard `-` without space unless followed by uppercase or stripped with another bullet punct,
+            // and never turn `...` ellipsis or `-5` numeric negatives into bullets.
+            let has_ellipsis = prefix_removed.contains("..");
+            let single_dash_no_ws = prefix_removed == "-";
+            if (1..=2).contains(&punct_count)
+                && !has_ellipsis
+                && !single_dash_no_ws
+                && cleaned
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_uppercase())
                 && !looks_like_fn_notation
             {
-                line.text = format!("• {rest_t}");
-                if let Some(fw) = line.words.first_mut() {
-                    let wt = fw.text.trim_start();
-                    if let Some(wa) = wt.strip_prefix(':').or_else(|| wt.strip_prefix('.')) {
-                        let wa = wa.trim_start();
-                        if !wa.is_empty() {
-                            fw.text = format!("• {wa}");
-                        }
-                    }
-                }
+                apply_clean_bullet_to_line(line, cleaned);
             }
         }
     }
+}
+
+/// Strips up to 2 stray OCR bullet-confusion punctuation characters (`:`, `;`, `.`, `-`, `·`)
+/// and adjacent whitespace from the start of a bullet payload (`19.2.1`).
+fn strip_stray_bullet_lead_punct(s: &str) -> &str {
+    let mut cur = s.trim_start();
+    let mut stripped = 0usize;
+    while stripped < 2 {
+        let Some(first) = cur.chars().next() else {
+            break;
+        };
+        if matches!(first, ':' | ';' | '.' | '-' | '·') {
+            cur = cur[first.len_utf8()..].trim_start();
+            stripped += 1;
+        } else {
+            break;
+        }
+    }
+    cur
+}
+
+fn sync_bullet_words(line: &mut OcrLine, cleaned_body: &str) {
+    // Drop up to a couple of leading bullet/stray punctuation-only tokens while preserving
+    // the hanging-indent `bbox.x0` of the first actual text word whenever present.
+    while line.words.len() > 1 {
+        let wt = line.words[0].text.trim();
+        let is_pure_punct = !wt.is_empty()
+            && wt.chars().count() <= 3
+            && wt
+                .chars()
+                .all(|c| matches!(c, '•' | ':' | ';' | '.' | '-' | '·'));
+        if is_pure_punct {
+            line.words.remove(0);
+        } else {
+            break;
+        }
+    }
+    if let Some(fw) = line.words.first_mut() {
+        let no_bullet = fw.text.trim_start().trim_start_matches('•');
+        let cleaned_first = strip_stray_bullet_lead_punct(no_bullet);
+        if !cleaned_first.is_empty() {
+            fw.text = format!("• {cleaned_first}");
+        } else if let Some(first_word) = cleaned_body.split_whitespace().next() {
+            fw.text = format!("• {first_word}");
+        }
+    }
+}
+
+fn apply_clean_bullet_to_line(line: &mut OcrLine, cleaned_body: &str) {
+    let body = cleaned_body.trim_start();
+    if body.is_empty() {
+        return;
+    }
+    line.text = format!("• {body}");
+    sync_bullet_words(line, body);
 }
 
 /// Detects corrupted/garbled Latin OCR lines (e.g. stacked-line SVTR output like
@@ -4270,6 +4290,85 @@ mod tests {
             "honest page confidence must drop severely on garbled block, got {}",
             page_conf.value()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn stage_19_2_1_strips_stray_punct_within_two_chars_of_bullet_preserving_math(
+    ) -> DocIntelResult<()> {
+        let conf = Confidence::new(0.94)?;
+        let mk_word = |text: &str, x0: f32, x1: f32| -> DocIntelResult<OcrWord> {
+            Ok(OcrWord {
+                text: text.to_string(),
+                bbox: NormalizedBBox::new(x0, 0.50, x1, 0.53)?,
+                confidence: conf,
+                uncertain: false,
+                handwriting_suspected: false,
+                provenance: Provenance::RecoveredOcr,
+            })
+        };
+        let mk_line =
+            |text: &str, words: Vec<OcrWord>, y0: f32, ord: u32| -> DocIntelResult<OcrLine> {
+                Ok(OcrLine {
+                    text: text.to_string(),
+                    words,
+                    bbox: NormalizedBBox::new(0.14, y0, 0.85, y0 + 0.025)?,
+                    confidence: conf,
+                    reading_order: ord,
+                    uncertain: false,
+                })
+            };
+
+        let mut lines = vec![
+            mk_line(
+                "• : Neural networks: layers of neurons",
+                vec![
+                    mk_word("•", 0.14, 0.15)?,
+                    mk_word(":", 0.155, 0.165)?,
+                    mk_word("Neural", 0.17, 0.25)?,
+                    mk_word("networks:", 0.26, 0.36)?,
+                ],
+                0.20,
+                0,
+            )?,
+            mk_line(
+                "• ; Semicolon item",
+                vec![
+                    mk_word("• ;", 0.14, 0.17)?,
+                    mk_word("Semicolon", 0.18, 0.29)?,
+                ],
+                0.25,
+                1,
+            )?,
+            mk_line(
+                "• - Dash item",
+                vec![mk_word("•-", 0.14, 0.17)?, mk_word("Dash", 0.18, 0.24)?],
+                0.30,
+                2,
+            )?,
+            mk_line(
+                ": Functional requirements",
+                vec![
+                    mk_word(": Functional", 0.14, 0.26)?,
+                    mk_word("requirements", 0.27, 0.42)?,
+                ],
+                0.35,
+                3,
+            )?,
+            mk_line(":P(Y | X) = 0.85", Vec::new(), 0.40, 4)?,
+            mk_line("-5.2 degrees", Vec::new(), 0.45, 5)?,
+        ];
+
+        coalesce_bullet_markers_and_normalize_prefixes(&mut lines);
+
+        assert_eq!(lines[0].text, "• Neural networks: layers of neurons");
+        assert_eq!(lines[0].words[0].text, "• Neural");
+        assert_eq!(lines[1].text, "• Semicolon item");
+        assert_eq!(lines[2].text, "• Dash item");
+        assert_eq!(lines[3].text, "• Functional requirements");
+        assert_eq!(lines[3].words[0].text, "• Functional");
+        assert_eq!(lines[4].text, ":P(Y | X) = 0.85");
+        assert_eq!(lines[5].text, "-5.2 degrees");
         Ok(())
     }
 }

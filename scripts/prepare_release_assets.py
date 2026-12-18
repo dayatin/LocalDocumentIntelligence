@@ -161,7 +161,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Stage GitHub Release artifacts and verify SHA256SUMS.")
     parser.add_argument("--staging-dir", type=pathlib.Path)
     parser.add_argument("--out-dir", type=pathlib.Path)
-    parser.add_argument("--version", default="2.2.8")
+    parser.add_argument("--version", default="2.3.0")
     parser.add_argument("--verify-dir", type=pathlib.Path)
     args = parser.parse_args()
 

@@ -27,20 +27,20 @@ use docintel_core::reconstruct::{
     detect_and_crop_page_diagrams_aligned, emit_reconstructed_docx, emit_reconstructed_html,
     emit_reconstructed_pdf, estimate_document_typography_with_rasters,
     export_diff_report_json_pretty, extract_block_plain_text, extract_document_table_sheets,
-    is_full_page_scan_bbox, normalize_document_tables, preserve_pdf_images_to_blobs,
-    reconstruct_semantic_text, reconstruct_semantic_text_with_bold_signals,
-    recover_page_span_bold_weights, solve_document_layout, validate_docx_archive,
-    validate_original_vs_reconstructed, DiffValidationConfig, DiffValidationInputs,
-    DocumentIrBuilder, DocxEmitConfig, HtmlEmitConfig, IrBuildConfig, OflFallbackCatalog,
-    PageIrSource, PageLayoutConfig, PdfEmitConfig, PreserveMediaConfig, ReconstructTextConfig,
-    ReconstructionDiffReport,
+    is_figure_caption_text, is_full_page_scan_bbox, normalize_document_tables,
+    preserve_pdf_images_to_blobs, reconstruct_semantic_text,
+    reconstruct_semantic_text_with_bold_signals, recover_page_span_bold_weights,
+    solve_document_layout, validate_docx_archive, validate_original_vs_reconstructed,
+    DiffValidationConfig, DiffValidationInputs, DocumentIrBuilder, DocxEmitConfig, HtmlEmitConfig,
+    IrBuildConfig, OflFallbackCatalog, PageIrSource, PageLayoutConfig, PdfEmitConfig,
+    PreserveMediaConfig, ReconstructTextConfig, ReconstructionDiffReport,
 };
 use docintel_core::storage::{BlobStore, TempWorkspaceManager};
 use docintel_models::{discover_installed_layout_model_spec, LocalModelCatalog};
 use docintel_types::ir::{BlockKind, DocumentIr, DocumentMetadata, PageIr};
 use docintel_types::{
-    CancelToken, DeviceTier, DocIntelError, DocIntelResult, DocumentId, PageGeometryTransform,
-    PageIndex, ReconstructionStrategy, ResourceLimits,
+    CancelToken, DeviceTier, DocIntelError, DocIntelResult, DocumentId, NormalizedBBox,
+    PageGeometryTransform, PageIndex, ReconstructionStrategy, ResourceLimits,
 };
 
 use crate::api::open_or_reuse_pdf_for_path;
@@ -549,6 +549,7 @@ pub(crate) fn run_reconstruction_pipeline(
                         ),
                     );
                     ocr_res.page_index = page_idx;
+                    deduplicate_double_scanned_lines_in_ocr_result(&mut ocr_res);
                     builder.add_page(PageIrSource::HybridPdfAndOcr {
                         page_index: page_idx,
                         width_pt: out_w_pt,
@@ -652,6 +653,7 @@ pub(crate) fn run_reconstruction_pipeline(
         };
         if let Some(mut ocr_res) = resolved_single {
             ocr_res.page_index = PageIndex(0);
+            deduplicate_double_scanned_lines_in_ocr_result(&mut ocr_res);
             let mut builder = DocumentIrBuilder::new(
                 DocumentId(doc_id_str.clone()),
                 DocumentMetadata {
@@ -1023,6 +1025,159 @@ pub(crate) fn append_reconstructed_figure_and_table_overlays(
     }
 }
 
+/// Deduplicates vertically overlapping or duplicate double-scanned OCR lines (e.g.
+/// when DBNet emits two overlapping crops for one curved line like `"Functional requirements..."`)
+/// prior to `DocumentIrBuilder`, keeping whichever line has higher recognition quality (`19.1.2`).
+fn deduplicate_double_scanned_lines_in_ocr_result(ocr: &mut PageOcrResult) {
+    let line_tokens = |text: &str| -> Vec<String> {
+        text.split_whitespace()
+            .map(|w| {
+                w.chars()
+                    .filter(|c| c.is_alphanumeric())
+                    .collect::<String>()
+                    .to_ascii_lowercase()
+            })
+            .filter(|w| w.len() >= 3)
+            .collect()
+    };
+    let line_quality = |text: &str, conf: f32, unc: bool| -> f32 {
+        let toks: Vec<&str> = text.split_whitespace().collect();
+        let clean_words = toks
+            .iter()
+            .filter(|t| t.chars().filter(|c| c.is_alphabetic()).count() >= 2)
+            .count();
+        let single_letters = toks
+            .iter()
+            .filter(|t| {
+                let letters: Vec<char> = t.chars().filter(|c| c.is_alphabetic()).collect();
+                letters.len() == 1 && !matches!(letters[0], 'a' | 'A' | 'I' | 'X' | 'Y' | 'P' | 'N')
+            })
+            .count();
+        let penalty = if unc { 0.85 } else { 1.0 } - (single_letters as f32 * 0.04).min(0.45);
+        conf * penalty + (clean_words as f32 * 0.02).min(0.25)
+    };
+
+    // Flatten `(block_idx, line_idx)` to catch duplicates both within one block and across blocks.
+    let mut flat: Vec<(usize, usize, NormalizedBBox, String, f32)> = Vec::new();
+    for (bi, blk) in ocr.blocks.iter().enumerate() {
+        for (li, ln) in blk.lines.iter().enumerate() {
+            flat.push((
+                bi,
+                li,
+                ln.bbox,
+                ln.text.clone(),
+                line_quality(&ln.text, ln.confidence.value(), ln.uncertain),
+            ));
+        }
+    }
+    if flat.len() < 2 {
+        return;
+    }
+
+    let mut drop_flags = vec![false; flat.len()];
+    for i in 0..flat.len() {
+        if drop_flags[i] {
+            continue;
+        }
+        let ti = line_tokens(&flat[i].3);
+        for j in (i + 1)..flat.len() {
+            if drop_flags[j] {
+                continue;
+            }
+            let bi = flat[i].2;
+            let bj = flat[j].2;
+            let min_h = bi.height().min(bj.height()).max(1e-4);
+            let min_w = bi.width().min(bj.width()).max(1e-4);
+            let y_ov = (bi.y1.min(bj.y1) - bi.y0.max(bj.y0)).max(0.0);
+            let x_ov = (bi.x1.min(bj.x1) - bi.x0.max(bj.x0)).max(0.0);
+            let y_ratio = y_ov / min_h;
+            let x_ratio = x_ov / min_w;
+            if x_ratio < 0.45 {
+                continue;
+            }
+            let tj = line_tokens(&flat[j].3);
+            let shared = if !ti.is_empty() && !tj.is_empty() {
+                let min_toks = ti.len().min(tj.len()).max(1);
+                let hits = ti.iter().filter(|w| tj.contains(w)).count();
+                (hits * 100) / min_toks
+            } else {
+                0
+            };
+            let vertically_close = y_ratio >= 0.12
+                || (flat[j].0 == flat[i].0
+                    && j == i + 1
+                    && (bj.y0 - bi.y1) <= min_h * 0.45
+                    && shared >= 60);
+            if !vertically_close {
+                continue;
+            }
+            let is_dup = (y_ratio >= 0.35 && x_ratio >= 0.50) || (shared >= 55 && x_ratio >= 0.55);
+            if is_dup {
+                let keep_i = if (flat[i].4 - flat[j].4).abs() > 0.04 {
+                    flat[i].4 >= flat[j].4
+                } else {
+                    flat[i].3.chars().count() >= flat[j].3.chars().count()
+                };
+                if keep_i {
+                    drop_flags[j] = true;
+                } else {
+                    drop_flags[i] = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    if !drop_flags.iter().any(|&d| d) {
+        return;
+    }
+    let mut keep_map = vec![Vec::new(); ocr.blocks.len()];
+    for (idx, &(bi, li, _, _, _)) in flat.iter().enumerate() {
+        if idx < drop_flags.len() && !drop_flags[idx] {
+            if keep_map[bi].len() <= li {
+                keep_map[bi].resize(li + 1, true);
+            }
+        } else if bi < keep_map.len() {
+            if keep_map[bi].len() <= li {
+                keep_map[bi].resize(li + 1, false);
+            }
+            keep_map[bi][li] = false;
+        }
+    }
+    for (bi, blk) in ocr.blocks.iter_mut().enumerate() {
+        let flags = &keep_map[bi];
+        let mut li = 0usize;
+        blk.lines.retain(|_| {
+            let k = flags.get(li).copied().unwrap_or(true);
+            li += 1;
+            k
+        });
+        if !blk.lines.is_empty() {
+            let mut x0 = 1.0f32;
+            let mut y0 = 1.0f32;
+            let mut x1 = 0.0f32;
+            let mut y1 = 0.0f32;
+            for ln in &blk.lines {
+                x0 = x0.min(ln.bbox.x0);
+                y0 = y0.min(ln.bbox.y0);
+                x1 = x1.max(ln.bbox.x1);
+                y1 = y1.max(ln.bbox.y1);
+            }
+            if let Ok(nb) = NormalizedBBox::new(x0, y0, x1, y1) {
+                blk.bbox = nb;
+            }
+        }
+    }
+    ocr.blocks.retain(|b| !b.lines.is_empty());
+    ocr.full_text = ocr
+        .blocks
+        .iter()
+        .flat_map(|b| b.lines.iter().map(|l| l.text.trim()))
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+}
+
 /// Evaluates each OCR'd page in `sem_doc` against its clean `#FFFFFF` Stream-A raster
 /// (`page_diagram_sources`) for critical content omission (`< 35%` foreground ink coverage)
 /// or severe garbled OCR (`mean_conf < 0.62` with `>= 50%` uncertain blocks).
@@ -1224,6 +1379,7 @@ fn apply_clean_digital_quality_gate(
                 .collect();
 
             let mut drop_indices: Vec<usize> = Vec::new();
+            let mut emitted_fallback_boxes: Vec<NormalizedBBox> = Vec::new();
             for (blk_idx, blk) in page.blocks.iter_mut().enumerate() {
                 if !matches!(
                     blk.kind,
@@ -1261,12 +1417,18 @@ fn apply_clean_digital_quality_gate(
                 let mut clamped_y0 = blk.bbox.y0;
                 let mut clamped_y1 = blk.bbox.y1;
                 let blk_yc = (clamped_y0 + clamped_y1) * 0.5;
-                for &(other_idx, ob, _) in &neighbor_boxes {
+                for &(other_idx, ob, other_conf) in &neighbor_boxes {
                     if other_idx == blk_idx {
                         continue;
                     }
                     let h_ov = (blk.bbox.x1.min(ob.x1) - blk.bbox.x0.max(ob.x0)).max(0.0);
                     if h_ov < blk.bbox.width().min(ob.width()) * 0.25 {
+                        continue;
+                    }
+                    // Do not clamp against a heavily-overlapping duplicate/nested low-to-mid
+                    // confidence fragment inside `blk`; let the fallback patch absorb/mask it.
+                    let v_ov = (blk.bbox.y1.min(ob.y1) - blk.bbox.y0.max(ob.y0)).max(0.0);
+                    if v_ov >= ob.height().min(blk.bbox.height()) * 0.55 && other_conf < 0.75 {
                         continue;
                     }
                     if ob.y0 < blk_yc && ob.y1 > clamped_y0 - 0.002 {
@@ -1312,6 +1474,7 @@ fn apply_clean_digital_quality_gate(
                                     };
                                     blk.lines.clear();
                                     blk.provenance = Provenance::InferredLayout;
+                                    emitted_fallback_boxes.push(clamped_ir_box);
                                 }
                             }
                         }
@@ -1325,6 +1488,96 @@ fn apply_clean_digital_quality_gate(
                     idx += 1;
                     keep
                 });
+            }
+
+            // Strict mutual exclusion (`19.1.2`): whenever any in-place `#FFFFFF` raster
+            // fallback patch was emitted, remove or mask every overlapping `DocumentIr` text
+            // block (or overlapping `TextLine`) inside those fallback bounding boxes before
+            // downstream PDF/DOCX/HTML emission.
+            if !emitted_fallback_boxes.is_empty() {
+                let overlaps_fallback = |b: NormalizedBBox, fb: NormalizedBBox| -> bool {
+                    let ix0 = b.x0.max(fb.x0);
+                    let iy0 = b.y0.max(fb.y0);
+                    let ix1 = b.x1.min(fb.x1);
+                    let iy1 = b.y1.min(fb.y1);
+                    if ix1 <= ix0 || iy1 <= iy0 {
+                        return false;
+                    }
+                    let inter = (ix1 - ix0) * (iy1 - iy0);
+                    let b_area = (b.width() * b.height()).max(1e-6);
+                    let cx = (b.x0 + b.x1) * 0.5;
+                    let cy = (b.y0 + b.y1) * 0.5;
+                    let center_in = cx >= fb.x0 - 0.002
+                        && cx <= fb.x1 + 0.002
+                        && cy >= fb.y0 - 0.002
+                        && cy <= fb.y1 + 0.002;
+                    center_in || (inter / b_area) >= 0.25
+                };
+
+                page.blocks.retain_mut(|blk| {
+                    if matches!(blk.kind, BlockKind::Figure { .. })
+                        || blk.provenance == Provenance::RecoveredDirect
+                    {
+                        return true;
+                    }
+                    let plain = extract_block_plain_text(&blk.kind);
+                    if is_figure_caption_text(plain.trim()) {
+                        return true;
+                    }
+                    if emitted_fallback_boxes
+                        .iter()
+                        .any(|&fb| overlaps_fallback(blk.bbox, fb))
+                    {
+                        return false;
+                    }
+                    // Also prune individual lines inside an adjacent block that fall inside a fallback box.
+                    if !blk.lines.is_empty() {
+                        let orig_len = blk.lines.len();
+                        blk.lines.retain(|ln| {
+                            !emitted_fallback_boxes
+                                .iter()
+                                .any(|&fb| overlaps_fallback(ln.bbox, fb))
+                        });
+                        if blk.lines.len() != orig_len {
+                            if blk.lines.is_empty() {
+                                return false;
+                            }
+                            let rem_spans: Vec<_> =
+                                blk.lines.iter().flat_map(|l| l.spans.clone()).collect();
+                            if rem_spans.is_empty() {
+                                return false;
+                            }
+                            if let Some((x0, y0, x1, y1)) =
+                                rem_spans.iter().fold(None, |acc, s| match acc {
+                                    None => Some((s.bbox.x0, s.bbox.y0, s.bbox.x1, s.bbox.y1)),
+                                    Some((ax0, ay0, ax1, ay1)) => Some((
+                                        ax0.min(s.bbox.x0),
+                                        ay0.min(s.bbox.y0),
+                                        ax1.max(s.bbox.x1),
+                                        ay1.max(s.bbox.y1),
+                                    )),
+                                })
+                            {
+                                if x1 > x0 && y1 > y0 {
+                                    if let Ok(nb) = NormalizedBBox::new(x0, y0, x1, y1) {
+                                        blk.bbox = nb;
+                                    }
+                                }
+                            }
+                            match &mut blk.kind {
+                                BlockKind::Paragraph { spans }
+                                | BlockKind::Heading { spans, .. }
+                                | BlockKind::ListItem { spans, .. }
+                                | BlockKind::HeaderFooter { spans, .. } => *spans = rem_spans,
+                                _ => {}
+                            }
+                        }
+                    }
+                    true
+                });
+            }
+            for (ord, blk) in page.blocks.iter_mut().enumerate() {
+                blk.reading_order = u32::try_from(ord).unwrap_or(u32::MAX);
             }
         }
     }
@@ -1567,6 +1820,255 @@ mod tests {
             complete_doc.pages[0].blocks[0].kind,
             BlockKind::Paragraph { .. }
         ));
+
+        // Case 4 (19.1.2): Strict mutual exclusion removes overlapping low-conf text blocks inside
+        // any emitted in-place `#FFFFFF` raster fallback patch while keeping non-overlapping text intact.
+        let hi_conf = Confidence::new(0.96)?;
+        let mut mutual_excl_doc = DocumentIr {
+            schema_version: docintel_types::ir::CURRENT_IR_SCHEMA_VERSION,
+            doc_id: DocumentId("qgate-mutual-excl".to_string()),
+            metadata: DocumentMetadata::default(),
+            pages: vec![PageIr {
+                index: PageIndex(0),
+                width_pt: 595.0,
+                height_pt: 842.0,
+                rotation_deg: 0,
+                blocks: vec![
+                    BlockIr {
+                        reading_order: 0,
+                        bbox: NormalizedBBox::new(0.10, 0.10, 0.90, 0.20)?,
+                        confidence: hi_conf,
+                        provenance: Provenance::RecoveredOcr,
+                        kind: BlockKind::Paragraph {
+                            spans: vec![TextSpan {
+                                text: "Clean non-overlapping upper paragraph".to_string(),
+                                bbox: NormalizedBBox::new(0.10, 0.10, 0.90, 0.20)?,
+                                confidence: hi_conf,
+                                provenance: Provenance::RecoveredOcr,
+                                is_handwritten: false,
+                            }],
+                        },
+                        lines: Vec::new(),
+                    },
+                    BlockIr {
+                        reading_order: 1,
+                        bbox: NormalizedBBox::new(0.10, 0.24, 0.90, 0.34)?,
+                        confidence: hi_conf,
+                        provenance: Provenance::RecoveredOcr,
+                        kind: BlockKind::Paragraph {
+                            spans: vec![TextSpan {
+                                text: "Second clean non-overlapping paragraph".to_string(),
+                                bbox: NormalizedBBox::new(0.10, 0.24, 0.90, 0.34)?,
+                                confidence: hi_conf,
+                                provenance: Provenance::RecoveredOcr,
+                                is_handwritten: false,
+                            }],
+                        },
+                        lines: Vec::new(),
+                    },
+                    BlockIr {
+                        reading_order: 2,
+                        bbox: NormalizedBBox::new(0.10, 0.56, 0.90, 0.72)?,
+                        confidence: Confidence::new(0.38)?,
+                        provenance: Provenance::RecoveredOcr,
+                        kind: BlockKind::Paragraph {
+                            spans: vec![TextSpan {
+                                text: "Garbled rasterized block".to_string(),
+                                bbox: NormalizedBBox::new(0.10, 0.56, 0.90, 0.72)?,
+                                confidence: Confidence::new(0.38)?,
+                                provenance: Provenance::RecoveredOcr,
+                                is_handwritten: false,
+                            }],
+                        },
+                        lines: Vec::new(),
+                    },
+                    BlockIr {
+                        reading_order: 3,
+                        bbox: NormalizedBBox::new(0.12, 0.58, 0.88, 0.70)?,
+                        confidence: Confidence::new(0.62)?,
+                        provenance: Provenance::RecoveredOcr,
+                        kind: BlockKind::Paragraph {
+                            spans: vec![TextSpan {
+                                text: "Duplicate overlapping text inside fallback patch"
+                                    .to_string(),
+                                bbox: NormalizedBBox::new(0.12, 0.58, 0.88, 0.70)?,
+                                confidence: Confidence::new(0.62)?,
+                                provenance: Provenance::RecoveredOcr,
+                                is_handwritten: false,
+                            }],
+                        },
+                        lines: Vec::new(),
+                    },
+                ],
+            }],
+        };
+        let warns_me = apply_clean_digital_quality_gate(
+            &mut mutual_excl_doc,
+            &sources,
+            &empty_quality,
+            ReconstructionStrategy::BalancedReconstruction,
+            &store,
+            &limits,
+            &cancel,
+        )?;
+        assert!(warns_me.is_empty(), "unexpected warns_me: {warns_me:?}");
+        assert_eq!(
+            mutual_excl_doc.pages[0].blocks.len(),
+            3,
+            "overlapping text block inside emitted raster fallback patch must be removed"
+        );
+        assert!(matches!(
+            mutual_excl_doc.pages[0].blocks[0].kind,
+            BlockKind::Paragraph { .. }
+        ));
+        assert!(matches!(
+            mutual_excl_doc.pages[0].blocks[1].kind,
+            BlockKind::Paragraph { .. }
+        ));
+        assert!(matches!(
+            mutual_excl_doc.pages[0].blocks[2].kind,
+            BlockKind::Figure { .. }
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn stage_19_1_2_page10_functional_requirements_zero_overlap() -> Result<(), String> {
+        let pdf_path = std::path::PathBuf::from(
+            r"C:\Users\dayan\Downloads\dokumen.pub_generative-ai-system-design-interview-1.pdf",
+        );
+        let models_path = std::path::PathBuf::from(
+            r"C:\Users\dayan\AppData\Roaming\dev.docintel\DocIntel\models",
+        );
+        if !pdf_path.is_file()
+            || !models_path
+                .join("packages")
+                .join("ppocr-v4-en-standard")
+                .is_dir()
+        {
+            return Ok(());
+        }
+
+        let pdf_str = pdf_path.to_string_lossy().to_string();
+        let models_str = models_path.to_string_lossy().to_string();
+        let tier = crate::api::FfiDeviceTier::HighSpecDesktop;
+        let page_idx = 9u32;
+
+        let ocr_res = crate::api::ocr_pdf_page(
+            pdf_str.clone(),
+            None,
+            None,
+            models_str.clone(),
+            page_idx,
+            vec!["en".to_string()],
+            200,
+            tier,
+        )?;
+        let inspect = crate::api::inspect_pdf_page_processing(pdf_str.clone(), page_idx, tier)?;
+        for (i, blk) in inspect.blocks.iter().enumerate() {
+            eprintln!(
+                "  [P10] blk#{:02} {:?} conf={:.2} unc={} [{:.3},{:.3}..{:.3},{:.3}] {:?}",
+                i + 1,
+                blk.kind,
+                blk.confidence,
+                blk.uncertain,
+                blk.x0,
+                blk.y0,
+                blk.x1,
+                blk.y1,
+                blk.text_preview
+            );
+        }
+
+        let cancel = CancelToken::new();
+        let limits = ResourceLimits::default();
+        let mgr = TempWorkspaceManager::new(std::env::temp_dir().join("docintel_19_1_2"))
+            .map_err(|e| e.to_string())?;
+        let out_dir = mgr.create_workspace("p10").map_err(|e| e.to_string())?;
+        let out_pdf = out_dir.path().join("p10_clean_19_1_2.pdf");
+        let export_res = crate::api::export_reconstructed_document(
+            pdf_str,
+            out_pdf.to_string_lossy().to_string(),
+            crate::api::FfiReconstructFormat::ReconstructedPdf,
+            Some(models_str),
+            Some(vec![page_idx]),
+            vec!["en".to_string()],
+            crate::api::FfiReconstructOptions {
+                include_provenance_comments: false,
+                embed_figures: true,
+                embed_ofl_fonts: true,
+                draw_table_rules: true,
+                emit_outlines: true,
+                render_dpi: 150,
+                uncertainty_threshold: 0.72,
+            },
+            tier,
+        )?;
+        eprintln!(
+            "  [P10] export diff_passed={} media={} warnings={:?}",
+            export_res.report.passed,
+            export_res.report.docx_embedded_media,
+            export_res.report.failure_reasons
+        );
+
+        let pdf_bytes = std::fs::read(&out_pdf).map_err(|e| e.to_string())?;
+        let engine = docintel_core::pdf::PdfiumEngine::discover().map_err(|e| e.to_string())?;
+        let handle = engine
+            .open_bytes(pdf_bytes, &limits)
+            .map_err(|e| e.to_string())?;
+        let extracted =
+            docintel_core::pdf::extract_page_text(&engine, &handle, PageIndex(0), &cancel)
+                .map_err(|e| e.to_string())?;
+        eprintln!("  [P10 EXTRACTED FULL TEXT]\n{}", extracted.full_text);
+
+        if let Ok(dump) = std::env::var("DOCINTEL_DUMP_DIR") {
+            let dump_dir = std::path::PathBuf::from(dump);
+            std::fs::create_dir_all(&dump_dir).map_err(|e| e.to_string())?;
+            let rendered = engine
+                .render_page(
+                    &handle,
+                    &docintel_core::pdf::RenderRequest {
+                        page_index: PageIndex(0),
+                        dpi: 150,
+                        max_width_px: Some(1600),
+                        max_height_px: Some(2400),
+                    },
+                    &cancel,
+                )
+                .map_err(|e| e.to_string())?;
+            let img = ImageBuffer::new(
+                rendered.width,
+                rendered.height,
+                PixelFormat::Rgba8,
+                rendered.pixels_rgba,
+                None,
+            )
+            .map_err(|e| e.to_string())?;
+            let png = docintel_core::image::encode_image_bytes(
+                &img,
+                docintel_core::image::ImageFormatKind::Png,
+                90,
+            )
+            .map_err(|e| e.to_string())?;
+            std::fs::write(dump_dir.join("p10_clean.png"), png).map_err(|e| e.to_string())?;
+        }
+
+        let _ = ocr_res;
+        let sys_do_hits = extracted.full_text.matches("the system should do").count();
+        assert!(
+            sys_do_hits <= 1,
+            "Page 10 Clean PDF duplicated \"the system should do\" ({sys_do_hits}x)"
+        );
+        let gen_img_hits = extracted.full_text.matches("generate an image").count();
+        assert!(
+            gen_img_hits <= 1,
+            "Page 10 Clean PDF duplicated \"generate an image\" ({gen_img_hits}x)"
+        );
+        let step3_hits = extracted.full_text.matches("Data preparation").count();
+        assert!(
+            step3_hits <= 1,
+            "Page 10 Clean PDF duplicated numbered step \"Data preparation\" ({step3_hits}x)"
+        );
         Ok(())
     }
 }

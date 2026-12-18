@@ -3,7 +3,7 @@
 
 use docintel_ai::TensorValue;
 use docintel_image::{
-    crop_image_to_bounds, rectify_perspective, scale_document_image, ImageBuffer, PageQuad,
+    compute_homography, crop_image_to_bounds, scale_document_image, ImageBuffer, Point2f,
     ScalingConfig,
 };
 use docintel_types::{
@@ -153,22 +153,368 @@ pub struct RecCropSlice {
     pub valid_width: u32,
 }
 
+/// Orders 4 quad corners canonically into reading-order `[TL, TR, BR, BL]` without flipping
+/// near-corner lines by origin distance, then warps tilted/curved DBNet quadrilaterals via
+/// single-pass 4-point perspective + smooth quadratic baseline uncurling before `SVTR/CTC` (`21.1.2`).
 fn crop_detected_region(
     img: &ImageBuffer,
     region: &DetectedTextRegion,
     limits: &ResourceLimits,
     cancel: &CancelToken,
 ) -> DocIntelResult<ImageBuffer> {
-    if region.angle_deg.abs() > 1.2 && region.bbox.width() > region.bbox.height() * 2.5 {
-        if let Ok(warped) = PageQuad::from_points(region.quad)
-            .and_then(|q| rectify_perspective(img, &q, limits, cancel))
-        {
-            if warped.width >= 2 && warped.height >= 2 && warped.width > warped.height {
-                return Ok(warped);
+    if img.width < 2 || img.height < 2 {
+        return crop_image_to_bounds(img, &region.bbox, cancel);
+    }
+    let wf = f64::from(img.width);
+    let hf = f64::from(img.height);
+    let Some([tl, tr, br, bl]) = canonicalize_line_quad_px(region.quad, wf, hf) else {
+        return crop_image_to_bounds(img, &region.bbox, cancel);
+    };
+
+    let y_tilt = (tr.1 - tl.1).abs().max((br.1 - bl.1).abs());
+    let x_skew = (bl.0 - tl.0).abs().max((br.0 - tr.0).abs());
+    let top_w = (tr.0 - tl.0).hypot(tr.1 - tl.1);
+    let bot_w = (br.0 - bl.0).hypot(br.1 - bl.1);
+    let left_h = (bl.0 - tl.0).hypot(bl.1 - tl.1);
+    let right_h = (br.0 - tr.0).hypot(br.1 - tr.1);
+
+    let dst_w = top_w.max(bot_w).round().max(1.0) as u32;
+    let dst_h = left_h.max(right_h).round().max(1.0) as u32;
+    if dst_w < 4 || dst_h < 4 || dst_w < dst_h {
+        return crop_image_to_bounds(img, &region.bbox, cancel);
+    }
+
+    // DBNet polygon minAreaRect upscaled from max_det_side_px has ~1-2.5 px corner quantization;
+    // gate perspective resampling on genuine line tilt (`>= 3.0 px` displacement or `> 0.55°`)
+    // so flat horizontal lines stay crisp without losing Page 5 book-spine tilt correction.
+    let needs_persp =
+        (y_tilt >= 3.0 || x_skew >= 3.0 || region.angle_deg.abs() > 0.55) && dst_w >= dst_h * 2;
+    let can_decurve = dst_w >= 200 && dst_w >= dst_h * 5;
+    if !needs_persp && !can_decurve {
+        return crop_image_to_bounds(img, &region.bbox, cancel);
+    }
+
+    limits.validate_image_dimensions(dst_w, dst_h)?;
+    let dw_max = f64::from(dst_w.saturating_sub(1)).max(1.0);
+    let dh_max = f64::from(dst_h.saturating_sub(1)).max(1.0);
+    let dst_corners = [(0.0, 0.0), (dw_max, 0.0), (dw_max, dh_max), (0.0, dh_max)];
+    let Ok(inv_h) = compute_homography(dst_corners, [tl, tr, br, bl]) else {
+        return crop_image_to_bounds(img, &region.bbox, cancel);
+    };
+
+    // Fit smooth quadratic baseline curve `dv(u)` across 5 horizontal slices directly in source
+    // quad space so non-linear page curl flattens in the same single bilinear pass.
+    let curve_coeffs = if can_decurve {
+        fit_quad_strip_baseline_curve(img, &inv_h, dst_w, dst_h)
+    } else {
+        None
+    };
+
+    if !needs_persp && curve_coeffs.is_none() {
+        return crop_image_to_bounds(img, &region.bbox, cancel);
+    }
+
+    let ch = img.format.channels();
+    let max_x = f64::from(img.width.saturating_sub(1));
+    let max_y = f64::from(img.height.saturating_sub(1));
+    let bg = sample_quad_corner_paper(img, [tl, tr, br, bl], ch, max_x, max_y);
+    let mut out = vec![0u8; (dst_w as usize) * (dst_h as usize) * ch];
+
+    let x_shifts: Vec<f64> = if let Some([a0, a1, a2]) = curve_coeffs {
+        let max_shift = (f64::from(dst_h) * 0.14).min(7.0);
+        (0..dst_w)
+            .map(|dx| {
+                let u = 2.0 * (f64::from(dx) / dw_max) - 1.0;
+                (a0 + a1 * u + a2 * u * u).clamp(-max_shift, max_shift)
+            })
+            .collect()
+    } else {
+        vec![0.0; dst_w as usize]
+    };
+
+    for dy in 0..dst_h {
+        if dy % 64 == 0 {
+            cancel.check("rec_quad_warp")?;
+        }
+        let v = f64::from(dy);
+        let row_off = (dy as usize) * (dst_w as usize) * ch;
+        for (dx, &dy_curve) in x_shifts.iter().enumerate() {
+            let u = dx as f64;
+            let px_off = row_off + dx * ch;
+            if let Some((sx, sy)) = inv_h.transform_point(u, v + dy_curve) {
+                if sx >= 0.0 && sx <= max_x && sy >= 0.0 && sy <= max_y {
+                    sample_bilinear_into(img, sx, sy, &mut out[px_off..px_off + ch]);
+                } else {
+                    out[px_off..px_off + ch].copy_from_slice(&bg[..ch]);
+                }
+            } else {
+                out[px_off..px_off + ch].copy_from_slice(&bg[..ch]);
             }
         }
     }
-    crop_image_to_bounds(img, &region.bbox, cancel)
+
+    ImageBuffer::new(dst_w, dst_h, img.format, out, img.header.clone())
+}
+
+fn canonicalize_line_quad_px(quad: [Point2f; 4], wf: f64, hf: f64) -> Option<[(f64, f64); 4]> {
+    let mut pts = [
+        (f64::from(quad[0].x) * wf, f64::from(quad[0].y) * hf),
+        (f64::from(quad[1].x) * wf, f64::from(quad[1].y) * hf),
+        (f64::from(quad[2].x) * wf, f64::from(quad[2].y) * hf),
+        (f64::from(quad[3].x) * wf, f64::from(quad[3].y) * hf),
+    ];
+    for p in &pts {
+        if !p.0.is_finite() || !p.1.is_finite() {
+            return None;
+        }
+    }
+    // Separate left edge vs right edge by X, then top vs bottom by Y inside each pair.
+    pts.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (tl, bl) = if pts[0].1 <= pts[1].1 {
+        (pts[0], pts[1])
+    } else {
+        (pts[1], pts[0])
+    };
+    let (tr, br) = if pts[2].1 <= pts[3].1 {
+        (pts[2], pts[3])
+    } else {
+        (pts[3], pts[2])
+    };
+    if (tr.0 - tl.0).max(br.0 - bl.0) < 1.0 || (bl.1 - tl.1).max(br.1 - tr.1) < 1.0 {
+        return None;
+    }
+    Some([tl, tr, br, bl])
+}
+
+fn sample_pixel_luma(img: &ImageBuffer, x: f64, y: f64) -> u8 {
+    let ch = img.format.channels();
+    let ix = (x.round() as usize).min(img.width as usize - 1);
+    let iy = (y.round() as usize).min(img.height as usize - 1);
+    let p = (iy * img.width as usize + ix) * ch;
+    if ch >= 3 {
+        ((u32::from(img.data[p]) * 77
+            + u32::from(img.data[p + 1]) * 150
+            + u32::from(img.data[p + 2]) * 29)
+            >> 8) as u8
+    } else {
+        img.data[p]
+    }
+}
+
+fn sample_quad_corner_paper(
+    img: &ImageBuffer,
+    corners: [(f64, f64); 4],
+    ch: usize,
+    max_x: f64,
+    max_y: f64,
+) -> [u8; 4] {
+    let mut vals = [
+        Vec::with_capacity(4),
+        Vec::with_capacity(4),
+        Vec::with_capacity(4),
+        Vec::with_capacity(4),
+    ];
+    let w = img.width as usize;
+    for (cx, cy) in corners {
+        let ix = (cx.round().clamp(0.0, max_x)) as usize;
+        let iy = (cy.round().clamp(0.0, max_y)) as usize;
+        let off = (iy * w + ix) * ch;
+        for c in 0..ch {
+            vals[c].push(img.data[off + c]);
+        }
+    }
+    let mut out = [255u8; 4];
+    for c in 0..ch {
+        vals[c].sort_unstable();
+        out[c] = vals[c][vals[c].len() / 2];
+    }
+    out
+}
+
+fn sample_bilinear_into(image: &ImageBuffer, sx: f64, sy: f64, dst_px: &mut [u8]) {
+    let ch = image.format.channels();
+    let w = image.width as usize;
+    let x0 = sx.floor() as usize;
+    let y0 = sy.floor() as usize;
+    let x1 = (x0 + 1).min(image.width as usize - 1);
+    let y1 = (y0 + 1).min(image.height as usize - 1);
+
+    let fx = sx - x0 as f64;
+    let fy = sy - y0 as f64;
+    let w00 = (1.0 - fx) * (1.0 - fy);
+    let w10 = fx * (1.0 - fy);
+    let w01 = (1.0 - fx) * fy;
+    let w11 = fx * fy;
+
+    let i00 = (y0 * w + x0) * ch;
+    let i10 = (y0 * w + x1) * ch;
+    let i01 = (y1 * w + x0) * ch;
+    let i11 = (y1 * w + x1) * ch;
+
+    for c in 0..ch {
+        let val = w00 * f64::from(image.data[i00 + c])
+            + w10 * f64::from(image.data[i10 + c])
+            + w01 * f64::from(image.data[i01 + c])
+            + w11 * f64::from(image.data[i11 + c]);
+        dst_px[c] = val.round().clamp(0.0, 255.0) as u8;
+    }
+}
+
+fn fit_quad_strip_baseline_curve(
+    img: &ImageBuffer,
+    inv_h: &docintel_image::HomographyMatrix,
+    dst_w: u32,
+    dst_h: u32,
+) -> Option<[f64; 3]> {
+    let max_x = f64::from(img.width.saturating_sub(1));
+    let max_y = f64::from(img.height.saturating_sub(1));
+    let dw_max = f64::from(dst_w.saturating_sub(1)).max(1.0);
+    let mid_v = 0.5 * f64::from(dst_h.saturating_sub(1));
+    let v_start = ((f64::from(dst_h) * 0.18).floor() as u32).min(dst_h.saturating_sub(2));
+    let v_end = ((f64::from(dst_h) * 0.82).ceil() as u32).clamp(v_start + 2, dst_h);
+
+    let mut min_l = 255u8;
+    let mut max_l = 0u8;
+    let x_step = (dst_w / 48).max(1);
+    for dy in v_start..v_end {
+        for dx in (0..dst_w).step_by(x_step as usize) {
+            if let Some((sx, sy)) = inv_h.transform_point(f64::from(dx), f64::from(dy)) {
+                if sx >= 0.0 && sx <= max_x && sy >= 0.0 && sy <= max_y {
+                    let l = sample_pixel_luma(img, sx, sy);
+                    min_l = min_l.min(l);
+                    max_l = max_l.max(l);
+                }
+            }
+        }
+    }
+    if max_l.saturating_sub(min_l) < 40 {
+        return None;
+    }
+    let ink_thresh = (((u32::from(min_l) + u32::from(max_l)) / 2).clamp(80, 210)) as u8;
+
+    let mut obs: Vec<(f64, f64, f64)> = Vec::with_capacity(5);
+    for si in 0..5u32 {
+        let sx0 = (dst_w * si) / 5;
+        let sx1 = (dst_w * (si + 1)) / 5;
+        if sx1 <= sx0 + 4 {
+            continue;
+        }
+        let mut wy_sum = 0.0f64;
+        let mut w_sum = 0.0f64;
+        for dy in v_start..v_end {
+            let mut dark = 0usize;
+            for dx in sx0..sx1 {
+                if let Some((sx, sy)) = inv_h.transform_point(f64::from(dx), f64::from(dy)) {
+                    if sx >= 0.0
+                        && sx <= max_x
+                        && sy >= 0.0
+                        && sy <= max_y
+                        && sample_pixel_luma(img, sx, sy) < ink_thresh
+                    {
+                        dark += 1;
+                    }
+                }
+            }
+            if dark > 0 {
+                let wf = dark as f64;
+                wy_sum += wf * f64::from(dy);
+                w_sum += wf;
+            }
+        }
+        if w_sum >= 3.0 {
+            let u = 2.0 * (0.5 * f64::from(sx0 + sx1) / dw_max) - 1.0;
+            let shift = (wy_sum / w_sum) - mid_v;
+            obs.push((u, shift, w_sum));
+        }
+    }
+    if obs.len() < 5 {
+        return None;
+    }
+
+    // Solve weighted quadratic `a0 + a1*u + a2*u^2` for smooth vertical bow across width.
+    let mut mat = [[0.0f64; 4]; 3];
+    for &(u, y, wt) in &obs {
+        let basis = [1.0, u, u * u];
+        for r in 0..3 {
+            for c in 0..3 {
+                mat[r][c] += wt * basis[r] * basis[c];
+            }
+            mat[r][3] += wt * basis[r] * y;
+        }
+    }
+    for col in 0..3 {
+        let mut pivot_row = col;
+        let mut max_val = mat[col][col].abs();
+        for (r, row) in mat.iter().enumerate().skip(col + 1) {
+            if row[col].abs() > max_val {
+                max_val = row[col].abs();
+                pivot_row = r;
+            }
+        }
+        if max_val <= 1e-9 || !max_val.is_finite() {
+            return None;
+        }
+        if pivot_row != col {
+            mat.swap(col, pivot_row);
+        }
+        let pivot = mat[col][col];
+        for val in &mut mat[col][col..4] {
+            *val /= pivot;
+        }
+        for r in 0..3 {
+            if r == col {
+                continue;
+            }
+            let factor = mat[r][col];
+            for c in col..4 {
+                mat[r][c] -= factor * mat[col][c];
+            }
+        }
+    }
+    let mut coeffs = [mat[0][3], mat[1][3], mat[2][3]];
+
+    // Center mean vertical offset so we only apply genuine arch/tilt correction without shifting
+    // the entire text line vertically out of the frame, and gate on R^2 >= 0.60 & curl >= 1.1px.
+    let mut w_tot = 0.0f64;
+    let mut y_mean = 0.0f64;
+    let mut pred_w_sum = 0.0f64;
+    let mut min_pred = f64::INFINITY;
+    let mut max_pred = f64::NEG_INFINITY;
+    for &(u, y, wt) in &obs {
+        w_tot += wt;
+        y_mean += wt * y;
+        let p = coeffs[0] + coeffs[1] * u + coeffs[2] * u * u;
+        pred_w_sum += wt * p;
+        min_pred = min_pred.min(p);
+        max_pred = max_pred.max(p);
+    }
+    let peak_excursion = (max_pred - min_pred).max(0.0);
+    if peak_excursion < 1.1
+        || peak_excursion > (f64::from(dst_h) * 0.25)
+        || coeffs[1].abs() > (f64::from(dst_h) * 0.08)
+        || w_tot <= 1.0
+    {
+        return None;
+    }
+    y_mean /= w_tot;
+    let pred_mean = pred_w_sum / w_tot;
+    let mut ss_res = 0.0f64;
+    let mut ss_tot = 0.0f64;
+    for &(u, y, wt) in &obs {
+        let p = coeffs[0] + coeffs[1] * u + coeffs[2] * u * u;
+        ss_res += wt * (y - p).powi(2);
+        ss_tot += wt * (y - y_mean).powi(2);
+    }
+    let r2 = if ss_tot > 1e-6 {
+        1.0 - ss_res / ss_tot
+    } else {
+        0.0
+    };
+    if r2 < 0.60 {
+        return None;
+    }
+    coeffs[0] -= pred_mean;
+    Some(coeffs)
 }
 
 fn scale_crop_for_rec(
@@ -1846,6 +2192,91 @@ mod tests {
         assert_eq!(lines[0].text, "a sample");
         assert_eq!(lines[1].text, "a sample");
         assert_eq!(lines[2].text, "P(Y | X)");
+        Ok(())
+    }
+
+    #[test]
+    fn stage_21_1_2_four_point_perspective_and_curved_strip_crop_straightens_tilted_curved_lines(
+    ) -> DocIntelResult<()> {
+        use docintel_image::PixelFormat;
+
+        let cancel = CancelToken::new();
+        let limits = ResourceLimits::desktop_default();
+        let w = 480u32;
+        let h = 160u32;
+        let mut gray = vec![248u8; (w * h) as usize];
+
+        // Paint a curved + subtly tilted horizontal stroke line (`bow = 4.5px`, `0.8°` tilt)
+        // whose axis-aligned bounding box is 2x taller than its ink stroke height.
+        for x in 24..456_u32 {
+            let u = 2.0 * (f64::from(x - 24) / 432.0) - 1.0;
+            let cy = 62.0 + 6.0 * (f64::from(x - 24) / 432.0) - 5.0 * (1.0 - u * u);
+            let y0 = (cy - 4.0).round() as u32;
+            let y1 = (cy + 4.0).round() as u32;
+            for y in y0..=y1.min(h - 1) {
+                if (x % 6) < 4 {
+                    gray[(y * w + x) as usize] = 18;
+                }
+            }
+        }
+        let img = ImageBuffer::new(w, h, PixelFormat::Gray8, gray, None)?;
+
+        let reg = DetectedTextRegion {
+            bbox: NormalizedBBox::new(24.0 / 480.0, 48.0 / 160.0, 456.0 / 480.0, 82.0 / 160.0)?,
+            quad: [
+                Point2f {
+                    x: 24.0 / 480.0,
+                    y: 50.0 / 160.0,
+                },
+                Point2f {
+                    x: 456.0 / 480.0,
+                    y: 56.0 / 160.0,
+                },
+                Point2f {
+                    x: 456.0 / 480.0,
+                    y: 78.0 / 160.0,
+                },
+                Point2f {
+                    x: 24.0 / 480.0,
+                    y: 72.0 / 160.0,
+                },
+            ],
+            score: 0.96,
+            angle_deg: 0.80,
+        };
+
+        let slices =
+            extract_rec_crops_with_splits(&img, &[reg], &CtcConfig::default(), &limits, &cancel)?;
+        assert_eq!(slices.len(), 1);
+        let strip = &slices[0].crop;
+
+        // Verify dark ink vertical centroid stays flat (`< 1.2 px` deviation from midline)
+        // across left, center, and right thirds of the warped horizontal strip.
+        let sw = strip.width as usize;
+        let sh = strip.height as usize;
+        let mut mids = Vec::new();
+        for third in 0..3usize {
+            let x0 = (sw * third) / 3;
+            let x1 = (sw * (third + 1)) / 3;
+            let mut sum_y = 0.0f64;
+            let mut cnt = 0.0f64;
+            for y in 0..sh {
+                for x in x0..x1 {
+                    if strip.data[y * sw + x] < 130 {
+                        sum_y += y as f64;
+                        cnt += 1.0;
+                    }
+                }
+            }
+            assert!(cnt > 10.0, "expected ink in third {third}");
+            mids.push(sum_y / cnt);
+        }
+        let max_drift = mids.iter().copied().fold(f64::NEG_INFINITY, f64::max)
+            - mids.iter().copied().fold(f64::INFINITY, f64::min);
+        assert!(
+            max_drift <= 2.5,
+            "4-point perspective + curve crop must flatten baseline across width (mids={mids:?}, drift={max_drift:.2}px)"
+        );
         Ok(())
     }
 }

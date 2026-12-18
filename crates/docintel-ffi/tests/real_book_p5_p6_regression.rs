@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use docintel_core::image::{encode_image_bytes, ImageBuffer, ImageFormatKind, PixelFormat};
-use docintel_core::pdf::{PdfEngine, PdfiumEngine, RenderRequest};
+use docintel_core::pdf::{extract_page_text, PdfEngine, PdfiumEngine, RenderRequest};
 use docintel_ffi::api::{
     export_reconstructed_document, inspect_pdf_page_processing, ocr_pdf_page, FfiDeviceTier,
     FfiReconstructFormat, FfiReconstructOptions,
@@ -76,7 +76,7 @@ fn real_book_pages_5_and_6_clean_digital_regression() -> Result<(), Box<dyn std:
     let limits = ResourceLimits::for_tier(docintel_types::DeviceTier::HighSpecDesktop);
     let cancel = CancelToken::new();
 
-    // Test Pages 2 (idx 1), 4 (idx 3), 5 (idx 4), 6 (idx 5), 13 (idx 12), 16 (idx 15), 20 (idx 19).
+    // Test Pages 2 (idx 1), 4 (idx 3), 5 (idx 4), 6 (idx 5), 10 (idx 9), 13 (idx 12), 16 (idx 15), 20 (idx 19).
     let target_pages: Vec<u32> = if let Ok(raw) = std::env::var("DOCINTEL_TEST_PAGES") {
         raw.split(',')
             .filter_map(|s| s.trim().parse::<u32>().ok())
@@ -84,7 +84,7 @@ fn real_book_pages_5_and_6_clean_digital_regression() -> Result<(), Box<dyn std:
             .map(|p| p - 1)
             .collect()
     } else {
-        vec![1u32, 3u32, 4u32, 5u32, 12u32, 15u32, 19u32]
+        vec![1u32, 3u32, 4u32, 5u32, 9u32, 12u32, 15u32, 19u32]
     };
     for &page_idx in &target_pages {
         let page_num = page_idx + 1;
@@ -165,6 +165,46 @@ fn real_book_pages_5_and_6_clean_digital_regression() -> Result<(), Box<dyn std:
             ocr_res.uncertainty_report.abstained_line_count, 0,
             "Page {page_num} should have 0 abstained lines"
         );
+        if page_num == 2 {
+            // Subphase 19.1.1 golden locks for Page 2:
+            // 1. Intact Figure 1.1 Venn diagram preserved in Clean Digital output & internal labels absorbed.
+            assert!(
+                export_res.report.docx_embedded_media >= 1,
+                "Page 2 Figure 1.1 Venn diagram must be embedded as visual media"
+            );
+            assert!(
+                !inspect.blocks.iter().any(|b| {
+                    matches!(
+                        b.text_preview.trim(),
+                        "Artificial Intelligence" | "Machine Learning" | "Generative"
+                    )
+                }),
+                "Page 2 Figure 1.1 internal Venn labels must remain absorbed inside the figure"
+            );
+            // 2. Zero false Headings promoted from uncertain/garbled lines (e.g. "Kne -p meric tt csi ple aed").
+            let bad_headings: Vec<&str> = inspect
+                .blocks
+                .iter()
+                .filter(|b| {
+                    format!("{:?}", b.kind) == "Heading" && (b.uncertain || b.confidence < 0.80)
+                })
+                .map(|b| b.text_preview.as_str())
+                .collect();
+            assert!(
+                bad_headings.is_empty(),
+                "Page 2 must not promote uncertain/garbled lines to Heading: {bad_headings:?}"
+            );
+            // 3. Zero double-rendered bullet artifacts or duplicated prose lines.
+            let pdf_bytes = std::fs::read(&out_pdf)?;
+            let engine = PdfiumEngine::discover()?;
+            let handle = engine.open_bytes(pdf_bytes, &limits)?;
+            let pdf_extracted = extract_page_text(&engine, &handle, PageIndex(0), &cancel)?;
+            assert!(
+                !pdf_extracted.full_text.contains("• :")
+                    && !pdf_extracted.full_text.contains("• ."),
+                "Page 2 Clean PDF must not emit double bullet punctuation"
+            );
+        }
         if page_num == 4 {
             assert!(
                 inspect.blocks.iter().any(|b| {
@@ -206,6 +246,80 @@ fn real_book_pages_5_and_6_clean_digital_regression() -> Result<(), Box<dyn std:
             );
         }
 
+        if page_num == 10 {
+            // Subphase 19.1.1 golden locks for Page 10:
+            // 1. Zero false tables on Page 10's horizontal flowchart Figure 1.6.
+            assert_eq!(
+                ocr_res.table_count, 0,
+                "Page 10 Figure 1.6 flowchart must not produce false tables"
+            );
+            // 2. Intact Figure 1.6 flowchart embedded once and its internal box labels absorbed.
+            assert!(
+                export_res.report.docx_embedded_media >= 1,
+                "Page 10 Figure 1.6 flowchart must be embedded as visual media"
+            );
+            let stray_flow_labels: Vec<&str> = inspect
+                .blocks
+                .iter()
+                .filter(|b| {
+                    matches!(
+                        b.text_preview.trim(),
+                        "Requirements"
+                            | "Preparation"
+                            | "Development"
+                            | "Overall ML System Design"
+                            | "Deployment and Monitoring"
+                            | "• Problem as an ML Task"
+                            | "• Evaluation"
+                    )
+                })
+                .map(|b| b.text_preview.as_str())
+                .collect();
+            assert!(
+                stray_flow_labels.is_empty(),
+                "Page 10 Figure 1.6 internal flowchart box labels must be absorbed intact: {stray_flow_labels:?}"
+            );
+            // 3. Zero false uncertain Headings.
+            let bad_headings_p10: Vec<&str> = inspect
+                .blocks
+                .iter()
+                .filter(|b| {
+                    format!("{:?}", b.kind) == "Heading" && (b.uncertain || b.confidence < 0.80)
+                })
+                .map(|b| b.text_preview.as_str())
+                .collect();
+            assert!(
+                bad_headings_p10.is_empty(),
+                "Page 10 must not promote uncertain/garbled lines to Heading: {bad_headings_p10:?}"
+            );
+            // 4. Zero double-rendered / duplicated text under Functional requirements or numbered list.
+            let pdf_bytes = std::fs::read(&out_pdf)?;
+            let engine = PdfiumEngine::discover()?;
+            let handle = engine.open_bytes(pdf_bytes, &limits)?;
+            let pdf_extracted = extract_page_text(&engine, &handle, PageIndex(0), &cancel)?;
+            let sys_do_hits = pdf_extracted
+                .full_text
+                .matches("the system should do")
+                .count();
+            assert!(
+                sys_do_hits <= 1,
+                "Page 10 Clean PDF duplicated \"the system should do\" ({sys_do_hits}x)"
+            );
+            let gen_img_hits = pdf_extracted.full_text.matches("generate an image").count();
+            assert!(
+                gen_img_hits <= 1,
+                "Page 10 Clean PDF duplicated \"generate an image\" ({gen_img_hits}x)"
+            );
+            let step3_hits = pdf_extracted.full_text.matches("Data preparation").count();
+            assert!(
+                step3_hits <= 1,
+                "Page 10 Clean PDF duplicated numbered step \"Data preparation\" ({step3_hits}x)"
+            );
+            assert!(
+                !pdf_extracted.full_text.contains("• : Functional"),
+                "Page 10 Clean PDF must normalize bullet prefix on Functional requirements"
+            );
+        }
         if page_num == 13 {
             assert!(
                 inspect.blocks.iter().any(|b| {
@@ -213,6 +327,12 @@ fn real_book_pages_5_and_6_clean_digital_regression() -> Result<(), Box<dyn std:
                         && format!("{:?}", b.kind) == "HeaderFooter"
                 }),
                 "Page 13 running footer must be split out as HeaderFooter, never merged into item 2"
+            );
+        }
+        if page_num == 16 {
+            assert!(
+                ocr_res.full_text.contains("collecting vast amounts of data"),
+                "Page 16 middle line under 'Data preparation in GenAI' must decode without abstention"
             );
         }
         if page_num == 20 {

@@ -10,17 +10,20 @@ use docintel_pdf::limits_guard::validate_pdf_bytes;
 use docintel_pdf::searchable::{UnicodeType3Atlas, OCR_UNICODE_FONT_PREFIX};
 use docintel_storage::BlobStore;
 use docintel_types::ir::BlockKind;
-use docintel_types::{CancelToken, DocIntelError, DocIntelResult, ResourceLimits};
+use docintel_types::{
+    CancelToken, DocIntelError, DocIntelResult, NormalizedBBox, Provenance, ResourceLimits,
+};
 use flate2::write::ZlibEncoder;
 use flate2::Compression;
 use pdf_writer::{Content, Filter, Finish, Name, Pdf, Rect, Ref, Str, TextStr};
 use serde::{Deserialize, Serialize};
 
+use crate::ir_builder::is_figure_caption_text;
 use crate::page_layout::{
-    infer_block_alignment, PageGeometryPt, SolvedBlockPlacement, SolvedDocumentLayout,
+    infer_block_alignment, BlockRectPt, PageGeometryPt, SolvedBlockPlacement, SolvedDocumentLayout,
     SolvedPageLayout, TextAlignment,
 };
-use crate::text_blocks::extract_document_outline;
+use crate::text_blocks::{extract_block_plain_text, extract_document_outline, is_caption_text};
 use crate::typography::{
     embed_sfnt_font_in_pdf, encode_text_as_glyph_ids_be, resolve_block_ir_line_runs,
     resolve_block_ir_presentation, DocumentTypographyMap, FallbackFontAsset, FallbackFontRole,
@@ -314,6 +317,27 @@ pub fn emit_reconstructed_pdf(
             );
             let min_draw_y_pt = (geom.height_pt * 0.012).max(1.5);
 
+            // Collect active raster figure/fallback rects + normalized boxes for strict mutual exclusion (`19.1.2`):
+            // never emit digital text blocks whose resolved OR original coordinates overlap an active
+            // `#FFFFFF` raster fallback patch or cropped scanned diagram (except `RecoveredDirect` or captions).
+            let active_raster_boxes: Vec<(BlockRectPt, NormalizedBBox)> = fitted_page
+                .header_blocks
+                .iter()
+                .chain(fitted_page.body_blocks.iter())
+                .chain(fitted_page.footer_blocks.iter())
+                .filter_map(|p| match &p.block.kind {
+                    BlockKind::Figure { blob_ref }
+                        if img_objects.contains_key(blob_ref)
+                            && (p.block.provenance == Provenance::InferredLayout
+                                || p.rect_pt.width_pt * p.rect_pt.height_pt
+                                    < geom.width_pt * geom.height_pt * 0.85) =>
+                    {
+                        Some((p.rect_pt, p.normalized_bbox))
+                    }
+                    _ => None,
+                })
+                .collect();
+
             // Emit running headers, body blocks, and footers.
             for (placement, lh_cap) in fitted_page
                 .header_blocks
@@ -330,6 +354,82 @@ pub fn emit_reconstructed_pdf(
                 }))
                 .chain(fitted_page.footer_blocks.iter().map(|p| (p, None)))
             {
+                if !matches!(placement.block.kind, BlockKind::Figure { .. })
+                    && placement.block.provenance != Provenance::RecoveredDirect
+                {
+                    let plain = extract_block_plain_text(&placement.block.kind);
+                    let trimmed = plain.trim();
+                    if !is_caption_text(trimmed) && !is_figure_caption_text(trimmed) {
+                        let r = &placement.rect_pt;
+                        let r_area = (r.width_pt.max(1.0)) * (r.height_pt.max(1.0));
+                        let cx = r.x_pt + r.width_pt * 0.5;
+                        let cy = r.top_pt + r.height_pt * 0.5;
+
+                        let nb = &placement.normalized_bbox;
+                        let mut candidates: Vec<(f32, f32, f32, f32)> =
+                            vec![(nb.x0, nb.y0, nb.x1, nb.y1)];
+                        let mut raw_boxes: Vec<NormalizedBBox> =
+                            placement.block.lines.iter().map(|l| l.bbox).collect();
+                        if raw_boxes.is_empty() {
+                            match &placement.block.kind {
+                                BlockKind::Paragraph { spans }
+                                | BlockKind::Heading { spans, .. }
+                                | BlockKind::ListItem { spans, .. }
+                                | BlockKind::HeaderFooter { spans, .. } => {
+                                    raw_boxes.extend(spans.iter().map(|s| s.bbox));
+                                }
+                                _ => {}
+                            }
+                        }
+                        if let Some((x0, y0, x1, y1)) =
+                            raw_boxes.into_iter().fold(None, |acc, b| match acc {
+                                None => Some((b.x0, b.y0, b.x1, b.y1)),
+                                Some((ax0, ay0, ax1, ay1)) => Some((
+                                    ax0.min(b.x0),
+                                    ay0.min(b.y0),
+                                    ax1.max(b.x1),
+                                    ay1.max(b.y1),
+                                )),
+                            })
+                        {
+                            if x1 > x0 && y1 > y0 {
+                                candidates.push((x0, y0, x1, y1));
+                            }
+                        }
+
+                        let masked_by_raster = active_raster_boxes.iter().any(|(fig_r, fig_n)| {
+                            let center_in_rect = cx >= fig_r.x_pt - 1.5
+                                && cx <= fig_r.right_pt() + 1.5
+                                && cy >= fig_r.top_pt - 1.5
+                                && cy <= fig_r.bottom_pt() + 1.5;
+                            let inter_rect = r.intersection_area(fig_r) / r_area;
+                            let norm_overlap = candidates.iter().any(|&(bx0, by0, bx1, by1)| {
+                                let b_area = ((bx1 - bx0) * (by1 - by0)).max(1e-6);
+                                let bcx = (bx0 + bx1) * 0.5;
+                                let bcy = (by0 + by1) * 0.5;
+                                let ix0 = bx0.max(fig_n.x0);
+                                let iy0 = by0.max(fig_n.y0);
+                                let ix1 = bx1.min(fig_n.x1);
+                                let iy1 = by1.min(fig_n.y1);
+                                let inter_norm = if ix1 > ix0 && iy1 > iy0 {
+                                    ((ix1 - ix0) * (iy1 - iy0)) / b_area
+                                } else {
+                                    0.0
+                                };
+                                let center_in_norm = bcx >= fig_n.x0 - 0.002
+                                    && bcx <= fig_n.x1 + 0.002
+                                    && bcy >= fig_n.y0 - 0.002
+                                    && bcy <= fig_n.y1 + 0.002;
+                                center_in_norm || inter_norm >= 0.25
+                            });
+
+                            center_in_rect || inter_rect >= 0.25 || norm_overlap
+                        });
+                        if masked_by_raster {
+                            continue;
+                        }
+                    }
+                }
                 let b_typo = typo_lookup
                     .get(&(geom.page_index.0, placement.source_reading_order))
                     .copied()
@@ -531,8 +631,9 @@ fn draw_placement_to_pdf_stream<'a>(
                 {
                     page_img_refs.push((prep.resource_name.as_str(), prep.obj_ref));
                 }
-                let [draw_x, draw_y, draw_w, draw_h] =
+                let raw_rect =
                     fit_figure_rect_bottom_up(rect, geom.height_pt, prep.width_px, prep.height_px);
+                let [draw_x, draw_y, draw_w, draw_h] = clamp_figure_rect_to_margins(raw_rect, geom);
                 content.save_state();
                 content.transform([draw_w, 0.0, 0.0, draw_h, draw_x, draw_y]);
                 content.x_object(Name(prep.resource_name.as_bytes()));
@@ -815,6 +916,38 @@ pub(crate) fn fit_figure_rect_bottom_up(
     let draw_x = llx + (box_w - draw_w) * 0.5;
     let draw_y = (lly + (box_h - draw_h) * 0.5).clamp(0.0, (page_height_pt - draw_h).max(0.0));
     [draw_x, draw_y, draw_w, draw_h]
+}
+
+/// Clamps an aspect-fitted bottom-up PDF figure rectangle `[draw_x, draw_y, draw_w, draw_h]`
+/// strictly inside the page's content margins while preserving aspect ratio (`21.2.2`).
+#[must_use]
+pub(crate) fn clamp_figure_rect_to_margins(
+    raw: [f32; 4],
+    geom: &crate::page_layout::PageGeometryPt,
+) -> [f32; 4] {
+    let min_x = geom.margin_left_pt.max(0.0);
+    let max_x = (geom.width_pt - geom.margin_right_pt).max(min_x + 8.0);
+    let min_y = geom.margin_bottom_pt.max(0.0);
+    let max_y = (geom.height_pt - geom.margin_top_pt).max(min_y + 8.0);
+    let avail_w = (max_x - min_x).max(8.0);
+    let avail_h = (max_y - min_y).max(8.0);
+
+    let [mut x, mut y, mut w, mut h] = raw;
+    w = w.max(8.0);
+    h = h.max(8.0);
+    if w > avail_w || h > avail_h {
+        let scale = (avail_w / w).min(avail_h / h).min(1.0);
+        let cx = x + w * 0.5;
+        let cy = y + h * 0.5;
+        w = (w * scale).max(8.0).min(avail_w);
+        h = (h * scale).max(8.0).min(avail_h);
+        x = cx - w * 0.5;
+        y = cy - h * 0.5;
+    }
+
+    let clamped_x = x.clamp(min_x, (max_x - w).max(min_x));
+    let clamped_y = y.clamp(min_y, (max_y - h).max(min_y));
+    [clamped_x, clamped_y, w, h]
 }
 
 #[derive(Clone, Copy)]
@@ -2733,6 +2866,190 @@ mod tests {
             ft_span_out.bbox.y0 >= 0.94 && ft_span_out.bbox.y1 <= 0.98,
             "expected footer anchored cleanly at bottom within y <= 0.98, got {:?}",
             ft_span_out.bbox
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn stage_19_1_2_pdf_emitter_masks_text_overlapping_raster_fallback() -> DocIntelResult<()> {
+        let dir = TempDir::new().map_err(|_| DocIntelError::IoFailure {
+            code: "TEMP_1912".to_string(),
+        })?;
+        let store = BlobStore::open(dir.path())?;
+        let limits = ResourceLimits::default();
+        let cancel = CancelToken::new();
+
+        let img = ImageBuffer::new(120, 40, PixelFormat::Rgb8, vec![240u8; 120 * 40 * 3], None)?;
+        let png = encode_image_bytes(&img, ImageFormatKind::Png, 95)?;
+        let stored = store.put_bytes(&png, &limits)?;
+        let blob_ref = format!("sha256:{}", stored.sha256);
+        let conf = Confidence::new(0.95)?;
+
+        let doc = DocumentIr {
+            schema_version: CURRENT_IR_SCHEMA_VERSION,
+            doc_id: DocumentId("mutual-excl-pdf-test".to_string()),
+            metadata: DocumentMetadata::default(),
+            pages: vec![PageIr {
+                index: PageIndex(0),
+                width_pt: 595.0,
+                height_pt: 842.0,
+                rotation_deg: 0,
+                blocks: vec![
+                    BlockIr {
+                        reading_order: 0,
+                        bbox: NormalizedBBox::new(0.10, 0.12, 0.90, 0.18)?,
+                        confidence: conf,
+                        provenance: Provenance::RecoveredOcr,
+                        kind: BlockKind::Paragraph {
+                            spans: vec![mk_span(
+                                "Clean above-patch paragraph stays visible.",
+                                NormalizedBBox::new(0.10, 0.12, 0.90, 0.18)?,
+                            )?],
+                        },
+                        lines: Vec::new(),
+                    },
+                    BlockIr {
+                        reading_order: 1,
+                        bbox: NormalizedBBox::new(0.10, 0.30, 0.90, 0.44)?,
+                        confidence: Confidence::new(0.75)?,
+                        provenance: Provenance::InferredLayout,
+                        kind: BlockKind::Figure { blob_ref },
+                        lines: Vec::new(),
+                    },
+                    BlockIr {
+                        reading_order: 2,
+                        bbox: NormalizedBBox::new(0.12, 0.32, 0.88, 0.42)?,
+                        confidence: Confidence::new(0.55)?,
+                        provenance: Provenance::RecoveredOcr,
+                        kind: BlockKind::Paragraph {
+                            spans: vec![mk_span(
+                                "DOUBLED_OVERLAP_TEXT_MUST_BE_MASKED",
+                                NormalizedBBox::new(0.12, 0.32, 0.88, 0.42)?,
+                            )?],
+                        },
+                        lines: Vec::new(),
+                    },
+                ],
+            }],
+        };
+
+        let catalog = OflFallbackCatalog::with_builtin_ofl_fallbacks()?;
+        let typo = estimate_document_typography(&doc, &[], &catalog, &cancel)?;
+        let solved = solve_document_layout(
+            &doc,
+            Some(&typo),
+            &PageLayoutConfig::default(),
+            &limits,
+            &cancel,
+        )?;
+        let emitted = emit_reconstructed_pdf(
+            &solved,
+            Some(&typo),
+            &catalog,
+            Some(&store),
+            &PdfEmitConfig::default(),
+            &limits,
+            &cancel,
+        )?;
+        let engine = PdfiumEngine::discover()?;
+        let handle = engine.open_bytes(emitted.pdf_bytes, &limits)?;
+        let extracted = extract_page_text(&engine, &handle, PageIndex(0), &cancel)?;
+        assert!(extracted.full_text.contains("Clean above-patch paragraph"));
+        assert!(
+            !extracted.full_text.contains("DOUBLED_OVERLAP_TEXT"),
+            "text block overlapping emitted raster fallback must be masked from PDF text stream: {:?}",
+            extracted.full_text
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn stage_21_2_2_figure_pdf_emission_clamps_bounds_strictly_inside_page_margins(
+    ) -> DocIntelResult<()> {
+        let dir = TempDir::new().map_err(|_| DocIntelError::IoFailure {
+            code: "TEMP_2122".to_string(),
+        })?;
+        let store = BlobStore::open(dir.path())?;
+        let limits = ResourceLimits::default();
+        let cancel = CancelToken::new();
+
+        let (dw, dh) = (240u32, 80u32);
+        let fig_rgb = vec![40u8; (dw * dh * 3) as usize];
+        let png = encode_image_bytes(
+            &ImageBuffer::new(dw, dh, PixelFormat::Rgb8, fig_rgb, None)?,
+            ImageFormatKind::Png,
+            95,
+        )?;
+        let stored = store.put_bytes(&png, &limits)?;
+        let blob_ref = format!("sha256:{}", stored.sha256);
+
+        let conf = Confidence::new(0.95)?;
+        let doc = DocumentIr {
+            schema_version: CURRENT_IR_SCHEMA_VERSION,
+            doc_id: DocumentId("pdf-fig-margin-clamp".to_string()),
+            metadata: DocumentMetadata::default(),
+            pages: vec![PageIr {
+                index: PageIndex(0),
+                width_pt: 595.0,
+                height_pt: 842.0,
+                rotation_deg: 0,
+                blocks: vec![
+                    // Prose establishes standard page margins around `0.12..0.88`.
+                    BlockIr {
+                        reading_order: 0,
+                        bbox: NormalizedBBox::new(0.12, 0.12, 0.88, 0.22)?,
+                        confidence: conf,
+                        provenance: Provenance::RecoveredOcr,
+                        kind: BlockKind::Paragraph {
+                            spans: vec![TextSpan {
+                                text:
+                                    "Body paragraph defining standard left and right page margins."
+                                        .to_string(),
+                                bbox: NormalizedBBox::new(0.12, 0.12, 0.88, 0.22)?,
+                                confidence: conf,
+                                provenance: Provenance::RecoveredOcr,
+                                is_handwritten: false,
+                            }],
+                        },
+                        lines: Vec::new(),
+                    },
+                    // Oversized figure spilling past left/right outer page edges (`0.01..0.99`).
+                    BlockIr {
+                        reading_order: 1,
+                        bbox: NormalizedBBox::new(0.01, 0.28, 0.99, 0.44)?,
+                        confidence: conf,
+                        provenance: Provenance::InferredLayout,
+                        kind: BlockKind::Figure { blob_ref },
+                        lines: Vec::new(),
+                    },
+                ],
+            }],
+        };
+
+        let layout_cfg = PageLayoutConfig {
+            default_margin_pt: 54.0,
+            min_margin_pt: 36.0,
+            ..PageLayoutConfig::default()
+        };
+        let solved = solve_document_layout(&doc, None, &layout_cfg, &limits, &cancel)?;
+        let geom = &solved.pages[0].geometry;
+        let clamped = clamp_figure_rect_to_margins([-12.0, 20.0, 610.0, 120.0], geom);
+        assert!(
+            clamped[0] >= geom.margin_left_pt - 1e-3,
+            "clamped x ({}) violated margin_left ({})",
+            clamped[0],
+            geom.margin_left_pt
+        );
+        assert!(
+            clamped[0] + clamped[2] <= geom.width_pt - geom.margin_right_pt + 1e-3,
+            "clamped right ({}) exceeded content right ({})",
+            clamped[0] + clamped[2],
+            geom.width_pt - geom.margin_right_pt
+        );
+        assert!(
+            clamped[1] >= geom.margin_bottom_pt - 1e-3
+                && clamped[1] + clamped[3] <= geom.height_pt - geom.margin_top_pt + 1e-3,
+            "clamped vertical bounds {clamped:?} fell outside margins"
         );
         Ok(())
     }

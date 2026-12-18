@@ -13,7 +13,9 @@ use docintel_types::{CancelToken, DeviceTier, DocIntelError, DocIntelResult, Res
 use image::codecs::jpeg::JpegEncoder;
 use image::{DynamicImage, GrayImage, ImageFormat, RgbImage, RgbaImage};
 
-use crate::crop::{crop_image_by_quad, PageDetectConfig, PageQuad};
+use crate::crop::{
+    crop_image_by_quad, crop_image_to_bounds, detect_dark_margin_bounds, PageDetectConfig, PageQuad,
+};
 use crate::decode::{decode_image_from_file, ImageDecodeOptions};
 use crate::denoise::{
     compute_quality_metrics, denoise_document_image, suppress_bleed_through,
@@ -300,7 +302,8 @@ pub fn restore_document_image(
     cancel.check("pipeline_start")?;
     limits.validate_image_dimensions(input.width, input.height)?;
 
-    // Stage 3.2: Page boundary detection & crop.
+    // Stage 3.2: Initial page boundary detection & perspective crop (deferring final margin
+    // gutter crop until after 2D baseline-curve dewarping when `enable_book_dewarp` is active).
     let crop_t0 = Instant::now();
     let (cropped, detected_quad, crop_confidence) = if let Some(quad) = config.manual_quad {
         let buf = if config.rectify_manual_perspective {
@@ -311,6 +314,7 @@ pub fn restore_document_image(
         (buf, Some(quad), 1.0_f32)
     } else if config.enable_auto_crop {
         let auto_cfg = AutoPageGeometryConfig {
+            enable_gutter_removal: !config.enable_book_dewarp,
             crop_detect: config.crop_detect,
             ..AutoPageGeometryConfig::default()
         };
@@ -319,9 +323,9 @@ pub fn restore_document_image(
     } else {
         (input.clone(), None, 0.0)
     };
-    let crop_ms = crop_t0.elapsed().as_secs_f64() * 1000.0;
+    let mut crop_ms = crop_t0.elapsed().as_secs_f64() * 1000.0;
 
-    // Stage 3.3: Fine deskewing & cylindrical book-spine dewarping (`17.2.1`).
+    // Stage 3.3: Fine deskewing, 2D polynomial book-spine dewarping (`21.1.1`), and final crop.
     cancel.check("pipeline_geometry")?;
     let geom_t0 = Instant::now();
     let (deskewed, detected_skew_deg, applied_deskew_deg) = if config.enable_deskew {
@@ -335,13 +339,27 @@ pub fn restore_document_image(
     } else {
         (cropped, 0.0, 0.0)
     };
-    let (geom_aligned, applied_book_dewarp) = if config.enable_book_dewarp {
+    let (dewarped_img, applied_book_dewarp) = if config.enable_book_dewarp {
         let dw = dewarp_book_spine(&deskewed, &config.book_dewarp, limits, cancel)?;
         (dw.image, dw.applied_dewarp)
     } else {
         (deskewed, false)
     };
     let geometry_ms = geom_t0.elapsed().as_secs_f64() * 1000.0;
+
+    let geom_aligned =
+        if config.enable_auto_crop && config.manual_quad.is_none() && config.enable_book_dewarp {
+            let gutter_t0 = Instant::now();
+            let trimmed =
+                match detect_dark_margin_bounds(&dewarped_img, &config.crop_detect, cancel)? {
+                    Some(gutter_box) => crop_image_to_bounds(&dewarped_img, &gutter_box, cancel)?,
+                    None => dewarped_img,
+                };
+            crop_ms += gutter_t0.elapsed().as_secs_f64() * 1000.0;
+            trimmed
+        } else {
+            dewarped_img
+        };
 
     // Geometry-aligned baseline preserved prior to photometric enhancements.
     let mut before_aligned = geom_aligned.clone();
@@ -1348,6 +1366,55 @@ mod tests {
             mrc.preserved_tint_rgb
         );
         assert!(mrc.background_target_match_ratio >= 0.99);
+        Ok(())
+    }
+
+    #[test]
+    fn stage_21_1_1_pipeline_dewarps_2d_spine_curl_before_final_crop() -> DocIntelResult<()> {
+        let limits = ResourceLimits::desktop_default();
+        let cancel = CancelToken::new();
+        // Curved book page inside a dark left/right gutter frame so post-dewarp final crop runs cleanly.
+        let (w, h) = (440_u32, 580_u32);
+        let mut rgb = vec![18_u8; (w * h * 3) as usize];
+        for y in 0..h {
+            for x in 30..(w - 30) {
+                let off = ((y * w + x) * 3) as usize;
+                rgb[off] = 246;
+                rgb[off + 1] = 246;
+                rgb[off + 2] = 244;
+            }
+        }
+        for line in 0..12_u32 {
+            let base_y = 50.0 + f64::from(line) * 40.0;
+            let v = 2.0 * (base_y / f64::from(h)) - 1.0;
+            for x in 56..(w - 52) {
+                let u = 2.0 * (f64::from(x) / f64::from(w)) - 1.0;
+                let bow = (8.0 - 6.0 * v) * (1.0 - u * u);
+                let cy = (base_y + bow).round() as i32;
+                for dy in 0..5 {
+                    let yy = cy + dy;
+                    if yy >= 0 && (yy as u32) < h && (x / 9) % 5 != 0 {
+                        let off = ((yy as u32 * w + x) * 3) as usize;
+                        rgb[off] = 22;
+                        rgb[off + 1] = 24;
+                        rgb[off + 2] = 28;
+                    }
+                }
+            }
+        }
+        let img = ImageBuffer::new(w, h, PixelFormat::Rgb8, rgb, None)?;
+        let cfg = RestorationConfig::from_preset(RestorationPreset::BalancedDocument);
+        let res = restore_document_image(&img, &cfg, &limits, &cancel)?;
+        assert!(
+            res.applied_book_dewarp,
+            "pipeline must apply 2D book-spine dewarp before final margin trim"
+        );
+        assert!(
+            res.image.width < w,
+            "post-dewarp final gutter trim should strip outer dark strips ({} -> {})",
+            w,
+            res.image.width
+        );
         Ok(())
     }
 }

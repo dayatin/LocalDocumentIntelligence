@@ -3,6 +3,9 @@
 
 use std::collections::{HashMap, HashSet};
 
+use docintel_ocr::table::{
+    table_has_inter_cell_arrows, text_contains_diagram_arrow, ExtractedTable,
+};
 use docintel_ocr::{
     extract_tables_from_page, OcrBlockKind, OcrLine, OcrWord, PageOcrResult, TableConfig,
 };
@@ -398,13 +401,36 @@ fn native_spans_to_blocks(spans: &[ExtractedTextSpan]) -> DocIntelResult<Vec<Blo
             &TableConfig::default(),
             &CancelToken::new(),
         ) {
-            for r_idx in &tbl_res.consumed_line_indices {
-                if let Some(row) = rows.get(*r_idx) {
-                    consumed_span_indices.extend(row.iter().copied());
+            let captions: Vec<(String, NormalizedBBox)> = ocr_lines
+                .iter()
+                .filter(|l| is_figure_caption_text(&l.text))
+                .map(|l| (l.text.clone(), l.bbox))
+                .collect();
+            let valid_tables: Vec<ExtractedTable> = tbl_res
+                .tables
+                .into_iter()
+                .filter(|t| is_valid_semantic_table(t, &ocr_lines, &captions))
+                .collect();
+            if valid_tables.len() == tbl_res.consumed_line_indices.len() || !valid_tables.is_empty()
+            {
+                for t in valid_tables {
+                    for &r_idx in &tbl_res.consumed_line_indices {
+                        if let Some(ol) = ocr_lines.get(r_idx) {
+                            let ol_b = ol.bbox;
+                            let in_tbl = ol_b.iou(&t.bbox) > 0.0
+                                || (ol_b.y0 >= t.bbox.y0 - 0.005
+                                    && ol_b.y1 <= t.bbox.y1 + 0.005
+                                    && ol_b.x0 >= t.bbox.x0 - 0.005
+                                    && ol_b.x1 <= t.bbox.x1 + 0.005);
+                            if in_tbl {
+                                if let Some(row) = rows.get(r_idx) {
+                                    consumed_span_indices.extend(row.iter().copied());
+                                }
+                            }
+                        }
+                    }
+                    blocks.push(t.to_ir_block(0));
                 }
-            }
-            for t in tbl_res.tables {
-                blocks.push(t.to_ir_block(0));
             }
         }
     }
@@ -644,14 +670,73 @@ fn ocr_page_to_blocks(ocr: &PageOcrResult, config: IrBuildConfig) -> Vec<BlockIr
         });
     }
 
+    let all_ocr_lines: Vec<OcrLine> = ocr
+        .blocks
+        .iter()
+        .flat_map(|b| b.lines.iter().cloned())
+        .collect();
+    let caption_texts: Vec<(String, NormalizedBBox)> = ocr
+        .blocks
+        .iter()
+        .filter_map(|b| {
+            let txt: String = b
+                .lines
+                .iter()
+                .map(|l| l.text.trim())
+                .collect::<Vec<_>>()
+                .join(" ");
+            if is_figure_caption_text(&txt) {
+                Some((txt, b.bbox))
+            } else {
+                None
+            }
+        })
+        .collect();
+
     for tbl in &ocr.tables {
-        let mut blk = tbl.to_ir_block(0);
-        blk.provenance = if tbl.has_borders || !config.mark_inferred_layout_blocks {
-            Provenance::RecoveredOcr
+        if is_valid_semantic_table(tbl, &all_ocr_lines, &caption_texts) {
+            let mut blk = tbl.to_ir_block(0);
+            blk.provenance = if tbl.has_borders || !config.mark_inferred_layout_blocks {
+                Provenance::RecoveredOcr
+            } else {
+                Provenance::InferredLayout
+            };
+            out.push(blk);
         } else {
-            Provenance::InferredLayout
-        };
-        out.push(blk);
+            // Route rejected arrow-linked / flowchart-node boxes out of `BlockKind::Table` into
+            // standalone spatial `Paragraph` blocks so visual diagram preservation absorbs them cleanly.
+            for cell in &tbl.cells {
+                let trimmed = cell.text.trim();
+                if trimmed.is_empty() || text_contains_diagram_arrow(trimmed) && trimmed.len() <= 4
+                {
+                    continue;
+                }
+                let span = TextSpan {
+                    text: trimmed.to_string(),
+                    bbox: cell.bbox,
+                    confidence: cell.confidence,
+                    provenance: Provenance::RecoveredOcr,
+                    is_handwritten: false,
+                };
+                out.push(BlockIr {
+                    reading_order: 0,
+                    bbox: cell.bbox,
+                    confidence: cell.confidence,
+                    provenance: Provenance::RecoveredOcr,
+                    kind: BlockKind::Paragraph {
+                        spans: vec![span.clone()],
+                    },
+                    lines: vec![TextLine {
+                        bbox: cell.bbox,
+                        baseline_y: cell.bbox.y1,
+                        indent_x0: cell.bbox.x0,
+                        reading_order: 0,
+                        confidence: cell.confidence,
+                        spans: vec![span],
+                    }],
+                });
+            }
+        }
     }
 
     for eq in &ocr.formulas {
@@ -659,6 +744,88 @@ fn ocr_page_to_blocks(ocr: &PageOcrResult, config: IrBuildConfig) -> Vec<BlockIr
     }
 
     out
+}
+
+/// Validates whether an `ExtractedTable` satisfies strict `20.2.1` table criteria (zero
+/// inter-cell arrows, no multi-column bullet node lists, not sitting under a `Figure X.Y`
+/// caption without `Table X.Y`, and aligned data columns when borderless with `>= 2` rows).
+fn is_valid_semantic_table(
+    tbl: &ExtractedTable,
+    page_lines: &[OcrLine],
+    caption_texts: &[(String, NormalizedBBox)],
+) -> bool {
+    if tbl.rows == 0 || tbl.cols == 0 {
+        return false;
+    }
+    if table_has_inter_cell_arrows(tbl, page_lines) {
+        return false;
+    }
+
+    let near_fig_cap = caption_texts.iter().any(|(txt, cap)| {
+        let lower = txt.trim_start().to_ascii_lowercase();
+        let is_fig = lower.starts_with("figure ")
+            || lower.starts_with("fig. ")
+            || lower.starts_with("diagram ")
+            || lower.starts_with("chart ");
+        is_fig
+            && cap.y0 >= tbl.bbox.y1 - 0.015
+            && cap.y0 <= tbl.bbox.y1 + 0.16
+            && cap.x1 >= tbl.bbox.x0 - 0.25
+            && cap.x0 <= tbl.bbox.x1 + 0.25
+    });
+    let near_tbl_cap = caption_texts.iter().any(|(txt, cap)| {
+        txt.trim_start().to_ascii_lowercase().starts_with("table ")
+            && ((cap.y0 >= tbl.bbox.y1 - 0.02 && cap.y0 <= tbl.bbox.y1 + 0.12)
+                || (cap.y1 <= tbl.bbox.y0 + 0.02 && cap.y1 >= tbl.bbox.y0 - 0.12))
+    });
+    if near_fig_cap && !near_tbl_cap {
+        return false;
+    }
+
+    if !tbl.has_borders {
+        let bullet_non_first_col = tbl
+            .cells
+            .iter()
+            .filter(|c| c.col > 0)
+            .filter(|c| {
+                let t = c.text.trim_start();
+                t.starts_with("• ") || t.starts_with("- ") || t == "•"
+            })
+            .count();
+        if bullet_non_first_col >= 2 {
+            return false;
+        }
+        if tbl.rows >= 2 {
+            let mut by_col: HashMap<u32, Vec<(f32, f32)>> = HashMap::new();
+            for c in &tbl.cells {
+                by_col
+                    .entry(c.col)
+                    .or_default()
+                    .push((c.bbox.x0, c.bbox.x1));
+            }
+            let mut total_checks = 0usize;
+            let mut aligned_checks = 0usize;
+            for boxes in by_col.values() {
+                if boxes.len() < 2 {
+                    continue;
+                }
+                let mut x0s: Vec<f32> = boxes.iter().map(|b| b.0).collect();
+                x0s.sort_by(f32::total_cmp);
+                let ref_x0 = x0s[x0s.len() / 2];
+                for &(x0, x1) in boxes {
+                    total_checks += 1;
+                    let w = (x1 - x0).max(0.01);
+                    if (x0 - ref_x0).abs() <= w.max(0.06) {
+                        aligned_checks += 1;
+                    }
+                }
+            }
+            if total_checks >= 2 && aligned_checks * 100 < total_checks * 65 {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -756,7 +923,7 @@ pub fn suppress_text_blocks_inside_figures(blocks: &mut Vec<BlockIr>) -> usize {
     blocks.retain(|blk| {
         if !matches!(
             blk.kind,
-            BlockKind::Paragraph { .. } | BlockKind::Heading { .. }
+            BlockKind::Paragraph { .. } | BlockKind::Heading { .. } | BlockKind::ListItem { .. }
         ) {
             return true;
         }
@@ -765,7 +932,9 @@ pub fn suppress_text_blocks_inside_figures(blocks: &mut Vec<BlockIr>) -> usize {
             return true;
         }
         let text = match &blk.kind {
-            BlockKind::Heading { spans, .. } | BlockKind::Paragraph { spans } => spans
+            BlockKind::Heading { spans, .. }
+            | BlockKind::Paragraph { spans }
+            | BlockKind::ListItem { spans, .. } => spans
                 .iter()
                 .map(|s| s.text.trim())
                 .filter(|s| !s.is_empty())
@@ -774,15 +943,14 @@ pub fn suppress_text_blocks_inside_figures(blocks: &mut Vec<BlockIr>) -> usize {
             _ => String::new(),
         };
         let trimmed = text.trim();
-        if trimmed.is_empty()
-            || is_figure_caption_text(trimmed)
-            || trimmed.starts_with("- ")
-            || trimmed.starts_with("• ")
-            || trimmed.starts_with("* ")
-        {
+        if trimmed.is_empty() || is_figure_caption_text(trimmed) {
             return true;
         }
 
+        let is_bullet_or_list = matches!(blk.kind, BlockKind::ListItem { .. })
+            || trimmed.starts_with("- ")
+            || trimmed.starts_with("• ")
+            || trimmed.starts_with("* ");
         let blk_w = blk.bbox.width();
         let blk_h = blk.bbox.height();
         let blk_area = (blk_w * blk_h).max(1e-6);
@@ -793,6 +961,15 @@ pub fn suppress_text_blocks_inside_figures(blocks: &mut Vec<BlockIr>) -> usize {
             // Protect multi-column / wide body paragraphs or prose extending below a figure.
             if blk_w > fig.width() + 0.08 || blk.bbox.y1 > fig.y1 + 0.020 {
                 return false;
+            }
+            if is_bullet_or_list {
+                // Only absorb bullet/list artifacts when they are narrow sub-nodes strictly
+                // enclosed inside the figure rectangle (never external page-margin list items).
+                return blk_w <= fig.width() * 0.55
+                    && blk.bbox.x0 >= fig.x0 - 0.005
+                    && blk.bbox.x1 <= fig.x1 + 0.005
+                    && blk.bbox.y0 >= fig.y0 - 0.005
+                    && blk.bbox.y1 <= fig.y1 + 0.005;
             }
             let center_inside = cx >= fig.x0 && cx <= fig.x1 && cy >= fig.y0 && cy <= fig.y1;
             if center_inside {
@@ -1823,6 +2000,169 @@ mod tests {
         assert!(
             matches!(&blocks[1].kind, BlockKind::Paragraph { spans } if spans[0].text.contains("Fig. 2: System overview caption"))
         );
+        Ok(())
+    }
+
+    #[test]
+    fn stage_20_2_1_ir_builder_routes_arrow_linked_boxes_away_from_table_and_preserves_real_tables(
+    ) -> DocIntelResult<()> {
+        let limits = ResourceLimits::default();
+        let cancel = CancelToken::new();
+        let conf = Confidence::new(0.95)?;
+        let flow_box = NormalizedBBox::new(0.12, 0.34, 0.90, 0.39)?;
+        let real_tbl_box = NormalizedBBox::new(0.20, 0.55, 0.80, 0.72)?;
+
+        let mut builder = DocumentIrBuilder::new(
+            DocumentId("stage-20-2-1-ir".to_string()),
+            DocumentMetadata::default(),
+            IrBuildConfig::default(),
+            limits,
+        )?;
+        builder.add_page(PageIrSource::OcrScan {
+            page_index: PageIndex(0),
+            width_pt: 595.0,
+            height_pt: 842.0,
+            rotation_deg: 0,
+            ocr: PageOcrResult {
+                page_index: PageIndex(0),
+                engine_id: "paddle_ort_v1".to_string(),
+                languages_applied: vec!["en".to_string()],
+                full_text: "Requirements -> Preparation".to_string(),
+                blocks: Vec::new(),
+                tables: vec![
+                    // False arrow-linked flowchart table -> MUST NOT become BlockKind::Table!
+                    ExtractedTable {
+                        table_id: "tbl_flow".to_string(),
+                        bbox: flow_box,
+                        rows: 2,
+                        cols: 3,
+                        has_borders: true,
+                        has_header_row: false,
+                        cells: vec![
+                            ExtractedTableCell {
+                                row: 0,
+                                col: 0,
+                                row_span: 1,
+                                col_span: 1,
+                                is_header: false,
+                                bbox: NormalizedBBox::new(0.12, 0.34, 0.32, 0.365)?,
+                                text: "Requirements ->".to_string(),
+                                words: Vec::new(),
+                                confidence: conf,
+                                uncertain: false,
+                            },
+                            ExtractedTableCell {
+                                row: 0,
+                                col: 1,
+                                row_span: 1,
+                                col_span: 1,
+                                is_header: false,
+                                bbox: NormalizedBBox::new(0.40, 0.34, 0.62, 0.365)?,
+                                text: "Preparation ->".to_string(),
+                                words: Vec::new(),
+                                confidence: conf,
+                                uncertain: false,
+                            },
+                            ExtractedTableCell {
+                                row: 1,
+                                col: 2,
+                                row_span: 1,
+                                col_span: 1,
+                                is_header: false,
+                                bbox: NormalizedBBox::new(0.68, 0.365, 0.90, 0.39)?,
+                                text: "Development".to_string(),
+                                words: Vec::new(),
+                                confidence: conf,
+                                uncertain: false,
+                            },
+                        ],
+                        confidence: conf,
+                        provenance: Provenance::RecoveredOcr,
+                    },
+                    // Genuine 2x2 aligned bordered table -> MUST remain BlockKind::Table!
+                    ExtractedTable {
+                        table_id: "tbl_real".to_string(),
+                        bbox: real_tbl_box,
+                        rows: 2,
+                        cols: 2,
+                        has_borders: true,
+                        has_header_row: true,
+                        cells: vec![
+                            ExtractedTableCell {
+                                row: 0,
+                                col: 0,
+                                row_span: 1,
+                                col_span: 1,
+                                is_header: true,
+                                bbox: NormalizedBBox::new(0.20, 0.55, 0.50, 0.63)?,
+                                text: "Model Name".to_string(),
+                                words: Vec::new(),
+                                confidence: conf,
+                                uncertain: false,
+                            },
+                            ExtractedTableCell {
+                                row: 0,
+                                col: 1,
+                                row_span: 1,
+                                col_span: 1,
+                                is_header: true,
+                                bbox: NormalizedBBox::new(0.50, 0.55, 0.80, 0.63)?,
+                                text: "Parameters".to_string(),
+                                words: Vec::new(),
+                                confidence: conf,
+                                uncertain: false,
+                            },
+                            ExtractedTableCell {
+                                row: 1,
+                                col: 0,
+                                row_span: 1,
+                                col_span: 1,
+                                is_header: false,
+                                bbox: NormalizedBBox::new(0.20, 0.63, 0.50, 0.72)?,
+                                text: "PaLM".to_string(),
+                                words: Vec::new(),
+                                confidence: conf,
+                                uncertain: false,
+                            },
+                            ExtractedTableCell {
+                                row: 1,
+                                col: 1,
+                                row_span: 1,
+                                col_span: 1,
+                                is_header: false,
+                                bbox: NormalizedBBox::new(0.50, 0.63, 0.80, 0.72)?,
+                                text: "540B".to_string(),
+                                words: Vec::new(),
+                                confidence: conf,
+                                uncertain: false,
+                            },
+                        ],
+                        confidence: conf,
+                        provenance: Provenance::RecoveredOcr,
+                    },
+                ],
+                formulas: Vec::new(),
+                mean_confidence: conf,
+                uncertain_word_count: 0,
+                handwritten_word_count: 0,
+                uncertainty_report: UncertaintyReport::default(),
+                elapsed_ms: 5.0,
+                provenance: Provenance::RecoveredOcr,
+            },
+        })?;
+
+        let doc = builder.build(&cancel)?;
+        let table_blocks: Vec<&BlockIr> = doc.pages[0]
+            .blocks
+            .iter()
+            .filter(|b| matches!(b.kind, BlockKind::Table { .. }))
+            .collect();
+        assert_eq!(
+            table_blocks.len(),
+            1,
+            "only real Model Name/Parameters table should stay BlockKind::Table, got {table_blocks:?}"
+        );
+        assert!((table_blocks[0].bbox.y0 - 0.55).abs() < 1e-4);
         Ok(())
     }
 }

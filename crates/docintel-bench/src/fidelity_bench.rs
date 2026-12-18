@@ -736,11 +736,36 @@ mod tests {
     fn stage14_8genre_corpus_passes_within_tier_a_rss() -> DocIntelResult<()> {
         let rep = run_stage14_fidelity_corpus_benchmark()?;
         assert_eq!(rep.genres.len(), 8);
+        eprintln!(
+            "[stage14_fidelity_bench] genres={} mean_iou={:.4} mean_cer={:.4} mean_ssim={:.4} mean_lpips={:.4} max_coord_err={:.3}px peak_rss={:.2}MB elapsed={:.1}ms",
+            rep.genres.len(),
+            rep.mean_layout_iou,
+            rep.mean_cer,
+            rep.mean_ssim,
+            rep.mean_lpips_proxy,
+            rep.max_coord_error_px,
+            rep.rss_peak_mb,
+            rep.total_elapsed_ms
+        );
         for g in &rep.genres {
+            eprintln!(
+                "  [genre:{}] cer={:.4} ssim={:.4} iou={:.4} coord_err={:.3}px lpips={:.4} bg={:.1} defects={} elapsed={:.1}ms passed={}",
+                g.genre,
+                g.cer,
+                g.ssim,
+                g.mean_layout_iou,
+                g.coord_error_px,
+                g.lpips_proxy,
+                g.bg_luma,
+                g.layout_defects,
+                g.elapsed_ms,
+                g.passed
+            );
             assert!(g.passed, "genre {} failed fidelity bench: {g:?}", g.genre);
         }
+        assert!(rep.mean_cer < 0.015);
         assert!(rep.max_coord_error_px < 2.0);
-        assert!(rep.mean_ssim >= 0.85);
+        assert!(rep.mean_ssim >= 0.96);
         assert!(rep.mean_lpips_proxy <= 0.25);
         #[cfg(any(target_os = "windows", target_os = "linux", target_os = "android"))]
         assert!(

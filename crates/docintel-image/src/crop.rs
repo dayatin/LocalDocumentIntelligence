@@ -760,7 +760,197 @@ pub fn crop_image_to_bounds(
         out.extend_from_slice(&image.data[start..start + row_bytes]);
     }
 
-    ImageBuffer::new(crop_w, crop_h, image.format, out, image.header.clone())
+    let mut cropped = ImageBuffer::new(crop_w, crop_h, image.format, out, image.header.clone())?;
+    if valid.width() >= 0.50
+        && valid.height() >= 0.50
+        && (valid.width() * valid.height()) >= 0.45
+        && crop_w >= 200
+        && crop_h >= 240
+    {
+        let _ = clean_photocopy_cut_bars(&mut cropped, cancel)?;
+    }
+    Ok(cropped)
+}
+
+/// Scans the top 3% and bottom 3% horizontal strips of a cropped page image for dark horizontal
+/// photocopy cut-bars (`width > 40%`, `height < 1.2%`) bordered by whitespace and paints them
+/// `#FFFFFF` without clipping headers, footers, or sub-page figures (`21.2.1`).
+pub fn clean_photocopy_cut_bars(
+    image: &mut ImageBuffer,
+    cancel: &CancelToken,
+) -> DocIntelResult<usize> {
+    cancel.check("photocopy_cut_bar_start")?;
+    let w = image.width as usize;
+    let h = image.height as usize;
+    if w < 32 || h < 64 {
+        return Ok(0);
+    }
+
+    let ch = image.format.channels();
+    let expected = w * h * ch;
+    if image.data.len() < expected {
+        return Ok(0);
+    }
+
+    let strip_h = ((h as f32) * 0.03).ceil() as usize;
+    let max_bar_h = ((h as f32) * 0.012).floor() as usize;
+    let min_run_w = ((w * 40) / 100) + 1;
+    if strip_h == 0 || max_bar_h == 0 || min_run_w >= w {
+        return Ok(0);
+    }
+
+    let pixel_luma = |data: &[u8], x: usize, y: usize| -> u8 {
+        let p = (y * w + x) * ch;
+        if ch >= 3 {
+            ((u32::from(data[p]) * 77 + u32::from(data[p + 1]) * 150 + u32::from(data[p + 2]) * 29)
+                >> 8) as u8
+        } else {
+            data[p]
+        }
+    };
+
+    // Estimate local edge paper brightness from the 75th percentile across top/bottom 3% strips.
+    let mut samples = Vec::with_capacity((strip_h.min(h) * 2) * ((w / 4).max(1)));
+    for y in (0..strip_h.min(h)).chain(h.saturating_sub(strip_h)..h) {
+        for x in (0..w).step_by(4) {
+            samples.push(pixel_luma(&image.data, x, y));
+        }
+    }
+    if samples.is_empty() {
+        return Ok(0);
+    }
+    samples.sort_unstable();
+    let paper_luma = samples[(samples.len() * 3) / 4];
+    if paper_luma < 140 {
+        return Ok(0);
+    }
+    let dark_thresh = paper_luma.saturating_sub(42).min(175);
+    let white_thresh = paper_luma.saturating_sub(28);
+
+    // Inspect each row inside [y_band0..y_band1] for a dark horizontal run spanning > 40% width.
+    let mut cleaned_bands = 0usize;
+    let top_band = 0..strip_h.min(h);
+    let bot_band = h.saturating_sub(strip_h)..h;
+
+    for (band_start, band_end) in [
+        (top_band.start, top_band.end),
+        (bot_band.start, bot_band.end),
+    ] {
+        cancel.check("photocopy_cut_bar_band")?;
+        if band_end <= band_start {
+            continue;
+        }
+        let mut row_runs: Vec<Option<(usize, usize)>> = Vec::with_capacity(band_end - band_start);
+        for y in band_start..band_end {
+            let mut best_span: Option<(usize, usize)> = None;
+            let mut run_s: Option<usize> = None;
+            let mut last_dark = 0usize;
+            let mut gap_allow = 0usize;
+            for x in 0..w {
+                if pixel_luma(&image.data, x, y) <= dark_thresh {
+                    if run_s.is_none() {
+                        run_s = Some(x);
+                    }
+                    last_dark = x + 1;
+                    gap_allow = 2;
+                } else if gap_allow > 0 && run_s.is_some() {
+                    gap_allow -= 1;
+                } else if let Some(s) = run_s.take() {
+                    if last_dark > s
+                        && (last_dark - s) >= min_run_w
+                        && best_span.is_none_or(|(bs, be)| (last_dark - s) > (be - bs))
+                    {
+                        best_span = Some((s, last_dark));
+                    }
+                }
+            }
+            if let Some(s) = run_s {
+                if last_dark > s
+                    && (last_dark - s) >= min_run_w
+                    && best_span.is_none_or(|(bs, be)| (last_dark - s) > (be - bs))
+                {
+                    best_span = Some((s, last_dark));
+                }
+            }
+            row_runs.push(best_span);
+        }
+
+        let mut ri = 0usize;
+        while ri < row_runs.len() {
+            let Some((mut x0, mut x1)) = row_runs[ri] else {
+                ri += 1;
+                continue;
+            };
+            let start_ri = ri;
+            let mut end_ri = ri;
+            while end_ri + 1 < row_runs.len() {
+                let Some((nx0, nx1)) = row_runs[end_ri + 1] else {
+                    break;
+                };
+                let overlap = x1.min(nx1).saturating_sub(x0.max(nx0));
+                if overlap * 100 >= (w * 35) {
+                    x0 = x0.min(nx0);
+                    x1 = x1.max(nx1);
+                    end_ri += 1;
+                } else {
+                    break;
+                }
+            }
+            ri = end_ri + 1;
+
+            let ry0 = band_start + start_ri;
+            let ry1 = band_start + end_ri;
+            let bar_h = ry1 - ry0 + 1;
+            if bar_h > max_bar_h || (bar_h as f32) >= (h as f32) * 0.012 {
+                continue;
+            }
+
+            let is_white_row = |data: &[u8], y: usize, rx0: usize, rx1: usize| -> bool {
+                let span = rx1.saturating_sub(rx0).max(1);
+                let bright = (rx0..rx1)
+                    .filter(|&x| pixel_luma(data, x, y) >= white_thresh)
+                    .count();
+                bright * 100 >= span * 82
+            };
+
+            let above_ok = if ry0 == 0 {
+                true
+            } else {
+                (ry0.saturating_sub(2)..ry0).any(|y| is_white_row(&image.data, y, x0, x1))
+            };
+            let below_ok = if ry1 + 1 >= h {
+                true
+            } else {
+                ((ry1 + 1)..(ry1 + 3).min(h)).any(|y| is_white_row(&image.data, y, x0, x1))
+            };
+            if !above_ok || !below_ok || (ry0 == 0 && ry1 + 1 >= h) {
+                continue;
+            }
+
+            let paint_y0 = ry0.saturating_sub(1);
+            let paint_y1 = (ry1 + 2).min(h);
+            for y in paint_y0..paint_y1 {
+                for x in x0..x1 {
+                    let is_bar_core = y >= ry0 && y <= ry1;
+                    let is_edge_fringe =
+                        pixel_luma(&image.data, x, y) < paper_luma.saturating_sub(20);
+                    if is_bar_core || is_edge_fringe {
+                        let off = (y * w + x) * ch;
+                        if ch >= 3 {
+                            image.data[off] = 255;
+                            image.data[off + 1] = 255;
+                            image.data[off + 2] = 255;
+                        } else {
+                            image.data[off] = 255;
+                        }
+                    }
+                }
+            }
+            cleaned_bands += 1;
+        }
+    }
+
+    Ok(cleaned_bands)
 }
 
 pub(crate) fn downsample_luma_area(
@@ -1527,6 +1717,93 @@ mod tests {
                 det.bounds
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn stage_21_2_1_photocopy_cut_bars_painted_white_preserving_header_and_footer(
+    ) -> DocIntelResult<()> {
+        let cancel = CancelToken::new();
+        // Use a realistic A4-like vertical page height (`800px`) where:
+        // - top 3% = rows `0..24`, `< 1.2%` = `< 9.6px` (so 5px bar is within `< 1.2%`)
+        // - bottom 3% = rows `776..800`
+        let (w, h) = (600_usize, 800_usize);
+        let mut rgb = vec![248_u8; w * h * 3];
+
+        // 1. Top photocopy cut-bar at rows `4..8` (5px < 9.6px, width 420/600 = 70% > 40%),
+        //    bordered by white margins at rows `0..3` and `9..13`.
+        for y in 4..=8 {
+            for x in 90..510 {
+                let off = (y * w + x) * 3;
+                rgb[off] = 24;
+                rgb[off + 1] = 24;
+                rgb[off + 2] = 26;
+            }
+        }
+
+        // 2. Running header inside top 3% band below whitespace at rows `14..22` (discrete letters).
+        for y in 14..=22 {
+            for x in 70..320 {
+                if (x % 9) < 4 {
+                    let off = (y * w + x) * 3;
+                    rgb[off] = 20;
+                    rgb[off + 1] = 20;
+                    rgb[off + 2] = 22;
+                }
+            }
+        }
+
+        // 3. Running footer inside bottom 3% band at rows `778..786`.
+        for y in 778..=786 {
+            for x in 80..360 {
+                if (x % 10) < 4 {
+                    let off = (y * w + x) * 3;
+                    rgb[off] = 18;
+                    rgb[off + 1] = 18;
+                    rgb[off + 2] = 20;
+                }
+            }
+        }
+
+        // 4. Bottom photocopy cut-bar at rows `792..796` (5px < 9.6px, width 380/600 = 63% > 40%).
+        for y in 792..=796 {
+            for x in 100..480 {
+                let off = (y * w + x) * 3;
+                rgb[off] = 28;
+                rgb[off + 1] = 28;
+                rgb[off + 2] = 30;
+            }
+        }
+
+        let scan = ImageBuffer::new(w as u32, h as u32, PixelFormat::Rgb8, rgb, None)?;
+        let full_bounds = NormalizedBBox::new(0.0, 0.0, 1.0, 1.0)?;
+        let full_crop = crop_image_to_bounds(&scan, &full_bounds, &cancel)?;
+
+        // Both top and bottom photocopy cut-bars must be painted `#FFFFFF` `[255, 255, 255]`.
+        let top_bar_px = &full_crop.data[(6 * w + 280) * 3..(6 * w + 280) * 3 + 3];
+        let bot_bar_px = &full_crop.data[(794 * w + 280) * 3..(794 * w + 280) * 3 + 3];
+        assert_eq!(
+            top_bar_px,
+            &[255, 255, 255],
+            "top photocopy cut-bar must be painted #FFFFFF"
+        );
+        assert_eq!(
+            bot_bar_px,
+            &[255, 255, 255],
+            "bottom photocopy cut-bar must be painted #FFFFFF"
+        );
+
+        // Header & footer discrete dark glyphs inside top 3% & bottom 3% remain unclipped!
+        let header_ink = full_crop.data[(18 * w + 72) * 3];
+        let footer_ink = full_crop.data[(782 * w + 82) * 3];
+        assert!(
+            header_ink < 35,
+            "header text inside top 3% clipped: {header_ink}"
+        );
+        assert!(
+            footer_ink < 35,
+            "footer text inside bottom 3% clipped: {footer_ink}"
+        );
         Ok(())
     }
 }

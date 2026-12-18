@@ -381,17 +381,19 @@ pub fn apply_dbnet_iou_nms(
     };
 
     let area_of = |b: &NormalizedBBox| -> f32 { (b.width() * b.height()).max(1e-8) };
+    let score_bucket = |s: f32| -> i32 {
+        if s.is_finite() {
+            (s.clamp(0.0, 10.0) / 0.04).floor() as i32
+        } else {
+            i32::MIN
+        }
+    };
     let mut order: Vec<usize> = (0..regions.len()).collect();
     order.sort_by(|&ia, &ib| {
-        let sa = regions[ia].score;
-        let sb = regions[ib].score;
-        let score_cmp = if (sa - sb).abs() > 0.04 {
-            sb.total_cmp(&sa)
-        } else {
-            area_of(&regions[ib].bbox).total_cmp(&area_of(&regions[ia].bbox))
-        };
-        score_cmp
-            .then_with(|| sb.total_cmp(&sa))
+        score_bucket(regions[ib].score)
+            .cmp(&score_bucket(regions[ia].score))
+            .then_with(|| area_of(&regions[ib].bbox).total_cmp(&area_of(&regions[ia].bbox)))
+            .then_with(|| regions[ib].score.total_cmp(&regions[ia].score))
             .then_with(|| ia.cmp(&ib))
     });
 
@@ -672,7 +674,12 @@ pub fn split_multiline_dbnet_regions(
             a.min(180.0 - a)
         };
         if !tall_candidate || (!is_giant_blob && (w <= h * 1.10 || tilt_deg > 15.0)) {
-            out.push(*reg);
+            let refined = if px_w >= 64.0 && px_h >= 6.0 && px_w > px_h * 2.2 && tilt_deg <= 15.0 {
+                refine_single_line_quad_from_image(img, *reg, &pixel_luma)
+            } else {
+                *reg
+            };
+            out.push(refined);
             continue;
         }
 
@@ -714,7 +721,46 @@ pub fn split_multiline_dbnet_regions(
         let mut band_anchor_x = (x0 + x1) as f32 * 0.5;
         let chosen_bands =
             find_bands_in_xrange(x0, x1, y0, y1, ink_thresh, max_single_h, min_band_h, 0.26)
-                .map(|(b, _)| b)
+                .map(|(b, _)| {
+                    if crop_w >= 120 {
+                        let left_x1 = x0 + (crop_w * 2) / 5;
+                        let right_x0 = x0 + (crop_w * 3) / 5;
+                        let left_cx = (x0 + left_x1) as f32 * 0.5;
+                        let right_cx = (right_x0 + x1) as f32 * 0.5;
+                        let mut slope_sum = 0.0f32;
+                        let mut slope_cnt = 0usize;
+                        for &(bs, be) in &b {
+                            if let (Some(yc_l), Some(yc_r)) = (
+                                band_ink_y_centroid(
+                                    x0,
+                                    left_x1,
+                                    y0 + bs,
+                                    y0 + be + 1,
+                                    ink_thresh,
+                                    &pixel_luma,
+                                ),
+                                band_ink_y_centroid(
+                                    right_x0,
+                                    x1,
+                                    y0 + bs,
+                                    y0 + be + 1,
+                                    ink_thresh,
+                                    &pixel_luma,
+                                ),
+                            ) {
+                                slope_sum += (yc_r - yc_l) / (right_cx - left_cx).max(1.0);
+                                slope_cnt += 1;
+                            }
+                        }
+                        if slope_cnt > 0 {
+                            let s = (slope_sum / (slope_cnt as f32)).clamp(-0.038, 0.038);
+                            if (s * (crop_w as f32)).abs() >= 0.8 {
+                                band_slope_dy_per_px = s;
+                            }
+                        }
+                    }
+                    b
+                })
                 .or_else(|| {
                     if crop_w < 48 {
                         return None;
@@ -812,7 +858,19 @@ pub fn split_multiline_dbnet_regions(
                 });
 
         let Some(bands) = chosen_bands else {
-            out.push(*reg);
+            let trimmed = if regions.len() >= 3 && px_h >= median_h_px * 1.30 && crop_w >= 48 {
+                trim_single_line_neighbor_bleed(img, *reg, median_h_px, ink_thresh, &pixel_luma)
+            } else {
+                *reg
+            };
+            let tw = (trimmed.bbox.width() * (img.width as f32)).max(1.0);
+            let th = (trimmed.bbox.height() * (img.height as f32)).max(1.0);
+            let refined = if tw >= 64.0 && th >= 6.0 && tw > th * 2.2 && tilt_deg <= 15.0 {
+                refine_single_line_quad_from_image(img, trimmed, &pixel_luma)
+            } else {
+                trimmed
+            };
+            out.push(refined);
             continue;
         };
 
@@ -899,6 +957,309 @@ pub fn split_multiline_dbnet_regions(
     deduped
 }
 
+fn band_ink_y_centroid(
+    x0: usize,
+    x1: usize,
+    y0: usize,
+    y1: usize,
+    ink_thresh: u8,
+    pixel_luma: &impl Fn(usize, usize) -> u8,
+) -> Option<f32> {
+    let mut sum_wy = 0.0f64;
+    let mut sum_w = 0.0f64;
+    for y in y0..y1 {
+        let mut dark = 0usize;
+        for x in x0..x1 {
+            if pixel_luma(x, y) < ink_thresh {
+                dark += 1;
+            }
+        }
+        if dark > 0 {
+            let w = dark as f64;
+            sum_wy += w * (y as f64 + 0.5);
+            sum_w += w;
+        }
+    }
+    (sum_w >= 4.0).then_some((sum_wy / sum_w) as f32)
+}
+
+/// Trims top/bottom neighbor-line overlap or excess vertical dilation from a single-line region
+/// (`height >= 1.30x` body median) by locating clear horizontal ink valleys above and below the
+/// central stroke band in the middle X corridor (`23.1.1`). Leaves solid tall headings untouched.
+fn trim_single_line_neighbor_bleed(
+    img: &ImageBuffer,
+    reg: DetectedTextRegion,
+    median_h_px: f32,
+    ink_thresh: u8,
+    pixel_luma: &impl Fn(usize, usize) -> u8,
+) -> DetectedTextRegion {
+    let img_w = img.width as usize;
+    let img_h = img.height as usize;
+    if img_w < 8 || img_h < 8 {
+        return reg;
+    }
+    let x0 = ((reg.bbox.x0 * img.width as f32).floor() as usize).min(img_w.saturating_sub(1));
+    let x1 = ((reg.bbox.x1 * img.width as f32).ceil() as usize).clamp(x0 + 1, img_w);
+    let y0 = ((reg.bbox.y0 * img.height as f32).floor() as usize).min(img_h.saturating_sub(1));
+    let y1 = ((reg.bbox.y1 * img.height as f32).ceil() as usize).clamp(y0 + 1, img_h);
+    let crop_w = x1 - x0;
+    let crop_h = y1 - y0;
+    if crop_w < 24 || crop_h < 14 {
+        return reg;
+    }
+
+    // Measure row ink density in center 60% horizontally so mild page curvature/tilt
+    // does not smear inter-line gaps between left and right ends.
+    let sx0 = x0 + crop_w / 5;
+    let sx1 = (x0 + (crop_w * 4) / 5).max(sx0 + 1);
+    let sw = sx1 - sx0;
+    let mut row_ink = vec![0.0f32; crop_h];
+    for (ry, y) in (y0..y1).enumerate() {
+        let mut dark = 0u32;
+        for x in sx0..sx1 {
+            if pixel_luma(x, y) < ink_thresh {
+                dark += 1;
+            }
+        }
+        row_ink[ry] = dark as f32 / sw as f32;
+    }
+
+    let mut smooth = vec![0.0f32; crop_h];
+    for ry in 0..crop_h {
+        let a = row_ink[ry.saturating_sub(1)];
+        let b = row_ink[ry];
+        let c = row_ink[(ry + 1).min(crop_h - 1)];
+        smooth[ry] = (a + 2.0 * b + c) * 0.25;
+    }
+
+    let core_lo = crop_h / 5;
+    let core_hi = (crop_h * 4 / 5).max(core_lo + 1);
+    let mut peak_row = crop_h / 2;
+    let mut peak_ink = 0.0f32;
+    for (ry, &v) in smooth.iter().enumerate().take(core_hi).skip(core_lo) {
+        if v > peak_ink {
+            peak_ink = v;
+            peak_row = ry;
+        }
+    }
+    if peak_ink < 0.025 {
+        return reg;
+    }
+
+    // Walk outward from the peak ink plateau (`>= 0.45 * peak_ink`) to locate actual
+    // line top/bottom boundaries before searching the surrounding inter-line whitespace gap.
+    let plateau_thresh = peak_ink * 0.45;
+    let mut core_start = peak_row;
+    while core_start > 0 && smooth[core_start - 1] >= plateau_thresh {
+        core_start -= 1;
+    }
+    let mut core_end = peak_row;
+    while core_end + 1 < crop_h && smooth[core_end + 1] >= plateau_thresh {
+        core_end += 1;
+    }
+
+    let valley_cutoff = peak_ink * 0.14;
+    let gap_reach = (median_h_px * 0.45).round().max(4.0) as usize;
+
+    let mut new_ry0 = 0usize;
+    let mut best_top_val = f32::INFINITY;
+    let top_start = core_start.saturating_sub(1);
+    let top_end = core_start.saturating_sub(gap_reach);
+    for ry in (top_end..=top_start).rev() {
+        let v = smooth[ry];
+        if v < best_top_val {
+            best_top_val = v;
+            if v <= valley_cutoff {
+                new_ry0 = ry;
+            }
+        }
+    }
+
+    let mut new_ry1 = crop_h - 1;
+    let mut best_bot_val = f32::INFINITY;
+    let bot_start = (core_end + 1).min(crop_h - 1);
+    let bot_end = (core_end + gap_reach).min(crop_h - 1);
+    for (ry, &v) in smooth.iter().enumerate().take(bot_end + 1).skip(bot_start) {
+        if v < best_bot_val {
+            best_bot_val = v;
+            if v <= valley_cutoff {
+                new_ry1 = ry;
+            }
+        }
+    }
+
+    let new_h = new_ry1.saturating_sub(new_ry0) + 1;
+    if new_h + 4 > crop_h || (new_h as f32) < median_h_px * 0.65 {
+        return reg;
+    }
+
+    let pad_px = 2usize;
+    let trim_y0 = (y0 + new_ry0).saturating_sub(pad_px).max(y0);
+    let trim_y1 = (y0 + new_ry1 + 1 + pad_px).min(y1);
+    if trim_y1 <= trim_y0 + 4 || trim_y1 - trim_y0 + 3 >= crop_h {
+        return reg;
+    }
+
+    let h_inv = 1.0 / (img.height as f32);
+    let ny0 = (trim_y0 as f32 * h_inv).clamp(0.0, 0.999);
+    let ny1 = (trim_y1 as f32 * h_inv).clamp(ny0 + 1e-4, 1.0);
+    let Ok(trimmed_bbox) = NormalizedBBox::new(reg.bbox.x0, ny0, reg.bbox.x1, ny1) else {
+        return reg;
+    };
+    let dy_top = ny0 - reg.bbox.y0;
+    let dy_bot = ny1 - reg.bbox.y1;
+    let mut quad = reg.quad;
+    quad[0].y = (quad[0].y + dy_top).clamp(0.0, 0.999);
+    quad[1].y = (quad[1].y + dy_top).clamp(0.0, 0.999);
+    quad[2].y = (quad[2].y + dy_bot).clamp(quad[1].y + 1e-4, 1.0);
+    quad[3].y = (quad[3].y + dy_bot).clamp(quad[0].y + 1e-4, 1.0);
+
+    DetectedTextRegion {
+        bbox: trimmed_bbox,
+        quad,
+        score: reg.score,
+        angle_deg: reg.angle_deg,
+    }
+}
+
+/// Refines a single-line DBNet quadrilateral against actual ink stroke centroids on `img` so
+/// gently tilted/curved lines (`0.3°..2.5°`) carry accurate `[TL, TR, BR, BL]` quads into CTC
+/// perspective-strip cropping rather than axis-aligned rectangles (`21.1.2`).
+fn refine_single_line_quad_from_image(
+    img: &ImageBuffer,
+    reg: DetectedTextRegion,
+    pixel_luma: &impl Fn(usize, usize) -> u8,
+) -> DetectedTextRegion {
+    let img_w = img.width as usize;
+    let img_h = img.height as usize;
+    let x0 = ((reg.bbox.x0 * img.width as f32).floor() as usize).min(img_w.saturating_sub(1));
+    let x1 = ((reg.bbox.x1 * img.width as f32).ceil() as usize).clamp(x0 + 1, img_w);
+    let y0 = ((reg.bbox.y0 * img.height as f32).floor() as usize).min(img_h.saturating_sub(1));
+    let y1 = ((reg.bbox.y1 * img.height as f32).ceil() as usize).clamp(y0 + 1, img_h);
+    let crop_w = x1 - x0;
+    let crop_h = y1 - y0;
+    if crop_w < 64 || crop_h < 6 {
+        return reg;
+    }
+
+    let mut min_l = 255u8;
+    let mut max_l = 0u8;
+    for y in y0..y1 {
+        for x in (x0..x1).step_by(2) {
+            let l = pixel_luma(x, y);
+            min_l = min_l.min(l);
+            max_l = max_l.max(l);
+        }
+    }
+    if max_l.saturating_sub(min_l) < 35 {
+        return reg;
+    }
+    let ink_thresh = (((u32::from(min_l) + u32::from(max_l)) / 2).clamp(95, 215)) as u8;
+
+    let mut strip_pts: Vec<(f64, f64, f64)> = Vec::with_capacity(5);
+    let mut strip_spans: Vec<f64> = Vec::with_capacity(5);
+    for si in 0..5usize {
+        let sx0 = x0 + (crop_w * si) / 5;
+        let sx1 = x0 + (crop_w * (si + 1)) / 5;
+        if sx1 <= sx0 + 4 {
+            continue;
+        }
+        let mut sy_top = usize::MAX;
+        let mut sy_bot = 0usize;
+        let mut wy_sum = 0.0f64;
+        let mut w_sum = 0.0f64;
+        for y in y0..y1 {
+            let mut dark = 0usize;
+            for x in sx0..sx1 {
+                if pixel_luma(x, y) < ink_thresh {
+                    dark += 1;
+                }
+            }
+            if dark > 0 {
+                sy_top = sy_top.min(y);
+                sy_bot = sy_bot.max(y + 1);
+                let wf = dark as f64;
+                wy_sum += wf * (y as f64 + 0.5);
+                w_sum += wf;
+            }
+        }
+        if w_sum >= 3.0 && sy_bot > sy_top {
+            let cx = 0.5 * ((sx0 + sx1) as f64);
+            strip_pts.push((cx, wy_sum / w_sum, w_sum));
+            strip_spans.push((sy_bot - sy_top) as f64);
+        }
+    }
+
+    if strip_pts.len() < 3 {
+        return reg;
+    }
+    let (mut sw, mut sx, mut sy, mut sxx, mut sxy) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    for &(x, y, wt) in &strip_pts {
+        sw += wt;
+        sx += wt * x;
+        sy += wt * y;
+        sxx += wt * x * x;
+        sxy += wt * x * y;
+    }
+    let denom = sw * sxx - sx * sx;
+    if sw <= 1.0 || denom.abs() <= 1e-6 {
+        return reg;
+    }
+    let slope = (sw * sxy - sx * sy) / denom;
+    let intercept = (sy - slope * sx) / sw;
+
+    // Require non-trivial linear tilt (`>= 0.8px` drop across line width) with good linear consistency,
+    // or clear tilt refinement compared to axis-aligned DBNet unclip box.
+    let drop_px = slope * (crop_w as f64);
+    if drop_px.abs() < 0.8 {
+        return reg;
+    }
+    let y_bar = sy / sw;
+    let mut ss_res = 0.0f64;
+    let mut ss_tot = 0.0f64;
+    for &(x, y, wt) in &strip_pts {
+        let pred = intercept + slope * x;
+        ss_res += wt * (y - pred).powi(2);
+        ss_tot += wt * (y - y_bar).powi(2);
+    }
+    let r2 = if ss_tot > 1e-6 {
+        1.0 - ss_res / ss_tot
+    } else {
+        0.0
+    };
+    if r2 < 0.45 {
+        return reg;
+    }
+
+    strip_spans.sort_by(|a, b| a.total_cmp(b));
+    let med_span = strip_spans[strip_spans.len() / 2];
+    let half_h = (med_span * 0.5 + 1.8).clamp(crop_h as f64 * 0.48, crop_h as f64 * 0.62);
+    let y_left = intercept + slope * (x0 as f64);
+    let y_right = intercept + slope * (x1 as f64);
+    let w_inv = 1.0 / f64::from(img.width.max(1));
+    let h_inv = 1.0 / f64::from(img.height.max(1));
+
+    let nx0 = ((x0 as f64) * w_inv).clamp(0.0, 0.999) as f32;
+    let nx1 = ((x1 as f64) * w_inv).clamp(f64::from(nx0) + 1e-4, 1.0) as f32;
+    let tl_y = (((y_left - half_h) * h_inv).clamp(0.0, 0.999)) as f32;
+    let tr_y = (((y_right - half_h) * h_inv).clamp(0.0, 0.999)) as f32;
+    let bl_y = (((y_left + half_h) * h_inv).clamp(f64::from(tl_y) + 1e-4, 1.0)) as f32;
+    let br_y = (((y_right + half_h) * h_inv).clamp(f64::from(tr_y) + 1e-4, 1.0)) as f32;
+
+    let refined_angle = (slope.atan().to_degrees() as f32).clamp(-15.0, 15.0);
+    DetectedTextRegion {
+        bbox: reg.bbox,
+        quad: [
+            Point2f { x: nx0, y: tl_y },
+            Point2f { x: nx1, y: tr_y },
+            Point2f { x: nx1, y: br_y },
+            Point2f { x: nx0, y: bl_y },
+        ],
+        score: reg.score,
+        angle_deg: refined_angle,
+    }
+}
+
 /// Applies neighbor-safe adaptive padding (`8%..=12%`, bounded by surrounding line corridors)
 /// around DBNet line boxes and quads prior to SVTR/CTC cropping so ascenders, descenders,
 /// and outer characters (`"non-parametric"`, `"classifies a sample"`) are preserved without pulling
@@ -951,7 +1312,9 @@ pub fn pad_dbnet_regions_adaptive(
 
             let x_ov = (cand.bbox.x1.min(other.bbox.x1) - cand.bbox.x0.max(other.bbox.x0)).max(0.0);
             if x_ov / w.min(ow) >= 0.12 {
-                if other.bbox.y1 <= cand.bbox.y0 + h * 0.20 {
+                let cand_cy = (cand.bbox.y0 + cand.bbox.y1) * 0.5;
+                let other_cy = (other.bbox.y0 + other.bbox.y1) * 0.5;
+                if other_cy < cand_cy && other.bbox.y0 < cand.bbox.y0 {
                     let gap_top = (cand.bbox.y0 - other.bbox.y1).max(0.0);
                     let safe_top = if gap_top < h * 0.25 {
                         0.0
@@ -960,7 +1323,7 @@ pub fn pad_dbnet_regions_adaptive(
                     };
                     pad_top = pad_top.min(safe_top);
                 }
-                if other.bbox.y0 >= cand.bbox.y1 - h * 0.20 {
+                if other_cy > cand_cy && other.bbox.y1 > cand.bbox.y1 {
                     let gap_bot = (other.bbox.y0 - cand.bbox.y1).max(0.0);
                     let safe_bot = if gap_bot < h * 0.25 {
                         0.0
@@ -1447,6 +1810,124 @@ mod tests {
                 reg.bbox
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn stage_21_1_2_single_line_quad_refinement_tracks_tilted_line_below_1_2deg(
+    ) -> DocIntelResult<()> {
+        // Build a wide line with a subtle `0.9°` downward tilt (~7.8px drop across 500px) that
+        // previously stayed inside an axis-aligned rectangle (`<= 1.2°` threshold in ctc.rs).
+        let w = 560u32;
+        let h = 140u32;
+        let mut data = vec![248u8; (w * h) as usize];
+        for x in 30..530_u32 {
+            let cy = 54.0 + (f64::from(x) - 30.0) * (0.9_f64.to_radians().tan());
+            let y0 = (cy - 5.0).round() as u32;
+            let y1 = (cy + 5.0).round() as u32;
+            for y in y0..=y1.min(h - 1) {
+                if (x % 7) < 5 {
+                    data[(y * w + x) as usize] = 22;
+                }
+            }
+        }
+        let img = ImageBuffer::new(w, h, PixelFormat::Gray8, data, None)?;
+        let raw_flat = mk_region(
+            30.0 / w as f32,
+            44.0 / h as f32,
+            530.0 / w as f32,
+            72.0 / h as f32,
+            0.94,
+        )?;
+        let out = split_multiline_dbnet_regions(&img, vec![raw_flat], 0.45);
+        assert_eq!(out.len(), 1);
+        assert!(
+            out[0].angle_deg > 0.5 && out[0].angle_deg < 1.5,
+            "expected refined quad angle near +0.9°, got {:.3}°",
+            out[0].angle_deg
+        );
+        assert!(
+            out[0].quad[1].y > out[0].quad[0].y + (4.0 / h as f32),
+            "right quad corner must follow tilted baseline: {:?}",
+            out[0].quad
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn stage_23_1_1_trims_neighbor_bleed_in_bloated_single_line_and_blocks_overlap_padding(
+    ) -> DocIntelResult<()> {
+        let w = 640u32;
+        let h = 320u32;
+        let mut data = vec![252u8; (w * h) as usize];
+        // Normal lines at y=[40..54], [64..78], [88..102]; Line 2 detection bloats to [50..92] (overlap >20%).
+        for &(ly0, ly1) in &[(40u32, 54u32), (64, 78), (88, 102)] {
+            for y in ly0..ly1 {
+                for x in 60..580 {
+                    if (x % 6) < 4 {
+                        data[(y * w + x) as usize] = 24;
+                    }
+                }
+            }
+        }
+        let img = ImageBuffer::new(w, h, PixelFormat::Gray8, data, None)?;
+        let r1 = mk_region(
+            60.0 / w as f32,
+            40.0 / h as f32,
+            580.0 / w as f32,
+            54.0 / h as f32,
+            0.95,
+        )?;
+        let r2_bloated = mk_region(
+            60.0 / w as f32,
+            51.0 / h as f32,
+            580.0 / w as f32,
+            91.0 / h as f32,
+            0.92,
+        )?;
+        let r3 = mk_region(
+            60.0 / w as f32,
+            88.0 / h as f32,
+            580.0 / w as f32,
+            102.0 / h as f32,
+            0.95,
+        )?;
+
+        let split = split_multiline_dbnet_regions(&img, vec![r1, r2_bloated, r3], 0.45);
+        assert_eq!(split.len(), 3);
+        let Some(mid) = split.iter().min_by(|a, b| {
+            ((a.bbox.y0 + a.bbox.y1) * 0.5 - 71.0 / h as f32)
+                .abs()
+                .total_cmp(&((b.bbox.y0 + b.bbox.y1) * 0.5 - 71.0 / h as f32).abs())
+        }) else {
+            return Err(docintel_types::DocIntelError::invalid_input(
+                "MISSING_LINE",
+                "middle line missing after split",
+            ));
+        };
+        assert!(
+            mid.bbox.height() * (h as f32) <= 22.0,
+            "bloated single line must trim neighbor bleed down near 14-18px, got {:.1}px",
+            mid.bbox.height() * (h as f32)
+        );
+
+        let padded = pad_dbnet_regions_adaptive(&[r1, r2_bloated, r3], 0.10, 0.10);
+        assert!(
+            (padded[1].bbox.y0 - r2_bloated.bbox.y0).abs() < 1e-4
+                && (padded[1].bbox.y1 - r2_bloated.bbox.y1).abs() < 1e-4,
+            "overlapping neighbor must zero out vertical padding into neighbor lines"
+        );
+
+        // Regression lock (`23.2.1`): adversarial score/area triad (`0.90/small`, `0.87/med`,
+        // `0.84/large`) must satisfy strict total order in `apply_dbnet_iou_nms` without panicking.
+        let tri = vec![
+            mk_region(0.10, 0.10, 0.20, 0.12, 0.90)?,
+            mk_region(0.30, 0.30, 0.50, 0.34, 0.87)?,
+            mk_region(0.10, 0.60, 0.80, 0.70, 0.84)?,
+            mk_region(0.12, 0.80, 0.22, 0.82, 0.91)?,
+            mk_region(0.40, 0.85, 0.65, 0.89, 0.88)?,
+        ];
+        assert_eq!(apply_dbnet_iou_nms(tri, 0.45).len(), 5);
         Ok(())
     }
 }

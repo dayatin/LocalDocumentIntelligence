@@ -421,6 +421,24 @@ abstract class PdfViewerBackend {
     bool skipPagesWithEmbeddedText,
   });
   Future<bool> cancelJob(String jobId);
+
+  /// Streams structured `FfiJobEvent` progress updates (`StreamSink<FfiJobEvent>`).
+  Stream<FfiJobEvent> runCancellableProbeStream({
+    required String jobId,
+    required int totalSteps,
+    int stepDelayMs = 10,
+  }) async* {
+    yield FfiJobEvent.started(jobId: jobId, totalSteps: totalSteps);
+    for (int step = 1; step <= totalSteps; step++) {
+      yield FfiJobEvent.progress(
+        jobId: jobId,
+        completedSteps: step,
+        totalSteps: totalSteps,
+        stageLabel: 'Processing step $step of $totalSteps',
+      );
+    }
+    yield FfiJobEvent.completed(jobId: jobId, outputRef: jobId);
+  }
   Future<FfiSearchablePdfExportResult> exportSearchablePdf({
     required String srcPath,
     required String dstPath,
@@ -889,6 +907,18 @@ class FfiPdfViewerBackend implements PdfViewerBackend {
   Future<bool> cancelJob(String jobId) => _ffi.cancelJob(jobId);
 
   @override
+  Stream<FfiJobEvent> runCancellableProbeStream({
+    required String jobId,
+    required int totalSteps,
+    int stepDelayMs = 10,
+  }) =>
+      _ffi.runCancellableProbeStream(
+        jobId: jobId,
+        totalSteps: totalSteps,
+        stepDelayMs: stepDelayMs,
+      );
+
+  @override
   Future<FfiSearchablePdfExportResult> exportSearchablePdf({
     required String srcPath,
     required String dstPath,
@@ -1207,6 +1237,10 @@ class DocumentViewerState {
     this.activeOcrJobId,
     this.ocrCompletedPages = 0,
     this.ocrTotalPages = 0,
+    this.isJobBannerActive = false,
+    this.jobStageLabel,
+    this.jobStartedAt,
+    this.isCancellingJob = false,
     this.lastOcrPageResult,
     this.ocrEngineStatus,
     this.ocrStatusMessage,
@@ -1301,6 +1335,10 @@ class DocumentViewerState {
   final String? activeOcrJobId;
   final int ocrCompletedPages;
   final int ocrTotalPages;
+  final bool isJobBannerActive;
+  final String? jobStageLabel;
+  final DateTime? jobStartedAt;
+  final bool isCancellingJob;
   final FfiOcrPageResult? lastOcrPageResult;
   final FfiOcrEngineStatus? ocrEngineStatus;
   final String? ocrStatusMessage;
@@ -1320,6 +1358,65 @@ class DocumentViewerState {
 
   int get pageCount =>
       isImageDocument ? (previewImage != null ? 1 : 0) : (document?.pageCount ?? 0);
+
+  bool get hasActiveProgressBanner =>
+      isJobBannerActive ||
+      (isRunningOcr &&
+          (ocrTotalPages > 0 || (activeOcrJobId?.isNotEmpty ?? false)));
+
+  int get effectiveJobTotalSteps {
+    if (ocrTotalPages > 0) {
+      return ocrTotalPages;
+    }
+    return pageCount > 0 ? pageCount : 1;
+  }
+
+  int get effectiveJobCompletedSteps {
+    final int total = effectiveJobTotalSteps;
+    return ocrCompletedPages.clamp(0, total);
+  }
+
+  double? get jobProgressRatio {
+    final int total = effectiveJobTotalSteps;
+    if (total <= 0) {
+      return null;
+    }
+    return (effectiveJobCompletedSteps / total).clamp(0.0, 1.0);
+  }
+
+  int get jobProgressPercent =>
+      ((jobProgressRatio ?? 0.0) * 100.0).round().clamp(0, 100);
+
+  String get jobProgressPageLabel =>
+      'Page $effectiveJobCompletedSteps / $effectiveJobTotalSteps ($jobProgressPercent%)';
+
+  String get jobEtaLabel {
+    if (isCancellingJob) {
+      return 'Cancelling...';
+    }
+    final int total = effectiveJobTotalSteps;
+    final int done = effectiveJobCompletedSteps;
+    final DateTime? startedAt = jobStartedAt;
+    if (startedAt == null || done <= 0 || total <= 0) {
+      return 'Calculating ETA...';
+    }
+    final int remaining = total - done;
+    if (remaining <= 0) {
+      return 'ETA ~0s';
+    }
+    final int elapsedMs = DateTime.now().difference(startedAt).inMilliseconds;
+    if (elapsedMs <= 0) {
+      return 'Calculating ETA...';
+    }
+    final double msPerStep = elapsedMs / done;
+    final int remSec = ((msPerStep * remaining) / 1000.0).ceil().clamp(1, 359999);
+    if (remSec < 60) {
+      return 'ETA ~${remSec}s';
+    }
+    final int mins = remSec ~/ 60;
+    final int secs = remSec % 60;
+    return 'ETA ~${mins}m ${secs}s';
+  }
 
   /// Reconciled `Figures`, `Paragraphs`, and `Lines` counts matching emitted inspector/diagnostic blocks (`18.2.1`).
   ViewerPageStructureCounts get structureCounts {
@@ -1511,6 +1608,10 @@ class DocumentViewerState {
     bool clearActiveOcrJob = false,
     int? ocrCompletedPages,
     int? ocrTotalPages,
+    bool? isJobBannerActive,
+    String? jobStageLabel,
+    DateTime? jobStartedAt,
+    bool? isCancellingJob,
     FfiOcrPageResult? lastOcrPageResult,
     bool clearLastOcrPageResult = false,
     FfiOcrEngineStatus? ocrEngineStatus,
@@ -1634,6 +1735,14 @@ class DocumentViewerState {
           clearActiveOcrJob ? 0 : (ocrCompletedPages ?? this.ocrCompletedPages),
       ocrTotalPages:
           clearActiveOcrJob ? 0 : (ocrTotalPages ?? this.ocrTotalPages),
+      isJobBannerActive:
+          clearActiveOcrJob ? false : (isJobBannerActive ?? this.isJobBannerActive),
+      jobStageLabel:
+          clearActiveOcrJob ? null : (jobStageLabel ?? this.jobStageLabel),
+      jobStartedAt:
+          clearActiveOcrJob ? null : (jobStartedAt ?? this.jobStartedAt),
+      isCancellingJob:
+          clearActiveOcrJob ? false : (isCancellingJob ?? this.isCancellingJob),
       lastOcrPageResult: clearLastOcrPageResult
           ? null
           : (lastOcrPageResult ?? this.lastOcrPageResult),
@@ -1680,6 +1789,8 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
   List<String> _lastReconstructLanguages = const <String>['en'];
   bool _attemptedTempPdfPreview = false;
   StreamSubscription<FfiOcrStreamEvent>? _ocrSub;
+  StreamSubscription<FfiJobEvent>? _jobEventSub;
+  Completer<void>? _activeJobCompleter;
   final Set<ui.Image> _liveImages = <ui.Image>{};
 
   @override
@@ -1694,6 +1805,12 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
     ref.onDispose(() {
       unawaited(_ocrSub?.cancel());
       _ocrSub = null;
+      unawaited(_jobEventSub?.cancel());
+      _jobEventSub = null;
+      if (_activeJobCompleter != null && !_activeJobCompleter!.isCompleted) {
+        _activeJobCompleter!.complete();
+      }
+      _activeJobCompleter = null;
       _disposeAllOwned(backend);
     });
     return const DocumentViewerState();
@@ -1852,6 +1969,12 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
     _cleanupTempReconstructedPdf();
     await _ocrSub?.cancel();
     _ocrSub = null;
+    await _jobEventSub?.cancel();
+    _jobEventSub = null;
+    if (_activeJobCompleter != null && !_activeJobCompleter!.isCompleted) {
+      _activeJobCompleter!.complete();
+    }
+    _activeJobCompleter = null;
     for (final ui.Image img in _liveImages) {
       img.dispose();
     }
@@ -3139,10 +3262,24 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
       return null;
     }
     final int targetPage = state.currentPageIndex;
+    final String exportJobId =
+        'viewer-enhanced-export-${DateTime.now().microsecondsSinceEpoch}';
     state = state.copyWith(
       isRunningOcr: true,
       clearError: true,
       clearOcrStatusMessage: true,
+    );
+    handleJobEvent(
+      FfiJobEvent.started(jobId: exportJobId, totalSteps: 1),
+    );
+    handleJobEvent(
+      FfiJobEvent.progress(
+        jobId: exportJobId,
+        completedSteps: 0,
+        totalSteps: 1,
+        stageLabel:
+            'Exporting Enhanced #FFFFFF PDF (Page ${targetPage + 1})...',
+      ),
     );
     try {
       final FfiEnhancedScanPageResult? res =
@@ -3162,6 +3299,7 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
       );
       state = state.copyWith(
         isRunningOcr: false,
+        clearActiveOcrJob: true,
         enhancedScanMeta: res ?? state.enhancedScanMeta,
         ocrStatusMessage: res?.searchablePdfPath != null
             ? 'Exported Enhanced #FFFFFF 3 Tr Searchable PDF (${res!.selectableWords.length} word spans).'
@@ -3171,6 +3309,7 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
     } catch (err) {
       state = state.copyWith(
         isRunningOcr: false,
+        clearActiveOcrJob: true,
         ocrStatusMessage: 'Enhanced PDF export failed: $err',
       );
       return null;
@@ -3247,6 +3386,8 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
     }
     final int targetPage = state.currentPageIndex;
     final ViewerCanvasMode preOcrMode = state.canvasMode;
+    final String jobId =
+        'viewer-page-ocr-$targetPage-${DateTime.now().microsecondsSinceEpoch}';
     state = state.copyWith(
       isRunningOcr: true,
       showInspector: true,
@@ -3254,6 +3395,20 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
       showAnnotationsPanel: false,
       clearError: true,
       clearOcrStatusMessage: true,
+    );
+    handleJobEvent(
+      FfiJobEvent.started(
+        jobId: jobId,
+        totalSteps: 1,
+      ),
+    );
+    handleJobEvent(
+      FfiJobEvent.progress(
+        jobId: jobId,
+        completedSteps: 0,
+        totalSteps: 1,
+        stageLabel: 'Running local OCR on Page ${targetPage + 1}...',
+      ),
     );
 
     try {
@@ -3263,6 +3418,7 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
       if (!status.ready) {
         state = state.copyWith(
           isRunningOcr: false,
+          clearActiveOcrJob: true,
           ocrStatusMessage: status.diagnosticMessage ??
               'No verified OCR model bundle installed. Import an OCR bundle in Models or install Tesseract.',
         );
@@ -3280,7 +3436,10 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
       );
       if (state.filePath != path || state.currentPageIndex != targetPage) {
         if (state.filePath == path) {
-          state = state.copyWith(isRunningOcr: false);
+          state = state.copyWith(
+            isRunningOcr: false,
+            clearActiveOcrJob: true,
+          );
         }
         return null;
       }
@@ -3304,6 +3463,16 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
             : 'OCR completed with 0 text blocks (${res.engineId}).',
       );
       if (chars > 0) {
+        handleJobEvent(
+          FfiJobEvent.progress(
+            jobId: jobId,
+            completedSteps: 1,
+            totalSteps: 1,
+            stageLabel: preOcrMode == ViewerCanvasMode.enhancedScan
+                ? 'Rendering Enhanced Scan...'
+                : 'Reconstructing Clean Digital page...',
+          ),
+        );
         if (preOcrMode == ViewerCanvasMode.enhancedScan) {
           await _refreshEnhancedScanPageImage(
             epoch: completedEpoch,
@@ -3331,11 +3500,13 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
           dpi: dpi,
         );
       }
+      state = state.copyWith(clearActiveOcrJob: true);
       return res;
     } catch (err) {
       if (state.filePath == path) {
         state = state.copyWith(
           isRunningOcr: false,
+          clearActiveOcrJob: true,
           ocrStatusMessage: 'OCR failed: $err',
         );
       }
@@ -3378,6 +3549,20 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
       clearError: true,
       clearOcrStatusMessage: true,
     );
+    handleJobEvent(
+      FfiJobEvent.started(
+        jobId: jobId,
+        totalSteps: state.pageCount > 0 ? state.pageCount : 1,
+      ),
+    );
+    handleJobEvent(
+      FfiJobEvent.progress(
+        jobId: jobId,
+        completedSteps: 0,
+        totalSteps: state.pageCount > 0 ? state.pageCount : 1,
+        stageLabel: 'Preparing OCR pipeline...',
+      ),
+    );
 
     try {
       final FfiOcrEngineStatus status =
@@ -3411,19 +3596,37 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
             (FfiOcrStreamEvent ev) {
               switch (ev) {
                 case FfiOcrStreamEvent_Started(:final int totalPages):
-                  state = state.copyWith(ocrTotalPages: totalPages);
+                  handleJobEvent(
+                    FfiJobEvent.started(jobId: jobId, totalSteps: totalPages),
+                  );
+                  handleJobEvent(
+                    FfiJobEvent.progress(
+                      jobId: jobId,
+                      completedSteps: 0,
+                      totalSteps: totalPages,
+                      stageLabel: 'OCR & FTS5 indexing...',
+                    ),
+                  );
                 case FfiOcrStreamEvent_PageCompleted(:final int completed, :final int totalPages):
-                  state = state.copyWith(
-                    ocrCompletedPages: completed,
-                    ocrTotalPages: totalPages,
+                  handleJobEvent(
+                    FfiJobEvent.progress(
+                      jobId: jobId,
+                      completedSteps: completed,
+                      totalSteps: totalPages,
+                      stageLabel: 'OCR & indexing page $completed/$totalPages',
+                    ),
                   );
                 case FfiOcrStreamEvent_Paused():
                   state = state.copyWith(
+                    jobStageLabel: 'Paused',
                     ocrStatusMessage:
                         'OCR paused (${state.ocrCompletedPages}/${state.ocrTotalPages})...',
                   );
                 case FfiOcrStreamEvent_Resumed():
-                  state = state.copyWith(ocrStatusMessage: 'Resumed document OCR...');
+                  state = state.copyWith(
+                    jobStageLabel: 'Resumed OCR & FTS5 indexing',
+                    ocrStatusMessage: 'Resumed document OCR...',
+                  );
                 case FfiOcrStreamEvent_Finished(:final FfiOcrDocumentSummary summary):
                   terminal = summary;
               }
@@ -3472,18 +3675,160 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
     }
   }
 
-  /// Requests cooperative cancellation of the viewer's active streaming OCR job.
-  Future<void> cancelOcrJob() async {
-    final String? jobId = state.activeOcrJobId;
-    if (jobId == null || jobId.isEmpty) {
-      return;
-    }
-    try {
-      await _backend.cancelJob(jobId);
-    } catch (_) {
-      // Cooperative cancel best-effort.
+  /// Processes a single `FfiJobEvent` emitted from a Rust `StreamSink<FfiJobEvent>` (`22.1.1`).
+  void handleJobEvent(FfiJobEvent event, {DateTime? now}) {
+    final DateTime timestamp = now ?? DateTime.now();
+    switch (event) {
+      case FfiJobEvent_Started(:final String jobId, :final int totalSteps):
+        state = state.copyWith(
+          isJobBannerActive: true,
+          activeOcrJobId: jobId,
+          ocrCompletedPages: 0,
+          ocrTotalPages: totalSteps,
+          jobStageLabel: 'Starting job...',
+          jobStartedAt: state.jobStartedAt ?? timestamp,
+          isCancellingJob: false,
+        );
+      case FfiJobEvent_Progress(
+          :final String jobId,
+          :final int completedSteps,
+          :final int totalSteps,
+          :final String stageLabel,
+        ):
+        state = state.copyWith(
+          isJobBannerActive: true,
+          activeOcrJobId: jobId,
+          ocrCompletedPages: completedSteps,
+          ocrTotalPages: totalSteps,
+          jobStageLabel: stageLabel.trim().isEmpty
+              ? 'Processing...'
+              : stageLabel.trim(),
+          jobStartedAt: state.jobStartedAt ?? timestamp,
+        );
+      case FfiJobEvent_Completed(:final String jobId, :final String outputRef):
+        if (state.activeOcrJobId == null || state.activeOcrJobId == jobId) {
+          state = state.copyWith(
+            clearActiveOcrJob: true,
+            ocrStatusMessage: state.ocrStatusMessage ??
+                (outputRef.isNotEmpty
+                    ? 'Completed ($outputRef).'
+                    : 'Job completed.'),
+          );
+        }
+      case FfiJobEvent_Cancelled(:final String jobId):
+        if (state.activeOcrJobId == null || state.activeOcrJobId == jobId) {
+          state = state.copyWith(
+            clearActiveOcrJob: true,
+            isRunningOcr: false,
+            isReconstructing: false,
+            ocrStatusMessage: 'Operation cancelled.',
+          );
+        }
     }
   }
+
+  /// Binds a live `Stream<FfiJobEvent>` (`StreamSink<FfiJobEvent>` on Rust side)
+  /// to the non-blocking viewer progress banner (`22.1.1`).
+  Future<void> bindJobEventStream(
+    Stream<FfiJobEvent> events, {
+    String? initialStage,
+  }) async {
+    await _jobEventSub?.cancel();
+    _jobEventSub = null;
+    if (_activeJobCompleter != null && !_activeJobCompleter!.isCompleted) {
+      _activeJobCompleter!.complete();
+    }
+    final Completer<void> done = Completer<void>();
+    _activeJobCompleter = done;
+    if (initialStage != null && initialStage.trim().isNotEmpty) {
+      state = state.copyWith(
+        isJobBannerActive: true,
+        jobStageLabel: initialStage.trim(),
+        jobStartedAt: state.jobStartedAt ?? DateTime.now(),
+        isCancellingJob: false,
+      );
+    }
+    _jobEventSub = events.listen(
+      handleJobEvent,
+      onError: (Object err) {
+        _jobEventSub = null;
+        state = state.copyWith(
+          clearActiveOcrJob: true,
+          ocrStatusMessage: 'Job failed: $err',
+        );
+        if (!done.isCompleted) {
+          done.complete();
+        }
+      },
+      onDone: () {
+        _jobEventSub = null;
+        if (state.isJobBannerActive) {
+          state = state.copyWith(clearActiveOcrJob: true);
+        }
+        if (!done.isCompleted) {
+          done.complete();
+        }
+      },
+    );
+    await done.future;
+    if (identical(_activeJobCompleter, done)) {
+      _activeJobCompleter = null;
+    }
+  }
+
+  /// Runs a backend `StreamSink<FfiJobEvent>` cancellable job stream bound to the viewer banner.
+  Future<void> startCancellableJobProbe({
+    String? jobId,
+    int totalSteps = 10,
+    int stepDelayMs = 20,
+  }) async {
+    final String effectiveJobId =
+        jobId ?? 'viewer-job-${DateTime.now().microsecondsSinceEpoch}';
+    await bindJobEventStream(
+      _backend.runCancellableProbeStream(
+        jobId: effectiveJobId,
+        totalSteps: totalSteps,
+        stepDelayMs: stepDelayMs,
+      ),
+      initialStage: 'Starting job...',
+    );
+  }
+
+  /// Cancels the active background viewer job (`FfiJobEvent` stream or streaming OCR) cleanly.
+  Future<void> cancelActiveJob() async {
+    final String? jobId = state.activeOcrJobId;
+    state = state.copyWith(
+      isCancellingJob: true,
+      jobStageLabel: 'Cancelling...',
+    );
+    if (jobId != null && jobId.isNotEmpty) {
+      try {
+        await _backend.cancelJob(jobId);
+      } catch (_) {
+        // Cooperative cancel best-effort.
+      }
+    }
+    if (_jobEventSub != null) {
+      final StreamSubscription<FfiJobEvent>? sub = _jobEventSub;
+      _jobEventSub = null;
+      handleJobEvent(FfiJobEvent.cancelled(jobId: jobId ?? ''));
+      if (_activeJobCompleter != null && !_activeJobCompleter!.isCompleted) {
+        _activeJobCompleter!.complete();
+      }
+      _activeJobCompleter = null;
+      unawaited(sub?.cancel());
+    } else if (_ocrSub == null) {
+      // Single-shot or local job without active stream subscription: dismiss cleanly.
+      state = state.copyWith(
+        clearActiveOcrJob: true,
+        isRunningOcr: false,
+        ocrStatusMessage: 'Operation cancelled.',
+      );
+    }
+  }
+
+  /// Requests cooperative cancellation of the viewer's active streaming OCR job.
+  Future<void> cancelOcrJob() => cancelActiveJob();
 
   /// Exports the currently open PDF (full or [pageIndices] subset) or single image with aligned
   /// hidden `3 Tr` OCR text layers atomically (`v1.2-3.3.1`, `4.1.2`).
@@ -3500,10 +3845,28 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
     if (path == null || (!state.isImageDocument && state.document == null)) {
       return null;
     }
+    final int exportTotal = (pageIndices != null && pageIndices.isNotEmpty)
+        ? pageIndices.length
+        : (state.pageCount > 0 ? state.pageCount : 1);
+    final String exportJobId =
+        'viewer-export-${DateTime.now().microsecondsSinceEpoch}';
     state = state.copyWith(
       isRunningOcr: true,
       clearError: true,
       clearOcrStatusMessage: true,
+    );
+    handleJobEvent(
+      FfiJobEvent.started(jobId: exportJobId, totalSteps: exportTotal),
+    );
+    handleJobEvent(
+      FfiJobEvent.progress(
+        jobId: exportJobId,
+        completedSteps: 0,
+        totalSteps: exportTotal,
+        stageLabel: preserveOriginalScan
+            ? 'Exporting Searchable Overlay PDF...'
+            : 'Exporting Clean Digital PDF...',
+      ),
     );
     try {
       final FfiOcrEngineStatus knownStatus = state.ocrEngineStatus ??
@@ -3585,6 +3948,7 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
         );
         state = state.copyWith(
           isRunningOcr: false,
+          clearActiveOcrJob: true,
           ocrStatusMessage:
               'Exported Image Searchable PDF (${wrapped.ocrPagesApplied}/${wrapped.pageCount} pages).',
         );
@@ -3642,6 +4006,7 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
         );
         state = state.copyWith(
           isRunningOcr: false,
+          clearActiveOcrJob: true,
           ocrStatusMessage:
               'Exported Selected Searchable PDF (${wrapped.ocrPagesApplied}/${wrapped.pageCount} OCR pages).',
         );
@@ -3662,6 +4027,7 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
           : 'Clean Digital PDF';
       state = state.copyWith(
         isRunningOcr: false,
+        clearActiveOcrJob: true,
         ocrStatusMessage:
             'Exported $modeLabel (${res.ocrPagesApplied}/${res.pageCount} OCR pages, ${(res.outputBytes.toInt() / 1024).ceil()} KB).',
       );
@@ -3669,6 +4035,7 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
     } catch (err) {
       state = state.copyWith(
         isRunningOcr: false,
+        clearActiveOcrJob: true,
         ocrStatusMessage: 'Searchable PDF export failed: $err',
       );
       return null;

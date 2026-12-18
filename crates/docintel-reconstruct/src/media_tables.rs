@@ -6,8 +6,9 @@
 use std::collections::VecDeque;
 
 use docintel_image::{
-    crop_image_to_bounds, decode_image_from_bytes, encode_image_bytes, restore_diagram_figure,
-    DiagramRestorationConfig, ImageBuffer, ImageDecodeOptions, ImageFormatKind, PixelFormat,
+    crop_image_to_bounds, decode_image_from_bytes, encode_image_bytes, estimate_skew_angle,
+    restore_diagram_figure, rotate_image_subpixel, DeskewConfig, DiagramRestorationConfig,
+    ImageBuffer, ImageDecodeOptions, ImageFormatKind, PixelFormat,
 };
 use docintel_ocr::DetectedLayoutRegion;
 use docintel_pdf::ExtractedImageObject;
@@ -199,7 +200,31 @@ fn restore_cropped_figure_background(
     if cropped.width < 8 || cropped.height < 8 {
         return Ok(cropped.clone());
     }
-    Ok(restore_diagram_figure(cropped, &DiagramRestorationConfig::default(), cancel)?.image)
+    let working = if cropped.width >= 48 && cropped.height >= 24 {
+        let micro_cfg = DeskewConfig {
+            max_abs_angle_deg: 3.0,
+            min_apply_angle_deg: 0.25,
+            analysis_max_edge_px: 384,
+        };
+        if let Ok(est) = estimate_skew_angle(cropped, &micro_cfg, cancel) {
+            if est.foreground_samples >= 48
+                && est.confidence >= 0.25
+                && est.skew_angle_deg.abs() >= micro_cfg.min_apply_angle_deg
+                && est.skew_angle_deg.abs() <= micro_cfg.max_abs_angle_deg
+            {
+                let limits = ResourceLimits::desktop_default();
+                rotate_image_subpixel(cropped, -est.skew_angle_deg, &limits, cancel)
+                    .unwrap_or_else(|_| cropped.clone())
+            } else {
+                cropped.clone()
+            }
+        } else {
+            cropped.clone()
+        }
+    } else {
+        cropped.clone()
+    };
+    Ok(restore_diagram_figure(&working, &DiagramRestorationConfig::default(), cancel)?.image)
 }
 
 /// linking/updating [`BlockKind::Figure`] `blob_ref` handles (`"sha256:<digest>"`) in [`DocumentIr`].
@@ -437,6 +462,9 @@ pub fn detect_and_crop_page_diagrams_aligned(
             });
             !is_flowchart_under_figure_caption
         });
+        for (ord, blk) in page.blocks.iter_mut().enumerate() {
+            blk.reading_order = u32::try_from(ord).unwrap_or(u32::MAX);
+        }
     }
 
     // Scale-invariant graphic grid (~5px/cell min, up to 360x480) suppresses 1px scanner paper
@@ -464,10 +492,40 @@ pub fn detect_and_crop_page_diagrams_aligned(
     let mut caption_boxes: Vec<NormalizedBBox> = Vec::new();
     let mut short_label_boxes: Vec<NormalizedBBox> = Vec::new();
 
-    // First pass: collect Figure/Diagram/Chart captions and full-width prose bands so we know
-    // each figure's exact vertical corridor `[corridor_top .. cap.y0]`.
+    // First pass: collect Figure/Diagram/Chart captions and corridor ceiling blocks
+    // (normal-width prose, multi-line prose, tables, formulas, headers/footers, and sequential
+    // numbered list items `1.`, `2.`, `3.`) so we know each figure's exact hard upward ceiling
+    // `[corridor_top .. cap.y0]` (`20.1.2`).
+    let mut seq_numbered_indices: Vec<(usize, u32, NormalizedBBox)> = Vec::new();
+    for (idx, blk) in page.blocks.iter().enumerate() {
+        if matches!(blk.kind, BlockKind::Table { .. } | BlockKind::Figure { .. }) {
+            continue;
+        }
+        let crop_bbox = to_crop_box(blk.bbox);
+        let txt = extract_block_text(blk);
+        if is_figure_caption_text(&txt) {
+            continue;
+        }
+        if let Some(ord) = parse_sequential_list_ordinal(&txt) {
+            seq_numbered_indices.push((idx, ord, crop_bbox));
+        }
+    }
+    let mut confirmed_numbered_list_mask = vec![false; page.blocks.len()];
+    for &(idx, ord, _) in &seq_numbered_indices {
+        let is_ordered_block = matches!(
+            page.blocks[idx].kind,
+            BlockKind::ListItem { ordered: true, .. }
+        );
+        let has_seq_neighbor = seq_numbered_indices
+            .iter()
+            .any(|&(o_idx, o_ord, _)| o_idx != idx && ord.abs_diff(o_ord) <= 2);
+        if is_ordered_block || has_seq_neighbor {
+            confirmed_numbered_list_mask[idx] = true;
+        }
+    }
+
     let mut full_prose_crop_boxes: Vec<NormalizedBBox> = Vec::new();
-    for blk in &page.blocks {
+    for (idx, blk) in page.blocks.iter().enumerate() {
         let crop_bbox = to_crop_box(blk.bbox);
         let txt = extract_block_text(blk);
         if is_figure_caption_text(&txt) {
@@ -475,14 +533,15 @@ pub fn detect_and_crop_page_diagrams_aligned(
         } else {
             let line_cnt = blk.lines.len().max(1);
             let word_cnt = txt.split_whitespace().count();
-            let is_confirmed_full_prose = matches!(
+            let is_confirmed_ceiling = matches!(
                 blk.kind,
                 BlockKind::Table { .. }
                     | BlockKind::Formula { .. }
                     | BlockKind::HeaderFooter { .. }
-            ) || (crop_bbox.width() >= 0.62 && word_cnt >= 10)
-                || (line_cnt >= 3 && word_cnt >= 12);
-            if is_confirmed_full_prose {
+            ) || confirmed_numbered_list_mask[idx]
+                || (crop_bbox.width() >= 0.45 && word_cnt >= 6)
+                || (line_cnt >= 2 && word_cnt >= 8);
+            if is_confirmed_ceiling {
                 full_prose_crop_boxes.push(crop_bbox);
             }
         }
@@ -492,25 +551,26 @@ pub fn detect_and_crop_page_diagrams_aligned(
         .map(|cap| {
             let top = full_prose_crop_boxes
                 .iter()
-                .filter(|pb| pb.y1 <= cap.y0 - 0.03)
+                .filter(|pb| pb.y1 <= cap.y0 - 0.012)
                 .map(|pb| pb.y1)
                 .fold(0.03f32, f32::max);
             (top, *cap)
         })
         .collect();
 
-    for blk in &page.blocks {
+    for (idx, blk) in page.blocks.iter().enumerate() {
         let crop_bbox = to_crop_box(blk.bbox);
         all_text_boxes.push(crop_bbox);
         let txt = extract_block_text(blk);
-        if is_figure_caption_text(&txt) {
+        if is_figure_caption_text(&txt) || confirmed_numbered_list_mask[idx] {
             confirmed_excluded_boxes.push(crop_bbox);
         } else {
             let line_cnt = blk.lines.len().max(1);
             let word_cnt = txt.split_whitespace().count();
-            let is_tiny_corridor_list_artifact = matches!(blk.kind, BlockKind::ListItem { .. })
-                && word_cnt <= 4
-                && crop_bbox.width() <= 0.28;
+            let is_tiny_corridor_list_artifact =
+                matches!(blk.kind, BlockKind::ListItem { ordered: false, .. })
+                    && word_cnt <= 5
+                    && crop_bbox.width() <= 0.28;
             let inside_figure_corridor = caption_corridors.iter().any(|(top, cap)| {
                 crop_bbox.y0 >= *top - 0.004
                     && crop_bbox.y1 <= cap.y0 - 0.002
@@ -530,6 +590,43 @@ pub fn detect_and_crop_page_diagrams_aligned(
                 confirmed_excluded_boxes.push(crop_bbox);
             }
         }
+    }
+
+    // 20.1.1: Scan the band above each `Figure X.Y` caption for disconnected bordered rectangles
+    // connected by horizontal/vertical arrows or connectors so multi-box flowcharts (e.g. Page 10
+    // `Figure 1.6` 7-box chain) classify as one unified `BlockKind::Figure` with intact internal
+    // node labels rather than getting sliced at an interior `ListItem`/label block.
+    let flowchart_cluster_boxes = detect_box_and_arrow_flowcharts_above_captions(
+        &gray,
+        page_image.width as usize,
+        page_image.height as usize,
+        paper_luma,
+        &caption_corridors,
+        &full_prose_crop_boxes,
+        &caption_boxes,
+        config,
+        cancel,
+    )?;
+    if !flowchart_cluster_boxes.is_empty() {
+        let mut kept_excluded = Vec::with_capacity(confirmed_excluded_boxes.len());
+        for eb in confirmed_excluded_boxes {
+            let xc = (eb.x0 + eb.x1) * 0.5;
+            let yc = (eb.y0 + eb.y1) * 0.5;
+            let is_flowchart_internal_node = flowchart_cluster_boxes.iter().any(|fc| {
+                xc >= fc.x0 - 0.008
+                    && xc <= fc.x1 + 0.008
+                    && yc >= fc.y0 - 0.008
+                    && yc <= fc.y1 + 0.008
+                    && eb.width() <= 0.45
+                    && eb.height() <= 0.14
+            });
+            if is_flowchart_internal_node {
+                short_label_boxes.push(eb);
+            } else {
+                kept_excluded.push(eb);
+            }
+        }
+        confirmed_excluded_boxes = kept_excluded;
     }
 
     let neural_visual_hints: Vec<(DetectedLayoutRegion, NormalizedBBox)> = layout_hints
@@ -730,9 +827,9 @@ pub fn detect_and_crop_page_diagrams_aligned(
             raw_boxes.push(*hb);
         }
     }
-
     // Coalesce closely adjacent diagram parts and corridor components above Figure captions
-    // without merging across confirmed body prose corridors.
+    // without merging across confirmed body prose corridors, then replace any coarse
+    // dilated grid overlap with pixel-exact detected flowchart clusters.
     let mut merged_boxes =
         coalesce_adjacent_diagram_boxes(raw_boxes, &confirmed_excluded_boxes, config)?;
     merged_boxes = coalesce_caption_corridor_boxes(
@@ -741,10 +838,42 @@ pub fn detect_and_crop_page_diagrams_aligned(
         &confirmed_excluded_boxes,
         config,
     )?;
+    for &fc in &flowchart_cluster_boxes {
+        let mut subsumed_into_taller_corridor = false;
+        merged_boxes.retain(|mb| {
+            let ix0 = mb.x0.max(fc.x0);
+            let iy0 = mb.y0.max(fc.y0);
+            let ix1 = mb.x1.min(fc.x1);
+            let iy1 = mb.y1.min(fc.y1);
+            if ix1 <= ix0 || iy1 <= iy0 {
+                return true;
+            }
+            let inter = (ix1 - ix0) * (iy1 - iy0);
+            let mb_area = (mb.width() * mb.height()).max(1e-6);
+            let fc_area = (fc.width() * fc.height()).max(1e-6);
+            // If an existing caption-corridor figure already spans noticeably taller (e.g. root
+            // node + multi-tier branches above this box row) WITHOUT crossing any upward corridor
+            // ceiling, keep the taller intact graphic.
+            let crosses_ceiling = full_prose_crop_boxes
+                .iter()
+                .any(|pb| pb.y1 <= fc.y0 + 0.01 && mb.y0 < pb.y1 - 0.004);
+            if !crosses_ceiling && mb.height() > fc.height() * 1.45 && (inter / fc_area) >= 0.65 {
+                subsumed_into_taller_corridor = true;
+                return true;
+            }
+            let min_a = mb_area.min(fc_area);
+            mb.iou(&fc) < 0.30 && (inter / min_a) < 0.55
+        });
+        if !subsumed_into_taller_corridor {
+            merged_boxes.push(fc);
+        }
+    }
 
     // Expand any detected figure inside a `Figure X.Y` caption corridor to enclose all
     // internal corridor labels (`Books`, `GitHub`, `Internet data for chatbot`, etc.) down
     // to just above the caption so partial graphic crops never detach lower diagram labels.
+    // For tight pixel-detected flowchart clusters, only absorb labels inside/adjacent to the
+    // cluster band so unrelated prose/lists above the flowchart cannot stretch its top border.
     for (corridor_top, cap) in &caption_corridors {
         let corridor_labels: Vec<NormalizedBBox> = short_label_boxes
             .iter()
@@ -755,16 +884,27 @@ pub fn detect_and_crop_page_diagrams_aligned(
             continue;
         }
         for mb in &mut merged_boxes {
+            let matching_fc = flowchart_cluster_boxes.iter().find(|fc| fc.iou(mb) >= 0.45);
             if mb.y0 >= *corridor_top - 0.015
                 && mb.y1 <= cap.y0 + 0.02
                 && mb.width() >= 0.15
-                && mb.height() >= 0.06
+                && (mb.height() >= 0.06 || matching_fc.is_some())
             {
                 let mut nx0 = mb.x0;
                 let mut ny0 = mb.y0;
                 let mut nx1 = mb.x1;
                 let mut ny1 = mb.y1;
                 for lb in &corridor_labels {
+                    if let Some(fc) = matching_fc {
+                        let lc_x = (lb.x0 + lb.x1) * 0.5;
+                        let lc_y = (lb.y0 + lb.y1) * 0.5;
+                        if lc_y < fc.y0 - 0.015 || lc_x < fc.x0 - 0.04 || lc_x > fc.x1 + 0.04 {
+                            continue;
+                        }
+                        if lb.x0 >= fc.x0 && lb.x1 <= fc.x1 && lb.y0 >= fc.y0 && lb.y1 <= fc.y1 {
+                            continue;
+                        }
+                    }
                     nx0 = nx0.min(lb.x0 - 0.008).max(0.03);
                     ny0 = ny0.min(lb.y0 - 0.006).max(*corridor_top + 0.002);
                     nx1 = nx1.max(lb.x1 + 0.008).min(0.97);
@@ -791,7 +931,8 @@ pub fn detect_and_crop_page_diagrams_aligned(
             b.y1 <= cap.y0 + 0.03
                 && b.y0 >= (cap.y0 - 0.55).max(0.0)
                 && b.width() >= 0.15
-                && b.height() >= 0.08
+                && (b.height() >= 0.08
+                    || flowchart_cluster_boxes.iter().any(|fc| fc.iou(b) >= 0.45))
         });
         if already_covered {
             continue;
@@ -856,12 +997,28 @@ pub fn detect_and_crop_page_diagrams_aligned(
                     .max(1e-6);
                 e.iou(&cand) >= 0.30 || (inter / min_area) >= 0.55
             }) {
-                if let Ok(u) = NormalizedBBox::new(
-                    existing.x0.min(cand.x0),
-                    existing.y0.min(cand.y0),
-                    existing.x1.max(cand.x1),
-                    existing.y1.max(cand.y1),
-                ) {
+                if let Ok(u) = if let Some(&fc) = flowchart_cluster_boxes
+                    .iter()
+                    .find(|fc| fc.iou(existing) >= 0.45 || fc.iou(&cand) >= 0.45)
+                {
+                    let base = if flowchart_cluster_boxes.contains(existing) {
+                        *existing
+                    } else if flowchart_cluster_boxes.contains(&cand) {
+                        cand
+                    } else {
+                        fc
+                    };
+                    // Keep pixel-exact flowchart bounds instead of bloating them with coarse `grid` dilation margins.
+                    let _ = base;
+                    Ok(fc)
+                } else {
+                    NormalizedBBox::new(
+                        existing.x0.min(cand.x0),
+                        existing.y0.min(cand.y0),
+                        existing.x1.max(cand.x1),
+                        existing.y1.max(cand.y1),
+                    )
+                } {
                     if !is_full_page_scan_bbox(&u) {
                         *existing = u;
                     }
@@ -941,7 +1098,35 @@ pub fn detect_and_crop_page_diagrams_aligned(
             continue;
         }
 
-        let pad_frac = if is_neural_hint {
+        let is_flowchart_cluster = flowchart_cluster_boxes
+            .iter()
+            .any(|fc| fc.iou(&trimmed_bbox) >= 0.45);
+        // Enforce hard upward corridor ceiling for every figure inside a `Figure X.Y` caption
+        // corridor so it can never cross normal-width prose or sequential numbered lists (`20.1.2`).
+        let mut final_trimmed = trimmed_bbox;
+        for &(corridor_top, cap) in &caption_corridors {
+            let cy = (final_trimmed.y0 + final_trimmed.y1) * 0.5;
+            if cy < cap.y0
+                && final_trimmed.y1 <= cap.y0 + 0.025
+                && final_trimmed.y0 < corridor_top + 0.002
+            {
+                let ny0 = (corridor_top + 0.002).min(final_trimmed.y1 - 0.015);
+                if ny0 > final_trimmed.y0 && final_trimmed.y1 > ny0 + 0.015 {
+                    if let Ok(clamped) = NormalizedBBox::new(
+                        final_trimmed.x0,
+                        ny0,
+                        final_trimmed.x1,
+                        final_trimmed.y1,
+                    ) {
+                        final_trimmed = clamped;
+                    }
+                }
+            }
+        }
+        let trimmed_bbox = final_trimmed;
+        let pad_frac = if is_flowchart_cluster {
+            (config.crop_padding_frac * 0.12).min(0.0015)
+        } else if is_neural_hint {
             (config.crop_padding_frac * 0.25).min(0.003)
         } else {
             config.crop_padding_frac
@@ -1262,6 +1447,23 @@ fn is_short_candidate_diagram_label(blk: &BlockIr) -> bool {
     blk.bbox.width() <= 0.38 && blk.bbox.height() <= 0.10
 }
 
+fn parse_sequential_list_ordinal(text: &str) -> Option<u32> {
+    let trimmed = text.trim_start();
+    let digit_end = trimmed.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if digit_end == 0 || digit_end > 2 {
+        return None;
+    }
+    let after = &trimmed[digit_end..];
+    if !(after.starts_with(". ") || after.starts_with(") ")) {
+        return None;
+    }
+    let rest = after[2..].trim_start();
+    if rest.chars().count() < 2 {
+        return None;
+    }
+    trimmed[..digit_end].parse::<u32>().ok()
+}
+
 fn count_non_text_ink_in_box(
     grid: &[bool],
     all_text_mask: &[bool],
@@ -1286,6 +1488,460 @@ fn count_non_text_ink_in_box(
     cnt
 }
 
+#[derive(Clone, Copy)]
+struct RectGridCellBox {
+    x0: usize,
+    y0: usize,
+    x1: usize,
+    y1: usize,
+    comp_id: usize,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn detect_box_and_arrow_flowcharts_above_captions(
+    gray: &[u8],
+    img_w: usize,
+    img_h: usize,
+    paper_luma: u8,
+    caption_corridors: &[(f32, NormalizedBBox)],
+    full_prose_crop_boxes: &[NormalizedBBox],
+    caption_boxes: &[NormalizedBBox],
+    config: &PreserveMediaConfig,
+    cancel: &CancelToken,
+) -> DocIntelResult<Vec<NormalizedBBox>> {
+    if caption_corridors.is_empty() || img_w < 32 || img_h < 32 {
+        return Ok(Vec::new());
+    }
+    let stride = if img_w >= 800 { 2 } else { 1 };
+    let box_ink_thresh =
+        paper_luma.saturating_sub((config.diagram_ink_margin_luma / 2).clamp(10, 26));
+    let margin_x0 = (img_w * 3 / 100).max(2);
+    let margin_x1 = img_w.saturating_sub(margin_x0);
+    if margin_x1 <= margin_x0 + 16 {
+        return Ok(Vec::new());
+    }
+
+    let mut out = Vec::new();
+    for &(corridor_top, cap) in caption_corridors {
+        cancel.check("flowchart_box_arrow_scan")?;
+        let y0_norm = corridor_top.max(cap.y0 - 0.58).max(0.03);
+        let y1_norm = (cap.y0 - 0.002).min(0.97);
+        if y1_norm <= y0_norm + 0.025 {
+            continue;
+        }
+        let y0_px = ((y0_norm * img_h as f32).floor() as usize).min(img_h - 1);
+        let y1_px = ((y1_norm * img_h as f32).ceil() as usize).clamp(y0_px + 1, img_h);
+        let bw = (margin_x1 - margin_x0).div_ceil(stride);
+        let bh = (y1_px - y0_px).div_ceil(stride);
+        if bw < 16 || bh < 8 {
+            continue;
+        }
+
+        let mut dark = vec![false; bw * bh];
+        for by in 0..bh {
+            let py_start = y0_px + by * stride;
+            let py_end = (py_start + stride).min(y1_px);
+            let cy_norm = (py_start as f32 + 0.5 * stride as f32) / img_h as f32;
+            for bx in 0..bw {
+                let px_start = margin_x0 + bx * stride;
+                let px_end = (px_start + stride).min(margin_x1);
+                let cx_norm = (px_start as f32 + 0.5 * stride as f32) / img_w as f32;
+                if is_inside_excluded(cx_norm, cy_norm, full_prose_crop_boxes, 0.002)
+                    || is_inside_excluded(cx_norm, cy_norm, caption_boxes, 0.002)
+                {
+                    continue;
+                }
+                'cell: for py in py_start..py_end {
+                    let row = py * img_w;
+                    for px in px_start..px_end {
+                        if gray[row + px] < box_ink_thresh {
+                            dark[by * bw + bx] = true;
+                            break 'cell;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Seal 1-cell (<= 2px) anti-aliased gaps along thin rectangle borders without merging
+        // distant regions, using a local copy for connected-component trace while measuring wall
+        // coverage cleanly against `dark`.
+        let mut dark_closed = dark.clone();
+        for by in 1..(bh - 1) {
+            for bx in 1..(bw - 1) {
+                let idx = by * bw + bx;
+                if !dark[idx]
+                    && ((dark[idx - 1] && dark[idx + 1]) || (dark[idx - bw] && dark[idx + bw]))
+                {
+                    dark_closed[idx] = true;
+                }
+            }
+        }
+
+        // Extract 8-connected stroke components inside the band.
+        let mut comp_map = vec![usize::MAX; bw * bh];
+        let mut rects: Vec<RectGridCellBox> = Vec::new();
+        let mut next_comp_id = 0usize;
+        let min_rect_w = ((0.032 * img_w as f32) / stride as f32).round().max(8.0) as usize;
+        let min_rect_h = ((0.018 * img_h as f32) / stride as f32).round().max(6.0) as usize;
+        let max_rect_w = ((0.90 * img_w as f32) / stride as f32).round() as usize;
+        let max_single_w = ((0.48 * img_w as f32) / stride as f32).round() as usize;
+        let max_rect_h = ((0.35 * img_h as f32) / stride as f32).round() as usize;
+
+        for sy in 0..bh {
+            for sx in 0..bw {
+                let sidx = sy * bw + sx;
+                if !dark_closed[sidx] || comp_map[sidx] != usize::MAX {
+                    continue;
+                }
+                let cid = next_comp_id;
+                next_comp_id += 1;
+                comp_map[sidx] = cid;
+                let mut q = VecDeque::new();
+                q.push_back((sx, sy));
+                let mut cx0 = sx;
+                let mut cy0 = sy;
+                let mut cx1 = sx;
+                let mut cy1 = sy;
+                while let Some((x, y)) = q.pop_front() {
+                    cx0 = cx0.min(x);
+                    cy0 = cy0.min(y);
+                    cx1 = cx1.max(x);
+                    cy1 = cy1.max(y);
+                    for ny in y.saturating_sub(1)..=(y + 1).min(bh - 1) {
+                        for nx in x.saturating_sub(1)..=(x + 1).min(bw - 1) {
+                            let nidx = ny * bw + nx;
+                            if dark_closed[nidx] && comp_map[nidx] == usize::MAX {
+                                comp_map[nidx] = cid;
+                                q.push_back((nx, ny));
+                            }
+                        }
+                    }
+                }
+                let cw = cx1 - cx0 + 1;
+                let ch = cy1 - cy0 + 1;
+                if cw < min_rect_w || ch < min_rect_h || cw > max_rect_w || ch > max_rect_h {
+                    continue;
+                }
+                if cw <= max_single_w
+                    && is_bordered_rect_cells(&dark_closed, bw, cx0, cy0, cx1, cy1)
+                {
+                    rects.push(RectGridCellBox {
+                        x0: cx0,
+                        y0: cy0,
+                        x1: cx1,
+                        y1: cy1,
+                        comp_id: cid,
+                    });
+                } else if cw > min_rect_w * 2 {
+                    // Multi-box horizontal chain (possibly fused by touching arrows or tilted):
+                    // split at thin horizontal arrow columns where local top-to-bottom span collapses
+                    // below box height (`< min_rect_h`), and allow boxes slightly merged across small
+                    // arrow gaps when their local top/bottom/side border walls remain clear.
+                    let mut col_spans: Vec<Option<(usize, usize)>> = vec![None; cw];
+                    for (rel_x, slot) in col_spans.iter_mut().enumerate() {
+                        let x = cx0 + rel_x;
+                        let top_y = (cy0..=cy1).find(|&y| dark_closed[y * bw + x]);
+                        let bot_y = (cy0..=cy1).rfind(|&y| dark_closed[y * bw + x]);
+                        if let (Some(ty), Some(by)) = (top_y, bot_y) {
+                            if by >= ty + min_rect_h.saturating_sub(1) {
+                                *slot = Some((ty, by));
+                            }
+                        }
+                    }
+                    let mut in_col = false;
+                    let mut run_x0 = 0usize;
+                    let mut run_y0 = bw + bh;
+                    let mut run_y1 = 0usize;
+                    for rel_x in 0..=cw {
+                        let span = if rel_x < cw { col_spans[rel_x] } else { None };
+                        if let Some((ty, by)) = span {
+                            if !in_col {
+                                in_col = true;
+                                run_x0 = cx0 + rel_x;
+                                run_y0 = ty;
+                                run_y1 = by;
+                            } else {
+                                run_y0 = run_y0.min(ty);
+                                run_y1 = run_y1.max(by);
+                            }
+                        } else if in_col {
+                            let rx1 = cx0 + rel_x - 1;
+                            if rx1 >= run_x0 + min_rect_w.saturating_sub(1)
+                                && rx1 - run_x0 < max_rect_w
+                                && is_tilted_bordered_box_run(
+                                    &dark_closed,
+                                    bw,
+                                    run_x0,
+                                    rx1,
+                                    &col_spans[(run_x0 - cx0)..=(rx1 - cx0)],
+                                )
+                            {
+                                rects.push(RectGridCellBox {
+                                    x0: run_x0,
+                                    y0: run_y0,
+                                    x1: rx1,
+                                    y1: run_y1,
+                                    comp_id: cid,
+                                });
+                            }
+                            in_col = false;
+                        }
+                    }
+                }
+            }
+        }
+
+        if rects.len() < 2 {
+            continue;
+        }
+
+        // Link disconnected bordered rectangles connected by horizontal or vertical arrow/connector
+        // strokes (or belonging to the same touching arrow component).
+        let n_r = rects.len();
+        let mut parent: Vec<usize> = (0..n_r).collect();
+        let max_h_gap = ((0.10 * img_w as f32) / stride as f32).round().max(8.0) as usize;
+        let max_v_gap = ((0.14 * img_h as f32) / stride as f32).round().max(8.0) as usize;
+        for i in 0..n_r {
+            for j in (i + 1)..n_r {
+                let a = rects[i];
+                let b = rects[j];
+                let mut linked = a.comp_id == b.comp_id;
+
+                if !linked {
+                    let vy0 = a.y0.max(b.y0);
+                    let vy1 = a.y1.min(b.y1);
+                    let min_h = (a.y1 - a.y0 + 1).min(b.y1 - b.y0 + 1);
+                    if vy1 >= vy0 && (vy1 - vy0 + 1) * 100 >= min_h * 28 {
+                        let (gx0, gx1) = if a.x1 < b.x0 {
+                            (a.x1 + 1, b.x0)
+                        } else if b.x1 < a.x0 {
+                            (b.x1 + 1, a.x0)
+                        } else {
+                            (0, 0)
+                        };
+                        if gx1 > gx0 && (gx1 - gx0) <= max_h_gap {
+                            let y_mid = (vy0 + vy1) / 2;
+                            let band_r = (min_h / 3).max(3);
+                            let by0 = y_mid.saturating_sub(band_r);
+                            let by1 = (y_mid + band_r).min(bh - 1);
+                            let hit_cols = (gx0..gx1)
+                                .filter(|&x| (by0..=by1).any(|y| dark[y * bw + x]))
+                                .count();
+                            if hit_cols * 100 >= (gx1 - gx0) * 35 {
+                                linked = true;
+                            }
+                        }
+                    }
+                }
+
+                if !linked {
+                    let hx0 = a.x0.max(b.x0);
+                    let hx1 = a.x1.min(b.x1);
+                    let min_w = (a.x1 - a.x0 + 1).min(b.x1 - b.x0 + 1);
+                    let (gy0, gy1) = if a.y1 < b.y0 {
+                        (a.y1 + 1, b.y0)
+                    } else if b.y1 < a.y0 {
+                        (b.y1 + 1, a.y0)
+                    } else {
+                        (0, 0)
+                    };
+                    if gy1 > gy0 && (gy1 - gy0) <= max_v_gap {
+                        let direct_v_arrow = if hx1 >= hx0 && (hx1 - hx0 + 1) * 100 >= min_w * 20 {
+                            let bx0 = hx0.saturating_sub(3);
+                            let bx1 = (hx1 + 3).min(bw - 1);
+                            let hit_rows = (gy0..gy1)
+                                .filter(|&y| (bx0..=bx1).any(|x| dark[y * bw + x]))
+                                .count();
+                            hit_rows * 100 >= (gy1 - gy0) * 35
+                        } else {
+                            false
+                        };
+                        // Also allow T-branch / orthogonal tree connectors bridging rows.
+                        let tree_branch_bridge = !direct_v_arrow && {
+                            let sx0 = a.x0.min(b.x0);
+                            let sx1 = a.x1.max(b.x1);
+                            let branch_rows = (gy0..gy1)
+                                .filter(|&y| (sx0..=sx1).any(|x| dark[y * bw + x]))
+                                .count();
+                            branch_rows * 100 >= (gy1 - gy0) * 30
+                        };
+                        if direct_v_arrow || tree_branch_bridge {
+                            linked = true;
+                        }
+                    }
+                }
+
+                if linked {
+                    let mut ri = i;
+                    while parent[ri] != ri {
+                        ri = parent[ri];
+                    }
+                    let mut rj = j;
+                    while parent[rj] != rj {
+                        rj = parent[rj];
+                    }
+                    if ri != rj {
+                        parent[rj] = ri;
+                    }
+                }
+            }
+        }
+
+        let mut clusters: std::collections::HashMap<usize, Vec<RectGridCellBox>> =
+            std::collections::HashMap::new();
+        for (i, r) in rects.into_iter().enumerate() {
+            let mut root = i;
+            while parent[root] != root {
+                root = parent[root];
+            }
+            clusters.entry(root).or_default().push(r);
+        }
+
+        for (_, group) in clusters {
+            if group.len() < 2 {
+                continue;
+            }
+            let mut ux0 = bw;
+            let mut uy0 = bh;
+            let mut ux1 = 0usize;
+            let mut uy1 = 0usize;
+            for r in group {
+                ux0 = ux0.min(r.x0);
+                uy0 = uy0.min(r.y0);
+                ux1 = ux1.max(r.x1);
+                uy1 = uy1.max(r.y1);
+            }
+            let pad_norm = 0.002f32;
+            let nx0 =
+                (((margin_x0 + ux0 * stride) as f32 / img_w as f32) - pad_norm).clamp(0.03, 0.96);
+            let ny0 = (((y0_px + uy0 * stride) as f32 / img_h as f32) - pad_norm)
+                .max(corridor_top + 0.002)
+                .clamp(0.03, cap.y0 - 0.01);
+            let nx1 = (((margin_x0 + (ux1 + 1) * stride) as f32 / img_w as f32) + pad_norm)
+                .clamp(nx0 + 0.05, 0.97);
+            let ny1 = (((y0_px + (uy1 + 1) * stride) as f32 / img_h as f32) + pad_norm)
+                .min(cap.y0 - 0.003)
+                .max(ny0 + 0.02);
+            if let Ok(fc_box) = NormalizedBBox::new(nx0, ny0, nx1, ny1) {
+                let hits_prose = full_prose_crop_boxes
+                    .iter()
+                    .any(|pb| pb.iou(&fc_box) >= 0.35);
+                if !hits_prose && !is_full_page_scan_bbox(&fc_box) {
+                    out.push(fc_box);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn is_bordered_rect_cells(
+    dark: &[bool],
+    bw: usize,
+    x0: usize,
+    y0: usize,
+    x1: usize,
+    y1: usize,
+) -> bool {
+    let w = x1 - x0 + 1;
+    let h = y1 - y0 + 1;
+    if w < 6 || h < 5 {
+        return false;
+    }
+    // Tolerance of 3 cells along each border absorbs slight ~1-2 deg scan skew.
+    let tol_x = (w / 6).clamp(2, 4);
+    let tol_y = (h / 5).clamp(2, 4);
+    let top_cov = (x0..=x1)
+        .filter(|&x| (y0..=(y0 + tol_y).min(y1)).any(|y| dark[y * bw + x]))
+        .count();
+    let bot_cov = (x0..=x1)
+        .filter(|&x| (y1.saturating_sub(tol_y)..=y1).any(|y| dark[y * bw + x]))
+        .count();
+    let left_cov = (y0..=y1)
+        .filter(|&y| (x0..=(x0 + tol_x).min(x1)).any(|x| dark[y * bw + x]))
+        .count();
+    let right_cov = (y0..=y1)
+        .filter(|&y| (x1.saturating_sub(tol_x)..=x1).any(|x| dark[y * bw + x]))
+        .count();
+    if top_cov * 100 < w * 60
+        || bot_cov * 100 < w * 60
+        || left_cov * 100 < h * 55
+        || right_cov * 100 < h * 55
+    {
+        return false;
+    }
+    // Reject solid dark filled ink blocks without hollow box interior.
+    let iy0 = y0 + tol_y.min(h / 3);
+    let iy1 = y1.saturating_sub(tol_y.min(h / 3));
+    let ix0 = x0 + tol_x.min(w / 3);
+    let ix1 = x1.saturating_sub(tol_x.min(w / 3));
+    if ix1 > ix0 && iy1 > iy0 {
+        let mut dark_in = 0usize;
+        let mut total_in = 0usize;
+        for y in iy0..=iy1 {
+            for x in ix0..=ix1 {
+                total_in += 1;
+                if dark[y * bw + x] {
+                    dark_in += 1;
+                }
+            }
+        }
+        if total_in > 0 && dark_in * 100 > total_in * 65 {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_tilted_bordered_box_run(
+    dark: &[bool],
+    bw: usize,
+    run_x0: usize,
+    run_x1: usize,
+    spans: &[Option<(usize, usize)>],
+) -> bool {
+    let rw = run_x1.saturating_sub(run_x0) + 1;
+    if rw < 6 || spans.len() != rw {
+        return false;
+    }
+    // Check that interior columns predominantly exhibit hollow paper between top/bottom borders
+    // and that vertical box walls exist near both left and right quarters of the run (absorbing
+    // slight scan tilt and small overhanging connector arrowheads).
+    let mut hollow_cols = 0usize;
+    let mut valid_cols = 0usize;
+    let q_end = (rw / 4).max(3);
+    let mut max_left_wall_pct = 0usize;
+    let mut max_right_wall_pct = 0usize;
+
+    for (rel_x, span_opt) in spans.iter().enumerate() {
+        let Some((ty, by)) = *span_opt else {
+            continue;
+        };
+        let span_h = by.saturating_sub(ty) + 1;
+        if span_h < 5 {
+            continue;
+        }
+        valid_cols += 1;
+        let x = run_x0 + rel_x;
+        let filled_y = (ty..=by).filter(|&y| dark[y * bw + x]).count();
+        let wall_pct = (filled_y * 100) / span_h;
+        if rel_x < q_end {
+            max_left_wall_pct = max_left_wall_pct.max(wall_pct);
+        }
+        if rel_x + q_end >= rw {
+            max_right_wall_pct = max_right_wall_pct.max(wall_pct);
+        }
+        if wall_pct <= 75 {
+            hollow_cols += 1;
+        }
+    }
+    valid_cols >= 6
+        && hollow_cols * 100 >= valid_cols * 45
+        && max_left_wall_pct >= 55
+        && max_right_wall_pct >= 55
+}
+
 fn coalesce_caption_corridor_boxes(
     mut boxes: Vec<NormalizedBBox>,
     caption_boxes: &[NormalizedBBox],
@@ -1295,7 +1951,7 @@ fn coalesce_caption_corridor_boxes(
     for cap in caption_boxes {
         let corridor_top = confirmed_excluded
             .iter()
-            .filter(|eb| eb.y1 <= cap.y0 - 0.02 && *eb != cap)
+            .filter(|eb| eb.y1 <= cap.y0 - 0.012 && *eb != cap)
             .map(|eb| eb.y1)
             .fold(0.0_f32, f32::max);
         let corridor_x0 = (cap.x0 - 0.25).max(0.0);
@@ -3099,6 +3755,528 @@ mod tests {
                 .any(|b| extract_block_text(b).contains("Figure 1.2")),
             "Figure 1.2 caption must remain intact"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn stage_20_1_1_detects_7_box_horizontal_flowchart_above_figure_caption_with_iou_ge_085(
+    ) -> DocIntelResult<()> {
+        let limits = ResourceLimits::desktop_default();
+        let cancel = CancelToken::new();
+        let dir = TempDir::new().map_err(|_| DocIntelError::IoFailure {
+            code: "TEST_TMPDIR_FAILED".to_string(),
+        })?;
+        let store = BlobStore::open(dir.path().join("blobs"))?;
+
+        // Synthesize Page 10 layout (900x1200):
+        // - Top prose + numbered list 1..2: y=[0.06..0.21]
+        // - 7-box horizontal flowchart Figure 1.6 with arrow connectors:
+        //   x=[0.11..0.95], y=[0.335..0.388] (disconnected boxes + 6 short arrows)
+        // - Caption: "Figure 1.6: ML system design steps" at y=[0.400..0.425]
+        let w = 900u32;
+        let h = 1200u32;
+        let mut rgb = vec![250u8; (w * h * 3) as usize];
+        let mut draw_rect = |x0: u32, y0: u32, x1: u32, y1: u32| {
+            for x in x0..=x1 {
+                for y in [y0, y0 + 1, y1.saturating_sub(1), y1] {
+                    let off = ((y * w + x) * 3) as usize;
+                    rgb[off..off + 3].copy_from_slice(&[55, 55, 55]);
+                }
+            }
+            for y in y0..=y1 {
+                for x in [x0, x0 + 1, x1.saturating_sub(1), x1] {
+                    let off = ((y * w + x) * 3) as usize;
+                    rgb[off..off + 3].copy_from_slice(&[55, 55, 55]);
+                }
+            }
+        };
+        let box_coords: [(u32, u32, u32, u32); 7] = [
+            (105, 405, 195, 463),
+            (215, 405, 315, 463),
+            (335, 405, 425, 463),
+            (445, 405, 535, 463),
+            (555, 405, 645, 463),
+            (665, 405, 755, 463),
+            (775, 405, 855, 463),
+        ];
+        for &(x0, y0, x1, y1) in &box_coords {
+            draw_rect(x0, y0, x1, y1);
+        }
+        for (i, &(x0, y0, x1, _y1)) in box_coords.iter().enumerate() {
+            // Draw small text strokes inside each box.
+            for py in [y0 + 22, y0 + 23, y0 + 36, y0 + 37] {
+                for px in (x0 + 14)..(x1 - 14) {
+                    if px % 5 < 3 {
+                        let off = ((py * w + px) * 3) as usize;
+                        rgb[off..off + 3].copy_from_slice(&[42, 42, 42]);
+                    }
+                }
+            }
+            // Draw disconnected horizontal arrow between box i and box i+1 (2px gap each side).
+            if let Some(&(nx0, _, _, _)) = box_coords.get(i + 1) {
+                for px in (x1 + 2)..(nx0 - 2) {
+                    for py in [433u32, 434] {
+                        let off = ((py * w + px) * 3) as usize;
+                        rgb[off..off + 3].copy_from_slice(&[50, 50, 50]);
+                    }
+                }
+            }
+        }
+        let img = ImageBuffer::new(w, h, PixelFormat::Rgb8, rgb, None)?;
+
+        let conf = Confidence::new(0.95)?;
+        let mk_span = |t: &str, x0: f32, y0: f32, x1: f32, y1: f32| -> DocIntelResult<TextSpan> {
+            Ok(TextSpan {
+                text: t.to_string(),
+                bbox: NormalizedBBox::new(x0, y0, x1, y1)?,
+                confidence: conf,
+                provenance: Provenance::RecoveredOcr,
+                is_handwritten: false,
+            })
+        };
+
+        let mut doc = DocumentIr {
+            schema_version: docintel_types::ir::CURRENT_IR_SCHEMA_VERSION,
+            doc_id: DocumentId("flowchart-page10-7box".to_string()),
+            metadata: DocumentMetadata::default(),
+            pages: vec![PageIr {
+                index: PageIndex(0),
+                width_pt: 595.0,
+                height_pt: 842.0,
+                rotation_deg: 0,
+                blocks: vec![
+                    BlockIr {
+                        reading_order: 0,
+                        bbox: NormalizedBBox::new(0.12, 0.07, 0.94, 0.14)?,
+                        confidence: conf,
+                        provenance: Provenance::RecoveredOcr,
+                        kind: BlockKind::Paragraph {
+                            spans: vec![mk_span(
+                                "To succeed in a GenAI system design interview, follow this structured framework.",
+                                0.12,
+                                0.07,
+                                0.94,
+                                0.14,
+                            )?],
+                        },
+                        lines: Vec::new(),
+                    },
+                    // Internal node label misclassified by OCR as a ListItem (the exact Page 10 defect!)
+                    BlockIr {
+                        reading_order: 1,
+                        bbox: NormalizedBBox::new(0.24, 0.352, 0.348, 0.382)?,
+                        confidence: conf,
+                        provenance: Provenance::RecoveredOcr,
+                        kind: BlockKind::ListItem {
+                            ordered: false,
+                            spans: vec![mk_span("• Problem as an ML Task", 0.24, 0.352, 0.348, 0.382)?],
+                        },
+                        lines: Vec::new(),
+                    },
+                    BlockIr {
+                        reading_order: 2,
+                        bbox: NormalizedBBox::new(0.75, 0.342, 0.835, 0.384)?,
+                        confidence: conf,
+                        provenance: Provenance::RecoveredOcr,
+                        kind: BlockKind::Heading {
+                            level: 3,
+                            spans: vec![mk_span("Overall ML System Design", 0.75, 0.342, 0.835, 0.384)?],
+                        },
+                        lines: Vec::new(),
+                    },
+                    BlockIr {
+                        reading_order: 3,
+                        bbox: NormalizedBBox::new(0.38, 0.400, 0.72, 0.425)?,
+                        confidence: conf,
+                        provenance: Provenance::RecoveredOcr,
+                        kind: BlockKind::Paragraph {
+                            spans: vec![mk_span(
+                                "Figure 1.6: ML system design steps",
+                                0.38,
+                                0.400,
+                                0.72,
+                                0.425,
+                            )?],
+                        },
+                        lines: Vec::new(),
+                    },
+                ],
+            }],
+        };
+
+        let figs = detect_and_crop_page_diagrams(
+            &mut doc,
+            PageIndex(0),
+            &img,
+            &store,
+            &PreserveMediaConfig::default(),
+            &limits,
+            &cancel,
+        )?;
+        assert_eq!(
+            figs.len(),
+            1,
+            "expected 1 unified Figure 1.6 flowchart, got {figs:?}"
+        );
+        let gt = NormalizedBBox::new(105.0 / 900.0, 405.0 / 1200.0, 855.0 / 900.0, 463.0 / 1200.0)?;
+        let iou = figs[0].bbox.iou(&gt);
+        assert!(
+            iou >= 0.85,
+            "Page 10 7-box flowchart crop IoU must be >= 0.85, got {iou:.3} (bbox={:?}, gt={gt:?})",
+            figs[0].bbox
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn stage_20_1_2_corridor_ceiling_halts_at_numbered_list_above_flowchart() -> DocIntelResult<()>
+    {
+        let limits = ResourceLimits::desktop_default();
+        let cancel = CancelToken::new();
+        let dir = TempDir::new().map_err(|_| DocIntelError::IoFailure {
+            code: "TEST_TMPDIR_FAILED".to_string(),
+        })?;
+        let store = BlobStore::open(dir.path().join("blobs"))?;
+
+        // 900x1200 Page 10 layout:
+        // - Sequential numbered items 1..7 at y = [0.155..0.315], x = [0.13..0.44] (narrow!)
+        // - 7-box horizontal flowchart at y = [0.338..0.386], x = [0.117..0.95]
+        // - Caption "Figure 1.6: ML system design steps" at y = [0.400..0.425]
+        let w = 900u32;
+        let h = 1200u32;
+        let mut rgb = vec![250u8; (w * h * 3) as usize];
+        // Draw dark ink pixels for numbered items 1..7 (even if OCR missed or kept them short)
+        for item in 0..7u32 {
+            let py0 = 188 + item * 26;
+            for py in py0..(py0 + 12) {
+                for px in 120..360u32 {
+                    if px % 5 < 3 {
+                        let off = ((py * w + px) * 3) as usize;
+                        rgb[off..off + 3].copy_from_slice(&[35, 35, 35]);
+                    }
+                }
+            }
+        }
+        // Draw 7-box horizontal flowchart + arrows at y = 405..463 (0.3375..0.3858)
+        let box_coords: [(u32, u32, u32, u32); 7] = [
+            (105, 405, 195, 463),
+            (215, 405, 315, 463),
+            (335, 405, 425, 463),
+            (445, 405, 535, 463),
+            (555, 405, 645, 463),
+            (665, 405, 755, 463),
+            (775, 405, 855, 463),
+        ];
+        for (i, &(x0, y0, x1, y1)) in box_coords.iter().enumerate() {
+            for x in x0..=x1 {
+                for y in [y0, y0 + 1, y1 - 1, y1] {
+                    let off = ((y * w + x) * 3) as usize;
+                    rgb[off..off + 3].copy_from_slice(&[50, 50, 50]);
+                }
+            }
+            for y in y0..=y1 {
+                for x in [x0, x0 + 1, x1 - 1, x1] {
+                    let off = ((y * w + x) * 3) as usize;
+                    rgb[off..off + 3].copy_from_slice(&[50, 50, 50]);
+                }
+            }
+            if let Some(&(nx0, _, _, _)) = box_coords.get(i + 1) {
+                for px in (x1 + 2)..(nx0 - 2) {
+                    for py in [433u32, 434] {
+                        let off = ((py * w + px) * 3) as usize;
+                        rgb[off..off + 3].copy_from_slice(&[50, 50, 50]);
+                    }
+                }
+            }
+        }
+        let img = ImageBuffer::new(w, h, PixelFormat::Rgb8, rgb, None)?;
+
+        let conf = Confidence::new(0.95)?;
+        let mk_list = |ord: u32, text: &str, y0: f32, x1: f32| -> DocIntelResult<BlockIr> {
+            let bb = NormalizedBBox::new(0.133, y0, x1, y0 + 0.018)?;
+            Ok(BlockIr {
+                reading_order: ord,
+                bbox: bb,
+                confidence: conf,
+                provenance: Provenance::RecoveredOcr,
+                kind: BlockKind::ListItem {
+                    ordered: true,
+                    spans: vec![TextSpan {
+                        text: text.to_string(),
+                        bbox: bb,
+                        confidence: conf,
+                        provenance: Provenance::RecoveredOcr,
+                        is_handwritten: false,
+                    }],
+                },
+                lines: Vec::new(),
+            })
+        };
+        let mut blocks = vec![
+            mk_list(0, "1. Clarifying requirements", 0.156, 0.39)?,
+            mk_list(1, "2. Framing the problem as an ML task", 0.178, 0.44)?,
+            mk_list(2, "3. Data preparation", 0.200, 0.27)?,
+            mk_list(3, "4. Model development", 0.222, 0.27)?,
+            mk_list(4, "5. Evaluation", 0.244, 0.24)?,
+            mk_list(5, "6. Overall ML system design", 0.266, 0.28)?,
+            mk_list(6, "7. Deployment and monitoring", 0.292, 0.28)?,
+        ];
+        blocks.push(BlockIr {
+            reading_order: 7,
+            bbox: NormalizedBBox::new(0.38, 0.400, 0.72, 0.425)?,
+            confidence: conf,
+            provenance: Provenance::RecoveredOcr,
+            kind: BlockKind::Paragraph {
+                spans: vec![TextSpan {
+                    text: "Figure 1.6: ML system design steps".to_string(),
+                    bbox: NormalizedBBox::new(0.38, 0.400, 0.72, 0.425)?,
+                    confidence: conf,
+                    provenance: Provenance::RecoveredOcr,
+                    is_handwritten: false,
+                }],
+            },
+            lines: Vec::new(),
+        });
+
+        let mut doc = DocumentIr {
+            schema_version: docintel_types::ir::CURRENT_IR_SCHEMA_VERSION,
+            doc_id: DocumentId("corridor-ceiling-20-1-2".to_string()),
+            metadata: DocumentMetadata::default(),
+            pages: vec![PageIr {
+                index: PageIndex(0),
+                width_pt: 595.0,
+                height_pt: 842.0,
+                rotation_deg: 0,
+                blocks,
+            }],
+        };
+
+        let figs = detect_and_crop_page_diagrams(
+            &mut doc,
+            PageIndex(0),
+            &img,
+            &store,
+            &PreserveMediaConfig::default(),
+            &limits,
+            &cancel,
+        )?;
+        assert_eq!(figs.len(), 1, "expected 1 Figure 1.6 above caption");
+        assert!(
+            figs[0].bbox.y0 >= 0.312,
+            "hard upward ceiling must halt Figure 1.6 below item 7 (`y1=0.310`), got y0={:.3}",
+            figs[0].bbox.y0
+        );
+        // All 7 numbered list items must stay preserved in DocumentIr.
+        let kept_list_items: Vec<String> = doc.pages[0]
+            .blocks
+            .iter()
+            .filter(|b| matches!(b.kind, BlockKind::ListItem { ordered: true, .. }))
+            .map(extract_block_text)
+            .collect();
+        assert_eq!(
+            kept_list_items.len(),
+            7,
+            "all 7 numbered items must stay outside Figure 1.6: {kept_list_items:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn stage_20_2_2_absorb_internal_figure_labels_suppresses_scattered_flowchart_nodes_and_keeps_caption(
+    ) -> DocIntelResult<()> {
+        let conf = Confidence::new(0.95)?;
+        let mk_para =
+            |ord: u32, text: &str, x0: f32, y0: f32, x1: f32, y1: f32| -> DocIntelResult<BlockIr> {
+                let bbox = NormalizedBBox::new(x0, y0, x1, y1)?;
+                Ok(BlockIr {
+                    reading_order: ord,
+                    bbox,
+                    confidence: conf,
+                    provenance: Provenance::RecoveredOcr,
+                    kind: BlockKind::Paragraph {
+                        spans: vec![TextSpan {
+                            text: text.to_string(),
+                            bbox,
+                            confidence: conf,
+                            provenance: Provenance::RecoveredOcr,
+                            is_handwritten: false,
+                        }],
+                    },
+                    lines: Vec::new(),
+                })
+            };
+        let mk_list = |ord: u32,
+                       ordered: bool,
+                       text: &str,
+                       x0: f32,
+                       y0: f32,
+                       x1: f32,
+                       y1: f32|
+         -> DocIntelResult<BlockIr> {
+            let bbox = NormalizedBBox::new(x0, y0, x1, y1)?;
+            Ok(BlockIr {
+                reading_order: ord,
+                bbox,
+                confidence: conf,
+                provenance: Provenance::RecoveredOcr,
+                kind: BlockKind::ListItem {
+                    ordered,
+                    spans: vec![TextSpan {
+                        text: text.to_string(),
+                        bbox,
+                        confidence: conf,
+                        provenance: Provenance::RecoveredOcr,
+                        is_handwritten: false,
+                    }],
+                },
+                lines: Vec::new(),
+            })
+        };
+
+        let mut blocks = vec![
+            mk_list(
+                0,
+                true,
+                "1. Clarifying requirements",
+                0.135,
+                0.158,
+                0.394,
+                0.178,
+            )?,
+            mk_list(
+                1,
+                true,
+                "2. Framing the problem as an ML task",
+                0.135,
+                0.180,
+                0.506,
+                0.202,
+            )?,
+            mk_list(
+                2,
+                true,
+                "7. Deployment and monitoring",
+                0.132,
+                0.295,
+                0.442,
+                0.314,
+            )?,
+            BlockIr {
+                reading_order: 3,
+                bbox: NormalizedBBox::new(0.120, 0.320, 0.945, 0.390)?,
+                confidence: conf,
+                provenance: Provenance::InferredLayout,
+                kind: BlockKind::Figure {
+                    blob_ref: "sha256:fig16flow".to_string(),
+                },
+                lines: Vec::new(),
+            },
+            mk_para(4, "Clarifying", 0.130, 0.335, 0.210, 0.355)?,
+            mk_para(5, "Requirements", 0.130, 0.358, 0.220, 0.376)?,
+            mk_list(
+                6,
+                false,
+                "• Problem as an ML Task",
+                0.240,
+                0.335,
+                0.340,
+                0.375,
+            )?,
+            mk_para(7, "Data Preparation", 0.360, 0.338, 0.455, 0.374)?,
+            mk_para(8, "Model Development", 0.475, 0.338, 0.570, 0.374)?,
+            mk_list(9, false, "• Evaluation", 0.590, 0.340, 0.680, 0.368)?,
+            mk_para(10, "Overall ML System Design", 0.700, 0.332, 0.805, 0.382)?,
+            mk_para(11, "Deployment and Monitoring", 0.830, 0.332, 0.935, 0.382)?,
+            mk_para(
+                12,
+                "Figure 1.6: ML system design steps",
+                0.382,
+                0.397,
+                0.723,
+                0.422,
+            )?,
+        ];
+
+        absorb_internal_figure_labels(&mut blocks);
+
+        let texts: Vec<String> = blocks.iter().map(extract_block_text).collect();
+        assert_eq!(
+            blocks.len(),
+            5,
+            "expected only 3 external list items + 1 Figure + 1 Caption, got: {texts:?}"
+        );
+        assert!(texts.contains(&"1. Clarifying requirements".to_string()));
+        assert!(texts.contains(&"7. Deployment and monitoring".to_string()));
+        assert!(blocks
+            .iter()
+            .any(|b| matches!(b.kind, BlockKind::Figure { .. })));
+        assert!(texts.contains(&"Figure 1.6: ML system design steps".to_string()));
+        for stray in [
+            "Clarifying",
+            "Requirements",
+            "• Problem as an ML Task",
+            "Data Preparation",
+            "Model Development",
+            "• Evaluation",
+            "Overall ML System Design",
+            "Deployment and Monitoring",
+        ] {
+            assert!(
+                !texts.iter().any(|t| t == stray),
+                "stray flowchart label {stray:?} was not absorbed: {texts:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn stage_21_2_2_figure_micro_deskew_straightens_tilted_flowchart_within_half_degree(
+    ) -> DocIntelResult<()> {
+        let cancel = CancelToken::new();
+        let limits = ResourceLimits::desktop_default();
+        // Paint an upright 5-box horizontal flowchart crop (`520x140`), tilt it by `+1.8°`,
+        // then run `restore_cropped_figure_background` and assert residual tilt `< 0.5°` + #FFFFFF bg.
+        let (w, h) = (520usize, 140usize);
+        let mut rgb = vec![248u8; w * h * 3];
+        for b in 0..5usize {
+            let bx0 = 24 + b * 96;
+            let bx1 = bx0 + 76;
+            for x in bx0..=bx1 {
+                for y in [34usize, 35, 104, 105] {
+                    let off = (y * w + x) * 3;
+                    rgb[off] = 24;
+                    rgb[off + 1] = 24;
+                    rgb[off + 2] = 28;
+                }
+            }
+            for y in 34..=105 {
+                for x in [bx0, bx0 + 1, bx1 - 1, bx1] {
+                    let off = (y * w + x) * 3;
+                    rgb[off] = 24;
+                    rgb[off + 1] = 24;
+                    rgb[off + 2] = 28;
+                }
+            }
+        }
+        let upright = ImageBuffer::new(w as u32, h as u32, PixelFormat::Rgb8, rgb, None)?;
+        let tilted = rotate_image_subpixel(&upright, 1.8, &limits, &cancel)?;
+        let restored = restore_cropped_figure_background(&tilted, &cancel)?;
+        let residual = estimate_skew_angle(
+            &restored,
+            &DeskewConfig {
+                max_abs_angle_deg: 5.0,
+                min_apply_angle_deg: 0.15,
+                analysis_max_edge_px: 384,
+            },
+            &cancel,
+        )?;
+        assert!(
+            residual.skew_angle_deg.abs() < 0.5,
+            "expected micro-deskewed figure residual < 0.5°, got {:.3}°",
+            residual.skew_angle_deg
+        );
+        // Outer corners stay clean #FFFFFF after rotation + diagram restoration.
+        assert_eq!(&restored.data[0..3], &[255, 255, 255]);
         Ok(())
     }
 }
