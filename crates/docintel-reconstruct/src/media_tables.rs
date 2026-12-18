@@ -492,98 +492,95 @@ pub fn detect_and_crop_page_diagrams_aligned(
     let mut caption_boxes: Vec<NormalizedBBox> = Vec::new();
     let mut short_label_boxes: Vec<NormalizedBBox> = Vec::new();
 
-    // First pass: collect Figure/Diagram/Chart captions and corridor ceiling blocks
-    // (normal-width prose, multi-line prose, tables, formulas, headers/footers, and sequential
-    // numbered list items `1.`, `2.`, `3.`) so we know each figure's exact hard upward ceiling
-    // `[corridor_top .. cap.y0]` (`20.1.2`).
-    let mut seq_numbered_indices: Vec<(usize, u32, NormalizedBBox)> = Vec::new();
-    for (idx, blk) in page.blocks.iter().enumerate() {
-        if matches!(blk.kind, BlockKind::Table { .. } | BlockKind::Figure { .. }) {
-            continue;
-        }
-        let crop_bbox = to_crop_box(blk.bbox);
-        let txt = extract_block_text(blk);
-        if is_figure_caption_text(&txt) {
-            continue;
-        }
-        if let Some(ord) = parse_sequential_list_ordinal(&txt) {
-            seq_numbered_indices.push((idx, ord, crop_bbox));
-        }
-    }
-    let mut confirmed_numbered_list_mask = vec![false; page.blocks.len()];
-    for &(idx, ord, _) in &seq_numbered_indices {
-        let is_ordered_block = matches!(
-            page.blocks[idx].kind,
-            BlockKind::ListItem { ordered: true, .. }
-        );
-        let has_seq_neighbor = seq_numbered_indices
-            .iter()
-            .any(|&(o_idx, o_ord, _)| o_idx != idx && ord.abs_diff(o_ord) <= 2);
-        if is_ordered_block || has_seq_neighbor {
-            confirmed_numbered_list_mask[idx] = true;
-        }
-    }
+    // First pass: walk upward from each Figure/Diagram/Chart caption `y_cap` (`25.1.1`) using
+    // line/block-level halting predicates (ignoring short isolated diagram labels `width < 0.40`
+    // or `<= 4` words without sentence punctuation; halting on full-width prose `width > 0.65`,
+    // multi-line body paragraphs, sequential numbered/bulleted lists, tables/formulas/footers,
+    // or the top page margin).
+    let (confirmed_numbered_list_mask, confirmed_bullet_list_mask) =
+        classify_sequential_corridor_lists(&page.blocks, &to_crop_box);
 
     let mut full_prose_crop_boxes: Vec<NormalizedBBox> = Vec::new();
+    let mut pure_text_line_boxes: Vec<NormalizedBBox> = Vec::new();
+    let mut is_ceiling_block = vec![false; page.blocks.len()];
     for (idx, blk) in page.blocks.iter().enumerate() {
         let crop_bbox = to_crop_box(blk.bbox);
         let txt = extract_block_text(blk);
+        if !matches!(
+            blk.kind,
+            BlockKind::Table { .. } | BlockKind::Figure { .. } | BlockKind::Formula { .. }
+        ) {
+            if blk.lines.is_empty() {
+                pure_text_line_boxes.push(crop_bbox);
+            } else {
+                for ln in &blk.lines {
+                    pure_text_line_boxes.push(to_crop_box(ln.bbox));
+                }
+            }
+        }
         if is_figure_caption_text(&txt) {
             caption_boxes.push(crop_bbox);
-        } else {
-            let line_cnt = blk.lines.len().max(1);
-            let word_cnt = txt.split_whitespace().count();
-            let is_confirmed_ceiling = matches!(
-                blk.kind,
-                BlockKind::Table { .. }
-                    | BlockKind::Formula { .. }
-                    | BlockKind::HeaderFooter { .. }
-            ) || confirmed_numbered_list_mask[idx]
-                || (crop_bbox.width() >= 0.45 && word_cnt >= 6)
-                || (line_cnt >= 2 && word_cnt >= 8);
-            if is_confirmed_ceiling {
-                full_prose_crop_boxes.push(crop_bbox);
-            }
+        } else if is_corridor_ceiling_block(
+            blk,
+            crop_bbox,
+            confirmed_numbered_list_mask[idx],
+            confirmed_bullet_list_mask[idx],
+            &to_crop_box,
+        ) {
+            is_ceiling_block[idx] = true;
+            full_prose_crop_boxes.push(crop_bbox);
         }
     }
     let caption_corridors: Vec<(f32, NormalizedBBox)> = caption_boxes
         .iter()
         .map(|cap| {
-            let top = full_prose_crop_boxes
-                .iter()
-                .filter(|pb| pb.y1 <= cap.y0 - 0.012)
-                .map(|pb| pb.y1)
-                .fold(0.03f32, f32::max);
-            (top, *cap)
+            let res = walk_upward_from_caption_corridor(
+                &page.blocks,
+                *cap,
+                &confirmed_numbered_list_mask,
+                &confirmed_bullet_list_mask,
+                &to_crop_box,
+            );
+            (res.corridor_top, *cap)
         })
         .collect();
+
+    // 25.2.1: Detect horizontally centered, wide-margin display-math bands separated from
+    // surrounding prose (`>= 1.2 * median_line_gap`), crop cleanly from `stream_a_visual`,
+    // whiten background to `#FFFFFF`, split any merged paragraph prose cleanly, and emit as
+    // `BlockKind::Figure` carrying original OCR lines for invisible `3 Tr` PDF searchability.
+    let mut preserved = extract_display_math_bands_to_figures(
+        page,
+        page_index,
+        page_image,
+        &gray,
+        paper_luma,
+        &caption_corridors,
+        &to_crop_box,
+        &to_ir_box,
+        blob_store,
+        limits,
+        cancel,
+    )?;
 
     for (idx, blk) in page.blocks.iter().enumerate() {
         let crop_bbox = to_crop_box(blk.bbox);
         all_text_boxes.push(crop_bbox);
+        if matches!(blk.kind, BlockKind::Figure { .. }) {
+            confirmed_excluded_boxes.push(crop_bbox);
+            continue;
+        }
         let txt = extract_block_text(blk);
-        if is_figure_caption_text(&txt) || confirmed_numbered_list_mask[idx] {
+        let is_ceiling = is_figure_caption_text(&txt)
+            || is_ceiling_block.get(idx).copied().unwrap_or_else(|| {
+                is_corridor_ceiling_block(blk, crop_bbox, false, false, &to_crop_box)
+            });
+        if is_ceiling {
             confirmed_excluded_boxes.push(crop_bbox);
         } else {
-            let line_cnt = blk.lines.len().max(1);
-            let word_cnt = txt.split_whitespace().count();
-            let is_tiny_corridor_list_artifact =
-                matches!(blk.kind, BlockKind::ListItem { ordered: false, .. })
-                    && word_cnt <= 5
-                    && crop_bbox.width() <= 0.28;
-            let inside_figure_corridor = caption_corridors.iter().any(|(top, cap)| {
-                crop_bbox.y0 >= *top - 0.004
-                    && crop_bbox.y1 <= cap.y0 - 0.002
-                    && line_cnt <= 2
-                    && word_cnt <= 10
-                    && (!matches!(
-                        blk.kind,
-                        BlockKind::Table { .. }
-                            | BlockKind::Formula { .. }
-                            | BlockKind::HeaderFooter { .. }
-                            | BlockKind::ListItem { .. }
-                    ) || is_tiny_corridor_list_artifact)
-            });
+            let inside_figure_corridor = caption_corridors
+                .iter()
+                .any(|(top, cap)| crop_bbox.y0 >= *top - 0.004 && crop_bbox.y1 <= cap.y0 - 0.002);
             if is_short_candidate_diagram_label(blk) || inside_figure_corridor {
                 short_label_boxes.push(crop_bbox);
             } else {
@@ -607,6 +604,25 @@ pub fn detect_and_crop_page_diagrams_aligned(
         config,
         cancel,
     )?;
+    // 25.1.2: Extract pixel-exact multi-tier graphic union (`luma < L_paper - 22`, excluding
+    // pure-text line masks outside graphic bounds) inside each `[y_ceiling..y_cap]` corridor so
+    // connected diagram tiers (e.g. Page 28 `GPU 0..2` + `Model: Layer 0..N`) unify cleanly.
+    let mut corridor_union_boxes: Vec<(NormalizedBBox, f32, NormalizedBBox)> = Vec::new();
+    for &(corridor_top, cap) in &caption_corridors {
+        if let Some(u) = extract_corridor_multitier_graphic_union(
+            page_image,
+            &gray,
+            paper_luma,
+            corridor_top,
+            cap,
+            &confirmed_excluded_boxes,
+            &pure_text_line_boxes,
+            &short_label_boxes,
+            cancel,
+        )? {
+            corridor_union_boxes.push((u, corridor_top, cap));
+        }
+    }
     if !flowchart_cluster_boxes.is_empty() {
         let mut kept_excluded = Vec::with_capacity(confirmed_excluded_boxes.len());
         for eb in confirmed_excluded_boxes {
@@ -685,9 +701,9 @@ pub fn detect_and_crop_page_diagrams_aligned(
             let px1 = ((gx + 1) * img_w / gw).max(px0 + 1).min(img_w);
             let mut dark_hits = 0usize;
             let mut total_samples = 0usize;
-            let in_caption_corridor = caption_boxes
+            let in_caption_corridor = caption_corridors
                 .iter()
-                .any(|cap| cy_norm < cap.y0 && cy_norm >= (cap.y0 - 0.45).max(0.03));
+                .any(|(top, cap)| cy_norm >= *top && cy_norm < cap.y0);
             let in_neural_visual = neural_visual_hints.iter().any(|(_, hb)| {
                 cx_norm >= hb.x0 && cx_norm <= hb.x1 && cy_norm >= hb.y0 && cy_norm <= hb.y1
             });
@@ -869,6 +885,53 @@ pub fn detect_and_crop_page_diagrams_aligned(
         }
     }
 
+    // Subsume fragmented corridor boxes inside any unified multi-tier graphic envelope (`25.1.2`)
+    // when a corridor contains graphic tiers taller/wider than a single flowchart row (`fc`),
+    // keeping `flowchart_cluster_boxes` tight bounds when they already match a single-row diagram.
+    let mut active_pre_padded_unions: Vec<NormalizedBBox> = Vec::new();
+    for &(union_box, corridor_top, cap) in &corridor_union_boxes {
+        let matched_fc = merged_boxes.iter().any(|mb| {
+            flowchart_cluster_boxes.iter().any(|fc| fc.iou(mb) >= 0.45)
+                && union_box.y0 >= fc_margin_min_y(mb, 0.015, corridor_top)
+                && (union_box.height() - mb.height()).abs() <= 0.018
+                && (union_box.width() - mb.width()).abs() <= 0.025
+        });
+        let single_enclosing_existing = {
+            let mut in_corr_count = 0usize;
+            let mut encloses = false;
+            for mb in &merged_boxes {
+                let cy = (mb.y0 + mb.y1) * 0.5;
+                let cx = (mb.x0 + mb.x1) * 0.5;
+                if cy >= corridor_top - 0.01
+                    && cy <= cap.y0 + 0.01
+                    && cx >= union_box.x0 - 0.08
+                    && cx <= union_box.x1 + 0.08
+                {
+                    in_corr_count += 1;
+                    encloses = mb.x0 <= union_box.x0 + 0.008
+                        && mb.x1 >= union_box.x1 - 0.008
+                        && mb.y0 <= union_box.y0 + 0.008
+                        && mb.y1 >= union_box.y1 - 0.008;
+                }
+            }
+            in_corr_count == 1 && encloses
+        };
+        if matched_fc || single_enclosing_existing {
+            continue;
+        }
+        merged_boxes.retain(|mb| {
+            let cy = (mb.y0 + mb.y1) * 0.5;
+            let cx = (mb.x0 + mb.x1) * 0.5;
+            let in_corr = cy >= corridor_top - 0.01
+                && cy <= cap.y0 + 0.01
+                && cx >= union_box.x0 - 0.08
+                && cx <= union_box.x1 + 0.08;
+            !in_corr
+        });
+        merged_boxes.push(union_box);
+        active_pre_padded_unions.push(union_box);
+    }
+
     // Expand any detected figure inside a `Figure X.Y` caption corridor to enclose all
     // internal corridor labels (`Books`, `GitHub`, `Internet data for chatbot`, etc.) down
     // to just above the caption so partial graphic crops never detach lower diagram labels.
@@ -1030,8 +1093,8 @@ pub fn detect_and_crop_page_diagrams_aligned(
         merged_boxes = deduped;
     }
 
-    let mut preserved = Vec::new();
-    for raw_bbox in merged_boxes.into_iter().take(config.max_figures_per_page) {
+    let remaining_figure_slots = config.max_figures_per_page.saturating_sub(preserved.len());
+    for raw_bbox in merged_boxes.into_iter().take(remaining_figure_slots) {
         cancel.check("diagram_crop_item")?;
         let is_caption_fallback = caption_fallback_boxes.contains(&raw_bbox);
         // Strictly clamp raw candidate edges out of confirmed prose/caption corridors so zero
@@ -1124,14 +1187,23 @@ pub fn detect_and_crop_page_diagrams_aligned(
             }
         }
         let trimmed_bbox = final_trimmed;
-        let pad_frac = if is_flowchart_cluster {
+        let is_pre_padded_union = active_pre_padded_unions
+            .iter()
+            .any(|ub| ub.iou(&trimmed_bbox) >= 0.85);
+        let pad_frac = if is_pre_padded_union {
+            0.0
+        } else if is_flowchart_cluster {
             (config.crop_padding_frac * 0.12).min(0.0015)
         } else if is_neural_hint {
             (config.crop_padding_frac * 0.25).min(0.003)
         } else {
             config.crop_padding_frac
         };
-        let padded_crop = pad_without_clipping(&trimmed_bbox, pad_frac, &confirmed_excluded_boxes)?;
+        let padded_crop = if pad_frac <= 0.0 {
+            trimmed_bbox
+        } else {
+            pad_without_clipping(&trimmed_bbox, pad_frac, &confirmed_excluded_boxes)?
+        };
         if is_full_page_scan_bbox(&padded_crop) {
             continue;
         }
@@ -1200,7 +1272,10 @@ pub fn normalize_document_tables(
     for page in &mut doc.pages {
         cancel.check("normalize_tables_page")?;
         for blk in &mut page.blocks {
-            let BlockKind::Table { rows, cols, cells } = &mut blk.kind else {
+            let BlockKind::Table {
+                rows, cols, cells, ..
+            } = &mut blk.kind
+            else {
                 continue;
             };
             if *rows == 0 || *cols == 0 {
@@ -1364,7 +1439,9 @@ pub fn verify_media_and_table_preservation(
                     }
                     verified_figures = verified_figures.saturating_add(1);
                 }
-                BlockKind::Table { rows, cols, cells } => {
+                BlockKind::Table {
+                    rows, cols, cells, ..
+                } => {
                     verified_tables = verified_tables.saturating_add(1);
                     for cell in cells {
                         if cell.row + cell.row_span > *rows || cell.col + cell.col_span > *cols {
@@ -1464,6 +1541,231 @@ fn parse_sequential_list_ordinal(text: &str) -> Option<u32> {
     trimmed[..digit_end].parse::<u32>().ok()
 }
 
+fn starts_with_bullet_list_marker(text: &str) -> bool {
+    let trimmed = text.trim_start();
+    trimmed.starts_with("• ") || trimmed.starts_with("- ") || trimmed.starts_with("* ")
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct CorridorWalkResult {
+    corridor_top: f32,
+    ignored_label_boxes: Vec<NormalizedBBox>,
+    halted_by_block_idx: Option<usize>,
+}
+
+fn classify_sequential_corridor_lists(
+    blocks: &[BlockIr],
+    to_crop_box: &dyn Fn(NormalizedBBox) -> NormalizedBBox,
+) -> (Vec<bool>, Vec<bool>) {
+    let mut seq_numbered_indices: Vec<(usize, u32, NormalizedBBox)> = Vec::new();
+    let mut bullet_candidates: Vec<(usize, f32, usize, f32, usize)> = Vec::new();
+
+    for (idx, blk) in blocks.iter().enumerate() {
+        if matches!(blk.kind, BlockKind::Table { .. } | BlockKind::Figure { .. }) {
+            continue;
+        }
+        let crop_bbox = to_crop_box(blk.bbox);
+        let txt = extract_block_text(blk);
+        if is_figure_caption_text(&txt) {
+            continue;
+        }
+        if let Some(ord) = parse_sequential_list_ordinal(&txt) {
+            seq_numbered_indices.push((idx, ord, crop_bbox));
+        }
+        let is_bullet_text = starts_with_bullet_list_marker(&txt)
+            || matches!(blk.kind, BlockKind::ListItem { ordered: false, .. });
+        if is_bullet_text {
+            let wc = txt.split_whitespace().count();
+            bullet_candidates.push((
+                idx,
+                crop_bbox.x0,
+                wc,
+                crop_bbox.width(),
+                blk.lines.len().max(1),
+            ));
+        }
+    }
+
+    let mut confirmed_numbered = vec![false; blocks.len()];
+    for &(idx, ord, _) in &seq_numbered_indices {
+        let is_ordered_block =
+            matches!(blocks[idx].kind, BlockKind::ListItem { ordered: true, .. });
+        let has_seq_neighbor = seq_numbered_indices
+            .iter()
+            .any(|&(o_idx, o_ord, _)| o_idx != idx && ord.abs_diff(o_ord) <= 2);
+        if is_ordered_block || has_seq_neighbor {
+            confirmed_numbered[idx] = true;
+        }
+    }
+
+    let mut confirmed_bulleted = vec![false; blocks.len()];
+    for &(idx, x0, wc, w, lc) in &bullet_candidates {
+        let has_indent_sibling = bullet_candidates
+            .iter()
+            .any(|&(o_idx, ox0, _, _, _)| o_idx != idx && (x0 - ox0).abs() <= 0.04);
+        if has_indent_sibling || w > 0.40 || (wc > 5 && w >= 0.28) || (lc >= 2 && wc >= 6) {
+            confirmed_bulleted[idx] = true;
+        }
+    }
+
+    (confirmed_numbered, confirmed_bulleted)
+}
+
+/// Evaluates whether a single non-caption OCR text line is a short isolated diagram label that
+/// upward corridor expansion MUST ignore (`25.1.1`).
+fn is_corridor_ignored_label_line(text: &str, line_width_norm: f32) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || is_figure_caption_text(trimmed) {
+        return false;
+    }
+    let wc = trimmed.split_whitespace().count();
+    let ends_sentence = trimmed.ends_with(['.', '?', '!']);
+    (line_width_norm < 0.40 || wc <= 4) && !ends_sentence
+}
+
+/// Evaluates whether a block halts upward corridor expansion from a `Figure`/`Diagram`/`Chart`
+/// caption (`25.1.1`): halts ONLY on tables/formulas/footers, sequential numbered/bulleted lists,
+/// any full-width prose line (`width_norm > 0.65`), or a genuine multi-line body paragraph.
+fn is_corridor_ceiling_block(
+    blk: &BlockIr,
+    crop_bbox: NormalizedBBox,
+    is_seq_numbered: bool,
+    is_seq_bulleted: bool,
+    to_crop_box: &dyn Fn(NormalizedBBox) -> NormalizedBBox,
+) -> bool {
+    if matches!(
+        blk.kind,
+        BlockKind::Table { .. } | BlockKind::Formula { .. } | BlockKind::HeaderFooter { .. }
+    ) || is_seq_numbered
+        || is_seq_bulleted
+    {
+        return true;
+    }
+    if matches!(blk.kind, BlockKind::Figure { .. }) {
+        return false;
+    }
+    let txt = extract_block_text(blk);
+    let trimmed = txt.trim();
+    if trimmed.is_empty() || is_figure_caption_text(trimmed) {
+        return false;
+    }
+
+    let line_entries: Vec<(NormalizedBBox, String)> = if blk.lines.is_empty() {
+        vec![(crop_bbox, trimmed.to_string())]
+    } else {
+        blk.lines
+            .iter()
+            .filter_map(|l| {
+                let lt = l
+                    .spans
+                    .iter()
+                    .map(|s| s.text.trim())
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if lt.trim().is_empty() {
+                    None
+                } else {
+                    Some((to_crop_box(l.bbox), lt))
+                }
+            })
+            .collect()
+    };
+
+    if line_entries.is_empty() {
+        return false;
+    }
+
+    let any_full_width_line = line_entries
+        .iter()
+        .any(|(lb, lt)| lb.width() > 0.65 && !lt.trim().is_empty());
+    if any_full_width_line {
+        return true;
+    }
+
+    // Multi-line body paragraph check (ignores stacked tiny diagram labels such as `Layer\n0`).
+    if line_entries.len() >= 2 {
+        let total_words: usize = line_entries
+            .iter()
+            .map(|(_, lt)| lt.split_whitespace().count())
+            .sum();
+        let all_ignored = line_entries
+            .iter()
+            .all(|(lb, lt)| is_corridor_ignored_label_line(lt, lb.width()));
+        let any_sentence_end = line_entries
+            .iter()
+            .any(|(_, lt)| lt.trim().ends_with(['.', '?', '!']));
+        let max_line_w = line_entries
+            .iter()
+            .map(|(lb, _)| lb.width())
+            .fold(0.0f32, f32::max);
+        if !all_ignored && (total_words >= 6 || any_sentence_end || max_line_w >= 0.40) {
+            return true;
+        }
+    }
+
+    false
+}
+
+/// Walks upward through OCR blocks/lines from `cap.y0` ignoring short isolated diagram labels
+/// and halting ONLY at full-width prose (`> 0.65`), multi-line body paragraphs, sequential lists,
+/// structural non-prose blocks, or the top page margin (`0.03`).
+fn walk_upward_from_caption_corridor(
+    blocks: &[BlockIr],
+    cap: NormalizedBBox,
+    confirmed_numbered: &[bool],
+    confirmed_bulleted: &[bool],
+    to_crop_box: &dyn Fn(NormalizedBBox) -> NormalizedBBox,
+) -> CorridorWalkResult {
+    let mut above: Vec<(usize, NormalizedBBox)> = blocks
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, blk)| {
+            if matches!(blk.kind, BlockKind::Figure { .. }) {
+                return None;
+            }
+            let txt = extract_block_text(blk);
+            if is_figure_caption_text(&txt) {
+                return None;
+            }
+            let cb = to_crop_box(blk.bbox);
+            if cb.y1 <= cap.y0 - 0.004 {
+                Some((idx, cb))
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    // Sort bottom-up so the walk literally proceeds upward from `cap.y0`.
+    above.sort_by(|a, b| b.1.y1.total_cmp(&a.1.y1));
+
+    let mut ignored_label_boxes = Vec::new();
+    for (idx, cb) in above {
+        let blk = &blocks[idx];
+        if is_corridor_ceiling_block(
+            blk,
+            cb,
+            confirmed_numbered.get(idx).copied().unwrap_or(false),
+            confirmed_bulleted.get(idx).copied().unwrap_or(false),
+            to_crop_box,
+        ) {
+            return CorridorWalkResult {
+                corridor_top: cb.y1.clamp(0.03, cap.y0 - 0.004),
+                ignored_label_boxes,
+                halted_by_block_idx: Some(idx),
+            };
+        }
+        ignored_label_boxes.push(cb);
+    }
+
+    CorridorWalkResult {
+        corridor_top: 0.03,
+        ignored_label_boxes,
+        halted_by_block_idx: None,
+    }
+}
+
 fn count_non_text_ink_in_box(
     grid: &[bool],
     all_text_mask: &[bool],
@@ -1524,7 +1826,7 @@ fn detect_box_and_arrow_flowcharts_above_captions(
     let mut out = Vec::new();
     for &(corridor_top, cap) in caption_corridors {
         cancel.check("flowchart_box_arrow_scan")?;
-        let y0_norm = corridor_top.max(cap.y0 - 0.58).max(0.03);
+        let y0_norm = corridor_top.max(0.03);
         let y1_norm = (cap.y0 - 0.002).min(0.97);
         if y1_norm <= y0_norm + 0.025 {
             continue;
@@ -1834,6 +2136,814 @@ fn detect_box_and_arrow_flowcharts_above_captions(
         }
     }
     Ok(out)
+}
+
+fn fc_margin_min_y(mb: &NormalizedBBox, tol: f32, corridor_top: f32) -> f32 {
+    (mb.y0 - tol).max(corridor_top)
+}
+
+/// Extracts the unified pixel-exact bounding box of all connected graphic components (boxes,
+/// arrows, connector lines, arcs) inside `[corridor_top..cap.y0]` on `stream_a_visual` (`25.1.2`):
+/// binarizes non-background ink (`luma < L_paper - 22`), excludes pure-text line masks that lie
+/// outside graphic bounds, unions internal labels overlapping the graphic vertical span, and
+/// pads by exact `6 px` clamped inside the corridor and page margins.
+#[allow(clippy::too_many_arguments)]
+fn extract_corridor_multitier_graphic_union(
+    page_image: &ImageBuffer,
+    gray: &[u8],
+    paper_luma: u8,
+    corridor_top: f32,
+    cap: NormalizedBBox,
+    confirmed_excluded: &[NormalizedBBox],
+    pure_text_line_boxes: &[NormalizedBBox],
+    short_label_boxes: &[NormalizedBBox],
+    cancel: &CancelToken,
+) -> DocIntelResult<Option<NormalizedBBox>> {
+    let img_w = page_image.width as usize;
+    let img_h = page_image.height as usize;
+    if img_w < 32 || img_h < 32 || gray.len() < img_w * img_h {
+        return Ok(None);
+    }
+
+    let margin_x0 = (img_w * 2 / 100).max(1);
+    let margin_x1 = img_w.saturating_sub(margin_x0);
+    let y0_px = ((corridor_top + 0.001) * img_h as f32)
+        .floor()
+        .clamp(0.0, (img_h - 1) as f32) as usize;
+    let y1_px = ((cap.y0 - 0.002) * img_h as f32)
+        .ceil()
+        .clamp(y0_px as f32 + 1.0, img_h as f32) as usize;
+    if margin_x1 <= margin_x0 + 16 || y1_px <= y0_px + 12 {
+        return Ok(None);
+    }
+
+    let stride = if img_w > 1800 { 2 } else { 1 };
+    let bw = (margin_x1 - margin_x0).div_ceil(stride);
+    let bh = (y1_px - y0_px).div_ceil(stride);
+    if bw < 8 || bh < 6 {
+        return Ok(None);
+    }
+
+    let ink_thresh = paper_luma.saturating_sub(22);
+    let ch = page_image.format.channels();
+    let has_color = matches!(page_image.format, PixelFormat::Rgb8 | PixelFormat::Rgba8);
+
+    let mut ink = vec![false; bw * bh];
+    let mut text_mask = vec![false; bw * bh];
+
+    for by in 0..bh {
+        if by % 128 == 0 {
+            cancel.check("corridor_union_scan")?;
+        }
+        let py_start = y0_px + by * stride;
+        let py_end = (py_start + stride).min(y1_px);
+        let cy_norm = (py_start as f32 + 0.5 * stride as f32) / img_h as f32;
+        for bx in 0..bw {
+            let px_start = margin_x0 + bx * stride;
+            let px_end = (px_start + stride).min(margin_x1);
+            let cx_norm = (px_start as f32 + 0.5 * stride as f32) / img_w as f32;
+
+            if is_inside_excluded(cx_norm, cy_norm, confirmed_excluded, 0.002) {
+                continue;
+            }
+            let idx = by * bw + bx;
+            if is_inside_excluded(cx_norm, cy_norm, pure_text_line_boxes, 0.001) {
+                text_mask[idx] = true;
+            }
+
+            'px_scan: for py in py_start..py_end {
+                let row = py * img_w;
+                for px in px_start..px_end {
+                    let pidx = row + px;
+                    let is_dark = gray[pidx] < ink_thresh;
+                    let is_chrom = if has_color {
+                        let c = pidx * ch;
+                        let r = page_image.data[c];
+                        let g = page_image.data[c + 1];
+                        let b = page_image.data[c + 2];
+                        let cmax = r.max(g).max(b);
+                        let cmin = r.min(g).min(b);
+                        cmax.saturating_sub(cmin) >= 24 && cmin < 244
+                    } else {
+                        false
+                    };
+                    if is_dark || is_chrom {
+                        ink[idx] = true;
+                        break 'px_scan;
+                    }
+                }
+            }
+        }
+    }
+
+    // Bridge 1-cell anti-aliased gaps on graphic strokes outside pure-text boxes.
+    let mut closed = ink.clone();
+    for by in 1..bh.saturating_sub(1) {
+        for bx in 1..bw.saturating_sub(1) {
+            let idx = by * bw + bx;
+            if !ink[idx]
+                && !text_mask[idx]
+                && ((ink[idx - 1] && ink[idx + 1]) || (ink[idx - bw] && ink[idx + bw]))
+            {
+                closed[idx] = true;
+            }
+        }
+    }
+
+    let mut visited = vec![false; bw * bh];
+    let mut gx0 = usize::MAX;
+    let mut gy0 = usize::MAX;
+    let mut gx1 = 0usize;
+    let mut gy1 = 0usize;
+    let mut found_any = false;
+
+    for sy in 0..bh {
+        for sx in 0..bw {
+            let start = sy * bw + sx;
+            if !closed[start] || visited[start] {
+                continue;
+            }
+            visited[start] = true;
+            let mut q = VecDeque::new();
+            q.push_back((sx, sy));
+
+            let mut cx0 = sx;
+            let mut cy0 = sy;
+            let mut cx1 = sx;
+            let mut cy1 = sy;
+            let mut total_px = 0usize;
+            let mut non_text_px = 0usize;
+
+            while let Some((x, y)) = q.pop_front() {
+                cx0 = cx0.min(x);
+                cy0 = cy0.min(y);
+                cx1 = cx1.max(x);
+                cy1 = cy1.max(y);
+                let idx = y * bw + x;
+                total_px += 1;
+                if !text_mask[idx] {
+                    non_text_px += 1;
+                }
+                for ny in y.saturating_sub(1)..=(y + 1).min(bh - 1) {
+                    for nx in x.saturating_sub(1)..=(x + 1).min(bw - 1) {
+                        let nidx = ny * bw + nx;
+                        if closed[nidx] && !visited[nidx] {
+                            visited[nidx] = true;
+                            q.push_back((nx, ny));
+                        }
+                    }
+                }
+            }
+
+            let cw_px = (cx1 - cx0 + 1) * stride;
+            let ch_px = (cy1 - cy0 + 1) * stride;
+            if total_px < 10 || (cw_px < 8 && ch_px < 8) {
+                continue;
+            }
+            // Reject outer vertical scan-border slivers glued to corridor sides.
+            if (cx0 == 0 || cx1 + 1 == bw) && cw_px < 12 && ch_px > 60 {
+                continue;
+            }
+            // Keep components carrying genuine graphic strokes (boxes, arrows, lines, arcs) and
+            // exclude pure-text line masks lying outside graphic bounds (`non_text_px < 8`).
+            let is_graphic_comp = non_text_px >= 8
+                && (non_text_px * 100 >= total_px * 25 || cw_px >= 14 || ch_px >= 14);
+            if !is_graphic_comp {
+                continue;
+            }
+
+            let px0 = margin_x0 + cx0 * stride;
+            let py0 = y0_px + cy0 * stride;
+            let px1 = (margin_x0 + (cx1 + 1) * stride).min(margin_x1);
+            let py1 = (y0_px + (cy1 + 1) * stride).min(y1_px);
+            gx0 = gx0.min(px0);
+            gy0 = gy0.min(py0);
+            gx1 = gx1.max(px1);
+            gy1 = gy1.max(py1);
+            found_any = true;
+        }
+    }
+
+    if !found_any || gx1 <= gx0 + 16 || gy1 <= gy0 + 12 {
+        return Ok(None);
+    }
+
+    // Union any internal diagram labels whose vertical range lies inside the graphic span.
+    let gfx_norm_x0 = gx0 as f32 / img_w as f32;
+    let gfx_norm_y0 = gy0 as f32 / img_h as f32;
+    let gfx_norm_x1 = gx1 as f32 / img_w as f32;
+    let gfx_norm_y1 = gy1 as f32 / img_h as f32;
+    let mut ux0 = gx0;
+    let mut uy0 = gy0;
+    let mut ux1 = gx1;
+    let mut uy1 = gy1;
+
+    for lb in short_label_boxes {
+        if lb.y0 < corridor_top - 0.004 || lb.y1 > cap.y0 - 0.002 {
+            continue;
+        }
+        let lb_yc = (lb.y0 + lb.y1) * 0.5;
+        let v_overlap = (lb_yc >= gfx_norm_y0 - 0.006 && lb_yc <= gfx_norm_y1 + 0.006)
+            || (lb.y1.min(gfx_norm_y1) > lb.y0.max(gfx_norm_y0));
+        let h_near = lb.x1 >= gfx_norm_x0 - 0.12 && lb.x0 <= gfx_norm_x1 + 0.12;
+        if v_overlap && h_near {
+            ux0 = ux0.min(((lb.x0 * img_w as f32).floor() as usize).max(margin_x0));
+            uy0 = uy0.min(((lb.y0 * img_h as f32).floor() as usize).max(y0_px));
+            ux1 = ux1.max(((lb.x1 * img_w as f32).ceil() as usize).min(margin_x1));
+            uy1 = uy1.max(((lb.y1 * img_h as f32).ceil() as usize).min(y1_px));
+        }
+    }
+
+    // Pad by exact `6 px` clamped inside `[margin_x0..margin_x1, y0_px..y1_px]`.
+    let px0 = ux0.saturating_sub(6).max(margin_x0);
+    let py0 = uy0.saturating_sub(6).max(y0_px);
+    let px1 = (ux1 + 6).min(margin_x1);
+    let py1 = (uy1 + 6).min(y1_px);
+
+    let union_box = NormalizedBBox::new(
+        (px0 as f32 / img_w as f32).clamp(0.0, 0.999),
+        (py0 as f32 / img_h as f32).clamp(0.0, 0.999),
+        (px1 as f32 / img_w as f32).clamp(0.001, 1.0),
+        (py1 as f32 / img_h as f32).clamp(0.001, 1.0),
+    )?;
+    if is_full_page_scan_bbox(&union_box) {
+        return Ok(None);
+    }
+    Ok(Some(union_box))
+}
+
+#[derive(Clone)]
+struct DisplayMathLineRef {
+    blk_idx: usize,
+    line_idx: usize,
+    crop_bbox: NormalizedBBox,
+    line: docintel_types::ir::TextLine,
+    text: String,
+    is_formula_block: bool,
+    eligible_for_display_math: bool,
+}
+
+fn line_is_wide_margin_centered_math_member(crop_bbox: NormalizedBBox, text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || is_figure_caption_text(trimmed) {
+        return false;
+    }
+    let cx = (crop_bbox.x0 + crop_bbox.x1) * 0.5;
+    crop_bbox.x0 > 0.14 && crop_bbox.x1 < 0.86 && (cx - 0.5).abs() < 0.14
+}
+
+fn is_non_prose_math_call(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    for (idx, &b) in bytes.iter().enumerate() {
+        if b != b'(' && b != b'[' {
+            continue;
+        }
+        let close = if b == b'(' { b')' } else { b']' };
+        let Some(rel_end) = bytes[idx + 1..].iter().position(|&c| c == close) else {
+            continue;
+        };
+        let inside = text[idx + 1..idx + 1 + rel_end].trim();
+        if inside.is_empty() {
+            continue;
+        }
+        let lower_in = inside.to_ascii_lowercase();
+        if matches!(
+            lower_in.as_str(),
+            "opt." | "opt" | "pp" | "tp" | "ctr" | "inter-layer" | "intra-layer"
+        ) || (inside.len() <= 4 && inside.chars().all(|c| c.is_ascii_digit()))
+        {
+            continue;
+        }
+        let has_comma_vars = inside.contains(',')
+            && inside
+                .split(',')
+                .all(|seg| !seg.trim().is_empty() && seg.split_whitespace().count() <= 3);
+        let has_math_inner = inside.chars().any(|c| {
+            matches!(
+                c,
+                '=' | '+' | '-' | '*' | '/' | '^' | '_' | '|' | '<' | '>' | '√' | '∑' | '∫'
+            )
+        });
+        let preceded_by_ident =
+            idx > 0 && bytes[idx - 1].is_ascii_alphanumeric() && !inside.ends_with('.');
+        if has_comma_vars || has_math_inner || (preceded_by_ident && inside.len() <= 16) {
+            return true;
+        }
+    }
+    false
+}
+
+fn cluster_matches_display_math(
+    cluster: &[&DisplayMathLineRef],
+    gap_above: Option<f32>,
+    gap_below: Option<f32>,
+    min_sep_gap: f32,
+) -> bool {
+    if cluster.is_empty() {
+        return false;
+    }
+    if let Some(ga) = gap_above {
+        if ga < min_sep_gap {
+            return false;
+        }
+    }
+    if let Some(gb) = gap_below {
+        if gb < min_sep_gap {
+            return false;
+        }
+    }
+
+    let mut ux0 = 1.0f32;
+    let mut uy0 = 1.0f32;
+    let mut ux1 = 0.0f32;
+    let mut uy1 = 0.0f32;
+    let mut parts = Vec::with_capacity(cluster.len());
+    for item in cluster {
+        ux0 = ux0.min(item.crop_bbox.x0);
+        uy0 = uy0.min(item.crop_bbox.y0);
+        ux1 = ux1.max(item.crop_bbox.x1);
+        uy1 = uy1.max(item.crop_bbox.y1);
+        parts.push(item.text.trim());
+    }
+
+    let center_x = (ux0 + ux1) * 0.5;
+    if (center_x - 0.5).abs() >= 0.12 || ux0 <= 0.14 || ux1 >= 0.86 {
+        return false;
+    }
+
+    let joined = parts.join(" ");
+    let word_count = joined.split_whitespace().count();
+    if word_count == 0 || word_count > 12 {
+        return false;
+    }
+    if cluster.iter().all(|m| m.is_formula_block) {
+        return true;
+    }
+
+    let has_math_op = joined.chars().any(|c| {
+        matches!(
+            c,
+            '=' | '∑'
+                | '∫'
+                | '√'
+                | '≈'
+                | '≠'
+                | '≤'
+                | '≥'
+                | '×'
+                | '÷'
+                | '±'
+                | '→'
+                | '↔'
+                | '∏'
+                | '∂'
+                | '∇'
+                | '∈'
+                | '∀'
+                | '∃'
+        )
+    });
+    let has_stacked_frac_pair = cluster.len() >= 2
+        && cluster.windows(2).any(|pair| {
+            let a = &pair[0];
+            let b = &pair[1];
+            let a_w = a.crop_bbox.width();
+            let b_w = b.crop_bbox.width();
+            let narrow_sub = a_w.min(b_w) <= 0.36;
+            let h_overlap = a.crop_bbox.x1.min(b.crop_bbox.x1) > a.crop_bbox.x0.max(b.crop_bbox.x0);
+            narrow_sub && h_overlap
+        })
+        && (has_math_op || joined.contains('/') || joined.contains('^') || joined.contains('('));
+    let has_math_call = is_non_prose_math_call(&joined);
+
+    if !has_math_op && !has_stacked_frac_pair && !has_math_call {
+        return false;
+    }
+
+    let prose_stopwords = [
+        "the", "is", "are", "was", "were", "this", "that", "with", "from", "for", "and", "can",
+        "will", "which", "into", "here", "these", "those", "because", "between",
+    ];
+    let stop_hits = joined
+        .split_whitespace()
+        .filter(|w| {
+            let clean: String = w
+                .chars()
+                .filter(|c| c.is_ascii_alphabetic())
+                .collect::<String>()
+                .to_ascii_lowercase();
+            prose_stopwords.contains(&clean.as_str())
+        })
+        .count();
+    if stop_hits >= 3 && !has_math_op {
+        return false;
+    }
+    if joined.ends_with(':') && !has_math_op {
+        return false;
+    }
+    if joined.ends_with('.') && !has_math_op && !has_stacked_frac_pair {
+        return false;
+    }
+
+    true
+}
+
+fn refine_display_math_ink_bounds(
+    page_image: &ImageBuffer,
+    gray: &[u8],
+    paper_luma: u8,
+    cluster_crop: NormalizedBBox,
+    y_floor: f32,
+    y_ceil: f32,
+) -> DocIntelResult<Option<NormalizedBBox>> {
+    let img_w = page_image.width as usize;
+    let img_h = page_image.height as usize;
+    if img_w < 32 || img_h < 32 || gray.len() < img_w * img_h {
+        return Ok(None);
+    }
+
+    let sx0 = (((cluster_crop.x0 - 0.04).max(0.12)) * img_w as f32).floor() as usize;
+    let sx1 = (((cluster_crop.x1 + 0.04).min(0.88)) * img_w as f32).ceil() as usize;
+    let safe_y0 = (cluster_crop.y0 - 0.015).max(y_floor + 0.002);
+    let safe_y1 = (cluster_crop.y1 + 0.015).min(y_ceil - 0.002);
+    let sy0 = ((safe_y0.clamp(0.0, 0.995)) * img_h as f32).floor() as usize;
+    let sy1 = ((safe_y1.clamp(safe_y0 + 0.004, 1.0)) * img_h as f32).ceil() as usize;
+    if sx1 <= sx0 + 8 || sy1 <= sy0 + 4 {
+        return Ok(None);
+    }
+
+    let ink_thresh = paper_luma.saturating_sub(22);
+    let ch = page_image.format.channels();
+    let has_color = matches!(page_image.format, PixelFormat::Rgb8 | PixelFormat::Rgba8);
+
+    let mut min_x = usize::MAX;
+    let mut min_y = usize::MAX;
+    let mut max_x = 0usize;
+    let mut max_y = 0usize;
+    let mut hits = 0usize;
+
+    for py in sy0..sy1 {
+        let row = py * img_w;
+        for px in sx0..sx1 {
+            let pidx = row + px;
+            let is_dark = gray[pidx] < ink_thresh;
+            let is_chrom = if has_color {
+                let c = pidx * ch;
+                let r = page_image.data[c];
+                let g = page_image.data[c + 1];
+                let b = page_image.data[c + 2];
+                let cmax = r.max(g).max(b);
+                let cmin = r.min(g).min(b);
+                cmax.saturating_sub(cmin) >= 24 && cmin < 244
+            } else {
+                false
+            };
+            if is_dark || is_chrom {
+                min_x = min_x.min(px);
+                min_y = min_y.min(py);
+                max_x = max_x.max(px);
+                max_y = max_y.max(py);
+                hits += 1;
+            }
+        }
+    }
+
+    if hits < 12 || max_x <= min_x + 8 || max_y <= min_y + 4 {
+        return Ok(None);
+    }
+
+    let min_allowed_y = (y_floor * img_h as f32).ceil() as usize;
+    let max_allowed_y = ((y_ceil * img_h as f32).floor() as usize).min(img_h);
+    let px0 = min_x
+        .saturating_sub(5)
+        .max((cluster_crop.x0 * img_w as f32).floor() as usize)
+        .min(min_x.saturating_sub(5))
+        .max(1);
+    let px1 = (max_x + 6).min(img_w);
+    let py0 = min_y.saturating_sub(4).max(min_allowed_y);
+    let py1 = (max_y + 5).min(max_allowed_y);
+    if px1 <= px0 + 8 || py1 <= py0 + 4 {
+        return Ok(None);
+    }
+
+    Ok(Some(NormalizedBBox::new(
+        (px0 as f32 / img_w as f32).clamp(0.0, 0.999),
+        (py0 as f32 / img_h as f32).clamp(0.0, 0.999),
+        (px1 as f32 / img_w as f32).clamp(0.001, 1.0),
+        (py1 as f32 / img_h as f32).clamp(0.001, 1.0),
+    )?))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn extract_display_math_bands_to_figures(
+    page: &mut docintel_types::ir::PageIr,
+    page_index: PageIndex,
+    page_image: &ImageBuffer,
+    gray: &[u8],
+    paper_luma: u8,
+    caption_corridors: &[(f32, NormalizedBBox)],
+    to_crop_box: &dyn Fn(NormalizedBBox) -> NormalizedBBox,
+    to_ir_box: &dyn Fn(NormalizedBBox) -> NormalizedBBox,
+    blob_store: &BlobStore,
+    limits: &ResourceLimits,
+    cancel: &CancelToken,
+) -> DocIntelResult<Vec<PreservedFigure>> {
+    use docintel_types::ir::TextSpan;
+
+    let mut all_lines: Vec<DisplayMathLineRef> = Vec::new();
+    for (blk_idx, blk) in page.blocks.iter().enumerate() {
+        let is_eligible_kind = matches!(
+            blk.kind,
+            BlockKind::Paragraph { .. } | BlockKind::Formula { .. }
+        ) && blk.provenance != Provenance::RecoveredDirect;
+        let is_context_line_kind = matches!(
+            blk.kind,
+            BlockKind::Paragraph { .. }
+                | BlockKind::Formula { .. }
+                | BlockKind::Heading { .. }
+                | BlockKind::ListItem { .. }
+        );
+        if !is_context_line_kind {
+            continue;
+        }
+        let blk_txt = extract_block_text(blk);
+        let is_caption = is_figure_caption_text(&blk_txt);
+
+        if !blk.lines.is_empty() {
+            for (li, tl) in blk.lines.iter().enumerate() {
+                let txt = tl.plain_text();
+                if txt.trim().is_empty() {
+                    continue;
+                }
+                let crop_b = to_crop_box(tl.bbox);
+                let in_fig_corridor = caption_corridors
+                    .iter()
+                    .any(|(top, cap)| crop_b.y0 >= *top - 0.004 && crop_b.y1 <= cap.y0 - 0.002);
+                all_lines.push(DisplayMathLineRef {
+                    blk_idx,
+                    line_idx: li,
+                    crop_bbox: crop_b,
+                    line: tl.clone(),
+                    text: txt,
+                    is_formula_block: matches!(blk.kind, BlockKind::Formula { .. }),
+                    eligible_for_display_math: is_eligible_kind && !is_caption && !in_fig_corridor,
+                });
+            }
+        } else if !blk_txt.trim().is_empty() {
+            let crop_b = to_crop_box(blk.bbox);
+            let in_fig_corridor = caption_corridors
+                .iter()
+                .any(|(top, cap)| crop_b.y0 >= *top - 0.004 && crop_b.y1 <= cap.y0 - 0.002);
+            let spans = match &blk.kind {
+                BlockKind::Paragraph { spans }
+                | BlockKind::Heading { spans, .. }
+                | BlockKind::ListItem { spans, .. } => spans.clone(),
+                BlockKind::Formula { latex } => vec![TextSpan {
+                    text: latex.clone(),
+                    bbox: blk.bbox,
+                    confidence: blk.confidence,
+                    provenance: blk.provenance,
+                    is_handwritten: false,
+                }],
+                _ => Vec::new(),
+            };
+            if !spans.is_empty() {
+                let tl = docintel_types::ir::TextLine::new(
+                    blk.bbox,
+                    blk.reading_order,
+                    blk.confidence,
+                    spans,
+                );
+                all_lines.push(DisplayMathLineRef {
+                    blk_idx,
+                    line_idx: 0,
+                    crop_bbox: crop_b,
+                    line: tl,
+                    text: blk_txt,
+                    is_formula_block: matches!(blk.kind, BlockKind::Formula { .. }),
+                    eligible_for_display_math: is_eligible_kind && !is_caption && !in_fig_corridor,
+                });
+            }
+        }
+    }
+
+    if all_lines.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    all_lines.sort_by(|a, b| {
+        a.crop_bbox
+            .y0
+            .total_cmp(&b.crop_bbox.y0)
+            .then_with(|| a.crop_bbox.x0.total_cmp(&b.crop_bbox.x0))
+    });
+
+    let mut gaps: Vec<f32> = Vec::new();
+    for pair in all_lines.windows(2) {
+        let g = pair[1].crop_bbox.y0 - pair[0].crop_bbox.y1;
+        if g > 0.0005 && g < 0.045 {
+            gaps.push(g);
+        }
+    }
+    let median_line_gap = if gaps.is_empty() {
+        0.008
+    } else {
+        gaps.sort_by(f32::total_cmp);
+        gaps[(gaps.len() - 1) / 2].clamp(0.004, 0.025)
+    };
+    let min_sep_gap = median_line_gap * 1.2;
+    let max_internal_stack_gap = (median_line_gap * 1.15).max(0.004);
+
+    let mut removed_block_lines: std::collections::HashMap<usize, Vec<usize>> =
+        std::collections::HashMap::new();
+    let mut emitted_figures: Vec<BlockIr> = Vec::new();
+    let mut preserved: Vec<PreservedFigure> = Vec::new();
+
+    let n = all_lines.len();
+    let mut i = 0usize;
+    while i < n {
+        cancel.check("display_math_scan")?;
+        let item = &all_lines[i];
+        if !item.eligible_for_display_math
+            || !line_is_wide_margin_centered_math_member(item.crop_bbox, &item.text)
+        {
+            i += 1;
+            continue;
+        }
+
+        let mut j = i;
+        while j + 1 < n {
+            let next = &all_lines[j + 1];
+            let v_gap = next.crop_bbox.y0 - all_lines[j].crop_bbox.y1;
+            if next.eligible_for_display_math
+                && v_gap <= max_internal_stack_gap
+                && line_is_wide_margin_centered_math_member(next.crop_bbox, &next.text)
+            {
+                j += 1;
+            } else {
+                break;
+            }
+        }
+
+        let cluster: Vec<&DisplayMathLineRef> = all_lines[i..=j].iter().collect();
+        let uy0 = cluster
+            .iter()
+            .map(|c| c.crop_bbox.y0)
+            .fold(1.0f32, f32::min);
+        let uy1 = cluster
+            .iter()
+            .map(|c| c.crop_bbox.y1)
+            .fold(0.0f32, f32::max);
+
+        let prev_line = all_lines[..i]
+            .iter()
+            .rfind(|prev| prev.crop_bbox.y1 <= uy0 + 0.002);
+        let next_line = all_lines[(j + 1)..]
+            .iter()
+            .find(|nxt| nxt.crop_bbox.y0 >= uy1 - 0.002);
+
+        let gap_above = prev_line.map(|p| uy0 - p.crop_bbox.y1);
+        let gap_below = next_line.map(|nx| nx.crop_bbox.y0 - uy1);
+
+        if cluster_matches_display_math(&cluster, gap_above, gap_below, min_sep_gap) {
+            let mut ux0 = 1.0f32;
+            let mut ux1 = 0.0f32;
+            for c in &cluster {
+                ux0 = ux0.min(c.crop_bbox.x0);
+                ux1 = ux1.max(c.crop_bbox.x1);
+            }
+            let cluster_crop = NormalizedBBox::new(ux0, uy0, ux1, uy1)?;
+            let y_floor = prev_line.map(|p| p.crop_bbox.y1).unwrap_or(0.02).max(0.02);
+            let y_ceil = next_line
+                .map(|nx| nx.crop_bbox.y0)
+                .unwrap_or(0.98)
+                .min(0.98);
+
+            let crop_box = refine_display_math_ink_bounds(
+                page_image,
+                gray,
+                paper_luma,
+                cluster_crop,
+                y_floor,
+                y_ceil,
+            )?
+            .unwrap_or(cluster_crop);
+
+            let cropped = crop_image_to_bounds(page_image, &crop_box, cancel)?;
+            let whitened =
+                restore_diagram_figure(&cropped, &DiagramRestorationConfig::default(), cancel)?
+                    .image;
+            let png_bytes = encode_image_bytes(&whitened, ImageFormatKind::Png, 95)?;
+            let stored = blob_store.put_bytes(&png_bytes, limits)?;
+            let canonical_ref = format!("sha256:{}", stored.sha256);
+
+            let ir_bbox = to_ir_box(crop_box);
+            let mean_conf = {
+                let sum: f32 = cluster.iter().map(|c| c.line.confidence.value()).sum();
+                Confidence::new((sum / cluster.len() as f32).clamp(0.1, 0.99))?
+            };
+            let ir_lines: Vec<docintel_types::ir::TextLine> =
+                cluster.iter().map(|c| c.line.clone()).collect();
+
+            emitted_figures.push(BlockIr {
+                reading_order: 0,
+                bbox: ir_bbox,
+                confidence: mean_conf,
+                provenance: Provenance::InferredLayout,
+                kind: BlockKind::Figure {
+                    blob_ref: canonical_ref.clone(),
+                },
+                lines: ir_lines,
+            });
+            preserved.push(PreservedFigure {
+                blob_ref: canonical_ref,
+                sha256: stored.sha256,
+                mime_type: "image/png".to_string(),
+                page_index,
+                bbox: ir_bbox,
+                width_px: whitened.width,
+                height_px: whitened.height,
+                cropped_diagram: true,
+                provenance: Provenance::InferredLayout,
+                confidence: mean_conf,
+            });
+
+            for c in &cluster {
+                removed_block_lines
+                    .entry(c.blk_idx)
+                    .or_default()
+                    .push(c.line_idx);
+            }
+            i = j + 1;
+        } else {
+            i += 1;
+        }
+    }
+
+    if emitted_figures.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    // Rewrite blocks: remove full math blocks cleanly, and split any Paragraph that contained
+    // both display-math lines and prose lines into clean separated prose blocks.
+    let mut updated_blocks: Vec<BlockIr> =
+        Vec::with_capacity(page.blocks.len() + emitted_figures.len());
+    for (blk_idx, blk) in page.blocks.iter().enumerate() {
+        let Some(removed_indices) = removed_block_lines.get(&blk_idx) else {
+            updated_blocks.push(blk.clone());
+            continue;
+        };
+        if matches!(blk.kind, BlockKind::Formula { .. }) || blk.lines.is_empty() {
+            continue;
+        }
+
+        let mut cur_group: Vec<docintel_types::ir::TextLine> = Vec::new();
+        let flush_group = |grp: &mut Vec<docintel_types::ir::TextLine>, out: &mut Vec<BlockIr>| {
+            if grp.is_empty() {
+                return;
+            }
+            let lines_out = std::mem::take(grp);
+            let mut spans_out: Vec<TextSpan> = Vec::new();
+            let mut bx0 = 1.0f32;
+            let mut by0 = 1.0f32;
+            let mut bx1 = 0.0f32;
+            let mut by1 = 0.0f32;
+            for tl in &lines_out {
+                bx0 = bx0.min(tl.bbox.x0);
+                by0 = by0.min(tl.bbox.y0);
+                bx1 = bx1.max(tl.bbox.x1);
+                by1 = by1.max(tl.bbox.y1);
+                spans_out.extend(tl.spans.iter().cloned());
+            }
+            if spans_out.is_empty() || bx1 <= bx0 || by1 <= by0 {
+                return;
+            }
+            if let Ok(new_bbox) = NormalizedBBox::new(bx0, by0, bx1, by1) {
+                out.push(BlockIr {
+                    reading_order: blk.reading_order,
+                    bbox: new_bbox,
+                    confidence: blk.confidence,
+                    provenance: blk.provenance,
+                    kind: BlockKind::Paragraph { spans: spans_out },
+                    lines: lines_out,
+                });
+            }
+        };
+
+        for (li, tl) in blk.lines.iter().enumerate() {
+            if removed_indices.contains(&li) {
+                flush_group(&mut cur_group, &mut updated_blocks);
+            } else {
+                cur_group.push(tl.clone());
+            }
+        }
+        flush_group(&mut cur_group, &mut updated_blocks);
+    }
+
+    updated_blocks.extend(emitted_figures);
+    sort_and_index_blocks(&mut updated_blocks);
+    page.blocks = updated_blocks;
+    Ok(preserved)
 }
 
 fn is_bordered_rect_cells(
@@ -2614,6 +3724,10 @@ mod tests {
                     kind: BlockKind::Table {
                         rows: 2,
                         cols: 3,
+                        has_explicit_borders: false,
+                        header_fill_rgb: None,
+                        row_y: Vec::new(),
+                        col_x: Vec::new(),
                         cells: vec![
                             TableCell {
                                 row: 0,
@@ -3681,6 +4795,10 @@ mod tests {
                         kind: BlockKind::Table {
                             rows: 3,
                             cols: 4,
+                            has_explicit_borders: false,
+                            header_fill_rgb: None,
+                            row_y: Vec::new(),
+                            col_x: Vec::new(),
                             cells: vec![TableCell {
                                 row: 0,
                                 col: 0,
@@ -4277,6 +5395,454 @@ mod tests {
         );
         // Outer corners stay clean #FFFFFF after rotation + diagram restoration.
         assert_eq!(&restored.data[0..3], &[255, 255, 255]);
+        Ok(())
+    }
+
+    #[test]
+    fn stage_25_1_1_page28_upward_corridor_passes_diagram_labels_and_halts_below_prose(
+    ) -> DocIntelResult<()> {
+        let conf = Confidence::new(0.95)?;
+        let mk_span = |t: &str, x0: f32, y0: f32, x1: f32, y1: f32| -> DocIntelResult<TextSpan> {
+            Ok(TextSpan {
+                text: t.to_string(),
+                bbox: NormalizedBBox::new(x0, y0, x1, y1)?,
+                confidence: conf,
+                provenance: Provenance::RecoveredOcr,
+                is_handwritten: false,
+            })
+        };
+        let mk_para =
+            |ord: u32, lines_spec: &[(&str, f32, f32, f32, f32)]| -> DocIntelResult<BlockIr> {
+                let mut x0 = 1.0f32;
+                let mut y0 = 1.0f32;
+                let mut x1 = 0.0f32;
+                let mut y1 = 0.0f32;
+                let mut spans = Vec::new();
+                let mut lines = Vec::new();
+                for &(lt, lx0, ly0, lx1, ly1) in lines_spec {
+                    x0 = x0.min(lx0);
+                    y0 = y0.min(ly0);
+                    x1 = x1.max(lx1);
+                    y1 = y1.max(ly1);
+                    let sp = mk_span(lt, lx0, ly0, lx1, ly1)?;
+                    spans.push(sp.clone());
+                    lines.push(docintel_types::ir::TextLine {
+                        spans: vec![sp],
+                        bbox: NormalizedBBox::new(lx0, ly0, lx1, ly1)?,
+                        baseline_y: ly1,
+                        indent_x0: lx0,
+                        reading_order: ord,
+                        confidence: conf,
+                    });
+                }
+                Ok(BlockIr {
+                    reading_order: ord,
+                    bbox: NormalizedBBox::new(x0, y0, x1, y1)?,
+                    confidence: conf,
+                    provenance: Provenance::RecoveredOcr,
+                    kind: BlockKind::Paragraph { spans },
+                    lines,
+                })
+            };
+
+        // Page 28 layout:
+        // - Top heading & prose & bullets (`y = 0.08..0.32`)
+        // - Multi-line body paragraph `"Pipeline parallelism (PP): ..."` ending at `y1 = 0.435`
+        // - Tier 1 internal diagram labels (`Layer 0..5`, `forward`, `backward`, `GPU 0..2`)
+        // - Tier 2 internal diagram labels (`Layer 0..N`, `Model`)
+        // - Caption `"Figure 1.22: Splitting model layers across devices"` at `y = [0.785..0.810]`
+        let blocks = vec![
+            mk_para(0, &[("Model parallelism", 0.14, 0.080, 0.38, 0.105)])?,
+            BlockIr {
+                reading_order: 1,
+                bbox: NormalizedBBox::new(0.14, 0.250, 0.46, 0.270)?,
+                confidence: conf,
+                provenance: Provenance::RecoveredOcr,
+                kind: BlockKind::ListItem {
+                    ordered: false,
+                    spans: vec![mk_span(
+                        "• Pipeline parallelism (inter-layer)",
+                        0.14,
+                        0.250,
+                        0.46,
+                        0.270,
+                    )?],
+                },
+                lines: Vec::new(),
+            },
+            BlockIr {
+                reading_order: 2,
+                bbox: NormalizedBBox::new(0.14, 0.278, 0.45, 0.298)?,
+                confidence: conf,
+                provenance: Provenance::RecoveredOcr,
+                kind: BlockKind::ListItem {
+                    ordered: false,
+                    spans: vec![mk_span(
+                        "• Tensor parallelism (intra-layer)",
+                        0.14,
+                        0.278,
+                        0.45,
+                        0.298,
+                    )?],
+                },
+                lines: Vec::new(),
+            },
+            mk_para(
+                3,
+                &[
+                    (
+                        "Pipeline parallelism (PP): In PP, the model layers are split across multiple devices, and",
+                        0.14,
+                        0.320,
+                        0.90,
+                        0.345,
+                    ),
+                    (
+                        "computations are performed in a pipelined manner. In the forward pass, each device forwards",
+                        0.14,
+                        0.350,
+                        0.90,
+                        0.375,
+                    ),
+                    (
+                        "the intermediate activation to the next device in the pipeline, while in the backward pass,",
+                        0.14,
+                        0.380,
+                        0.90,
+                        0.405,
+                    ),
+                    (
+                        "it sends the input tensor's gradient back to the preceding device.",
+                        0.14,
+                        0.410,
+                        0.66,
+                        0.435,
+                    ),
+                ],
+            )?,
+            // Internal diagram labels inside Tier 1 & Tier 2
+            mk_para(4, &[("forward", 0.31, 0.495, 0.38, 0.512)])?,
+            mk_para(5, &[("forward", 0.58, 0.495, 0.65, 0.512)])?,
+            mk_para(6, &[("backward", 0.31, 0.545, 0.39, 0.562)])?,
+            mk_para(7, &[("backward", 0.58, 0.545, 0.66, 0.562)])?,
+            mk_para(
+                8,
+                &[("GPU 0        GPU 1        GPU 2", 0.22, 0.578, 0.78, 0.595)],
+            )?,
+            mk_para(
+                9,
+                &[("Layer", 0.29, 0.680, 0.34, 0.695), ("0", 0.30, 0.698, 0.33, 0.712)],
+            )?,
+            mk_para(10, &[("Model", 0.46, 0.745, 0.54, 0.765)])?,
+            mk_para(
+                11,
+                &[(
+                    "Figure 1.22: Splitting model layers across devices",
+                    0.30,
+                    0.785,
+                    0.72,
+                    0.810,
+                )],
+            )?,
+        ];
+
+        let id_map = |b: NormalizedBBox| b;
+        let (seq_num, seq_bul) = classify_sequential_corridor_lists(&blocks, &id_map);
+        let cap = blocks[11].bbox;
+        let walk = walk_upward_from_caption_corridor(&blocks, cap, &seq_num, &seq_bul, &id_map);
+
+        assert_eq!(walk.halted_by_block_idx, Some(3));
+        assert!(
+            (walk.corridor_top - 0.435).abs() < 1e-4,
+            "corridor must halt cleanly at y1=0.435 below Pipeline parallelism paragraph, got {}",
+            walk.corridor_top
+        );
+        assert_eq!(
+            walk.ignored_label_boxes.len(),
+            7,
+            "all 7 internal diagram label blocks (forward/backward/GPU 0..2/Layer 0/Model) must be ignored"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn stage_25_1_2_page28_figure_1_22_multitier_union_and_label_absorption() -> DocIntelResult<()>
+    {
+        let limits = ResourceLimits::desktop_default();
+        let cancel = CancelToken::new();
+        let dir = TempDir::new().map_err(|_| DocIntelError::IoFailure {
+            code: "TEST_TMPDIR_2512".to_string(),
+        })?;
+        let store = BlobStore::open(dir.path().join("blobs"))?;
+
+        // 1000x1400 Page 28 simulation on slightly shaded paper (`242`):
+        // - Top prose (`Pipeline parallelism (PP): ...`) ending at `y1 = 0.435` (`py = 609`)
+        // - Optional tiny stray pure-text margin note outside graphic bounds at `y = [0.440..0.452]`
+        // - Tier 1: `GPU 0` (`x=140..340`), `GPU 1` (`x=395..595`), `GPU 2` (`x=650..850`) at `y=650..830`
+        //   (`0.464..0.593`) with inner `Layer 0..5` boxes and horizontal `forward`/`backward` arrows
+        // - Vertical connectors bridging Tier 1 bottom (`y=830`) to Tier 2 top (`y=905`)
+        // - Tier 2: `Model` outer frame (`x=290..700, y=905..1075`, i.e., `0.646..0.768`) containing
+        //   `Layer 0..N` rectangles + `"Model"` label
+        // - Caption `"Figure 1.22: Splitting model layers across devices"` at `y = [0.785..0.810]`
+        let w = 1000u32;
+        let h = 1400u32;
+        let mut rgb = vec![242u8; (w * h * 3) as usize];
+
+        let mut stroke_rect = |x0: u32, y0: u32, x1: u32, y1: u32, col: [u8; 3]| {
+            for x in x0..=x1 {
+                for y in [y0, y0 + 1, y1.saturating_sub(1), y1] {
+                    let off = ((y * w + x) * 3) as usize;
+                    rgb[off..off + 3].copy_from_slice(&col);
+                }
+            }
+            for y in y0..=y1 {
+                for x in [x0, x0 + 1, x1.saturating_sub(1), x1] {
+                    let off = ((y * w + x) * 3) as usize;
+                    rgb[off..off + 3].copy_from_slice(&col);
+                }
+            }
+        };
+
+        // Top Tier (`GPU 0..2`) outer boxes + inner `Layer 0..5` boxes
+        let gpu_boxes = [
+            (140u32, 650u32, 340u32, 830u32),
+            (395, 650, 595, 830),
+            (650, 650, 850, 830),
+        ];
+        for &(gx0, gy0, gx1, gy1) in &gpu_boxes {
+            stroke_rect(gx0, gy0, gx1, gy1, [75, 75, 75]);
+            stroke_rect(gx0 + 18, gy0 + 20, gx0 + 82, gy1 - 38, [85, 85, 85]);
+            stroke_rect(gx0 + 114, gy0 + 20, gx1 - 18, gy1 - 38, [85, 85, 85]);
+        }
+        // Tier 2 (`Model` frame + `Layer 0..N` inner boxes)
+        stroke_rect(290, 905, 700, 1075, [75, 75, 75]);
+        for lx0 in [312u32, 392, 472, 610] {
+            stroke_rect(lx0, 922, lx0 + 62, 1030, [85, 85, 85]);
+        }
+        // Horizontal `forward` / `backward` arrows between GPU 0-1 and GPU 1-2
+        for (ax0, ax1) in [(342u32, 393u32), (597u32, 648u32)] {
+            for py in [712u32, 713, 766, 767] {
+                for px in ax0..=ax1 {
+                    let off = ((py * w + px) * 3) as usize;
+                    rgb[off..off + 3].copy_from_slice(&[55, 55, 55]);
+                }
+            }
+        }
+        // Thin 2px vertical arrows connecting Tier 1 down to Tier 2 (`y = 832..903`)
+        for vx in [320u32, 460, 525, 670] {
+            for py in 832..=903u32 {
+                for dx in 0..2u32 {
+                    let off = ((py * w + vx + dx) * 3) as usize;
+                    rgb[off..off + 3].copy_from_slice(&[65, 65, 65]);
+                }
+            }
+        }
+        // Paint dark glyph ink for external prose (`Pipeline parallelism...`, y=450..602) & caption (y=1100..1128)
+        for py in [460u32, 505, 550, 590, 1106] {
+            for px in 140..860u32 {
+                if px % 7 < 4 {
+                    for dy in 0..10u32 {
+                        let off = (((py + dy) * w + px) * 3) as usize;
+                        rgb[off..off + 3].copy_from_slice(&[28, 28, 28]);
+                    }
+                }
+            }
+        }
+        // Paint small external note glyphs inside `[140..220, 616..630]` (`y = 0.440..0.450`, above graphic boxes)
+        for px in 144..216u32 {
+            if px % 9 < 3 {
+                for py in 618..628u32 {
+                    let off = ((py * w + px) * 3) as usize;
+                    rgb[off..off + 3].copy_from_slice(&[30, 30, 30]);
+                }
+            }
+        }
+
+        let stream_a = ImageBuffer::new(w, h, PixelFormat::Rgb8, rgb, None)?;
+        let conf = Confidence::new(0.95)?;
+        let mk_span = |t: &str, x0: f32, y0: f32, x1: f32, y1: f32| -> DocIntelResult<TextSpan> {
+            Ok(TextSpan {
+                text: t.to_string(),
+                bbox: NormalizedBBox::new(x0, y0, x1, y1)?,
+                confidence: conf,
+                provenance: Provenance::RecoveredOcr,
+                is_handwritten: false,
+            })
+        };
+        let mk_para =
+            |ord: u32, lines_spec: &[(&str, f32, f32, f32, f32)]| -> DocIntelResult<BlockIr> {
+                let mut x0 = 1.0f32;
+                let mut y0 = 1.0f32;
+                let mut x1 = 0.0f32;
+                let mut y1 = 0.0f32;
+                let mut spans = Vec::new();
+                let mut lines = Vec::new();
+                for &(lt, lx0, ly0, lx1, ly1) in lines_spec {
+                    x0 = x0.min(lx0);
+                    y0 = y0.min(ly0);
+                    x1 = x1.max(lx1);
+                    y1 = y1.max(ly1);
+                    let sp = mk_span(lt, lx0, ly0, lx1, ly1)?;
+                    spans.push(sp.clone());
+                    lines.push(docintel_types::ir::TextLine {
+                        spans: vec![sp],
+                        bbox: NormalizedBBox::new(lx0, ly0, lx1, ly1)?,
+                        baseline_y: ly1,
+                        indent_x0: lx0,
+                        reading_order: ord,
+                        confidence: conf,
+                    });
+                }
+                Ok(BlockIr {
+                    reading_order: ord,
+                    bbox: NormalizedBBox::new(x0, y0, x1, y1)?,
+                    confidence: conf,
+                    provenance: Provenance::RecoveredOcr,
+                    kind: BlockKind::Paragraph { spans },
+                    lines,
+                })
+            };
+
+        let mut doc = DocumentIr {
+            schema_version: CURRENT_IR_SCHEMA_VERSION,
+            doc_id: DocumentId("doc-2512-fig122".to_string()),
+            metadata: DocumentMetadata::default(),
+            pages: vec![PageIr {
+                index: PageIndex(0),
+                width_pt: 595.0,
+                height_pt: 842.0,
+                rotation_deg: 0,
+                blocks: vec![
+                    mk_para(
+                        0,
+                        &[
+                            (
+                                "Pipeline parallelism (PP): In PP, the model layers are split across multiple devices, and",
+                                0.14,
+                                0.320,
+                                0.89,
+                                0.355,
+                            ),
+                            (
+                                "it sends the input tensor's gradient back to the preceding device.",
+                                0.14,
+                                0.395,
+                                0.86,
+                                0.435,
+                            ),
+                        ],
+                    )?,
+                    // Stray pure-text note above the graphic (`y=0.440..0.450`) outside graphic bounds
+                    mk_para(1, &[("Note:", 0.142, 0.440, 0.218, 0.450)])?,
+                    // Internal labels inside Figure 1.22 (must all be absorbed!)
+                    mk_para(2, &[("forward", 0.343, 0.495, 0.392, 0.509)])?,
+                    mk_para(3, &[("forward", 0.598, 0.495, 0.647, 0.509)])?,
+                    mk_para(4, &[("backward", 0.342, 0.533, 0.394, 0.547)])?,
+                    mk_para(5, &[("backward", 0.597, 0.533, 0.649, 0.547)])?,
+                    mk_para(6, &[("GPU 0", 0.21, 0.572, 0.27, 0.588)])?,
+                    mk_para(7, &[("GPU 1", 0.465, 0.572, 0.525, 0.588)])?,
+                    mk_para(8, &[("GPU 2", 0.72, 0.572, 0.78, 0.588)])?,
+                    mk_para(9, &[("Layer 0", 0.315, 0.690, 0.370, 0.715)])?,
+                    mk_para(10, &[("Model", 0.465, 0.742, 0.525, 0.760)])?,
+                    // Caption below Figure 1.22 (must remain intact!)
+                    mk_para(
+                        11,
+                        &[(
+                            "Figure 1.22: Splitting model layers across devices",
+                            0.30,
+                            0.785,
+                            0.72,
+                            0.810,
+                        )],
+                    )?,
+                ],
+            }],
+        };
+
+        let figs = detect_and_crop_page_diagrams(
+            &mut doc,
+            PageIndex(0),
+            &stream_a,
+            &store,
+            &PreserveMediaConfig::default(),
+            &limits,
+            &cancel,
+        )?;
+        assert_eq!(
+            figs.len(),
+            1,
+            "expected 1 unified Figure 1.22, got {figs:?}"
+        );
+
+        let gt = NormalizedBBox::new(0.140, 650.0 / 1400.0, 0.850, 1075.0 / 1400.0)?;
+        let iou = figs[0].bbox.iou(&gt);
+        assert!(
+            iou >= 0.85,
+            "expected Figure 1.22 union IoU >= 0.85 vs full GPU 0..2 + Model: Layer 0..N bounds, got {iou:.4} (bbox={:?}, gt={gt:?})",
+            figs[0].bbox
+        );
+
+        // Verify the cropped PNG contains non-white diagram strokes in BOTH Tier 1 (top) and Tier 2 (bottom)
+        // on a whitened `#FFFFFF` paper background.
+        let fig_bytes = store.get_bytes(&figs[0].sha256, &limits)?;
+        let decoded =
+            decode_image_from_bytes(&fig_bytes, &ImageDecodeOptions::default(), &limits, &cancel)?;
+        let cw = decoded.width as usize;
+        let ch = decoded.height as usize;
+        let d_ch = decoded.format.channels();
+        let top_dark_px = (0..ch / 3)
+            .flat_map(|y| (0..cw).map(move |x| (y, x)))
+            .filter(|&(y, x)| decoded.data[(y * cw + x) * d_ch] < 160)
+            .count();
+        let bot_dark_px = ((ch * 2 / 3)..ch)
+            .flat_map(|y| (0..cw).map(move |x| (y, x)))
+            .filter(|&(y, x)| decoded.data[(y * cw + x) * d_ch] < 160)
+            .count();
+        assert!(
+            top_dark_px >= 200 && bot_dark_px >= 200,
+            "expected both GPU 0..2 top tier ({top_dark_px}) and Model bottom tier ({bot_dark_px}) strokes in cropped Figure 1.22"
+        );
+        // Check background paper pixel whitened cleanly to #FFFFFF (`>= 252`).
+        assert!(
+            decoded.data[0] >= 252 && decoded.data[1] >= 252 && decoded.data[2] >= 252,
+            "expected #FFFFFF whitened figure corner, got {:?}",
+            &decoded.data[0..3]
+        );
+
+        // Verify `absorb_internal_figure_labels` suppressed ALL internal labels (`0` floating!)
+        // while keeping prose, stray external text note outside graphic bounds, and caption intact.
+        let texts: Vec<String> = doc.pages[0]
+            .blocks
+            .iter()
+            .filter_map(|b| match &b.kind {
+                BlockKind::Figure { .. } => None,
+                _ => Some(extract_block_text(b)),
+            })
+            .collect();
+        for forbidden in [
+            "forward", "backward", "GPU 0", "GPU 1", "GPU 2", "Layer 0", "Model",
+        ] {
+            assert!(
+                !texts.iter().any(|t| t == forbidden),
+                "internal Figure 1.22 label {forbidden:?} must be absorbed, remaining blocks: {texts:?}"
+            );
+        }
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.contains("Pipeline parallelism (PP)")),
+            "prose ceiling must remain intact: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t == "Note:"),
+            "external pure-text line outside graphic bounds must remain intact: {texts:?}"
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.contains("Figure 1.22: Splitting model layers across devices")),
+            "Figure 1.22 caption must remain intact: {texts:?}"
+        );
         Ok(())
     }
 }

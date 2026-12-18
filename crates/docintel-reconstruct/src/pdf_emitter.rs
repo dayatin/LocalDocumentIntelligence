@@ -15,6 +15,7 @@ use docintel_types::{
 };
 use flate2::write::ZlibEncoder;
 use flate2::Compression;
+use pdf_writer::types::TextRenderingMode;
 use pdf_writer::{Content, Filter, Finish, Name, Pdf, Rect, Ref, Str, TextStr};
 use serde::{Deserialize, Serialize};
 
@@ -638,78 +639,100 @@ fn draw_placement_to_pdf_stream<'a>(
                 content.transform([draw_w, 0.0, 0.0, draw_h, draw_x, draw_y]);
                 content.x_object(Name(prep.resource_name.as_bytes()));
                 content.restore_state();
+                if !placement.block.lines.is_empty() {
+                    draw_invisible_figure_search_lines(
+                        content,
+                        &placement.block,
+                        &placement.normalized_bbox,
+                        [draw_x, draw_y, draw_w, draw_h],
+                        font_refs,
+                        unicode_atlas,
+                    );
+                }
             }
             false
         }
-        BlockKind::Table { rows, cols, cells } => {
+        BlockKind::Table {
+            rows,
+            cols,
+            has_explicit_borders,
+            header_fill_rgb,
+            row_y,
+            col_x,
+            cells,
+        } => {
+            const CELL_PADDING_PT: f32 = 3.0;
             let r_cnt_usize = usize::try_from((*rows).max(1)).unwrap_or(1);
             let c_cnt_usize = usize::try_from((*cols).max(1)).unwrap_or(1);
             let r_cnt = r_cnt_usize as f32;
             let c_cnt = c_cnt_usize as f32;
             let total_w = rect.width_pt.max(60.0);
             let total_h = rect.height_pt.max(24.0);
-            let col_w = total_w / c_cnt;
-            let row_h = total_h / r_cnt;
+
+            let col_x_pt: Vec<f32> = if col_x.len() == c_cnt_usize + 1
+                && col_x[c_cnt_usize] > col_x[0] + 1e-4
+                && col_x.windows(2).all(|w| w[1] > w[0])
+            {
+                let x_span = col_x[c_cnt_usize] - col_x[0];
+                col_x
+                    .iter()
+                    .map(|&cx| llx + ((cx - col_x[0]) / x_span).clamp(0.0, 1.0) * total_w)
+                    .collect()
+            } else {
+                let col_w = total_w / c_cnt;
+                (0..=c_cnt_usize)
+                    .map(|c| llx + (c as f32) * col_w)
+                    .collect()
+            };
+
+            let mut row_heights: Vec<f32> = if row_y.len() == r_cnt_usize + 1
+                && row_y[r_cnt_usize] > row_y[0] + 1e-4
+                && row_y.windows(2).all(|w| w[1] > w[0])
+            {
+                let y_span = row_y[r_cnt_usize] - row_y[0];
+                (0..r_cnt_usize)
+                    .map(|r| {
+                        (((row_y[r + 1] - row_y[r]) / y_span).clamp(0.0, 1.0) * total_h).max(10.0)
+                    })
+                    .collect()
+            } else {
+                vec![(total_h / r_cnt).max(10.0); r_cnt_usize]
+            };
 
             // Map every logical cell slot `(r, c)` to its owning anchor `(anchor_r, anchor_c)` so
             // grid stroke segments skip interior borders of merged `col_span` / `row_span` cells.
             let mut owner_grid: Vec<Vec<Option<(u32, u32)>>> =
                 vec![vec![None; c_cnt_usize]; r_cnt_usize];
+            let mut logical_rects: Vec<(usize, usize, usize, usize)> = Vec::new();
             for cell in cells {
-                let r_end = (cell.row + cell.row_span.max(1)).min(*rows);
-                let c_end = (cell.col + cell.col_span.max(1)).min(*cols);
-                for r in cell.row..r_end {
-                    for c in cell.col..c_end {
-                        if let (Ok(ri), Ok(ci)) = (usize::try_from(r), usize::try_from(c)) {
-                            if ri < r_cnt_usize && ci < c_cnt_usize {
-                                owner_grid[ri][ci] = Some((cell.row, cell.col));
-                            }
-                        }
+                let Ok(ri) = usize::try_from(cell.row) else {
+                    continue;
+                };
+                let Ok(ci) = usize::try_from(cell.col) else {
+                    continue;
+                };
+                if ri >= r_cnt_usize || ci >= c_cnt_usize {
+                    continue;
+                }
+                let rs = usize::try_from(cell.row_span.max(1))
+                    .unwrap_or(1)
+                    .min(r_cnt_usize - ri);
+                let cs = usize::try_from(cell.col_span.max(1))
+                    .unwrap_or(1)
+                    .min(c_cnt_usize - ci);
+                logical_rects.push((ri, ci, rs, cs));
+                for row_owners in owner_grid.iter_mut().skip(ri).take(rs) {
+                    for slot in row_owners.iter_mut().skip(ci).take(cs) {
+                        *slot = Some((cell.row, cell.col));
                     }
                 }
             }
-
-            if config.draw_table_rules {
-                // Header row light slate fill (`#F1F5F9`).
-                if *rows >= 2 {
-                    content.save_state();
-                    content.set_fill_rgb(0.945, 0.96, 0.98);
-                    content.rect(llx, ury - row_h, total_w, row_h);
-                    content.fill_nonzero();
-                    content.restore_state();
-                }
-
-                // Merge-aware vector border strokes.
-                content.save_state();
-                content.set_stroke_rgb(0.58, 0.64, 0.72);
-                content.set_line_width(0.6);
-                content.rect(llx, lly, total_w, total_h);
-                for r in 1..r_cnt_usize {
-                    let y = ury - (r as f32) * row_h;
-                    for c in 0..c_cnt_usize {
-                        let same_owner =
-                            owner_grid[r][c].is_some() && owner_grid[r][c] == owner_grid[r - 1][c];
-                        if !same_owner {
-                            let x0 = llx + (c as f32) * col_w;
-                            content.move_to(x0, y);
-                            content.line_to(x0 + col_w, y);
-                        }
+            for (r, row_owners) in owner_grid.iter().enumerate() {
+                for (c, owner) in row_owners.iter().enumerate() {
+                    if owner.is_none() {
+                        logical_rects.push((r, c, 1, 1));
                     }
                 }
-                for c in 1..c_cnt_usize {
-                    let x = llx + (c as f32) * col_w;
-                    for (r, row_owners) in owner_grid.iter().enumerate() {
-                        let same_owner =
-                            row_owners[c].is_some() && row_owners[c] == row_owners[c - 1];
-                        if !same_owner {
-                            let y_top = ury - (r as f32) * row_h;
-                            content.move_to(x, y_top - row_h);
-                            content.line_to(x, y_top);
-                        }
-                    }
-                }
-                content.stroke();
-                content.restore_state();
             }
 
             let cell_base_role = if pres.base_role.is_bold() {
@@ -717,7 +740,20 @@ fn draw_placement_to_pdf_stream<'a>(
             } else {
                 pres.base_role
             };
-            let cell_font_sz = pres.font_size_pt.clamp(7.0, 10.5);
+            let resolved_page_body_pt = typo
+                .map(|t| (t.block_style.font_size_pt / 0.92).clamp(4.0, 72.0))
+                .unwrap_or(body_pt);
+
+            struct PreparedTableCell {
+                row: usize,
+                col: usize,
+                row_span: usize,
+                col_span: usize,
+                role: FallbackFontRole,
+                fitted: FittedTextLines,
+            }
+
+            let mut prepared_cells: Vec<PreparedTableCell> = Vec::with_capacity(cells.len());
             for cell in cells {
                 let text: String = cell
                     .spans
@@ -729,41 +765,162 @@ fn draw_placement_to_pdf_stream<'a>(
                 if text.is_empty() {
                     continue;
                 }
-                let is_header_row = cell.row == 0 && *rows >= 2;
-                let cell_role = if is_header_row {
-                    cell_base_role.with_style(true, false)
-                } else {
-                    cell_base_role
+                let Ok(ri) = usize::try_from(cell.row) else {
+                    continue;
                 };
+                let Ok(ci) = usize::try_from(cell.col) else {
+                    continue;
+                };
+                if ri >= r_cnt_usize || ci >= c_cnt_usize {
+                    continue;
+                }
+                let rs = usize::try_from(cell.row_span.max(1))
+                    .unwrap_or(1)
+                    .min(r_cnt_usize - ri);
+                let cs = usize::try_from(cell.col_span.max(1))
+                    .unwrap_or(1)
+                    .min(c_cnt_usize - ci);
+
+                let (cell_font_sz, header_bold) =
+                    crate::typography::table_cell_font_style(resolved_page_body_pt, cell.row);
+                let is_header_row = cell.row == 0 && (*rows >= 2 || header_fill_rgb.is_some());
+                let cell_role = cell_base_role.with_style(is_header_row && header_bold, false);
                 let cell_color = if is_header_row {
                     [0.05, 0.08, 0.14]
                 } else {
                     [0.10, 0.12, 0.16]
                 };
-                let cell_runs = [InlineTextRun {
-                    text,
-                    role: cell_role,
-                    is_bold: cell_role.is_bold(),
-                    is_italic: cell_role.is_italic(),
-                    is_monospace: false,
-                    is_underline: false,
-                    color_rgb: cell_color,
-                }];
-                let cell_x = llx + (cell.col as f32) * col_w + 3.0;
-                let cell_top = (ury - (cell.row as f32) * row_h - 2.0).max(lly + 4.0);
-                let cell_max_w = (col_w * (cell.col_span.max(1) as f32) - 6.0).max(16.0);
-                let cell_max_h = (row_h * (cell.row_span.max(1) as f32) - 3.0).max(8.0);
-                draw_styled_text_lines(
-                    content,
-                    &cell_runs,
-                    cell_x,
-                    cell_top,
-                    cell_max_w,
-                    cell_max_h,
+                let cell_inner_w =
+                    (col_x_pt[ci + cs] - col_x_pt[ci] - 2.0 * CELL_PADDING_PT).max(8.0);
+                let fitted = fit_table_cell_text_lines(
+                    &text,
+                    cell_inner_w,
                     cell_font_sz,
                     cell_role,
+                    cell_color,
+                    font_refs,
+                );
+                if rs == 1 && !fitted.wrapped.is_empty() {
+                    let needed_h = (fitted.wrapped.len() as f32) * fitted.leading + 3.5;
+                    if needed_h > row_heights[ri] {
+                        row_heights[ri] = needed_h;
+                    }
+                }
+                prepared_cells.push(PreparedTableCell {
+                    row: ri,
+                    col: ci,
+                    row_span: rs,
+                    col_span: cs,
+                    role: cell_role,
+                    fitted,
+                });
+            }
+
+            // Cap any minor row-height expansion cleanly inside remaining printable page space.
+            let max_avail_h = (ury - min_draw_y_pt.max(1.5)).max(total_h);
+            let sum_h: f32 = row_heights.iter().sum();
+            if sum_h > max_avail_h && sum_h > 1.0 {
+                let s = max_avail_h / sum_h;
+                for h in &mut row_heights {
+                    *h *= s;
+                }
+            }
+
+            let mut row_y_pt = Vec::with_capacity(r_cnt_usize + 1);
+            row_y_pt.push(ury);
+            let mut cursor_y = ury;
+            for h in &row_heights {
+                cursor_y -= *h;
+                row_y_pt.push(cursor_y);
+            }
+            let eff_lly = row_y_pt[r_cnt_usize];
+            let eff_total_h = (ury - eff_lly).max(12.0);
+
+            if config.draw_table_rules || header_fill_rgb.is_some() {
+                if let Some([r, g, b]) = *header_fill_rgb {
+                    let r0_h = (row_y_pt[0] - row_y_pt[1]).max(1.0);
+                    content.save_state();
+                    content.set_fill_rgb(
+                        f32::from(r) / 255.0,
+                        f32::from(g) / 255.0,
+                        f32::from(b) / 255.0,
+                    );
+                    content.rect(col_x_pt[0], row_y_pt[1], total_w, r0_h);
+                    content.fill_nonzero();
+                    content.restore_state();
+                } else if config.draw_table_rules && *rows >= 2 {
+                    let r0_h = (row_y_pt[0] - row_y_pt[1]).max(1.0);
+                    content.save_state();
+                    content.set_fill_rgb(0.945, 0.96, 0.98);
+                    content.rect(col_x_pt[0], row_y_pt[1], total_w, r0_h);
+                    content.fill_nonzero();
+                    content.restore_state();
+                }
+            }
+
+            if config.draw_table_rules && *has_explicit_borders {
+                content.save_state();
+                content.set_stroke_gray(0.45);
+                content.set_line_width(0.5);
+                for &(r, c, rs, cs) in &logical_rects {
+                    let x0 = col_x_pt[c];
+                    let x1 = col_x_pt[c + cs];
+                    let y_top = row_y_pt[r];
+                    let y_bot = row_y_pt[r + rs];
+                    content.rect(x0, y_bot, (x1 - x0).max(1.0), (y_top - y_bot).max(1.0));
+                    content.stroke();
+                }
+                content.restore_state();
+            } else if config.draw_table_rules {
+                // Merge-aware vector border strokes for legacy/borderless tables.
+                content.save_state();
+                content.set_stroke_rgb(0.58, 0.64, 0.72);
+                content.set_line_width(0.6);
+                content.rect(llx, eff_lly, total_w, eff_total_h);
+                for r in 1..r_cnt_usize {
+                    let y = row_y_pt[r];
+                    for c in 0..c_cnt_usize {
+                        let same_owner =
+                            owner_grid[r][c].is_some() && owner_grid[r][c] == owner_grid[r - 1][c];
+                        if !same_owner {
+                            content.move_to(col_x_pt[c], y);
+                            content.line_to(col_x_pt[c + 1], y);
+                        }
+                    }
+                }
+                for c in 1..c_cnt_usize {
+                    let x = col_x_pt[c];
+                    for (r, row_owners) in owner_grid.iter().enumerate() {
+                        let same_owner =
+                            row_owners[c].is_some() && row_owners[c] == row_owners[c - 1];
+                        if !same_owner {
+                            content.move_to(x, row_y_pt[r + 1]);
+                            content.line_to(x, row_y_pt[r]);
+                        }
+                    }
+                }
+                content.stroke();
+                content.restore_state();
+            }
+
+            for cell in &prepared_cells {
+                let cell_x = col_x_pt[cell.col] + CELL_PADDING_PT;
+                let cell_top = (row_y_pt[cell.row] - 2.0).max(eff_lly + 4.0);
+                let cell_inner_w = (col_x_pt[cell.col + cell.col_span]
+                    - col_x_pt[cell.col]
+                    - 2.0 * CELL_PADDING_PT)
+                    .max(8.0);
+                let min_cell_y = (row_y_pt[cell.row + cell.row_span] + 1.0).max(min_draw_y_pt);
+                emit_fitted_text_lines(
+                    content,
+                    &cell.fitted,
+                    cell_x,
+                    cell_top,
+                    cell_inner_w,
+                    cell.role,
                     TextAlignment::Left,
-                    TextFitSpec::default(),
+                    0.0,
+                    min_cell_y,
                     font_refs,
                     unicode_atlas,
                 );
@@ -1637,6 +1794,125 @@ fn fit_page_placements_within_bounds(
     }
 }
 
+/// Wraps table cell text strictly within `cell_inner_w` (`cell_width - 6.0 pt`) using exact font
+/// glyph-advance metrics at the locked `cell_font_pt` (`24.2.1`), applying `Tz` (`90%..100%`) ONLY
+/// when a single unbreakable token exceeds `cell_inner_w`.
+fn fit_table_cell_text_lines(
+    text: &str,
+    cell_inner_w: f32,
+    cell_font_pt: f32,
+    cell_role: FallbackFontRole,
+    color_rgb: [f32; 3],
+    font_refs: &BTreeMap<FallbackFontRole, (String, Ref, &FallbackFontAsset)>,
+) -> FittedTextLines {
+    let pt = cell_font_pt.max(4.0);
+    let limit_w = cell_inner_w.max(8.0);
+    let asset_opt = font_refs
+        .get(&cell_role)
+        .or_else(|| font_refs.get(&FallbackFontRole::SansRegular))
+        .or_else(|| font_refs.values().next())
+        .map(|s| s.2);
+    let leading = asset_opt
+        .map(|a| a.metrics.measure_line_height_pt(pt))
+        .unwrap_or(pt * 1.18)
+        .max(pt * 1.10);
+
+    let norm = normalize_for_embedded_font(text, asset_opt);
+    let mut wrapped: Vec<StyledWrappedLine> = Vec::new();
+    let mut cur_line = String::new();
+    let mut cur_w = 0.0f32;
+
+    let push_token_fitting = |token: &str, out: &mut Vec<StyledWrappedLine>| {
+        let tok_w = measure_rendered_line_pt(token, pt, asset_opt);
+        if tok_w <= limit_w {
+            out.push((
+                vec![(token.to_string(), cell_role, color_rgb, false)],
+                tok_w,
+                100.0,
+            ));
+        } else if tok_w * 0.90 <= limit_w {
+            let tz = ((limit_w / tok_w.max(1e-3)) * 100.0).clamp(90.0, 100.0);
+            out.push((
+                vec![(token.to_string(), cell_role, color_rgb, false)],
+                tok_w,
+                tz,
+            ));
+        } else {
+            // Extreme unbreakable token wider than limit even at 90% Tz: partition at glyph
+            // boundaries under 90% Tz so zero spans ever overflow `[cell_x0, cell_x1]`.
+            let max_raw = limit_w / 0.90;
+            let mut chunk = String::new();
+            let mut chunk_w = 0.0f32;
+            for ch in token.chars() {
+                let mut buf = [0u8; 4];
+                let ch_str = ch.encode_utf8(&mut buf);
+                let ch_w = measure_rendered_line_pt(ch_str, pt, asset_opt);
+                if !chunk.is_empty() && chunk_w + ch_w > max_raw {
+                    out.push((
+                        vec![(std::mem::take(&mut chunk), cell_role, color_rgb, false)],
+                        chunk_w,
+                        90.0,
+                    ));
+                    chunk_w = 0.0;
+                }
+                chunk.push(ch);
+                chunk_w += ch_w;
+            }
+            if !chunk.is_empty() {
+                let tz = if chunk_w > limit_w {
+                    ((limit_w / chunk_w.max(1e-3)) * 100.0).clamp(90.0, 100.0)
+                } else {
+                    100.0
+                };
+                out.push((vec![(chunk, cell_role, color_rgb, false)], chunk_w, tz));
+            }
+        }
+    };
+
+    for word in norm.split_whitespace() {
+        if cur_line.is_empty() {
+            let word_w = measure_rendered_line_pt(word, pt, asset_opt);
+            if word_w <= limit_w {
+                cur_line.push_str(word);
+                cur_w = word_w;
+            } else {
+                push_token_fitting(word, &mut wrapped);
+            }
+        } else {
+            let piece = format!(" {word}");
+            let piece_w = measure_rendered_line_pt(&piece, pt, asset_opt);
+            if cur_w + piece_w <= limit_w {
+                cur_line.push_str(&piece);
+                cur_w += piece_w;
+            } else {
+                wrapped.push((
+                    vec![(std::mem::take(&mut cur_line), cell_role, color_rgb, false)],
+                    cur_w,
+                    100.0,
+                ));
+                cur_w = 0.0;
+                let word_w = measure_rendered_line_pt(word, pt, asset_opt);
+                if word_w <= limit_w {
+                    cur_line.push_str(word);
+                    cur_w = word_w;
+                } else {
+                    push_token_fitting(word, &mut wrapped);
+                }
+            }
+        }
+    }
+
+    if !cur_line.is_empty() {
+        wrapped.push((vec![(cur_line, cell_role, color_rgb, false)], cur_w, 100.0));
+    }
+
+    FittedTextLines {
+        wrapped,
+        eff_font_size_pt: pt,
+        leading,
+    }
+}
+
 /// Wraps and renders styled inline tokens aligned cleanly (`Left`/`Center`/`Right`) using real TTF
 /// `hmtx` widths, line-preserving `Tz`/`Tc` coordinate fit (`90%..100%`), and vector underlines (`13.1.1`, `16.1.2`).
 #[allow(clippy::too_many_arguments)]
@@ -1668,20 +1944,49 @@ fn draw_styled_text_lines(
         0.98,
         font_refs,
     );
+    emit_fitted_text_lines(
+        content,
+        &fitted,
+        x_pt,
+        box_top_y_pt,
+        max_width_pt,
+        base_role,
+        align,
+        fit.tc_hint_pt,
+        fit.min_draw_y_pt,
+        font_refs,
+        unicode_atlas,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_fitted_text_lines(
+    content: &mut Content,
+    fitted: &FittedTextLines,
+    x_pt: f32,
+    box_top_y_pt: f32,
+    max_width_pt: f32,
+    base_role: FallbackFontRole,
+    align: TextAlignment,
+    tc_hint_pt: f32,
+    min_draw_y_pt: f32,
+    font_refs: &BTreeMap<FallbackFontRole, (String, Ref, &FallbackFontAsset)>,
+    unicode_atlas: &mut UnicodeType3Atlas,
+) -> f32 {
     if fitted.wrapped.is_empty() {
         return fitted.eff_font_size_pt;
     }
 
     let eff_font_size_pt = fitted.eff_font_size_pt;
     let leading = fitted.leading;
-    let wrapped = fitted.wrapped;
+    let wrapped = &fitted.wrapped;
 
-    let start_y_pt = (box_top_y_pt - eff_font_size_pt * 0.85).max(fit.min_draw_y_pt);
+    let start_y_pt = (box_top_y_pt - eff_font_size_pt * 0.85).max(min_draw_y_pt);
     content.save_state();
 
     for (idx, (segs, raw_w, line_tz)) in wrapped.iter().enumerate() {
         let line_y = start_y_pt - (idx as f32) * leading;
-        if line_y < fit.min_draw_y_pt {
+        if line_y < min_draw_y_pt {
             break;
         }
         let drawn_w = *raw_w * (*line_tz / 100.0);
@@ -1700,8 +2005,8 @@ fn draw_styled_text_lines(
         if (*line_tz - 100.0).abs() > 0.1 {
             content.set_horizontal_scaling(*line_tz);
         }
-        if (*line_tz - 100.0).abs() > 0.1 && fit.tc_hint_pt < -0.01 {
-            content.set_char_spacing(fit.tc_hint_pt);
+        if (*line_tz - 100.0).abs() > 0.1 && tc_hint_pt < -0.01 {
+            content.set_char_spacing(tc_hint_pt);
         }
 
         for (seg_text, role, color, is_underline) in segs {
@@ -1768,7 +2073,7 @@ fn draw_styled_text_lines(
         if (*line_tz - 100.0).abs() > 0.1 {
             content.set_horizontal_scaling(100.0);
         }
-        if (*line_tz - 100.0).abs() > 0.1 && fit.tc_hint_pt.abs() > 0.01 {
+        if (*line_tz - 100.0).abs() > 0.1 && tc_hint_pt.abs() > 0.01 {
             content.set_char_spacing(0.0);
         }
         content.end_text();
@@ -1786,6 +2091,107 @@ fn draw_styled_text_lines(
     }
     content.restore_state();
     eff_font_size_pt
+}
+
+/// Emits an invisible (`3 Tr`) text search layer aligned inside `[draw_x, draw_y, draw_w, draw_h]`
+/// for raster-preserved display equations (`25.2.1`) so OCR math strings remain selectable and
+/// searchable via PDFium without drawing visible glyphs over the `#FFFFFF` equation raster.
+fn draw_invisible_figure_search_lines(
+    content: &mut Content,
+    blk: &docintel_types::ir::BlockIr,
+    fig_n: &NormalizedBBox,
+    [draw_x, draw_y, draw_w, draw_h]: [f32; 4],
+    font_refs: &BTreeMap<FallbackFontRole, (String, Ref, &FallbackFontAsset)>,
+    unicode_atlas: &mut UnicodeType3Atlas,
+) {
+    let fig_w = fig_n.width().max(1e-4);
+    let fig_h = fig_n.height().max(1e-4);
+    let selected = font_refs
+        .get(&FallbackFontRole::SansRegular)
+        .or_else(|| font_refs.get(&FallbackFontRole::MonoRegular))
+        .or_else(|| font_refs.values().next());
+
+    let mut lines_sorted: Vec<&docintel_types::ir::TextLine> = blk.lines.iter().collect();
+    lines_sorted.sort_by(|a, b| {
+        a.bbox
+            .y0
+            .total_cmp(&b.bbox.y0)
+            .then_with(|| a.bbox.x0.total_cmp(&b.bbox.x0))
+    });
+
+    content.save_state();
+    content.begin_text();
+    content.set_text_rendering_mode(TextRenderingMode::Invisible);
+
+    for tl in lines_sorted {
+        let txt = tl.plain_text();
+        let trimmed = txt.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let u_left = draw_x + ((tl.bbox.x0 - fig_n.x0) / fig_w).clamp(0.0, 0.95) * draw_w;
+        let u_right = draw_x + ((tl.bbox.x1 - fig_n.x0) / fig_w).clamp(0.05, 1.0) * draw_w;
+        let target_w = (u_right - u_left).max(4.0).min(draw_w);
+        let v_bottom = draw_y + ((fig_n.y1 - tl.bbox.y1) / fig_h).clamp(0.0, 0.98) * draw_h;
+        let box_h = ((tl.bbox.height() / fig_h).clamp(0.08, 1.0) * draw_h).max(4.0);
+        let font_pt = (box_h * 0.85).clamp(4.0, 24.0);
+        let baseline_v = (v_bottom + box_h * 0.18).clamp(draw_y, draw_y + draw_h);
+
+        let meas_w = measure_rendered_line_pt(trimmed, font_pt, selected.map(|s| s.2)).max(1.0);
+        let tz = ((target_w / meas_w) * 100.0).clamp(40.0, 180.0);
+
+        content.set_text_matrix([1.0, 0.0, 0.0, 1.0, u_left, baseline_v]);
+        content.set_horizontal_scaling(tz);
+
+        let is_primary_char = |ch: char| -> bool {
+            match selected {
+                Some((_, _, asset)) => asset.metrics.cmap.contains_key(&(ch as u32)),
+                None => ch.is_ascii() && !ch.is_control(),
+            }
+        };
+
+        let mut pos = 0usize;
+        while pos < trimmed.len() {
+            let Some(ch0) = trimmed[pos..].chars().next() else {
+                break;
+            };
+            let primary = is_primary_char(ch0);
+            let start = pos;
+            pos += ch0.len_utf8();
+            while pos < trimmed.len() {
+                if let Some(ch) = trimmed[pos..].chars().next() {
+                    if is_primary_char(ch) != primary {
+                        break;
+                    }
+                    pos += ch.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            let chunk = &trimmed[start..pos];
+            if primary {
+                if let Some((res_name, _, asset)) = selected {
+                    content.set_font(Name(res_name.as_bytes()), font_pt);
+                    let encoded = encode_text_as_glyph_ids_be(chunk, asset);
+                    content.show(Str(&encoded));
+                } else {
+                    content.set_font(Name(b"F0"), font_pt);
+                    content.show(Str(chunk.as_bytes()));
+                }
+            } else {
+                for (plane_idx, codes) in unicode_atlas.encode_runs(chunk) {
+                    let u_name = format!("{OCR_UNICODE_FONT_PREFIX}{plane_idx}");
+                    content.set_font(Name(u_name.as_bytes()), font_pt);
+                    content.show(Str(&codes));
+                }
+            }
+        }
+    }
+
+    content.set_horizontal_scaling(100.0);
+    content.set_text_rendering_mode(TextRenderingMode::Fill);
+    content.end_text();
+    content.restore_state();
 }
 
 fn measure_rendered_line_pt(
@@ -1951,6 +2357,10 @@ mod tests {
                         kind: BlockKind::Table {
                             rows: 2,
                             cols: 2,
+                            has_explicit_borders: false,
+                            header_fill_rgb: None,
+                            row_y: Vec::new(),
+                            col_x: Vec::new(),
                             cells: vec![
                                 TableCell {
                                     row: 0,
@@ -3050,6 +3460,630 @@ mod tests {
             clamped[1] >= geom.margin_bottom_pt - 1e-3
                 && clamped[1] + clamped[3] <= geom.height_pt - geom.margin_top_pt + 1e-3,
             "clamped vertical bounds {clamped:?} fell outside margins"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn stage_24_2_1_page33_table_1_4_clean_digital_uniform_font_wrapped_no_overflow_and_borders(
+    ) -> DocIntelResult<()> {
+        let cancel = CancelToken::new();
+        let limits = ResourceLimits::default();
+        let conf = Confidence::new(0.95)?;
+        let mk_span = |text: &str, bbox: NormalizedBBox| TextSpan {
+            text: text.to_string(),
+            bbox,
+            confidence: conf,
+            provenance: Provenance::RecoveredOcr,
+            is_handwritten: false,
+        };
+
+        let row_y = vec![
+            0.070, 0.105, 0.145, 0.188, 0.235, 0.278, 0.320, 0.365, 0.408, 0.450, 0.495,
+        ];
+        let col_x = vec![0.105, 0.330, 0.885];
+        let tbl_bbox = NormalizedBBox::new(0.105, 0.070, 0.885, 0.495)?;
+
+        let cell = |r: usize, c: usize, txt: &str| -> DocIntelResult<TableCell> {
+            let bb = NormalizedBBox::new(col_x[c], row_y[r], col_x[c + 1], row_y[r + 1])?;
+            Ok(TableCell {
+                row: r as u32,
+                col: c as u32,
+                row_span: 1,
+                col_span: 1,
+                spans: vec![mk_span(txt, bb)],
+            })
+        };
+
+        let table_cells = vec![
+            cell(0, 0, "Metric")?,
+            cell(0, 1, "Description")?,
+            cell(1, 0, "Click-Through Rate (CTR)")?,
+            cell(1, 1, "Percentage of users who click on content or suggestions.")?,
+            cell(2, 0, "Conversion Rate")?,
+            cell(2, 1, "Percentage of users who complete a desired action (e.g., purchase, subscription) after interacting with the system.")?,
+            cell(3, 0, "Latency (Inference time)")?,
+            cell(3, 1, "Time taken by the model to generate content.")?,
+            cell(4, 0, "Engagement Rate")?,
+            cell(4, 1, "Measure of user interaction, such as time spent engaging with the system.")?,
+            cell(5, 0, "Revenue Per User")?,
+            cell(5, 1, "Average revenue generated per user.")?,
+            cell(6, 0, "Churn Rate")?,
+            cell(6, 1, "Percentage of users who stop using the system over a given period.")?,
+            cell(7, 0, "User Satisfaction")?,
+            cell(7, 1, "Direct feedback from users on their experience with AI-generated content.")?,
+            cell(8, 0, "User Retention")?,
+            cell(8, 1, "Percentage of users who continue to use the system over a specific period.")?,
+            cell(9, 0, "Completion Rate")?,
+            cell(9, 1, "Percentage of tasks (e.g., text completions, image generations) successfully completed by the model.")?,
+        ];
+
+        // Page body prose below Table 1.4 defines the locked page body font size (~11 pt).
+        let caption_b = NormalizedBBox::new(0.28, 0.510, 0.70, 0.526)?;
+        let heading_b = NormalizedBBox::new(0.105, 0.545, 0.35, 0.570)?;
+        let body_b = NormalizedBBox::new(0.105, 0.585, 0.885, 0.650)?;
+        let doc = DocumentIr {
+            schema_version: CURRENT_IR_SCHEMA_VERSION,
+            doc_id: DocumentId("pdf-24-2-1-page33".to_string()),
+            metadata: DocumentMetadata::default(),
+            pages: vec![PageIr {
+                index: PageIndex(0),
+                width_pt: 595.0,
+                height_pt: 842.0,
+                rotation_deg: 0,
+                blocks: vec![
+                    BlockIr {
+                        reading_order: 0,
+                        bbox: tbl_bbox,
+                        confidence: conf,
+                        provenance: Provenance::RecoveredOcr,
+                        kind: BlockKind::Table {
+                            rows: 10,
+                            cols: 2,
+                            has_explicit_borders: true,
+                            header_fill_rgb: Some([210, 210, 208]),
+                            row_y: row_y.clone(),
+                            col_x: col_x.clone(),
+                            cells: table_cells,
+                        },
+                        lines: Vec::new(),
+                    },
+                    BlockIr {
+                        reading_order: 1,
+                        bbox: caption_b,
+                        confidence: conf,
+                        provenance: Provenance::RecoveredOcr,
+                        kind: BlockKind::Paragraph {
+                            spans: vec![mk_span(
+                                "Table 1.4: Common metrics for online evaluation",
+                                caption_b,
+                            )],
+                        },
+                        lines: vec![docintel_types::ir::TextLine {
+                            spans: vec![mk_span(
+                                "Table 1.4: Common metrics for online evaluation",
+                                caption_b,
+                            )],
+                            bbox: caption_b,
+                            baseline_y: caption_b.y1,
+                            indent_x0: caption_b.x0,
+                            reading_order: 1,
+                            confidence: conf,
+                        }],
+                    },
+                    BlockIr {
+                        reading_order: 2,
+                        bbox: heading_b,
+                        confidence: conf,
+                        provenance: Provenance::RecoveredOcr,
+                        kind: BlockKind::Heading {
+                            level: 2,
+                            spans: vec![mk_span("Talking points", heading_b)],
+                        },
+                        lines: vec![docintel_types::ir::TextLine {
+                            spans: vec![mk_span("Talking points", heading_b)],
+                            bbox: heading_b,
+                            baseline_y: heading_b.y1,
+                            indent_x0: heading_b.x0,
+                            reading_order: 2,
+                            confidence: conf,
+                        }],
+                    },
+                    BlockIr {
+                        reading_order: 3,
+                        bbox: body_b,
+                        confidence: conf,
+                        provenance: Provenance::RecoveredOcr,
+                        kind: BlockKind::Paragraph {
+                            spans: vec![mk_span(
+                                "Here are some key talking points for the evaluation stage.",
+                                body_b,
+                            )],
+                        },
+                        lines: vec![docintel_types::ir::TextLine {
+                            spans: vec![mk_span(
+                                "Here are some key talking points for the evaluation stage.",
+                                body_b,
+                            )],
+                            bbox: NormalizedBBox::new(0.105, 0.585, 0.885, 0.603)?,
+                            baseline_y: 0.603,
+                            indent_x0: 0.105,
+                            reading_order: 3,
+                            confidence: conf,
+                        }],
+                    },
+                ],
+            }],
+        };
+
+        let catalog = OflFallbackCatalog::with_builtin_ofl_fallbacks()?;
+        let typo = estimate_document_typography(&doc, &[], &catalog, &cancel)?;
+        let solved = solve_document_layout(
+            &doc,
+            Some(&typo),
+            &PageLayoutConfig::default(),
+            &limits,
+            &cancel,
+        )?;
+        let emitted = emit_reconstructed_pdf(
+            &solved,
+            Some(&typo),
+            &catalog,
+            None,
+            &PdfEmitConfig::default(),
+            &limits,
+            &cancel,
+        )?;
+        assert_eq!(emitted.tables_drawn_count, 1);
+
+        // Verify unbreakable long token applies Tz in 90%..100% while wrapped prose stays at 100% Tz.
+        let mut narrow_refs = BTreeMap::new();
+        if let Some(asset) = catalog.get(FallbackFontRole::SansRegular) {
+            narrow_refs.insert(
+                FallbackFontRole::SansRegular,
+                ("F1".to_string(), Ref::new(1), asset),
+            );
+        }
+        let body_pt = typo.body_font_size_pt;
+        let expected_body_cell_pt = body_pt * 0.92;
+        let tok = "SuperLongUnbreakableToken";
+        let tok_w = measure_rendered_line_pt(
+            tok,
+            expected_body_cell_pt,
+            narrow_refs.get(&FallbackFontRole::SansRegular).map(|v| v.2),
+        );
+        let fitted_tok = fit_table_cell_text_lines(
+            tok,
+            tok_w / 1.07,
+            expected_body_cell_pt,
+            FallbackFontRole::SansRegular,
+            [0.1, 0.1, 0.1],
+            &narrow_refs,
+        );
+        assert_eq!(fitted_tok.wrapped.len(), 1);
+        assert!(
+            (90.0..=96.0).contains(&fitted_tok.wrapped[0].2),
+            "single unbreakable token must use 90%..100% Tz, got {}",
+            fitted_tok.wrapped[0].2
+        );
+        let fitted_multi = fit_table_cell_text_lines(
+            "User Satisfaction and Retention Rate Metrics",
+            tok_w * 0.65,
+            expected_body_cell_pt,
+            FallbackFontRole::SansRegular,
+            [0.1, 0.1, 0.1],
+            &narrow_refs,
+        );
+        assert!(fitted_multi.wrapped.len() >= 2);
+        assert!(
+            fitted_multi
+                .wrapped
+                .iter()
+                .all(|(_, _, tz)| (*tz - 100.0).abs() <= 0.1),
+            "normal multi-word cell wrapping must stay at 100% Tz, got {:?}",
+            fitted_multi.wrapped.iter().map(|l| l.2).collect::<Vec<_>>()
+        );
+
+        // Open Clean Digital PDF in PDFium and verify zero font-size std-dev, zero cell overflow, and borders.
+        let engine = PdfiumEngine::discover()?;
+        let handle = engine.open_bytes(emitted.pdf_bytes.clone(), &limits)?;
+        let extracted = extract_page_text(&engine, &handle, PageIndex(0), &cancel)?;
+
+        let tbl_placement = solved.pages[0]
+            .body_blocks
+            .iter()
+            .find(|p| matches!(p.block.kind, BlockKind::Table { .. }))
+            .ok_or_else(|| {
+                DocIntelError::invalid_input(
+                    "MISSING_TBL_PLACEMENT",
+                    "missing solved table placement",
+                )
+            })?;
+        let tx0 = tbl_placement.normalized_bbox.x0;
+        let tw = tbl_placement.normalized_bbox.width();
+        let col0_max_x = tx0 + ((col_x[1] - col_x[0]) / (col_x[2] - col_x[0])) * tw;
+        let col1_max_x = tx0 + tw;
+        let col0_spans_end = tx0 + ((col_x[1] - col_x[0]) / (col_x[2] - col_x[0])) * tw;
+
+        let header_bottom_y = tbl_placement.normalized_bbox.y0
+            + ((row_y[1] - row_y[0]) / (row_y[10] - row_y[0]))
+                * tbl_placement.normalized_bbox.height();
+        let table_spans: Vec<_> = extracted
+            .spans
+            .iter()
+            .filter(|s| {
+                let cx = (s.bbox.x0 + s.bbox.x1) * 0.5;
+                let cy = (s.bbox.y0 + s.bbox.y1) * 0.5;
+                cx >= tbl_placement.normalized_bbox.x0 - 0.005
+                    && cx <= tbl_placement.normalized_bbox.x1 + 0.005
+                    && cy >= tbl_placement.normalized_bbox.y0 - 0.005
+                    && cy <= tbl_placement.normalized_bbox.y1 + 0.005
+            })
+            .collect();
+        assert!(!table_spans.is_empty(), "expected extracted table spans");
+
+        let mut body_cell_pts = Vec::new();
+        for sp in &table_spans {
+            let cy = (sp.bbox.y0 + sp.bbox.y1) * 0.5;
+            if cy > header_bottom_y + 0.003 {
+                if let Some(pt) = sp.font_size_pt {
+                    body_cell_pts.push(pt);
+                }
+            }
+            let cx = (sp.bbox.x0 + sp.bbox.x1) * 0.5;
+            let cell_right_limit = if cx < col0_spans_end {
+                col0_max_x
+            } else {
+                col1_max_x
+            };
+            assert!(
+                sp.bbox.x1 <= cell_right_limit + 0.002,
+                "span {:?} right edge ({:.4}) exceeded cell [x0, x1] limit ({:.4})",
+                sp.text,
+                sp.bbox.x1,
+                cell_right_limit
+            );
+        }
+        assert!(
+            body_cell_pts.len() >= 10,
+            "expected extracted font sizes across body cells, got {:?}",
+            body_cell_pts
+        );
+        let mean_pt = body_cell_pts.iter().sum::<f32>() / (body_cell_pts.len() as f32);
+        let variance = body_cell_pts
+            .iter()
+            .map(|&p| (p - mean_pt) * (p - mean_pt))
+            .sum::<f32>()
+            / (body_cell_pts.len() as f32);
+        let std_dev_pt = variance.sqrt();
+        assert!(
+            std_dev_pt <= 0.01,
+            "expected 0.0 pt body-cell font-size std-dev, got {std_dev_pt:.4} from {body_cell_pts:?}"
+        );
+        assert!(
+            (mean_pt - expected_body_cell_pt).abs() <= 0.15,
+            "expected body cell font size ~{expected_body_cell_pt:.2} pt, got {mean_pt:.2} pt"
+        );
+
+        // Render Page 33 Clean Digital PDF via PDFium and verify borders & shaded header fill are drawn.
+        let rendered =
+            engine.render_page(&handle, &RenderRequest::at_dpi(PageIndex(0), 150), &cancel)?;
+        let rw = rendered.width as usize;
+        let rh = rendered.height as usize;
+        let hdr_sample_y =
+            (((tbl_placement.normalized_bbox.y0 + 0.012) * rh as f32).round() as usize).min(rh - 1);
+        let hdr_sample_x =
+            (((tbl_placement.normalized_bbox.x0 + 0.020) * rw as f32).round() as usize).min(rw - 1);
+        let off = (hdr_sample_y * rw + hdr_sample_x) * 4;
+        assert!(
+            rendered.pixels_rgba[off] <= 220 && rendered.pixels_rgba[off] >= 195,
+            "expected header_fill_rgb (~210) in rendered row 0 background, got {:?}",
+            &rendered.pixels_rgba[off..off + 4]
+        );
+        let left_border_x0 =
+            ((tbl_placement.normalized_bbox.x0 * rw as f32).floor() as usize).saturating_sub(3);
+        let left_border_x1 = (left_border_x0 + 7).min(rw - 1);
+        let border_band_dark_px = (left_border_x0..=left_border_x1)
+            .filter(|&x| {
+                let b_off = ((hdr_sample_y + 30).min(rh - 1) * rw + x) * 4;
+                rendered.pixels_rgba[b_off] < 180
+            })
+            .count();
+        assert!(
+            border_band_dark_px >= 1,
+            "expected explicit 0.5 pt cell borders present in rendered Clean Digital PDF"
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn stage_25_2_1_page22_display_math_renders_crisp_raster_and_invisible_3tr_search_layer(
+    ) -> DocIntelResult<()> {
+        let cancel = CancelToken::new();
+        let limits = ResourceLimits::default();
+        let dir = TempDir::new().map_err(|_| DocIntelError::IoFailure {
+            code: "TEMP_2521".to_string(),
+        })?;
+        let store = BlobStore::open(dir.path().join("blobs"))?;
+        let conf = Confidence::new(0.95)?;
+
+        // Shaded Stream-A Page 22 scan (`1000x1400`, paper=242) with stacked equation 1 (`Attention(Q, K, V)`)
+        // and equation 2 (`head_i`) drawn in sharp dark ink, separated cleanly from adjacent prose.
+        let w = 1000u32;
+        let h = 1400u32;
+        let mut rgb = vec![242u8; (w * h * 3) as usize];
+        // Draw crisp teal/dark graphic strokes inside Equation 1 band (`x=240..760, y=220..285`)
+        // and Equation 2 band (`x=290..710, y=1040..1085`) so whitened raster crops remain visually rich.
+        for py in 226..278u32 {
+            for px in 252..748u32 {
+                if ((py == 235 || py == 252 || py == 270) && px % 8 < 5)
+                    || (px == 560 && (228..=276).contains(&py))
+                {
+                    let off = ((py * w + px) * 3) as usize;
+                    rgb[off] = 18;
+                    rgb[off + 1] = 28;
+                    rgb[off + 2] = 48;
+                }
+            }
+        }
+        for py in 1048..1080u32 {
+            for px in 305..695u32 {
+                if (py == 1062 || py == 1064) && px % 7 < 4 {
+                    let off = ((py * w + px) * 3) as usize;
+                    rgb[off] = 24;
+                    rgb[off + 1] = 24;
+                    rgb[off + 2] = 32;
+                }
+            }
+        }
+        let stream_a = ImageBuffer::new(w, h, PixelFormat::Rgb8, rgb, None)?;
+
+        let mk_span = |t: &str, x0: f32, y0: f32, x1: f32, y1: f32| -> DocIntelResult<TextSpan> {
+            Ok(TextSpan {
+                text: t.to_string(),
+                bbox: NormalizedBBox::new(x0, y0, x1, y1)?,
+                confidence: conf,
+                provenance: Provenance::RecoveredOcr,
+                is_handwritten: false,
+            })
+        };
+        let mk_para =
+            |ord: u32, lines_spec: &[(&str, f32, f32, f32, f32)]| -> DocIntelResult<BlockIr> {
+                let mut x0 = 1.0f32;
+                let mut y0 = 1.0f32;
+                let mut x1 = 0.0f32;
+                let mut y1 = 0.0f32;
+                let mut spans = Vec::new();
+                let mut lines = Vec::new();
+                for &(lt, lx0, ly0, lx1, ly1) in lines_spec {
+                    x0 = x0.min(lx0);
+                    y0 = y0.min(ly0);
+                    x1 = x1.max(lx1);
+                    y1 = y1.max(ly1);
+                    let sp = mk_span(lt, lx0, ly0, lx1, ly1)?;
+                    spans.push(sp.clone());
+                    lines.push(docintel_types::ir::TextLine {
+                        spans: vec![sp],
+                        bbox: NormalizedBBox::new(lx0, ly0, lx1, ly1)?,
+                        baseline_y: ly1,
+                        indent_x0: lx0,
+                        reading_order: ord,
+                        confidence: conf,
+                    });
+                }
+                Ok(BlockIr {
+                    reading_order: ord,
+                    bbox: NormalizedBBox::new(x0, y0, x1, y1)?,
+                    confidence: conf,
+                    provenance: Provenance::RecoveredOcr,
+                    kind: BlockKind::Paragraph { spans },
+                    lines,
+                })
+            };
+
+        let mut doc = DocumentIr {
+            schema_version: CURRENT_IR_SCHEMA_VERSION,
+            doc_id: DocumentId("pdf-25-2-1-page22".to_string()),
+            metadata: DocumentMetadata::default(),
+            pages: vec![PageIr {
+                index: PageIndex(0),
+                width_pt: 595.0,
+                height_pt: 842.0,
+                rotation_deg: 0,
+                blocks: vec![
+                    // Tightly spaced prose above Equation 1 (`line gap = 0.006`)
+                    mk_para(
+                        0,
+                        &[
+                            (
+                                "The attention scores are computed by taking the dot product of the query vector, Q,",
+                                0.11,
+                                0.075,
+                                0.89,
+                                0.095,
+                            ),
+                            (
+                                "with all the key vectors, K, followed by a scaling operation and a softmax function.",
+                                0.11,
+                                0.101,
+                                0.88,
+                                0.121,
+                            ),
+                            ("This can be represented as:", 0.11, 0.127, 0.36, 0.145),
+                        ],
+                    )?,
+                    // Equation 1 merged directly at top of `"Here, d_k is..."` paragraph!
+                    // Stacked numerator `QKT` (`0.160..0.172`) + `Attention(...)` (`0.174..0.194`) separated
+                    // from prose above (`0.160 - 0.145 = 0.015 >= 1.2 * 0.006`) and below (`0.212 - 0.194 = 0.018`).
+                    mk_para(
+                        1,
+                        &[
+                            ("QKT", 0.54, 0.160, 0.60, 0.172),
+                            (
+                                "Attention(Q, K, V) = softmax JdK",
+                                0.25,
+                                0.174,
+                                0.75,
+                                0.194,
+                            ),
+                            (
+                                "Here, d_k is the dimension of the key vectors, and the scaling factor prevents",
+                                0.11,
+                                0.212,
+                                0.89,
+                                0.232,
+                            ),
+                            (
+                                "extremely small gradients during backpropagation.",
+                                0.11,
+                                0.238,
+                                0.62,
+                                0.258,
+                            ),
+                        ],
+                    )?,
+                    mk_para(
+                        2,
+                        &[(
+                            "where each attention head is computed independently as:",
+                            0.11,
+                            0.710,
+                            0.60,
+                            0.730,
+                        )],
+                    )?,
+                    // Equation 2 (`head_i`) merged directly above `"The results of..."`!
+                    mk_para(
+                        3,
+                        &[
+                            (
+                                "head_i = Attention(Q W_i^Q, K W_i^K, V W_i^V)",
+                                0.30,
+                                0.750,
+                                0.70,
+                                0.772,
+                            ),
+                            (
+                                "The results of the different heads are concatenated and linearly transformed.",
+                                0.11,
+                                0.790,
+                                0.89,
+                                0.810,
+                            ),
+                        ],
+                    )?,
+                ],
+            }],
+        };
+
+        let figs = crate::detect_and_crop_page_diagrams(
+            &mut doc,
+            PageIndex(0),
+            &stream_a,
+            &store,
+            &crate::PreserveMediaConfig::default(),
+            &limits,
+            &cancel,
+        )?;
+        assert_eq!(
+            figs.len(),
+            2,
+            "expected 2 raster display-math Figures, got {figs:?}"
+        );
+
+        // Verify `"Here, d_k is..."` and `"The results of..."` were cleanly split out into
+        // separate Paragraphs instead of staying merged with the display equations!
+        let para_texts: Vec<String> = doc.pages[0]
+            .blocks
+            .iter()
+            .filter_map(|b| match &b.kind {
+                BlockKind::Paragraph { .. } => Some(extract_block_plain_text(&b.kind)),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            para_texts
+                .iter()
+                .any(|t| t.starts_with("Here, d_k is") && !t.contains("Attention(Q, K, V)")),
+            "Here, d_k paragraph must not merge Attention equation: {para_texts:?}"
+        );
+        assert!(
+            para_texts
+                .iter()
+                .any(|t| t.starts_with("The results of") && !t.contains("head_i =")),
+            "The results paragraph must not merge head_i equation: {para_texts:?}"
+        );
+
+        let catalog = OflFallbackCatalog::with_builtin_ofl_fallbacks()?;
+        let typo = estimate_document_typography(&doc, &[], &catalog, &cancel)?;
+        let solved = solve_document_layout(
+            &doc,
+            Some(&typo),
+            &PageLayoutConfig::default(),
+            &limits,
+            &cancel,
+        )?;
+        let emitted = emit_reconstructed_pdf(
+            &solved,
+            Some(&typo),
+            &catalog,
+            Some(&store),
+            &PdfEmitConfig::default(),
+            &limits,
+            &cancel,
+        )?;
+        assert_eq!(emitted.embedded_images_count, 2);
+
+        // Verify PDFium extracts BOTH invisible `3 Tr` equation search strings AND visible prose!
+        let engine = PdfiumEngine::discover()?;
+        let handle = engine.open_bytes(emitted.pdf_bytes.clone(), &limits)?;
+        let extracted = extract_page_text(&engine, &handle, PageIndex(0), &cancel)?;
+        assert!(
+            extracted.full_text.contains("Attention(Q, K, V)"),
+            "expected invisible 3 Tr search layer to retain Attention(Q, K, V): {:?}",
+            extracted.full_text
+        );
+        assert!(
+            extracted.full_text.contains("head_i = Attention"),
+            "expected invisible 3 Tr search layer to retain head_i equation: {:?}",
+            extracted.full_text
+        );
+        assert!(
+            extracted.full_text.contains("Here, d_k is the dimension"),
+            "expected intact body prose after Attention equation: {:?}",
+            extracted.full_text
+        );
+        assert!(
+            extracted
+                .full_text
+                .contains("The results of the different heads"),
+            "expected intact body prose after head_i equation: {:?}",
+            extracted.full_text
+        );
+
+        // Verify the rendered Clean Digital PDF page renders crisp `#FFFFFF` equation crops
+        // (white corners inside the equation placement box, not gray scanner paper `242`).
+        let rendered =
+            engine.render_page(&handle, &RenderRequest::at_dpi(PageIndex(0), 150), &cancel)?;
+        let rw = rendered.width as usize;
+        let rh = rendered.height as usize;
+        let fig0 = solved.pages[0]
+            .body_blocks
+            .iter()
+            .find(|p| matches!(p.block.kind, BlockKind::Figure { .. }))
+            .ok_or_else(|| {
+                DocIntelError::invalid_input("MISSING_EQ_FIG", "missing emitted equation figure")
+            })?;
+        let sx = (((fig0.normalized_bbox.x0 + 0.002) * rw as f32).round() as usize).min(rw - 1);
+        let sy = (((fig0.normalized_bbox.y0 + 0.002) * rh as f32).round() as usize).min(rh - 1);
+        let off = (sy * rw + sx) * 4;
+        assert!(
+            rendered.pixels_rgba[off] >= 252
+                && rendered.pixels_rgba[off + 1] >= 252
+                && rendered.pixels_rgba[off + 2] >= 252,
+            "expected #FFFFFF whitened inline display-math raster crop in rendered PDF, got {:?}",
+            &rendered.pixels_rgba[off..off + 4]
         );
         Ok(())
     }

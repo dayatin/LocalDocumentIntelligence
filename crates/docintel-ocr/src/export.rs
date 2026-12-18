@@ -231,6 +231,10 @@ mod tests {
                 rows: 2,
                 cols: 2,
                 has_borders: true,
+                has_explicit_borders: true,
+                header_fill_rgb: None,
+                row_y: Vec::new(),
+                col_x: Vec::new(),
                 has_header_row: true,
                 cells: vec![
                     ExtractedTableCell {

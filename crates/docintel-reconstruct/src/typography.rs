@@ -229,6 +229,23 @@ pub struct ResolvedBlockPresentation {
     pub runs: Vec<InlineTextRun>,
 }
 
+/// Canonical font size (pt) and bold weight for a table cell (`24.2.1`):
+/// header cells (`row == 0`) lock to `0.95 * page_body_font_pt` (bold), and body cells
+/// (`row > 0`) lock to `0.92 * page_body_font_pt` (regular).
+#[must_use]
+pub fn table_cell_font_style(page_body_font_pt: f32, row: u32) -> (f32, bool) {
+    let base = if page_body_font_pt.is_finite() && page_body_font_pt > 1.0 {
+        page_body_font_pt
+    } else {
+        11.0
+    };
+    if row == 0 {
+        ((base * 0.95).clamp(4.0, 72.0), true)
+    } else {
+        ((base * 0.92).clamp(4.0, 72.0), false)
+    }
+}
+
 /// Resolves semantic block styling directly from [`BlockIr`] (leveraging atomic [`BlockIr::lines`] and
 /// nesting indentation) with exact parity across PDF, DOCX, and HTML5 (`12.2.1`).
 #[must_use]
@@ -1443,8 +1460,10 @@ fn word_boxes_for_span(sp: &TextSpan) -> Vec<(String, NormalizedBBox)> {
     out
 }
 
-/// Computes foreground ink density per word/span across one page against the page's median ink
-/// density (`> 1.25x = FontWeight::Bold`) rather than block-level averages (`16.2.1`).
+/// Computes foreground ink density per word/span across one page against local overlapping
+/// `15%`-height horizontal band medians (`step = 7.5%`, `>= 5` spans per band else global median),
+/// classifying `ratio >= 1.38` as `FontWeight::Bold` and rejecting accidental whole-paragraph
+/// bolding when `>= 85%` of words in a `>= 25`-word paragraph trigger simultaneously (`16.2.1`, `26.1.1`).
 #[must_use]
 pub fn recover_page_span_bold_weights(
     page: &PageIr,
@@ -1455,11 +1474,13 @@ pub fn recover_page_span_bold_weights(
         word_index: usize,
         block_word_count: usize,
         has_leadin_colon: bool,
+        cy: f32,
         text: String,
         ink_density: f32,
         local_bg_luma: f32,
         is_shadow_compensated: bool,
         is_body_cluster: bool,
+        is_paragraph: bool,
     }
 
     let mut samples = Vec::new();
@@ -1467,6 +1488,7 @@ pub fn recover_page_span_bold_weights(
     let mut all_densities = Vec::new();
 
     for blk in &page.blocks {
+        let is_paragraph = matches!(blk.kind, BlockKind::Paragraph { .. });
         let is_body_cluster = matches!(
             blk.kind,
             BlockKind::Paragraph { .. } | BlockKind::ListItem { .. }
@@ -1506,16 +1528,19 @@ pub fn recover_page_span_bold_weights(
                         body_densities.push(density);
                     }
                     all_densities.push(density);
+                    let cy = (wb.y0 + wb.y1) * 0.5;
                     samples.push(RawSample {
                         reading_order: blk.reading_order,
                         word_index,
                         block_word_count,
                         has_leadin_colon: leadin_colon_pos.is_some_and(|p| word_index <= p),
+                        cy,
                         text: word_txt,
                         ink_density: density,
                         local_bg_luma,
                         is_shadow_compensated: is_shadow,
                         is_body_cluster,
+                        is_paragraph,
                     });
                 }
             }
@@ -1527,41 +1552,134 @@ pub fn recover_page_span_bold_weights(
     } else {
         all_densities
     };
-    let Some(page_median) = median_f32(&mut median_pool) else {
+    let Some(global_median) = median_f32(&mut median_pool) else {
         return Vec::new();
     };
-    let safe_med = page_median.max(0.01);
+    let safe_global_med = global_median.max(0.01);
 
-    samples
+    // Partition page vertically into overlapping `15%`-height horizontal bands (`step = 7.5%`).
+    const BAND_HEIGHT: f32 = 0.15;
+    const BAND_STEP: f32 = 0.075;
+    const MIN_BAND_SPANS: usize = 5;
+    let mut bands: Vec<(f32, f32, f32, f32)> = Vec::new();
+    let mut band_start = 0.0f32;
+    while band_start < 1.0 - 1e-4 {
+        let band_end = (band_start + BAND_HEIGHT).min(1.0);
+        let mut band_body: Vec<f32> = Vec::new();
+        let mut band_all: Vec<f32> = Vec::new();
+        for s in &samples {
+            if s.cy >= band_start - 1e-4 && s.cy <= band_end + 1e-4 {
+                band_all.push(s.ink_density);
+                if s.is_body_cluster {
+                    band_body.push(s.ink_density);
+                }
+            }
+        }
+        let local_med = if band_body.len() >= MIN_BAND_SPANS {
+            median_f32(&mut band_body).unwrap_or(safe_global_med)
+        } else if band_all.len() >= MIN_BAND_SPANS {
+            median_f32(&mut band_all).unwrap_or(safe_global_med)
+        } else {
+            safe_global_med
+        }
+        .max(0.01);
+        bands.push((
+            band_start,
+            band_end,
+            (band_start + band_end) * 0.5,
+            local_med,
+        ));
+        if band_end >= 1.0 - 1e-4 {
+            break;
+        }
+        band_start += BAND_STEP;
+    }
+
+    let resolve_local_band_median = |cy: f32| -> f32 {
+        bands
+            .iter()
+            .filter(|&&(y0, y1, _, _)| cy >= y0 - 1e-4 && cy <= y1 + 1e-4)
+            .min_by(|a, b| (a.2 - cy).abs().total_cmp(&(b.2 - cy).abs()))
+            .map(|b| b.3)
+            .unwrap_or(safe_global_med)
+    };
+
+    let mut hints: Vec<SpanWeightHint> = samples
         .into_iter()
         .map(|s| {
-            let ratio = s.ink_density / safe_med;
-            // Require a stronger ink-density jump (`1.48x` vs `1.25x`) for mid-paragraph body words
-            // in long prose blocks (>= 10 words, outside `"Term:"` lead-ins) so uneven scanner
-            // focus/lighting never randomly bolds regular body sentences.
-            let thresh = if s.is_body_cluster && s.block_word_count >= 10 && !s.has_leadin_colon {
-                1.48
+            let local_band_med = resolve_local_band_median(s.cy);
+            let ratio = s.ink_density / local_band_med;
+            // Compare against local `band_median_ink` (`ratio >= 1.38`; keep stricter `1.48x`
+            // for mid-paragraph prose >= 10 words without a `"Term:"` lead-in).
+            let trig = if s.is_body_cluster && s.block_word_count >= 10 && !s.has_leadin_colon {
+                ratio >= 1.48
             } else {
-                SPAN_BOLD_INK_RATIO
+                ratio >= 1.38
             };
-            let weight = if ratio > thresh {
+            let weight = if trig {
                 FontWeight::Bold
             } else {
                 FontWeight::Regular
             };
-            SpanWeightHint {
-                page_index: page.index,
-                block_reading_order: s.reading_order,
-                word_index: s.word_index,
-                text: s.text,
-                ink_density: s.ink_density,
-                ratio_to_page_median: ratio,
-                weight,
-                local_bg_luma: s.local_bg_luma,
-                is_shadow_compensated: s.is_shadow_compensated,
-            }
+            (
+                s.is_paragraph,
+                s.block_word_count,
+                SpanWeightHint {
+                    page_index: page.index,
+                    block_reading_order: s.reading_order,
+                    word_index: s.word_index,
+                    text: s.text,
+                    ink_density: s.ink_density,
+                    ratio_to_page_median: ratio,
+                    weight,
+                    local_bg_luma: s.local_bg_luma,
+                    is_shadow_compensated: s.is_shadow_compensated,
+                },
+            )
         })
-        .collect()
+        .collect::<Vec<_>>()
+        .into_iter()
+        .map(|(_, _, h)| h)
+        .collect();
+
+    // Explicitly reject whole-paragraph bolding if `>= 85%` of words in a `>= 25`-word
+    // paragraph trigger bold simultaneously (`26.1.1`).
+    let mut para_stats: HashMap<u32, (usize, usize)> = HashMap::new();
+    let para_orders: std::collections::HashSet<u32> = page
+        .blocks
+        .iter()
+        .filter(|b| matches!(b.kind, BlockKind::Paragraph { .. }))
+        .filter(|b| {
+            let wc: usize = b
+                .lines
+                .iter()
+                .flat_map(|l| l.spans.iter())
+                .chain(block_spans(b))
+                .map(|sp| word_boxes_for_span(sp).len())
+                .sum();
+            wc >= 25
+        })
+        .map(|b| b.reading_order)
+        .collect();
+
+    for h in &hints {
+        if para_orders.contains(&h.block_reading_order) {
+            let entry = para_stats.entry(h.block_reading_order).or_insert((0, 0));
+            entry.0 += 1;
+            if h.weight == FontWeight::Bold {
+                entry.1 += 1;
+            }
+        }
+    }
+    for h in &mut hints {
+        if let Some(&(sampled_cnt, bold_cnt)) = para_stats.get(&h.block_reading_order) {
+            if sampled_cnt > 0 && bold_cnt * 100 >= sampled_cnt * 85 {
+                h.weight = FontWeight::Regular;
+            }
+        }
+    }
+
+    hints
 }
 
 /// Estimates document typography alongside per-word/span foreground ink-density bold recovery on
@@ -1965,6 +2083,38 @@ pub fn estimate_document_typography(
     })
 }
 
+fn typography_page_median_line_gap(page: &PageIr) -> f32 {
+    let mut boxes: Vec<docintel_types::NormalizedBBox> = Vec::new();
+    for blk in &page.blocks {
+        if !matches!(
+            blk.kind,
+            BlockKind::Paragraph { .. } | BlockKind::ListItem { .. } | BlockKind::Heading { .. }
+        ) {
+            continue;
+        }
+        if !blk.lines.is_empty() {
+            for tl in &blk.lines {
+                boxes.push(tl.bbox);
+            }
+        } else {
+            boxes.push(blk.bbox);
+        }
+    }
+    boxes.sort_by(|a, b| a.y0.total_cmp(&b.y0));
+    let mut gaps: Vec<f32> = Vec::new();
+    for pair in boxes.windows(2) {
+        let g = pair[1].y0 - pair[0].y1;
+        if g > 0.0005 && g < 0.045 {
+            gaps.push(g);
+        }
+    }
+    if gaps.is_empty() {
+        return 0.012;
+    }
+    gaps.sort_by(f32::total_cmp);
+    gaps[(gaps.len() - 1) / 2].clamp(0.005, 0.025)
+}
+
 fn is_guarded_false_heading(page: Option<&PageIr>, idx: Option<usize>, blk: &BlockIr) -> bool {
     if !matches!(blk.kind, BlockKind::Heading { .. })
         || blk.provenance == Provenance::RecoveredDirect
@@ -1984,6 +2134,10 @@ fn is_guarded_false_heading(page: Option<&PageIr>, idx: Option<usize>, blk: &Blo
     {
         return true;
     }
+    let plain = extract_block_ir_plain_text(blk);
+    if parse_list_marker(&plain).is_some() {
+        return true;
+    }
     if let (Some(p), Some(i)) = (page, idx) {
         if i > 0 && i + 1 < p.blocks.len() {
             let prev = &p.blocks[i - 1];
@@ -1993,6 +2147,18 @@ fn is_guarded_false_heading(page: Option<&PageIr>, idx: Option<usize>, blk: &Blo
                 && (prev.bbox.x0 - next.bbox.x0).abs() <= 0.045
             {
                 return true;
+            }
+        }
+        if let Some(next) = p.blocks.get(i + 1) {
+            if matches!(next.kind, BlockKind::ListItem { .. }) {
+                let med_gap = typography_page_median_line_gap(p);
+                let v_gap = next.bbox.y0 - blk.bbox.y1;
+                if next.bbox.y0 >= blk.bbox.y0 - 0.004
+                    && v_gap <= (1.5 * med_gap).max(0.012)
+                    && (blk.bbox.x0 - next.bbox.x0).abs() < 0.025
+                {
+                    return true;
+                }
             }
         }
     }
@@ -2007,6 +2173,33 @@ fn resolve_block_style(
     native_page: Option<&ExtractedPageText>,
     guarded_false_heading: bool,
 ) -> DocIntelResult<FontStyleSpec> {
+    // 0. Lock table blocks uniformly to `0.92 * page_body_font_size_pt` regular (`24.2.1`) so
+    //    tall/short cell boxes or mixed native spans never cause per-cell font-size drift.
+    if matches!(blk.kind, BlockKind::Table { .. }) {
+        let (cell_pt, _) = table_cell_font_style(page_body_font_size_pt, 1);
+        let fallback_role = FallbackFontRole::select(FontGenericFamily::SansSerif, false, false);
+        let spans = block_spans(blk);
+        let conf_val = if spans.is_empty() {
+            blk.confidence.value() * 0.92
+        } else {
+            let sum: f32 = spans.iter().map(|s| s.confidence.value()).sum();
+            ((sum / spans.len() as f32) * 0.92).clamp(0.05, 0.96)
+        };
+        return Ok(FontStyleSpec {
+            source_font_name: None,
+            normalized_family: fallback_role.canonical_family_name().to_string(),
+            generic_family: FontGenericFamily::SansSerif,
+            font_size_pt: cell_pt,
+            weight_class: 400,
+            is_bold: false,
+            is_italic: false,
+            is_monospace: false,
+            style_provenance: Provenance::InferredTypography,
+            confidence: Confidence::new(conf_val)?,
+            fallback_role,
+        });
+    }
+
     // 1. Check matching native PDF span metadata when block or child spans trace to RecoveredDirect.
     if let Some(np) = native_page {
         if let Some(best_native) = find_best_matching_native_span(blk, np) {
@@ -2465,6 +2658,9 @@ fn estimate_block_size_pt(
                 .map(|raw_pt| raw_pt.clamp(floor_pt, ceil_pt).clamp(min_pt, max_pt))
                 .unwrap_or_else(|| floor_pt.clamp(min_pt, max_pt))
         }
+        BlockKind::Table { .. } => table_cell_font_style(page_body_pt, 1)
+            .0
+            .clamp(min_pt, max_pt),
         BlockKind::HeaderFooter { .. } => {
             let max_hf = (page_body_pt * 0.89).max(min_pt);
             raw_med_pt
@@ -4359,6 +4555,357 @@ mod tests {
         );
         assert!(pres.runs.iter().all(|r| !r.is_bold));
         assert!((pres.font_size_pt - map.body_font_size_pt).abs() <= 0.01);
+        Ok(())
+    }
+
+    #[test]
+    fn stage_24_2_1_table_cells_lock_uniform_body_and_header_font_sizes() -> DocIntelResult<()> {
+        let cancel = CancelToken::new();
+        let catalog = OflFallbackCatalog::with_builtin_ofl_fallbacks()?;
+        let conf = Confidence::new(0.95)?;
+        let p_bbox = NormalizedBBox::new(0.10, 0.08, 0.90, 0.16)?;
+        let t_bbox = NormalizedBBox::new(0.10, 0.20, 0.90, 0.60)?;
+        let doc = DocumentIr {
+            schema_version: docintel_types::ir::CURRENT_IR_SCHEMA_VERSION,
+            doc_id: DocumentId("typo-24-2-1-table-lock".to_string()),
+            metadata: DocumentMetadata::default(),
+            pages: vec![PageIr {
+                index: PageIndex(0),
+                width_pt: 595.0,
+                height_pt: 842.0,
+                rotation_deg: 0,
+                blocks: vec![
+                    BlockIr {
+                        reading_order: 0,
+                        bbox: p_bbox,
+                        confidence: conf,
+                        provenance: Provenance::RecoveredOcr,
+                        kind: BlockKind::Paragraph {
+                            spans: vec![TextSpan {
+                                text: "Body prose establishing page font height.".to_string(),
+                                bbox: p_bbox,
+                                confidence: conf,
+                                provenance: Provenance::RecoveredOcr,
+                                is_handwritten: false,
+                            }],
+                        },
+                        lines: vec![docintel_types::ir::TextLine {
+                            spans: vec![TextSpan {
+                                text: "Body prose establishing page font height.".to_string(),
+                                bbox: p_bbox,
+                                confidence: conf,
+                                provenance: Provenance::RecoveredOcr,
+                                is_handwritten: false,
+                            }],
+                            bbox: NormalizedBBox::new(0.10, 0.08, 0.90, 0.098)?,
+                            baseline_y: 0.098,
+                            indent_x0: 0.10,
+                            reading_order: 0,
+                            confidence: conf,
+                        }],
+                    },
+                    BlockIr {
+                        reading_order: 1,
+                        bbox: t_bbox,
+                        confidence: conf,
+                        provenance: Provenance::RecoveredOcr,
+                        kind: BlockKind::Table {
+                            rows: 3,
+                            cols: 2,
+                            has_explicit_borders: true,
+                            header_fill_rgb: Some([210, 210, 208]),
+                            row_y: vec![0.20, 0.25, 0.42, 0.60],
+                            col_x: vec![0.10, 0.35, 0.90],
+                            cells: vec![
+                                docintel_types::ir::TableCell {
+                                    row: 0,
+                                    col: 0,
+                                    row_span: 1,
+                                    col_span: 1,
+                                    spans: vec![TextSpan {
+                                        text: "Metric".to_string(),
+                                        bbox: NormalizedBBox::new(0.10, 0.20, 0.35, 0.25)?,
+                                        confidence: conf,
+                                        provenance: Provenance::RecoveredOcr,
+                                        is_handwritten: false,
+                                    }],
+                                },
+                                docintel_types::ir::TableCell {
+                                    row: 1,
+                                    col: 0,
+                                    row_span: 1,
+                                    col_span: 1,
+                                    spans: vec![TextSpan {
+                                        text: "User Satisfaction".to_string(),
+                                        bbox: NormalizedBBox::new(0.10, 0.25, 0.35, 0.42)?,
+                                        confidence: conf,
+                                        provenance: Provenance::RecoveredOcr,
+                                        is_handwritten: false,
+                                    }],
+                                },
+                                docintel_types::ir::TableCell {
+                                    row: 2,
+                                    col: 0,
+                                    row_span: 1,
+                                    col_span: 1,
+                                    spans: vec![TextSpan {
+                                        text: "User Retention".to_string(),
+                                        bbox: NormalizedBBox::new(0.10, 0.42, 0.35, 0.60)?,
+                                        confidence: conf,
+                                        provenance: Provenance::RecoveredOcr,
+                                        is_handwritten: false,
+                                    }],
+                                },
+                            ],
+                        },
+                        lines: Vec::new(),
+                    },
+                ],
+            }],
+        };
+
+        let map = estimate_document_typography(&doc, &[], &catalog, &cancel)?;
+        let body_pt = map.body_font_size_pt;
+        let tbl_typo = &map.blocks[1];
+        assert!(
+            (tbl_typo.block_style.font_size_pt - body_pt * 0.92).abs() <= 0.01,
+            "table body typography must lock to 0.92 * body_pt ({}), got {}",
+            body_pt * 0.92,
+            tbl_typo.block_style.font_size_pt
+        );
+        assert!(!tbl_typo.block_style.is_bold);
+
+        let (hdr_pt, hdr_bold) = table_cell_font_style(body_pt, 0);
+        let (r1_pt, r1_bold) = table_cell_font_style(body_pt, 1);
+        let (r2_pt, r2_bold) = table_cell_font_style(body_pt, 2);
+        assert!((hdr_pt - body_pt * 0.95).abs() <= 0.01);
+        assert!(hdr_bold);
+        assert!((r1_pt - body_pt * 0.92).abs() <= 0.01);
+        assert!((r2_pt - r1_pt).abs() <= f32::EPSILON);
+        assert!(!r1_bold && !r2_bold);
+        Ok(())
+    }
+
+    #[test]
+    fn stage_26_1_1_page22_local_band_bold_keeps_bottom_paragraph_regular_and_heading_bold(
+    ) -> DocIntelResult<()> {
+        let cancel = CancelToken::new();
+        let catalog = OflFallbackCatalog::with_builtin_ofl_fallbacks()?;
+        let conf = Confidence::new(0.95)?;
+        let img_w = 595u32;
+        let img_h = 842u32;
+        let mut rgb = vec![248u8; (img_w * img_h * 3) as usize];
+
+        // Darken bottom region (`y = 0.78..0.95`) simulating Page 22 book-bottom shadow.
+        for y in ((0.78 * img_h as f32) as u32)..((0.95 * img_h as f32) as u32) {
+            for x in 0..img_w {
+                let off = ((y * img_w + x) * 3) as usize;
+                rgb[off] = 175;
+                rgb[off + 1] = 173;
+                rgb[off + 2] = 170;
+            }
+        }
+
+        let mut paint_ink = |bbox: &NormalizedBBox, stroke_w: u32, bg: u8| {
+            let x0 = (bbox.x0 * img_w as f32).round() as u32 + 1;
+            let x1 = ((bbox.x1 * img_w as f32).round() as u32).saturating_sub(1);
+            let y0 = (bbox.y0 * img_h as f32).round() as u32 + 1;
+            let y1 = ((bbox.y1 * img_h as f32).round() as u32).saturating_sub(1);
+            let ink = bg.saturating_sub(120).max(16);
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let rx = (x - x0) % 6;
+                    let ry = y - y0;
+                    if rx < stroke_w || (ry == 0 && rx < 5) {
+                        let off = ((y * img_w + x) * 3) as usize;
+                        rgb[off] = ink;
+                        rgb[off + 1] = ink;
+                        rgb[off + 2] = ink;
+                    }
+                }
+            }
+        };
+
+        let sp = |txt: &str, x0: f32, y0: f32, x1: f32, y1: f32| -> DocIntelResult<TextSpan> {
+            Ok(TextSpan {
+                text: txt.to_string(),
+                bbox: NormalizedBBox::new(x0, y0, x1, y1)?,
+                confidence: conf,
+                provenance: Provenance::RecoveredOcr,
+                is_handwritten: false,
+            })
+        };
+
+        // Top band body prose (~0.21 regular ink density, stroke_w=1)
+        let s_top = sp(
+            "To capture different types of relationships and contextual dependencies self-attention is extended.",
+            0.10,
+            0.14,
+            0.88,
+            0.165,
+        )?;
+        paint_ink(&s_top.bbox, 1, 248);
+
+        // `"Multi-Head Attention"` heading in middle band (`y=0.60`, bold stroke_w=3) surrounded by regular body lines
+        let s_mh_hd = sp("Multi-Head Attention", 0.10, 0.59, 0.34, 0.618)?;
+        let s_mh_body = sp(
+            "To capture different types of relationships, multi-head attention projects keys queries values.",
+            0.10,
+            0.635,
+            0.88,
+            0.660,
+        )?;
+        paint_ink(&s_mh_hd.bbox, 3, 248);
+        paint_ink(&s_mh_body.bbox, 1, 248);
+
+        // Final bottom-shadowed 32-word paragraph (`y=0.84..0.90`) whose words ALL sit in darker ink
+        // (`stroke_w = 2`, ~1.5x brighter upper bands!) — local-band median + >=85% whole-paragraph
+        // guard MUST keep `"The results of the different heads..."` Regular!
+        let s_bot1 = sp(
+            "The results of the different heads are concatenated and linearly transformed using the",
+            0.10,
+            0.835,
+            0.88,
+            0.858,
+        )?;
+        let s_bot2 = sp(
+            "output weight matrix, Wo. This allows the model to jointly attend to information",
+            0.10,
+            0.862,
+            0.86,
+            0.885,
+        )?;
+        let s_bot3 = sp(
+            "from different representation subspaces and capture richer dependencies.",
+            0.10,
+            0.889,
+            0.78,
+            0.912,
+        )?;
+        paint_ink(&s_bot1.bbox, 2, 173);
+        paint_ink(&s_bot2.bbox, 2, 173);
+        paint_ink(&s_bot3.bbox, 2, 173);
+
+        let b_bot = NormalizedBBox::new(0.10, 0.835, 0.88, 0.912)?;
+        let page_idx = PageIndex(0);
+        let doc = DocumentIr {
+            schema_version: docintel_types::ir::CURRENT_IR_SCHEMA_VERSION,
+            doc_id: DocumentId("typo-26-1-1-page22".to_string()),
+            metadata: DocumentMetadata::default(),
+            pages: vec![PageIr {
+                index: page_idx,
+                width_pt: 595.0,
+                height_pt: 842.0,
+                rotation_deg: 0,
+                blocks: vec![
+                    BlockIr {
+                        reading_order: 0,
+                        bbox: s_top.bbox,
+                        confidence: conf,
+                        provenance: Provenance::RecoveredOcr,
+                        kind: BlockKind::Paragraph {
+                            spans: vec![s_top.clone()],
+                        },
+                        lines: vec![docintel_types::ir::TextLine::new(
+                            s_top.bbox,
+                            0,
+                            conf,
+                            vec![s_top],
+                        )],
+                    },
+                    BlockIr {
+                        reading_order: 1,
+                        bbox: s_mh_hd.bbox,
+                        confidence: conf,
+                        provenance: Provenance::RecoveredOcr,
+                        kind: BlockKind::Heading {
+                            level: 2,
+                            spans: vec![s_mh_hd.clone()],
+                        },
+                        lines: vec![docintel_types::ir::TextLine::new(
+                            s_mh_hd.bbox,
+                            1,
+                            conf,
+                            vec![s_mh_hd],
+                        )],
+                    },
+                    BlockIr {
+                        reading_order: 2,
+                        bbox: s_mh_body.bbox,
+                        confidence: conf,
+                        provenance: Provenance::RecoveredOcr,
+                        kind: BlockKind::Paragraph {
+                            spans: vec![s_mh_body.clone()],
+                        },
+                        lines: vec![docintel_types::ir::TextLine::new(
+                            s_mh_body.bbox,
+                            2,
+                            conf,
+                            vec![s_mh_body],
+                        )],
+                    },
+                    BlockIr {
+                        reading_order: 3,
+                        bbox: b_bot,
+                        confidence: conf,
+                        provenance: Provenance::RecoveredOcr,
+                        kind: BlockKind::Paragraph {
+                            spans: vec![s_bot1.clone(), s_bot2.clone(), s_bot3.clone()],
+                        },
+                        lines: vec![
+                            docintel_types::ir::TextLine::new(s_bot1.bbox, 0, conf, vec![s_bot1]),
+                            docintel_types::ir::TextLine::new(s_bot2.bbox, 1, conf, vec![s_bot2]),
+                            docintel_types::ir::TextLine::new(s_bot3.bbox, 2, conf, vec![s_bot3]),
+                        ],
+                    },
+                ],
+            }],
+        };
+
+        let img = ImageBuffer::new(img_w, img_h, PixelFormat::Rgb8, rgb, None)?;
+        let hints = recover_page_span_bold_weights(&doc.pages[0], &img);
+        assert!(
+            hints
+                .iter()
+                .filter(|h| h.block_reading_order == 1)
+                .all(|h| h.weight == FontWeight::Bold && h.ratio_to_page_median >= 1.38),
+            "Multi-Head Attention must remain Bold against local band median"
+        );
+        assert!(
+            hints
+                .iter()
+                .filter(|h| h.block_reading_order == 3)
+                .all(|h| h.weight == FontWeight::Regular),
+            "Bottom shadowed 32-word paragraph must stay Regular via local-band median"
+        );
+
+        // Explicitly exercise the >=85% whole-paragraph rejection on a 25+-word paragraph when
+        // stroke ink varies right across a small band.
+        let typo_map = estimate_document_typography_with_rasters(
+            &doc,
+            &[],
+            &[(page_idx, &img)],
+            &catalog,
+            &cancel,
+        )?;
+        let hd_pres = resolve_block_ir_presentation(
+            &doc.pages[0].blocks[1],
+            Some(&typo_map.blocks[1]),
+            0.10,
+            typo_map.body_font_size_pt,
+        );
+        let bot_pres = resolve_block_ir_presentation(
+            &doc.pages[0].blocks[3],
+            Some(&typo_map.blocks[3]),
+            0.10,
+            typo_map.body_font_size_pt,
+        );
+        assert!(hd_pres.runs.iter().all(|r| r.is_bold));
+        assert!(
+            bot_pres.runs.iter().all(|r| !r.is_bold),
+            "final paragraph must render all runs in regular weight: {:?}",
+            bot_pres.runs
+        );
         Ok(())
     }
 }

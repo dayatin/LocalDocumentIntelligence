@@ -18,7 +18,7 @@ on:
       version_label:
         description: Optional artifact version label
         required: false
-        default: '2.3.0'
+        default: '2.4.0'
         type: string
   workflow_call:
     inputs:
@@ -27,7 +27,7 @@ on:
         default: all
       version_label:
         type: string
-        default: '2.3.0'
+        default: '2.4.0'
     secrets:
       ANDROID_KEYSTORE_BASE64:
         required: false
@@ -174,7 +174,7 @@ jobs:
       - name: Build standalone Android APK & AAB (arm64-v8a + x86_64)
         working-directory: app
         run: |
-          VER="${{ inputs.version_label || '2.3.0' }}"
+          VER="${{ inputs.version_label || '2.4.0' }}"
           VER="${VER#v}"
           BUILD_NUM="${{ github.run_number || '1' }}"
           flutter pub get
@@ -188,7 +188,7 @@ jobs:
       - name: Prepare standalone Android release files (zero nested ZIPs)
         shell: bash
         run: |
-          VER="${{ inputs.version_label || '2.3.0' }}"
+          VER="${{ inputs.version_label || '2.4.0' }}"
           VER="${VER#v}"
           mkdir -p dist/android
           cp app/build/app/outputs/flutter-apk/app-release.apk "dist/android/docintel-${VER}-android.apk"
@@ -279,7 +279,7 @@ jobs:
 
       - name: Build iOS archive and export signed .ipa (when secrets present) or unsigned .xcarchive
         run: |
-          VER="${{ inputs.version_label || '2.3.0' }}"
+          VER="${{ inputs.version_label || '2.4.0' }}"
           VER="${VER#v}"
           BUILD_NUM="${{ github.run_number || '1' }}"
           mkdir -p dist/ios
@@ -373,7 +373,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          $ver = ("${{ inputs.version_label || '2.3.0' }}").TrimStart('v')
+          $ver = ("${{ inputs.version_label || '2.4.0' }}").TrimStart('v')
           $buildNum = "${{ github.run_number || '1' }}"
           Set-Location app
           flutter pub get
@@ -501,7 +501,7 @@ jobs:
       - name: Build Linux Release bundle & package standalone .deb
         shell: bash
         run: |
-          VER="${{ inputs.version_label || '2.3.0' }}"
+          VER="${{ inputs.version_label || '2.4.0' }}"
           DEB_VER="${VER#v}"
           BUILD_NUM="${{ github.run_number || '1' }}"
           cd app
@@ -620,7 +620,7 @@ jobs:
           NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
           NOTARY_KEY_P8_B64: ${{ secrets.APPLE_NOTARY_KEY_P8_BASE64 }}
         run: |
-          VER="${{ inputs.version_label || '2.3.0' }}"
+          VER="${{ inputs.version_label || '2.4.0' }}"
           VER="${VER#v}"
           BUILD_NUM="${{ github.run_number || '1' }}"
           cd app

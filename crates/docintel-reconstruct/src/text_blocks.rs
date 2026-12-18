@@ -1500,6 +1500,165 @@ fn block_sits_between_matching_indent_lists(blocks: &[BlockIr], idx: usize) -> b
         && (blocks[idx - 1].bbox.x0 - blocks[idx + 1].bbox.x0).abs() <= 0.045
 }
 
+fn compute_page_median_line_gap(page: &PageIr) -> f32 {
+    let mut boxes: Vec<docintel_types::NormalizedBBox> = Vec::new();
+    for blk in &page.blocks {
+        if !matches!(
+            blk.kind,
+            BlockKind::Paragraph { .. } | BlockKind::ListItem { .. } | BlockKind::Heading { .. }
+        ) {
+            continue;
+        }
+        if !blk.lines.is_empty() {
+            for tl in &blk.lines {
+                boxes.push(tl.bbox);
+            }
+        } else {
+            boxes.push(blk.bbox);
+        }
+    }
+    boxes.sort_by(|a, b| a.y0.total_cmp(&b.y0));
+    let mut gaps: Vec<f32> = Vec::new();
+    for pair in boxes.windows(2) {
+        let g = pair[1].y0 - pair[0].y1;
+        if g > 0.0005 && g < 0.045 {
+            gaps.push(g);
+        }
+    }
+    if gaps.is_empty() {
+        return 0.012;
+    }
+    gaps.sort_by(f32::total_cmp);
+    gaps[(gaps.len() - 1) / 2].clamp(0.005, 0.025)
+}
+
+fn ensure_demoted_list_item_prefix(spans: &mut [TextSpan], lines: &mut [TextLine], ordered: bool) {
+    if ordered {
+        return;
+    }
+    let full: String = spans
+        .iter()
+        .map(|s| s.text.trim())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let trimmed = full.trim_start();
+    if trimmed.is_empty() {
+        return;
+    }
+    if let Some(parsed) = parse_list_marker(trimmed) {
+        if !parsed.ordered && !trimmed.starts_with("• ") {
+            if let Some(first_sp) = spans.first_mut() {
+                let normalized_rest = first_sp
+                    .text
+                    .trim_start()
+                    .strip_prefix(&parsed.marker)
+                    .map(str::trim_start)
+                    .unwrap_or_else(|| first_sp.text.trim_start());
+                first_sp.text = format!("• {normalized_rest}");
+            }
+            if let Some(first_line) = lines.first_mut() {
+                if let Some(first_lsp) = first_line.spans.first_mut() {
+                    let normalized_rest = first_lsp
+                        .text
+                        .trim_start()
+                        .strip_prefix(&parsed.marker)
+                        .map(str::trim_start)
+                        .unwrap_or_else(|| first_lsp.text.trim_start());
+                    first_lsp.text = format!("• {normalized_rest}");
+                }
+            }
+        }
+        return;
+    }
+    if let Some(first_sp) = spans.first_mut() {
+        let t = first_sp.text.trim_start();
+        if !t.starts_with('•') {
+            first_sp.text = format!("• {t}");
+        }
+    }
+    if let Some(first_line) = lines.first_mut() {
+        if let Some(first_lsp) = first_line.spans.first_mut() {
+            let t = first_lsp.text.trim_start();
+            if !t.starts_with('•') {
+                first_lsp.text = format!("• {t}");
+            }
+        }
+    }
+}
+
+fn check_heading_list_demotion(
+    prev_blk: Option<&BlockIr>,
+    blk: &BlockIr,
+    next_blk: Option<&BlockIr>,
+    text: &str,
+    median_line_gap: f32,
+) -> Option<bool> {
+    let trimmed = text.trim();
+    if let Some(marker) = parse_list_marker(trimmed) {
+        if !marker.ordered {
+            return Some(false);
+        }
+        // Only treat numbered markers (`1. ...`) as a list item if the block arrived as a spurious
+        // non-direct Heading OR sits directly above a matching-indent ListItem OR is not a larger
+        // dotted section title.
+        let is_non_direct_heading = matches!(blk.kind, BlockKind::Heading { .. })
+            && blk.provenance != Provenance::RecoveredDirect;
+        if is_non_direct_heading
+            || next_blk.is_some_and(|n| matches!(n.kind, BlockKind::ListItem { .. }))
+        {
+            return Some(true);
+        }
+    }
+
+    if let Some(next) = next_blk {
+        if let BlockKind::ListItem { ordered, .. } = &next.kind {
+            let v_gap = next.bbox.y0 - blk.bbox.y1;
+            let same_indent = (blk.bbox.x0 - next.bbox.x0).abs() < 0.025;
+            if next.bbox.y0 >= blk.bbox.y0 - 0.004
+                && v_gap <= (1.5 * median_line_gap).max(0.012)
+                && same_indent
+            {
+                return Some(*ordered);
+            }
+        }
+    }
+
+    // Indented sibling pair/run immediately beneath a colon-terminated intro paragraph when OCR
+    // dropped small `•` bullets: prevent the first indented bullet from promoting to Heading.
+    let gap_tol = (1.5 * median_line_gap).max(0.012);
+    if let (Some(prev), Some(next)) = (prev_blk, next_blk) {
+        if matches!(prev.kind, BlockKind::Paragraph { .. })
+            && dotted_section_depth(trimmed).is_none()
+            && blk.lines.len() <= 2
+            && trimmed.split_whitespace().count() <= 14
+        {
+            let prev_txt = extract_block_ir_plain_text(prev);
+            let prev_trimmed = prev_txt.trim();
+            let prev_ends_colon = prev_trimmed.ends_with(':');
+            let indented_from_intro = blk.bbox.x0 > prev.bbox.x0 + 0.008;
+            let v_gap_prev = blk.bbox.y0 - prev.bbox.y1;
+            let v_gap_next = next.bbox.y0 - blk.bbox.y1;
+            let same_indent_next = (blk.bbox.x0 - next.bbox.x0).abs() < 0.015;
+            let next_txt = extract_block_ir_plain_text(next);
+            let next_short = next.lines.len() <= 2 && next_txt.split_whitespace().count() <= 14;
+            if prev_ends_colon
+                && indented_from_intro
+                && v_gap_prev >= -0.004
+                && v_gap_prev <= (2.4 * median_line_gap).max(0.025)
+                && v_gap_next >= -0.004
+                && v_gap_next <= gap_tol
+                && same_indent_next
+                && next_short
+            {
+                return Some(false);
+            }
+        }
+    }
+
+    None
+}
+
 fn classify_document_headings(
     doc: &mut DocumentIr,
     body_height_pt: f32,
@@ -1508,17 +1667,19 @@ fn classify_document_headings(
     stats: &mut SemanticTextStats,
 ) {
     // First pass: collect candidate blocks (both existing Headings and short Paragraph promotions),
-    // alongside whether numbered neighbors indicate an ordered list rather than headings.
+    // alongside whether numbered/bulleted list neighbors reject heading promotion.
     let mut candidate_heights: Vec<f32> = Vec::new();
     let total_pages = doc.pages.len();
 
     for page in &doc.pages {
         let n_blocks = page.blocks.len();
+        let median_line_gap = compute_page_median_line_gap(page);
         for idx in 0..n_blocks {
             let prev_is_list =
                 idx > 0 && matches!(page.blocks[idx - 1].kind, BlockKind::ListItem { .. });
-            let next_is_list = idx + 1 < n_blocks
-                && matches!(page.blocks[idx + 1].kind, BlockKind::ListItem { .. });
+            let next_blk = page.blocks.get(idx + 1);
+            let next_is_list =
+                next_blk.is_some_and(|n| matches!(n.kind, BlockKind::ListItem { .. }));
             let between_matching_lists =
                 block_sits_between_matching_indent_lists(&page.blocks, idx);
 
@@ -1530,19 +1691,22 @@ fn classify_document_headings(
                 _ => continue,
             };
 
-            if between_matching_lists
+            let lines = extract_block_lines(blk);
+            let text = join_lines_plain_text(&lines);
+            let prev_blk = idx.checked_sub(1).and_then(|pi| page.blocks.get(pi));
+            if check_heading_list_demotion(prev_blk, blk, next_blk, &text, median_line_gap)
+                .is_some()
+                || between_matching_lists
                 || (uncertain_or_low && blk.provenance != Provenance::RecoveredDirect)
             {
                 continue;
             }
 
-            let lines = extract_block_lines(blk);
-            let text = join_lines_plain_text(&lines);
             let h_pt = representative_span_height_pt(spans, page.height_pt);
             let is_all_bold = all_bold_blocks.contains(&(page.index.0, blk.reading_order));
 
             let promote = if is_existing_heading {
-                !should_demote_false_heading(&text, prev_is_list || next_is_list)
+                !should_demote_false_heading(&text, prev_is_list || next_is_list, false)
             } else {
                 is_heading_candidate(
                     &text,
@@ -1576,7 +1740,8 @@ fn classify_document_headings(
     let mut prev_level = 1u8;
     for (p_idx, page) in doc.pages.iter_mut().enumerate() {
         let n_blocks = page.blocks.len();
-        // Snapshot neighbor list flags before mutating blocks on this page.
+        let median_line_gap = compute_page_median_line_gap(page);
+        // Snapshot neighbor list flags & list-demotion verdicts before mutating blocks on this page.
         let list_neighbor: Vec<bool> = (0..n_blocks)
             .map(|i| {
                 (i > 0 && matches!(page.blocks[i - 1].kind, BlockKind::ListItem { .. }))
@@ -1587,16 +1752,82 @@ fn classify_document_headings(
         let between_lists: Vec<bool> = (0..n_blocks)
             .map(|i| block_sits_between_matching_indent_lists(&page.blocks, i))
             .collect();
+        let mut demote_to_list: Vec<Option<bool>> = (0..n_blocks)
+            .map(|i| {
+                let blk = &page.blocks[i];
+                let (is_existing_heading, spans) = match &blk.kind {
+                    BlockKind::Heading { spans, .. } => (true, spans),
+                    BlockKind::Paragraph { spans } => (false, spans),
+                    _ => return None,
+                };
+                let lines = extract_block_lines(blk);
+                let txt = join_lines_plain_text(&lines);
+                let h_pt = representative_span_height_pt(spans, page.height_pt);
+                let is_all_bold = all_bold_blocks.contains(&(page.index.0, blk.reading_order));
+                let is_candidate_heading = is_existing_heading
+                    || is_heading_candidate(
+                        &txt,
+                        lines.len(),
+                        h_pt,
+                        body_height_pt,
+                        false,
+                        is_all_bold,
+                        config,
+                    );
+                if !is_candidate_heading {
+                    return None;
+                }
+                let prev_blk = i.checked_sub(1).and_then(|pi| page.blocks.get(pi));
+                check_heading_list_demotion(
+                    prev_blk,
+                    blk,
+                    page.blocks.get(i + 1),
+                    &txt,
+                    median_line_gap,
+                )
+            })
+            .collect();
+        // Propagate colon-intro unordered list membership down to matching-indent short siblings.
+        for i in 1..n_blocks {
+            if demote_to_list[i].is_none() && demote_to_list[i - 1] == Some(false) {
+                let prev = &page.blocks[i - 1];
+                let curr = &page.blocks[i];
+                if matches!(
+                    curr.kind,
+                    BlockKind::Heading { .. } | BlockKind::Paragraph { .. }
+                ) && (curr.bbox.x0 - prev.bbox.x0).abs() < 0.015
+                    && (curr.bbox.y0 - prev.bbox.y1) <= (1.5 * median_line_gap).max(0.012)
+                    && curr.lines.len() <= 2
+                {
+                    let txt = extract_block_ir_plain_text(curr);
+                    if dotted_section_depth(txt.trim()).is_none()
+                        && txt.split_whitespace().count() <= 14
+                    {
+                        demote_to_list[i] = Some(false);
+                    }
+                }
+            }
+        }
 
         for (b_idx, blk) in page.blocks.iter_mut().enumerate() {
             let uncertain_or_low = block_is_uncertain_or_low_conf(blk);
             let blocked_by_guard = between_lists[b_idx]
                 || (uncertain_or_low && blk.provenance != Provenance::RecoveredDirect);
-            let (is_existing_heading, spans_ref) = match &blk.kind {
+            let (is_existing_heading, mut spans_ref) = match &blk.kind {
                 BlockKind::Heading { spans, .. } => (true, spans.clone()),
                 BlockKind::Paragraph { spans } => (false, spans.clone()),
                 _ => continue,
             };
+
+            if let Some(ordered_list) = demote_to_list[b_idx] {
+                ensure_demoted_list_item_prefix(&mut spans_ref, &mut blk.lines, ordered_list);
+                blk.kind = BlockKind::ListItem {
+                    ordered: ordered_list,
+                    spans: spans_ref,
+                };
+                stats.list_items_reconstructed = stats.list_items_reconstructed.saturating_add(1);
+                continue;
+            }
 
             if blocked_by_guard {
                 if is_existing_heading {
@@ -1610,7 +1841,7 @@ fn classify_document_headings(
             let h_pt = representative_span_height_pt(&spans_ref, page.height_pt);
             let is_all_bold = all_bold_blocks.contains(&(page.index.0, blk.reading_order));
             let promote = if is_existing_heading {
-                !should_demote_false_heading(&text, list_neighbor[b_idx])
+                !should_demote_false_heading(&text, list_neighbor[b_idx], false)
             } else {
                 is_heading_candidate(
                     &text,
@@ -1661,7 +1892,11 @@ fn classify_document_headings(
     }
 }
 
-fn should_demote_false_heading(text: &str, has_list_neighbor: bool) -> bool {
+fn should_demote_false_heading(
+    text: &str,
+    has_list_neighbor: bool,
+    following_matching_indent_list: bool,
+) -> bool {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return true;
@@ -1703,12 +1938,13 @@ fn should_demote_false_heading(text: &str, has_list_neighbor: bool) -> bool {
         || has_internal_sentence_break(trimmed)
         || trimmed.ends_with(',')
         || dangling_prose_tail
+        || following_matching_indent_list
+        || parse_list_marker(trimmed).is_some_and(|m| !m.ordered || has_list_neighbor)
         || (words >= 12 && dotted.is_none() && !trimmed.ends_with('?'))
         || (ends_with_sentence_terminal(trimmed)
             && !trimmed.ends_with('?')
             && dotted.is_none()
             && words >= 5)
-        || (has_list_neighbor && parse_list_marker(trimmed).is_some())
 }
 
 fn starts_with_list_definition_lead_in(text: &str) -> bool {
@@ -2817,6 +3053,10 @@ mod tests {
                 rows: 1,
                 cols: 2,
                 has_borders: true,
+                has_explicit_borders: true,
+                header_fill_rgb: None,
+                row_y: Vec::new(),
+                col_x: Vec::new(),
                 has_header_row: true,
                 confidence: Confidence::new(0.94)?,
                 provenance: Provenance::RecoveredOcr,
@@ -3364,6 +3604,187 @@ mod tests {
             "block sandwiched between matching-indent ListItems must not promote to Heading: {:?}",
             middle.kind
         );
+        Ok(())
+    }
+
+    #[test]
+    fn stage_26_1_2_page28_first_bullet_demotes_from_heading_to_matching_list_item(
+    ) -> DocIntelResult<()> {
+        let limits = ResourceLimits::default();
+        let cancel = CancelToken::new();
+        let hi = Confidence::new(0.95)?;
+        let mk_span = |txt: &str, x0: f32, y0: f32, y1: f32| -> DocIntelResult<TextSpan> {
+            Ok(TextSpan {
+                text: txt.to_string(),
+                bbox: NormalizedBBox::new(x0, y0, 0.56, y1)?,
+                confidence: hi,
+                provenance: Provenance::RecoveredOcr,
+                is_handwritten: false,
+            })
+        };
+
+        // Page 28 defect reproduction:
+        // - Body prose intro + body paragraphs establish `median_line_gap ~ 0.008` and body height `0.015`
+        // - First bullet `"• Pipeline parallelism (inter-layer)"` arrives misclassified as a taller
+        //   candidate `BlockKind::Heading` (and also verify bullet-less `"Pipeline parallelism (inter-layer)"`
+        //   followed within `1.5 * median_line_gap` by matching-indent `ListItem`)
+        // - Second bullet `"• Tensor parallelism (intra-layer)"` sits `0.009` below (`<= 1.5 * 0.008`)
+        //   at matching left indent `|0.145 - 0.147| = 0.002 < 0.025`.
+        let doc = DocumentIr {
+            schema_version: docintel_types::ir::CURRENT_IR_SCHEMA_VERSION,
+            doc_id: DocumentId("stage-26-1-2-page28-list-guard".to_string()),
+            metadata: DocumentMetadata::default(),
+            pages: vec![PageIr {
+                index: PageIndex(0),
+                width_pt: 595.0,
+                height_pt: 842.0,
+                rotation_deg: 0,
+                blocks: vec![
+                    BlockIr {
+                        reading_order: 0,
+                        bbox: NormalizedBBox::new(0.11, 0.140, 0.88, 0.156)?,
+                        confidence: hi,
+                        provenance: Provenance::RecoveredOcr,
+                        kind: BlockKind::Heading {
+                            level: 2,
+                            spans: vec![mk_span("Model parallelism", 0.11, 0.140, 0.156)?],
+                        },
+                        lines: vec![TextLine::new(
+                            NormalizedBBox::new(0.11, 0.140, 0.42, 0.156)?,
+                            0,
+                            hi,
+                            vec![mk_span("Model parallelism", 0.11, 0.140, 0.156)?],
+                        )],
+                    },
+                    BlockIr {
+                        reading_order: 1,
+                        bbox: NormalizedBBox::new(0.11, 0.180, 0.88, 0.222)?,
+                        confidence: hi,
+                        provenance: Provenance::RecoveredOcr,
+                        kind: BlockKind::Paragraph {
+                            spans: vec![
+                                mk_span(
+                                    "In model parallelism, a single model is split across multiple devices.",
+                                    0.11,
+                                    0.180,
+                                    0.195,
+                                )?,
+                                mk_span(
+                                    "Model parallelism can be further divided into two types:",
+                                    0.11,
+                                    0.205,
+                                    0.222,
+                                )?,
+                            ],
+                        },
+                        lines: vec![
+                            TextLine::new(
+                                NormalizedBBox::new(0.11, 0.180, 0.88, 0.195)?,
+                                0,
+                                hi,
+                                vec![mk_span(
+                                    "In model parallelism, a single model is split across multiple devices.",
+                                    0.11,
+                                    0.180,
+                                    0.195,
+                                )?],
+                            ),
+                            TextLine::new(
+                                NormalizedBBox::new(0.11, 0.205, 0.88, 0.222)?,
+                                1,
+                                hi,
+                                vec![mk_span(
+                                    "Model parallelism can be further divided into two types:",
+                                    0.11,
+                                    0.205,
+                                    0.222,
+                                )?],
+                            ),
+                        ],
+                    },
+                    BlockIr {
+                        reading_order: 2,
+                        bbox: NormalizedBBox::new(0.145, 0.242, 0.56, 0.264)?,
+                        confidence: hi,
+                        provenance: Provenance::InferredLayout,
+                        kind: BlockKind::Heading {
+                            level: 2,
+                            spans: vec![mk_span(
+                                "Pipeline parallelism (inter-layer)",
+                                0.145,
+                                0.242,
+                                0.264,
+                            )?],
+                        },
+                        lines: Vec::new(),
+                    },
+                    BlockIr {
+                        reading_order: 3,
+                        bbox: NormalizedBBox::new(0.147, 0.273, 0.56, 0.290)?,
+                        confidence: hi,
+                        provenance: Provenance::RecoveredOcr,
+                        kind: BlockKind::ListItem {
+                            ordered: false,
+                            spans: vec![mk_span(
+                                "• Tensor parallelism (intra-layer)",
+                                0.147,
+                                0.273,
+                                0.290,
+                            )?],
+                        },
+                        lines: Vec::new(),
+                    },
+                ],
+            }],
+        };
+
+        let res =
+            reconstruct_semantic_text(&doc, &ReconstructTextConfig::default(), &limits, &cancel)?;
+        let out = &res.document.pages[0].blocks;
+        assert!(
+            matches!(out[0].kind, BlockKind::Heading { .. }),
+            "true section heading `Model parallelism` stays Heading: {:?}",
+            out[0].kind
+        );
+        assert!(
+            matches!(out[2].kind, BlockKind::ListItem { ordered: false, .. }),
+            "first bullet `Pipeline parallelism` must demote from Heading to ListItem: {:?}",
+            out[2].kind
+        );
+        assert!(
+            matches!(out[3].kind, BlockKind::ListItem { ordered: false, .. }),
+            "second bullet `Tensor parallelism` must stay ListItem: {:?}",
+            out[3].kind
+        );
+        assert_eq!(
+            extract_block_plain_text(&out[2].kind),
+            "• Pipeline parallelism (inter-layer)"
+        );
+        assert_eq!(
+            extract_block_plain_text(&out[3].kind),
+            "• Tensor parallelism (intra-layer)"
+        );
+
+        let catalog = crate::typography::OflFallbackCatalog::with_builtin_ofl_fallbacks()?;
+        let typo =
+            crate::typography::estimate_document_typography(&res.document, &[], &catalog, &cancel)?;
+        let p_pipe = crate::typography::resolve_block_ir_presentation(
+            &out[2],
+            typo.blocks.get(2),
+            0.11,
+            typo.body_font_size_pt,
+        );
+        let p_tens = crate::typography::resolve_block_ir_presentation(
+            &out[3],
+            typo.blocks.get(3),
+            0.11,
+            typo.body_font_size_pt,
+        );
+        assert!((p_pipe.font_size_pt - typo.body_font_size_pt).abs() <= 0.01);
+        assert!((p_tens.font_size_pt - typo.body_font_size_pt).abs() <= 0.01);
+        assert!((p_pipe.font_size_pt - p_tens.font_size_pt).abs() <= f32::EPSILON);
+        assert_eq!(p_pipe.list_marker.as_deref(), Some("•"));
+        assert_eq!(p_tens.list_marker.as_deref(), Some("•"));
         Ok(())
     }
 }

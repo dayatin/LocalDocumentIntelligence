@@ -119,6 +119,10 @@ pub struct DetectedTableGrid {
     pub h_rule_rects_px: Vec<(u32, u32, u32, u32)>,
     /// Vertical ruling line stroke bands `(x0, x1, y0, y1)` in pixel coordinates for optional det-mask cleanup.
     pub v_rule_rects_px: Vec<(u32, u32, u32, u32)>,
+    /// Optional sampled median RGB background color of header row `0` (`24.1.1`).
+    pub header_fill_rgb: Option<[u8; 3]>,
+    /// Source raster dimensions `(width_px, height_px)` used for exact `2 px` ruling-line tolerance (`24.1.2`).
+    pub image_size_px: (u32, u32),
 }
 
 /// Single extracted table cell containing ordered words and calibrated confidence.
@@ -159,6 +163,18 @@ pub struct ExtractedTable {
     pub cols: u32,
     /// True when grid lines were recovered from ruled borders on the image.
     pub has_borders: bool,
+    /// True when explicit ruling borders were detected (`24.1.1`).
+    #[serde(default)]
+    pub has_explicit_borders: bool,
+    /// Optional sampled median RGB background color of header row `0` (`24.1.1`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header_fill_rgb: Option<[u8; 3]>,
+    /// Canonical normalized Y grid boundaries (`rows + 1`, `[0.0..1.0]`) (`24.1.1`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub row_y: Vec<f32>,
+    /// Canonical normalized X grid boundaries (`cols + 1`, `[0.0..1.0]`) (`24.1.1`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub col_x: Vec<f32>,
     /// True when row 0 represents a detected column header row.
     pub has_header_row: bool,
     /// Extracted cells sorted in row-major `(row, col)` reading order.
@@ -256,6 +272,10 @@ impl ExtractedTable {
                 rows: self.rows,
                 cols: self.cols,
                 cells: ir_cells,
+                has_explicit_borders: self.has_explicit_borders || self.has_borders,
+                header_fill_rgb: self.header_fill_rgb,
+                row_y: self.row_y.clone(),
+                col_x: self.col_x.clone(),
             },
             lines: Vec::new(),
         }
@@ -440,13 +460,440 @@ pub fn detect_ruled_table_grids(
         return Ok(Vec::new());
     }
 
-    assemble_ruled_grids(
+    let mut grids = assemble_ruled_grids(
         &h_bands,
         &v_bands,
         img.width,
         img.height,
         config.max_tables_per_page,
-    )
+    )?;
+    for grid in &mut grids {
+        if grid.row_edges.len() >= 2 && grid.col_edges.len() >= 2 {
+            let cols = grid.col_edges.len() - 1;
+            grid.header_fill_rgb = sample_row0_header_fill_rgb(
+                img,
+                grid.col_edges[0],
+                grid.row_edges[0],
+                grid.col_edges[cols],
+                grid.row_edges[1],
+            );
+        }
+    }
+    Ok(grids)
+}
+
+/// Samples the median RGB background color of header row `0` inside normalized bounds
+/// `[x0_norm, y0_norm, x1_norm, y1_norm]` on `img`, excluding dark foreground text pixels
+/// (`luma < 180`) and outer border strokes (`24.1.1`).
+pub fn sample_row0_header_fill_rgb(
+    img: &ImageBuffer,
+    x0_norm: f32,
+    y0_norm: f32,
+    x1_norm: f32,
+    y1_norm: f32,
+) -> Option<[u8; 3]> {
+    let w = img.width as usize;
+    let h = img.height as usize;
+    let bpp = img.format.channels();
+    if w < 8 || h < 8 || bpp == 0 || img.data.len() < w * h * bpp {
+        return None;
+    }
+
+    let raw_x0 = ((x0_norm.clamp(0.0, 1.0) * w as f32).floor() as usize).min(w.saturating_sub(1));
+    let raw_x1 = ((x1_norm.clamp(0.0, 1.0) * w as f32).ceil() as usize).clamp(raw_x0 + 1, w);
+    let raw_y0 = ((y0_norm.clamp(0.0, 1.0) * h as f32).floor() as usize).min(h.saturating_sub(1));
+    let raw_y1 = ((y1_norm.clamp(0.0, 1.0) * h as f32).ceil() as usize).clamp(raw_y0 + 1, h);
+
+    // Inset slightly inside row 0 border rules while preserving valid interior area on small crops.
+    let inset_x = ((raw_x1 - raw_x0) / 16).clamp(1, 4);
+    let inset_y = ((raw_y1 - raw_y0) / 6).clamp(1, 4);
+    let sx0 = (raw_x0 + inset_x).min(raw_x1.saturating_sub(1));
+    let sx1 = raw_x1.saturating_sub(inset_x).max(sx0 + 1);
+    let sy0 = (raw_y0 + inset_y).min(raw_y1.saturating_sub(1));
+    let sy1 = raw_y1.saturating_sub(inset_y).max(sy0 + 1);
+
+    let mut r_hist = [0u32; 256];
+    let mut g_hist = [0u32; 256];
+    let mut b_hist = [0u32; 256];
+    let mut count = 0u32;
+
+    for y in sy0..sy1 {
+        let row_off = y * w;
+        for x in sx0..sx1 {
+            let p = (row_off + x) * bpp;
+            let (r, g, b) = if bpp >= 3 {
+                (img.data[p], img.data[p + 1], img.data[p + 2])
+            } else {
+                (img.data[p], img.data[p], img.data[p])
+            };
+            let luma = ((u32::from(r) * 77 + u32::from(g) * 150 + u32::from(b) * 29) >> 8) as u8;
+            if luma < 180 {
+                continue;
+            }
+            r_hist[r as usize] += 1;
+            g_hist[g as usize] += 1;
+            b_hist[b as usize] += 1;
+            count += 1;
+        }
+    }
+    if count < 12 {
+        return None;
+    }
+
+    let hist_median = |hist: &[u32; 256], total: u32| -> u8 {
+        let target = total.div_ceil(2);
+        let mut acc = 0u32;
+        for (bin, &c) in hist.iter().enumerate() {
+            acc += c;
+            if acc >= target {
+                return bin as u8;
+            }
+        }
+        255
+    };
+    Some([
+        hist_median(&r_hist, count),
+        hist_median(&g_hist, count),
+        hist_median(&b_hist, count),
+    ])
+}
+
+/// Runs 1D morphological opening on `stream_a_visual` inside `candidate_bbox` (`w = 0.08 * table_w`,
+/// `h = 0.06 * table_h`), merges collinear segments within `±4 px` to produce sorted `[0.0..1.0]`
+/// `row_edges` (`row_y`) and `col_edges` (`col_x`), and samples row `0` median RGB background fill
+/// (`header_fill_rgb`, excluding pixels with luma `< 180`) (`24.1.1`).
+pub fn detect_table_grid_morphological_in_bbox(
+    stream_a_visual: &ImageBuffer,
+    candidate_bbox: NormalizedBBox,
+    config: &TableConfig,
+    cancel: &CancelToken,
+) -> DocIntelResult<Option<DetectedTableGrid>> {
+    cancel.check("table_morph_grid_start")?;
+    config.validate()?;
+    let w = stream_a_visual.width as usize;
+    let h = stream_a_visual.height as usize;
+    let bpp = stream_a_visual.format.channels();
+    if w < 24 || h < 24 || bpp == 0 || stream_a_visual.data.len() < w * h * bpp {
+        return Ok(None);
+    }
+
+    let pad_px = 6usize;
+    let roi_x0 = ((candidate_bbox.x0 * w as f32).floor() as usize)
+        .saturating_sub(pad_px)
+        .min(w.saturating_sub(1));
+    let roi_y0 = ((candidate_bbox.y0 * h as f32).floor() as usize)
+        .saturating_sub(pad_px)
+        .min(h.saturating_sub(1));
+    let roi_x1 = (((candidate_bbox.x1 * w as f32).ceil() as usize) + pad_px).clamp(roi_x0 + 1, w);
+    let roi_y1 = (((candidate_bbox.y1 * h as f32).ceil() as usize) + pad_px).clamp(roi_y0 + 1, h);
+
+    let table_w = roi_x1 - roi_x0;
+    let table_h = roi_y1 - roi_y0;
+    if table_w < 24 || table_h < 24 {
+        return Ok(None);
+    }
+
+    let mut roi_luma = vec![255u8; table_w * table_h];
+    let mut luma_hist = [0u32; 256];
+    for ry in 0..table_h {
+        let src_row = (roi_y0 + ry) * w;
+        let dst_row = ry * table_w;
+        for rx in 0..table_w {
+            let p = (src_row + roi_x0 + rx) * bpp;
+            let y_val = if bpp >= 3 {
+                ((u32::from(stream_a_visual.data[p]) * 77
+                    + u32::from(stream_a_visual.data[p + 1]) * 150
+                    + u32::from(stream_a_visual.data[p + 2]) * 29)
+                    >> 8) as u8
+            } else {
+                stream_a_visual.data[p]
+            };
+            roi_luma[dst_row + rx] = y_val;
+            luma_hist[y_val as usize] += 1;
+        }
+    }
+
+    // 80th percentile luma anchors shaded-paper background brightness inside the ROI.
+    let total_px = (table_w * table_h) as u32;
+    let target_80 = (total_px * 4) / 5;
+    let mut acc = 0u32;
+    let mut paper_luma = 240u8;
+    for (bin, &cnt) in luma_hist.iter().enumerate() {
+        acc += cnt;
+        if acc >= target_80 {
+            paper_luma = (bin as u8).max(160);
+            break;
+        }
+    }
+    // Reserve the non-orthogonal global cutoff for genuinely dark thick rules so light-gray
+    // shaded header fills (~195..230 luma) are not mistaken for horizontal ruling strokes.
+    let global_rule_thresh = paper_luma.saturating_sub(80).min(170);
+
+    // Local orthogonal-contrast masks tolerate uneven book shadows and gray table shading while
+    // picking up thin anti-aliased gray ruling lines (~20 luma darker than neighboring paper).
+    let mut h_ink = vec![false; table_w * table_h];
+    let mut v_ink = vec![false; table_w * table_h];
+    for ry in 0..table_h {
+        let ya = ry.saturating_sub(4);
+        let yb = (ry + 4).min(table_h - 1);
+        for rx in 0..table_w {
+            let idx = ry * table_w + rx;
+            let px = roi_luma[idx];
+            if px >= paper_luma.saturating_sub(12) {
+                continue;
+            }
+            let bg_v = roi_luma[ya * table_w + rx].max(roi_luma[yb * table_w + rx]);
+            if bg_v.saturating_sub(px) >= 18 || px <= global_rule_thresh {
+                h_ink[idx] = true;
+            }
+            let xa = rx.saturating_sub(4);
+            let xb = (rx + 4).min(table_w - 1);
+            let bg_h = roi_luma[ry * table_w + xa].max(roi_luma[ry * table_w + xb]);
+            if bg_h.saturating_sub(px) >= 18 || px <= global_rule_thresh {
+                v_ink[idx] = true;
+            }
+        }
+    }
+
+    // 1D Horizontal Morphological Opening (`w = 0.08 * table_w`).
+    let k_h = ((table_w as f32) * 0.08)
+        .round()
+        .clamp(8.0, (table_w / 2) as f32) as usize;
+    let h_opened = morph_open_horizontal_with_band(&h_ink, table_w, table_h, k_h);
+
+    // 1D Vertical Morphological Opening (`h = 0.06 * table_h`).
+    let k_v = ((table_h as f32) * 0.06)
+        .round()
+        .clamp(8.0, (table_h / 2) as f32) as usize;
+    let v_opened = morph_open_vertical_with_band(&v_ink, table_w, table_h, k_v);
+
+    cancel.check("table_morph_grid_segments")?;
+
+    let min_hlen = ((table_w as f32) * 0.28).round().max(k_h as f32) as usize;
+    let min_vlen = ((table_h as f32) * 0.22).round().max(k_v as f32) as usize;
+
+    let mut h_segments: Vec<(u32, u32, u32)> = Vec::new();
+    for ry in 0..table_h {
+        let mut s_opt: Option<usize> = None;
+        for rx in 0..=table_w {
+            let active = rx < table_w && h_opened[ry * table_w + rx];
+            if active && s_opt.is_none() {
+                s_opt = Some(rx);
+            } else if !active {
+                if let Some(s) = s_opt.take() {
+                    if rx - s >= min_hlen {
+                        h_segments.push((
+                            (roi_y0 + ry) as u32,
+                            (roi_x0 + s) as u32,
+                            (roi_x0 + rx) as u32,
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    let mut v_segments: Vec<(u32, u32, u32)> = Vec::new();
+    for rx in 0..table_w {
+        let mut s_opt: Option<usize> = None;
+        for ry in 0..=table_h {
+            let active = ry < table_h && v_opened[ry * table_w + rx];
+            if active && s_opt.is_none() {
+                s_opt = Some(ry);
+            } else if !active {
+                if let Some(s) = s_opt.take() {
+                    if ry - s >= min_vlen {
+                        v_segments.push((
+                            (roi_x0 + rx) as u32,
+                            (roi_y0 + s) as u32,
+                            (roi_y0 + ry) as u32,
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    let h_bands = merge_collinear_segments(
+        &h_segments,
+        4,
+        (table_w / 25).max(8),
+        config.max_rule_thickness_px.max(8),
+    );
+    let v_bands = merge_collinear_segments(
+        &v_segments,
+        4,
+        (table_h / 25).max(8),
+        config.max_rule_thickness_px.max(8),
+    );
+    if h_bands.len() < 3 || v_bands.len() < 3 {
+        return Ok(None);
+    }
+
+    let mut grids = assemble_ruled_grids(
+        &h_bands,
+        &v_bands,
+        stream_a_visual.width,
+        stream_a_visual.height,
+        1,
+    )?;
+    let Some(mut grid) = grids.pop() else {
+        return Ok(None);
+    };
+    if grid.row_edges.len() >= 2 && grid.col_edges.len() >= 2 {
+        let cols = grid.col_edges.len() - 1;
+        grid.header_fill_rgb = sample_row0_header_fill_rgb(
+            stream_a_visual,
+            grid.col_edges[0],
+            grid.row_edges[0],
+            grid.col_edges[cols],
+            grid.row_edges[1],
+        );
+    }
+    Ok(Some(grid))
+}
+
+/// Refines a candidate table region against `stream_a_visual` via 1D morphological gridline opening
+/// (`detect_table_grid_morphological_in_bbox`), populates cells from OCR `lines`, and carries
+/// `has_explicit_borders = true`, `header_fill_rgb`, `row_y`, and `col_x` (`24.1.1`).
+pub fn refine_table_from_visual_stream(
+    stream_a_visual: &ImageBuffer,
+    candidate_bbox: NormalizedBBox,
+    lines: &[OcrLine],
+    rtl: bool,
+    tbl_idx: usize,
+    config: &TableConfig,
+    cancel: &CancelToken,
+) -> DocIntelResult<Option<(ExtractedTable, BTreeSet<usize>)>> {
+    let Some(grid) =
+        detect_table_grid_morphological_in_bbox(stream_a_visual, candidate_bbox, config, cancel)?
+    else {
+        return Ok(None);
+    };
+    let mut consumed = BTreeSet::new();
+    let table = populate_ruled_grid(&grid, lines, rtl, tbl_idx, &mut consumed)?;
+    Ok(Some((table, consumed)))
+}
+
+fn morph_open_horizontal_with_band(ink: &[bool], w: usize, h: usize, kernel_w: usize) -> Vec<bool> {
+    if kernel_w == 0 || w < kernel_w || h == 0 {
+        return vec![false; w * h];
+    }
+    let mut band = vec![false; w * h];
+    for ry in 0..h {
+        let r0 = ry.saturating_sub(1);
+        let r1 = (ry + 1).min(h - 1);
+        for rx in 0..w {
+            band[ry * w + rx] = (r0..=r1).any(|yy| ink[yy * w + rx]);
+        }
+    }
+    let req_hits = kernel_w.saturating_sub(1).max(1);
+    let mut opened = vec![false; w * h];
+    let mut pref = vec![0usize; w + 1];
+    let mut diff = vec![0isize; w + 1];
+    for ry in 0..h {
+        let row = &band[ry * w..(ry + 1) * w];
+        pref[0] = 0;
+        for rx in 0..w {
+            pref[rx + 1] = pref[rx] + usize::from(row[rx]);
+        }
+        diff.fill(0);
+        for x in 0..=(w - kernel_w) {
+            if pref[x + kernel_w] - pref[x] >= req_hits {
+                diff[x] += 1;
+                diff[x + kernel_w] -= 1;
+            }
+        }
+        let mut active_cnt = 0isize;
+        for rx in 0..w {
+            active_cnt += diff[rx];
+            opened[ry * w + rx] = active_cnt > 0;
+        }
+    }
+    opened
+}
+
+fn morph_open_vertical_with_band(ink: &[bool], w: usize, h: usize, kernel_h: usize) -> Vec<bool> {
+    if kernel_h == 0 || h < kernel_h || w == 0 {
+        return vec![false; w * h];
+    }
+    let mut band = vec![false; w * h];
+    for ry in 0..h {
+        for rx in 0..w {
+            let c0 = rx.saturating_sub(1);
+            let c1 = (rx + 1).min(w - 1);
+            band[ry * w + rx] = (c0..=c1).any(|xx| ink[ry * w + xx]);
+        }
+    }
+    let req_hits = kernel_h.saturating_sub(1).max(1);
+    let mut opened = vec![false; w * h];
+    let mut pref = vec![0usize; h + 1];
+    let mut diff = vec![0isize; h + 1];
+    for rx in 0..w {
+        pref[0] = 0;
+        for ry in 0..h {
+            pref[ry + 1] = pref[ry] + usize::from(band[ry * w + rx]);
+        }
+        diff.fill(0);
+        for y in 0..=(h - kernel_h) {
+            if pref[y + kernel_h] - pref[y] >= req_hits {
+                diff[y] += 1;
+                diff[y + kernel_h] -= 1;
+            }
+        }
+        let mut active_cnt = 0isize;
+        for ry in 0..h {
+            active_cnt += diff[ry];
+            opened[ry * w + rx] = active_cnt > 0;
+        }
+    }
+    opened
+}
+
+fn merge_collinear_segments(
+    segments: &[(u32, u32, u32)],
+    axis_tol_px: u32,
+    span_gap_px: usize,
+    max_thick: u32,
+) -> Vec<RuleRun> {
+    if segments.is_empty() {
+        return Vec::new();
+    }
+    let mut sorted = segments.to_vec();
+    sorted.sort_by_key(|&(axis, s, _)| (axis, s));
+
+    let mut out: Vec<RuleRun> = Vec::new();
+    for (axis, span_s, span_e) in sorted {
+        let mut merged = false;
+        for existing in out.iter_mut().rev() {
+            if axis > existing.band_end + axis_tol_px {
+                break;
+            }
+            let gap_ok = (span_s as usize) <= (existing.span_end as usize + span_gap_px)
+                && (existing.span_start as usize) <= (span_e as usize + span_gap_px);
+            if gap_ok {
+                existing.band_end = existing.band_end.max(axis);
+                existing.span_start = existing.span_start.min(span_s);
+                existing.span_end = existing.span_end.max(span_e);
+                let thick = existing.band_end.saturating_sub(existing.band_start) + 1;
+                if thick > max_thick {
+                    existing.too_thick = true;
+                }
+                merged = true;
+                break;
+            }
+        }
+        if !merged {
+            out.push(RuleRun {
+                band_start: axis,
+                band_end: axis,
+                span_start: span_s,
+                span_end: span_e,
+                too_thick: false,
+            });
+        }
+    }
+    out.into_iter().filter(|r| !r.too_thick).collect()
 }
 
 fn collect_runs(
@@ -657,6 +1104,8 @@ fn assemble_ruled_grids(
             internal_h_dividers,
             h_rule_rects_px,
             v_rule_rects_px,
+            header_fill_rgb: None,
+            image_size_px: (img_w, img_h),
         });
     }
 
@@ -1021,19 +1470,23 @@ pub fn extract_tables_from_page(
     })
 }
 
-fn populate_ruled_grid(
-    grid: &DetectedTableGrid,
-    lines: &[OcrLine],
-    rtl: bool,
-    tbl_idx: usize,
-    consumed: &mut BTreeSet<usize>,
-) -> DocIntelResult<ExtractedTable> {
-    let rows = grid.row_edges.len() - 1;
-    let cols = grid.col_edges.len() - 1;
+struct CellRect {
+    row: usize,
+    col: usize,
+    row_span: usize,
+    col_span: usize,
+    bbox: NormalizedBBox,
+    right_is_outer: bool,
+    bottom_is_outer: bool,
+}
+
+fn build_explicit_cell_rects(grid: &DetectedTableGrid) -> DocIntelResult<Vec<CellRect>> {
+    let rows = grid.row_edges.len().saturating_sub(1);
+    let cols = grid.col_edges.len().saturating_sub(1);
+    let row_y = &grid.row_edges;
+    let col_x = &grid.col_edges;
     let mut visited = vec![vec![false; cols]; rows];
-    let mut cells = Vec::new();
-    let mut conf_sum = 0.0f64;
-    let mut conf_count = 0u32;
+    let mut rects = Vec::new();
 
     for r in 0..rows {
         for c in 0..cols {
@@ -1041,13 +1494,11 @@ fn populate_ruled_grid(
                 continue;
             }
 
-            // Compute col_span from missing internal vertical dividers on row `r`.
             let mut col_span = 1usize;
             while c + col_span < cols && !grid.internal_v_dividers[r][c + col_span - 1] {
                 col_span += 1;
             }
 
-            // Compute row_span from missing internal horizontal dividers across the col range.
             let mut row_span = 1usize;
             while r + row_span < rows {
                 let h_absent_across_span =
@@ -1065,81 +1516,211 @@ fn populate_ruled_grid(
                 }
             }
 
-            let cell_bbox = NormalizedBBox::new(
-                grid.col_edges[c],
-                grid.row_edges[r],
-                grid.col_edges[c + col_span],
-                grid.row_edges[r + row_span],
-            )?;
+            let bbox =
+                NormalizedBBox::new(col_x[c], row_y[r], col_x[c + col_span], row_y[r + row_span])?;
+            rects.push(CellRect {
+                row: r,
+                col: c,
+                row_span,
+                col_span,
+                bbox,
+                right_is_outer: c + col_span == cols,
+                bottom_is_outer: r + row_span == rows,
+            });
+        }
+    }
+    Ok(rects)
+}
 
-            let mut cell_words: Vec<OcrWord> = Vec::new();
-            for (line_idx, line) in lines.iter().enumerate() {
-                if line.words.is_empty() {
-                    let cx = (line.bbox.x0 + line.bbox.x1) * 0.5;
-                    let cy = (line.bbox.y0 + line.bbox.y1) * 0.5;
-                    if cx >= cell_bbox.x0
-                        && cx <= cell_bbox.x1
-                        && cy >= cell_bbox.y0
-                        && cy <= cell_bbox.y1
-                    {
-                        consumed.insert(line_idx);
-                    }
-                    continue;
-                }
-                let mut hit_any = false;
-                for w in &line.words {
-                    let wx = (w.bbox.x0 + w.bbox.x1) * 0.5;
-                    let wy = (w.bbox.y0 + w.bbox.y1) * 0.5;
-                    if wx >= cell_bbox.x0
-                        && wx <= cell_bbox.x1
-                        && wy >= cell_bbox.y0
-                        && wy <= cell_bbox.y1
-                    {
-                        cell_words.push(w.clone());
-                        hit_any = true;
-                    }
-                }
-                if hit_any {
+fn assign_span_to_cell_rect(
+    span_bbox: &NormalizedBBox,
+    cells: &[CellRect],
+    tol_x: f32,
+    tol_y: f32,
+) -> Option<usize> {
+    let cx = (span_bbox.x0 + span_bbox.x1) * 0.5;
+    let cy = (span_bbox.y0 + span_bbox.y1) * 0.5;
+
+    // 1. Strict interior containment check using half-open internal borders so spans never
+    //    duplicate across adjacent cells on shared edges.
+    for (idx, cell) in cells.iter().enumerate() {
+        let in_x = cx >= cell.bbox.x0
+            && if cell.right_is_outer {
+                cx <= cell.bbox.x1
+            } else {
+                cx < cell.bbox.x1
+            };
+        let in_y = cy >= cell.bbox.y0
+            && if cell.bottom_is_outer {
+                cy <= cell.bbox.y1
+            } else {
+                cy < cell.bbox.y1
+            };
+        if in_x && in_y {
+            return Some(idx);
+        }
+    }
+
+    // 2. Fallback ONLY for spans straddling a ruling line within a `2 px` tolerance: pick the
+    //    single nearest cell rectangle whose ruling edge the span crosses.
+    let mut best: Option<(usize, f32)> = None;
+    for (idx, cell) in cells.iter().enumerate() {
+        let straddles_cell_edge = span_bbox.x0 <= cell.bbox.x1 + tol_x
+            && span_bbox.x1 >= cell.bbox.x0 - tol_x
+            && span_bbox.y0 <= cell.bbox.y1 + tol_y
+            && span_bbox.y1 >= cell.bbox.y0 - tol_y;
+        if !straddles_cell_edge {
+            continue;
+        }
+        let dx = if cx < cell.bbox.x0 {
+            cell.bbox.x0 - cx
+        } else if cx > cell.bbox.x1 {
+            cx - cell.bbox.x1
+        } else {
+            0.0
+        };
+        let dy = if cy < cell.bbox.y0 {
+            cell.bbox.y0 - cy
+        } else if cy > cell.bbox.y1 {
+            cy - cell.bbox.y1
+        } else {
+            0.0
+        };
+        if dx <= tol_x && dy <= tol_y {
+            let nx = dx / tol_x.max(1e-6);
+            let ny = dy / tol_y.max(1e-6);
+            let dist_sq = nx * nx + ny * ny;
+            if best.is_none_or(|(_, best_d)| dist_sq < best_d) {
+                best = Some((idx, dist_sq));
+            }
+        }
+    }
+    best.map(|(idx, _)| idx)
+}
+
+fn join_cell_wrapped_words(words: &[OcrWord]) -> String {
+    let mut out = String::new();
+    let mut prev_y: Option<f32> = None;
+    let mut prev_h: f32 = 0.0;
+
+    for w in words {
+        let token = w.text.trim();
+        if token.is_empty() {
+            continue;
+        }
+        let cur_y = word_center_y(w);
+        let cur_h = w.bbox.height();
+        let wrapped_new_line = prev_y.is_some_and(|py| {
+            let tol = ((prev_h + cur_h) * 0.25).max(0.005);
+            (cur_y - py).abs() > tol
+        });
+
+        if !out.is_empty() {
+            let join_tight_hyphen = wrapped_new_line && {
+                let mut rev = out.chars().rev();
+                let last = rev.next();
+                let before = rev.next();
+                let next_first = token.chars().next();
+                last == Some('-')
+                    && before.is_some_and(|c| c.is_alphanumeric())
+                    && next_first.is_some_and(|c| c.is_alphanumeric())
+            };
+            if !join_tight_hyphen {
+                out.push(' ');
+            }
+        }
+        out.push_str(token);
+        prev_y = Some(cur_y);
+        prev_h = cur_h;
+    }
+    out
+}
+
+fn populate_ruled_grid(
+    grid: &DetectedTableGrid,
+    lines: &[OcrLine],
+    rtl: bool,
+    tbl_idx: usize,
+    consumed: &mut BTreeSet<usize>,
+) -> DocIntelResult<ExtractedTable> {
+    let rows = grid.row_edges.len() - 1;
+    let cols = grid.col_edges.len() - 1;
+    let cell_rects = build_explicit_cell_rects(grid)?;
+    let (tol_x, tol_y) = match grid.image_size_px {
+        (w, h) if w > 0 && h > 0 => (2.0 / (w as f32), 2.0 / (h as f32)),
+        _ => (2.0 / 800.0, 2.0 / 1000.0),
+    };
+
+    let mut per_cell_words: Vec<Vec<OcrWord>> = vec![Vec::new(); cell_rects.len()];
+    for (line_idx, line) in lines.iter().enumerate() {
+        if line.words.is_empty() {
+            let trimmed = line.text.trim();
+            if !trimmed.is_empty() {
+                if let Some(cell_idx) =
+                    assign_span_to_cell_rect(&line.bbox, &cell_rects, tol_x, tol_y)
+                {
+                    per_cell_words[cell_idx].push(OcrWord {
+                        text: trimmed.to_string(),
+                        bbox: line.bbox,
+                        confidence: line.confidence,
+                        uncertain: line.uncertain,
+                        handwriting_suspected: false,
+                        provenance: Provenance::RecoveredOcr,
+                    });
                     consumed.insert(line_idx);
                 }
             }
-
-            sort_words_in_cell_reading_order(&mut cell_words, rtl);
-
-            let cell_text = cell_words
-                .iter()
-                .map(|w| w.text.as_str())
-                .collect::<Vec<_>>()
-                .join(" ");
-            let (cell_conf, cell_uncertain) = if cell_words.is_empty() {
-                (Confidence::new(1.0)?, false)
-            } else {
-                let sum = cell_words
-                    .iter()
-                    .map(|w| f64::from(w.confidence.value()))
-                    .sum::<f64>();
-                let avg = sum / (cell_words.len() as f64);
-                conf_sum += avg;
-                conf_count += 1;
-                (
-                    Confidence::new(avg.clamp(0.0, 1.0) as f32)?,
-                    cell_words.iter().any(|w| w.uncertain),
-                )
-            };
-
-            cells.push(ExtractedTableCell {
-                row: u32::try_from(r).unwrap_or(u32::MAX),
-                col: u32::try_from(c).unwrap_or(u32::MAX),
-                row_span: u32::try_from(row_span).unwrap_or(1),
-                col_span: u32::try_from(col_span).unwrap_or(1),
-                is_header: r == 0,
-                bbox: cell_bbox,
-                text: cell_text,
-                words: cell_words,
-                confidence: cell_conf,
-                uncertain: cell_uncertain,
-            });
+            continue;
         }
+
+        let mut hit_any = false;
+        for w in &line.words {
+            if let Some(cell_idx) = assign_span_to_cell_rect(&w.bbox, &cell_rects, tol_x, tol_y) {
+                per_cell_words[cell_idx].push(w.clone());
+                hit_any = true;
+            }
+        }
+        if hit_any {
+            consumed.insert(line_idx);
+        }
+    }
+
+    let mut cells = Vec::with_capacity(cell_rects.len());
+    let mut conf_sum = 0.0f64;
+    let mut conf_count = 0u32;
+
+    for (rect, mut cell_words) in cell_rects.into_iter().zip(per_cell_words) {
+        sort_words_in_cell_reading_order(&mut cell_words, rtl);
+        let cell_text = join_cell_wrapped_words(&cell_words);
+
+        let (cell_conf, cell_uncertain) = if cell_words.is_empty() {
+            (Confidence::new(1.0)?, false)
+        } else {
+            let sum = cell_words
+                .iter()
+                .map(|w| f64::from(w.confidence.value()))
+                .sum::<f64>();
+            let avg = sum / (cell_words.len() as f64);
+            conf_sum += avg;
+            conf_count += 1;
+            (
+                Confidence::new(avg.clamp(0.0, 1.0) as f32)?,
+                cell_words.iter().any(|w| w.uncertain),
+            )
+        };
+
+        cells.push(ExtractedTableCell {
+            row: u32::try_from(rect.row).unwrap_or(u32::MAX),
+            col: u32::try_from(rect.col).unwrap_or(u32::MAX),
+            row_span: u32::try_from(rect.row_span).unwrap_or(1),
+            col_span: u32::try_from(rect.col_span).unwrap_or(1),
+            is_header: rect.row == 0,
+            bbox: rect.bbox,
+            text: cell_text,
+            words: cell_words,
+            confidence: cell_conf,
+            uncertain: cell_uncertain,
+        });
     }
 
     let tbl_conf = if conf_count == 0 {
@@ -1154,6 +1735,10 @@ fn populate_ruled_grid(
         rows: u32::try_from(rows).unwrap_or(u32::MAX),
         cols: u32::try_from(cols).unwrap_or(u32::MAX),
         has_borders: true,
+        has_explicit_borders: true,
+        header_fill_rgb: grid.header_fill_rgb,
+        row_y: grid.row_edges.clone(),
+        col_x: grid.col_edges.clone(),
         has_header_row: rows >= 2,
         cells,
         confidence: tbl_conf,
@@ -1676,6 +2261,10 @@ fn build_borderless_table(
         rows: u32::try_from(num_rows).unwrap_or(u32::MAX),
         cols: u32::try_from(num_cols).unwrap_or(u32::MAX),
         has_borders: false,
+        has_explicit_borders: false,
+        header_fill_rgb: None,
+        row_y: Vec::new(),
+        col_x: Vec::new(),
         has_header_row: num_rows >= 2,
         cells,
         confidence: tbl_conf,
@@ -2162,6 +2751,406 @@ mod tests {
             "arrow-linked / Figure-captioned flowchart nodes must emit 0 tables, got {:?}",
             arrow_res.tables
         );
+        Ok(())
+    }
+
+    #[test]
+    fn stage_24_1_1_page33_table_1_4_morphological_grid_and_header_fill() -> DocIntelResult<()> {
+        let cancel = CancelToken::new();
+        // Deterministic Page 33 Stream-A raster reproducing Table 1.4 (`2` cols x `10` rows)
+        // on a shaded gray-paper book scan (`paper ~225..238`, shaded row 0 fill `~208, 208, 210`,
+        // faint medium-gray ruling lines `~148..162`).
+        let w = 600u32;
+        let h = 840u32;
+        let mut rgb = vec![0u8; (w * h * 3) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let shade = ((x as f32 / w as f32) * 10.0) as u8;
+                let paper = 236u8.saturating_sub(shade);
+                let off = ((y * w + x) * 3) as usize;
+                rgb[off] = paper;
+                rgb[off + 1] = paper;
+                rgb[off + 2] = paper.saturating_sub(2);
+            }
+        }
+
+        // Row boundaries (`10` rows -> `11` horizontal rules, spanning y = `0.070..0.440`):
+        let row_edges_px: [u32; 11] = [59, 86, 114, 152, 186, 214, 244, 278, 308, 338, 370];
+        let col_edges_px: [u32; 3] = [66, 204, 528];
+
+        // Fill shaded header row 0 (`[59..86, 66..528]`) with warm light gray `~[208, 208, 206]`.
+        for y in row_edges_px[0]..row_edges_px[1] {
+            for x in col_edges_px[0]..col_edges_px[2] {
+                let off = ((y * w + x) * 3) as usize;
+                rgb[off] = 208;
+                rgb[off + 1] = 208;
+                rgb[off + 2] = 206;
+            }
+        }
+
+        // Paint dark foreground glyph blocks (luma < 180) inside header cells so median RGB must skip ink.
+        for y in 66..79 {
+            for x in (98..146).chain(328..410) {
+                let off = ((y * w + x) * 3) as usize;
+                rgb[off] = 28;
+                rgb[off + 1] = 28;
+                rgb[off + 2] = 28;
+            }
+        }
+
+        // Draw explicit medium-gray `1.5 px` border & interior rules (2-px stroke at `luma ~ 150`).
+        for &ry in &row_edges_px {
+            for dy in 0..2u32 {
+                let y = (ry + dy).min(h - 1);
+                for x in col_edges_px[0]..=col_edges_px[2] {
+                    let off = ((y * w + x) * 3) as usize;
+                    rgb[off] = 150;
+                    rgb[off + 1] = 150;
+                    rgb[off + 2] = 148;
+                }
+            }
+        }
+        for &cx in &col_edges_px {
+            for y in row_edges_px[0]..=row_edges_px[10] {
+                for dx in 0..2u32 {
+                    let x = (cx + dx).min(w - 1);
+                    let off = ((y * w + x) * 3) as usize;
+                    rgb[off] = 150;
+                    rgb[off + 1] = 150;
+                    rgb[off + 2] = 148;
+                }
+            }
+        }
+
+        let stream_a = ImageBuffer::new(w, h, PixelFormat::Rgb8, rgb, None)?;
+        let candidate_bbox = NormalizedBBox::new(0.10, 0.068, 0.89, 0.445)?;
+        let grid = detect_table_grid_morphological_in_bbox(
+            &stream_a,
+            candidate_bbox,
+            &TableConfig::default(),
+            &cancel,
+        )?
+        .ok_or_else(|| {
+            DocIntelError::invalid_input(
+                "MISSING_MORPH_GRID",
+                "expected Table 1.4 morphological grid",
+            )
+        })?;
+
+        assert_eq!(grid.row_edges.len(), 11);
+        assert_eq!(grid.col_edges.len(), 3);
+        assert!(grid.header_fill_rgb.is_some());
+
+        let hdr_rgb = grid.header_fill_rgb.unwrap_or([0, 0, 0]);
+        assert!(
+            (hdr_rgb[0] as i16 - 208).abs() <= 4 && (hdr_rgb[1] as i16 - 208).abs() <= 4,
+            "row 0 median RGB fill must ignore dark text ink (<180): got {hdr_rgb:?}"
+        );
+
+        let lines = vec![
+            mk_line_words(vec![
+                mk_word("Metric", 0.14, 0.078, 0.24, 0.095, 0.99)?,
+                mk_word("Description", 0.54, 0.078, 0.68, 0.095, 0.99)?,
+            ])?,
+            mk_line_words(vec![
+                mk_word("Click-Through Rate (CTR)", 0.12, 0.110, 0.32, 0.126, 0.98)?,
+                mk_word(
+                    "Percentage of users who click on content or suggestions.",
+                    0.35,
+                    0.110,
+                    0.85,
+                    0.126,
+                    0.99,
+                )?,
+            ])?,
+            mk_line_words(vec![
+                mk_word("Latency", 0.15, 0.190, 0.24, 0.205, 0.99)?,
+                mk_word("(Inference time)", 0.12, 0.206, 0.28, 0.218, 0.98)?,
+                mk_word(
+                    "Time taken by the model to generate content.",
+                    0.35,
+                    0.196,
+                    0.78,
+                    0.214,
+                    0.99,
+                )?,
+            ])?,
+        ];
+
+        let mut consumed = BTreeSet::new();
+        let table = populate_ruled_grid(&grid, &lines, false, 0, &mut consumed)?;
+        assert_eq!(table.cols, 2);
+        assert_eq!(table.rows, 10);
+        assert!(table.has_explicit_borders);
+        assert!(table.header_fill_rgb.is_some());
+        assert_eq!(table.row_y.len(), 11);
+        assert_eq!(table.col_x.len(), 3);
+
+        let ir_block = table.to_ir_block(0);
+        match ir_block.kind {
+            BlockKind::Table {
+                rows,
+                cols,
+                has_explicit_borders,
+                header_fill_rgb,
+                row_y,
+                col_x,
+                ..
+            } => {
+                assert_eq!(cols, 2);
+                assert_eq!(rows, 10);
+                assert!(has_explicit_borders);
+                assert!(header_fill_rgb.is_some());
+                assert_eq!(row_y.len(), 11);
+                assert_eq!(col_x.len(), 3);
+            }
+            other => {
+                return Err(DocIntelError::invalid_input(
+                    "UNEXPECTED_IR_KIND",
+                    format!("expected BlockKind::Table, got {other:?}"),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn stage_24_1_2_page33_table_1_4_cell_center_rect_assignment_zero_drift() -> DocIntelResult<()>
+    {
+        let cancel = CancelToken::new();
+        let w = 1000u32;
+        let h = 1400u32;
+        let mut rgb = vec![255u8; (w * h * 3) as usize];
+
+        let row_edges_px: [u32; 11] = [100, 145, 200, 260, 325, 385, 445, 505, 565, 625, 685];
+        let col_edges_px: [u32; 3] = [105, 330, 885];
+
+        for y in row_edges_px[0]..row_edges_px[1] {
+            for x in col_edges_px[0]..col_edges_px[2] {
+                let off = ((y * w + x) * 3) as usize;
+                rgb[off] = 210;
+                rgb[off + 1] = 210;
+                rgb[off + 2] = 208;
+            }
+        }
+        for &ry in &row_edges_px {
+            for dy in 0..2u32 {
+                let y = (ry + dy).min(h - 1);
+                for x in col_edges_px[0]..=col_edges_px[2] {
+                    let off = ((y * w + x) * 3) as usize;
+                    rgb[off] = 145;
+                    rgb[off + 1] = 145;
+                    rgb[off + 2] = 145;
+                }
+            }
+        }
+        for &cx in &col_edges_px {
+            for y in row_edges_px[0]..=row_edges_px[10] {
+                for dx in 0..2u32 {
+                    let x = (cx + dx).min(w - 1);
+                    let off = ((y * w + x) * 3) as usize;
+                    rgb[off] = 145;
+                    rgb[off + 1] = 145;
+                    rgb[off + 2] = 145;
+                }
+            }
+        }
+
+        let stream_a = ImageBuffer::new(w, h, PixelFormat::Rgb8, rgb, None)?;
+        let candidate_bbox = NormalizedBBox::new(0.10, 0.068, 0.895, 0.495)?;
+        let grid = detect_table_grid_morphological_in_bbox(
+            &stream_a,
+            candidate_bbox,
+            &TableConfig::default(),
+            &cancel,
+        )?
+        .ok_or_else(|| {
+            DocIntelError::invalid_input(
+                "MISSING_MORPH_GRID",
+                "expected Table 1.4 morphological grid",
+            )
+        })?;
+        assert_eq!(grid.image_size_px, (w, h));
+
+        // Build all 10 rows of Table 1.4 with multi-line wrapped cells + a 1.5px ruling-line straddle.
+        let lines = vec![
+            // Row 0: Header
+            mk_line_words(vec![
+                mk_word("Metric", 0.16, 0.078, 0.27, 0.095, 0.99)?,
+                mk_word("Description", 0.53, 0.078, 0.67, 0.095, 0.99)?,
+            ])?,
+            // Row 1: 1.5 px outside left outer ruling edge (cx = 0.10375 vs col_x[0] ~= 0.1055, inside 2px = 0.002)
+            mk_line_words(vec![
+                mk_word(
+                    "Click-Through Rate (CTR)",
+                    0.1030,
+                    0.114,
+                    0.1045,
+                    0.132,
+                    0.98,
+                )?,
+                mk_word(
+                    "Percentage of users who click on content or suggestions.",
+                    0.35,
+                    0.114,
+                    0.85,
+                    0.132,
+                    0.99,
+                )?,
+            ])?,
+            // Row 2: Two wrapped lines in col 1
+            mk_line_words(vec![
+                mk_word("Conversion Rate", 0.14, 0.150, 0.29, 0.172, 0.99)?,
+                mk_word(
+                    "Percentage of users who complete a desired action (e.g.,",
+                    0.35,
+                    0.146,
+                    0.85,
+                    0.162,
+                    0.99,
+                )?,
+                mk_word(
+                    "purchase, subscription) after interacting with the system.",
+                    0.35,
+                    0.164,
+                    0.82,
+                    0.180,
+                    0.99,
+                )?,
+            ])?,
+            // Row 3: Two-line col 0 + single-line col 1 ("Latency (Inference time)")
+            mk_line_words(vec![
+                mk_word("Latency", 0.16, 0.192, 0.25, 0.206, 0.99)?,
+                mk_word("(Inference time)", 0.12, 0.209, 0.29, 0.224, 0.98)?,
+                mk_word(
+                    "Time taken by the model to generate content.",
+                    0.35,
+                    0.200,
+                    0.78,
+                    0.218,
+                    0.99,
+                )?,
+            ])?,
+            // Row 4..9
+            mk_line_words(vec![
+                mk_word("Engagement Rate", 0.14, 0.242, 0.29, 0.260, 0.99)?,
+                mk_word(
+                    "Measure of user interaction, such as time spent engaging",
+                    0.35,
+                    0.236,
+                    0.85,
+                    0.252,
+                    0.99,
+                )?,
+                mk_word("with the system.", 0.35, 0.254, 0.50, 0.270, 0.99)?,
+            ])?,
+            mk_line_words(vec![
+                mk_word("Revenue Per", 0.14, 0.280, 0.28, 0.294, 0.99)?,
+                mk_word("User", 0.18, 0.296, 0.25, 0.310, 0.99)?,
+                mk_word(
+                    "Average revenue generated per user.",
+                    0.35,
+                    0.286,
+                    0.72,
+                    0.304,
+                    0.99,
+                )?,
+            ])?,
+            mk_line_words(vec![
+                mk_word("Churn Rate", 0.15, 0.328, 0.28, 0.346, 0.99)?,
+                mk_word(
+                    "Percentage of users who stop using the system over a given",
+                    0.35,
+                    0.322,
+                    0.86,
+                    0.338,
+                    0.99,
+                )?,
+                mk_word("period.", 0.35, 0.340, 0.43, 0.354, 0.99)?,
+            ])?,
+            mk_line_words(vec![
+                mk_word("User Satisfaction", 0.14, 0.370, 0.29, 0.388, 0.99)?,
+                mk_word(
+                    "Direct feedback from users on their experience with",
+                    0.35,
+                    0.365,
+                    0.83,
+                    0.381,
+                    0.99,
+                )?,
+                mk_word("AI-generated content.", 0.35, 0.382, 0.58, 0.398, 0.99)?,
+            ])?,
+            mk_line_words(vec![
+                mk_word("User Retention", 0.14, 0.412, 0.29, 0.430, 0.99)?,
+                mk_word(
+                    "Percentage of users who continue to use the system over a",
+                    0.35,
+                    0.408,
+                    0.86,
+                    0.424,
+                    0.99,
+                )?,
+                mk_word("specific period.", 0.35, 0.425, 0.52, 0.440, 0.99)?,
+            ])?,
+            mk_line_words(vec![
+                mk_word("Completion Rate", 0.14, 0.456, 0.29, 0.474, 0.99)?,
+                mk_word(
+                    "Percentage of tasks (e.g., text completions, image",
+                    0.35,
+                    0.452,
+                    0.83,
+                    0.468,
+                    0.99,
+                )?,
+                mk_word(
+                    "generations) successfully completed by the model.",
+                    0.35,
+                    0.469,
+                    0.78,
+                    0.484,
+                    0.99,
+                )?,
+            ])?,
+        ];
+
+        let mut consumed = BTreeSet::new();
+        let table = populate_ruled_grid(&grid, &lines, false, 0, &mut consumed)?;
+        assert_eq!(table.rows, 10);
+        assert_eq!(table.cols, 2);
+
+        let cell_at = |r: u32, c: u32| -> Option<&str> {
+            table
+                .cells
+                .iter()
+                .find(|cell| cell.row == r && cell.col == c)
+                .map(|cell| cell.text.as_str())
+        };
+
+        assert_eq!(cell_at(0, 0), Some("Metric"));
+        assert_eq!(cell_at(0, 1), Some("Description"));
+        assert_eq!(cell_at(1, 0), Some("Click-Through Rate (CTR)"));
+        assert_eq!(
+            cell_at(2, 1),
+            Some("Percentage of users who complete a desired action (e.g., purchase, subscription) after interacting with the system.")
+        );
+        assert_eq!(cell_at(3, 0), Some("Latency (Inference time)"));
+        assert_eq!(
+            cell_at(3, 1),
+            Some("Time taken by the model to generate content.")
+        );
+        assert_eq!(cell_at(4, 0), Some("Engagement Rate"));
+        assert_eq!(cell_at(5, 0), Some("Revenue Per User"));
+        assert_eq!(cell_at(8, 0), Some("User Retention"));
+        assert_eq!(cell_at(9, 0), Some("Completion Rate"));
+        assert_eq!(
+            cell_at(9, 1),
+            Some("Percentage of tasks (e.g., text completions, image generations) successfully completed by the model.")
+        );
+
+        let non_empty_cells = table.cells.iter().filter(|c| !c.text.is_empty()).count();
+        assert_eq!(non_empty_cells, 20);
+        assert_eq!(consumed.len(), lines.len());
+
         Ok(())
     }
 }

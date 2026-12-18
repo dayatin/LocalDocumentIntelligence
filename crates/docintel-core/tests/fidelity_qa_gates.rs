@@ -1103,6 +1103,10 @@ fn stage_14_1_1_fidelity_gates_pass_across_all_8_document_genres() -> DocIntelRe
         rows: 2,
         cols: 2,
         has_borders: true,
+        has_explicit_borders: true,
+        header_fill_rgb: None,
+        row_y: Vec::new(),
+        col_x: Vec::new(),
         has_header_row: true,
         confidence: conf,
         provenance: Provenance::RecoveredOcr,
@@ -1704,6 +1708,341 @@ fn stage_14_1_1_fidelity_gates_fail_immediately_on_right_shift_truncation_missin
     assert!(lpips_delta > 0.30);
     let lpips_self = compute_multiscale_lpips_proxy(&clean, &clean, &limits, &cancel)?;
     assert!(lpips_self < 1e-6);
+
+    Ok(())
+}
+
+#[test]
+fn stage_27_1_1_cross_document_two_column_paper_and_bordered_form_regression() -> DocIntelResult<()>
+{
+    use docintel_core::ocr::table::{refine_table_from_visual_stream, TableConfig};
+    let cancel = CancelToken::new();
+    let conf = Confidence::new(0.96)?;
+
+    // Archetype A: Two-column academic paper (`612 x 792 pt`, XY-cut left-then-right reading order,
+    // title + balanced two columns + caption + isolated color figure box from raster scan).
+    let pw = 612u32;
+    let ph = 792u32;
+    let mut paper_scan = vec![248u8; (pw * ph * 3) as usize];
+    // Draw a crisp color diagram in the right column `x=[0.54..0.90], y=[0.30..0.52]`
+    paint_rect(
+        &mut paper_scan,
+        (pw, ph),
+        [
+            (pw as f32 * 0.54) as u32,
+            (ph as f32 * 0.30) as u32,
+            (pw as f32 * 0.90) as u32,
+            (ph as f32 * 0.52) as u32,
+        ],
+        [40, 120, 210],
+    );
+    paint_rect(
+        &mut paper_scan,
+        (pw, ph),
+        [
+            (pw as f32 * 0.57) as u32,
+            (ph as f32 * 0.33) as u32,
+            (pw as f32 * 0.87) as u32,
+            (ph as f32 * 0.49) as u32,
+        ],
+        [248, 248, 250],
+    );
+    let paper_blocks = vec![
+        OcrBlock {
+            block_id: "title".to_owned(),
+            kind: OcrBlockKind::Heading,
+            bbox: NormalizedBBox::new(0.12, 0.06, 0.88, 0.10)?,
+            confidence: conf,
+            reading_order: 0,
+            column_index: 0,
+            lines: vec![mk_line(
+                "Offline Layout Recovery Study",
+                NormalizedBBox::new(0.12, 0.06, 0.88, 0.092)?,
+                0,
+            )?],
+        },
+        OcrBlock {
+            block_id: "col_l1".to_owned(),
+            kind: OcrBlockKind::Text,
+            bbox: NormalizedBBox::new(0.08, 0.16, 0.46, 0.225)?,
+            confidence: conf,
+            reading_order: 1,
+            column_index: 0,
+            lines: vec![
+                mk_line(
+                    "Left column baseline setup.",
+                    NormalizedBBox::new(0.08, 0.16, 0.46, 0.180)?,
+                    1,
+                )?,
+                mk_line(
+                    "Outer curl stays below threshold.",
+                    NormalizedBBox::new(0.08, 0.195, 0.46, 0.215)?,
+                    2,
+                )?,
+            ],
+        },
+        OcrBlock {
+            block_id: "col_r1".to_owned(),
+            kind: OcrBlockKind::Text,
+            bbox: NormalizedBBox::new(0.54, 0.16, 0.92, 0.19)?,
+            confidence: conf,
+            reading_order: 2,
+            column_index: 1,
+            lines: vec![mk_line(
+                "Right column reading check.",
+                NormalizedBBox::new(0.54, 0.16, 0.92, 0.180)?,
+                3,
+            )?],
+        },
+        OcrBlock {
+            block_id: "fig_cap".to_owned(),
+            kind: OcrBlockKind::Text,
+            bbox: NormalizedBBox::new(0.54, 0.54, 0.90, 0.565)?,
+            confidence: conf,
+            reading_order: 3,
+            column_index: 1,
+            lines: vec![mk_line(
+                "Figure 1: Spectral pipeline.",
+                NormalizedBBox::new(0.54, 0.54, 0.90, 0.560)?,
+                4,
+            )?],
+        },
+        OcrBlock {
+            block_id: "col_r2".to_owned(),
+            kind: OcrBlockKind::Text,
+            bbox: NormalizedBBox::new(0.54, 0.62, 0.92, 0.65)?,
+            confidence: conf,
+            reading_order: 4,
+            column_index: 1,
+            lines: vec![mk_line(
+                "Column ordering stays deterministic.",
+                NormalizedBBox::new(0.54, 0.62, 0.92, 0.640)?,
+                5,
+            )?],
+        },
+    ];
+    let paper_expected = [
+        "Offline Layout Recovery Study",
+        "Left column baseline setup.",
+        "Outer curl stays below threshold.",
+        "Right column reading check.",
+        "Figure 1: Spectral pipeline.",
+        "Column ordering stays deterministic.",
+    ];
+    let paper_report = run_single_ir_pdf_genre(
+        DocumentGenre::ResearchPaper,
+        612.0,
+        792.0,
+        paper_blocks,
+        Vec::new(),
+        &paper_expected,
+        vec![
+            GroundTruthRegion {
+                is_figure: false,
+                is_table: false,
+                bbox: NormalizedBBox::new(0.08, 0.16, 0.46, 0.225)?,
+            },
+            GroundTruthRegion {
+                is_figure: true,
+                is_table: false,
+                bbox: NormalizedBBox::new(0.54, 0.30, 0.90, 0.52)?,
+            },
+        ],
+        Some((&paper_scan, pw, ph)),
+    )?;
+    assert!(
+        paper_report.violations.is_empty(),
+        "Two-column academic paper archetype failed QA gate: {:?}",
+        paper_report.violations
+    );
+
+    // Archetype B: Shaded-header bordered compliance form (`612 x 792 pt`, 3x4 grid recovered via
+    // Stage 24 `refine_table_from_visual_stream` + uniform cell typography & zero row drift).
+    let mut form_scan = vec![252u8; (pw * ph * 3) as usize];
+    let tbl_x = [
+        (pw as f32 * 0.08) as u32,
+        (pw as f32 * 0.34) as u32,
+        (pw as f32 * 0.66) as u32,
+        (pw as f32 * 0.92) as u32,
+    ];
+    let tbl_y = [
+        (ph as f32 * 0.18) as u32,
+        (ph as f32 * 0.25) as u32,
+        (ph as f32 * 0.34) as u32,
+        (ph as f32 * 0.43) as u32,
+        (ph as f32 * 0.52) as u32,
+    ];
+    paint_rect(
+        &mut form_scan,
+        (pw, ph),
+        [tbl_x[0], tbl_y[0], tbl_x[3], tbl_y[1]],
+        [224, 226, 230],
+    );
+    for &ry in &tbl_y {
+        paint_rect(
+            &mut form_scan,
+            (pw, ph),
+            [tbl_x[0], ry.saturating_sub(1), tbl_x[3], (ry + 2).min(ph)],
+            [40, 42, 46],
+        );
+    }
+    for &cx in &tbl_x {
+        paint_rect(
+            &mut form_scan,
+            (pw, ph),
+            [cx.saturating_sub(1), tbl_y[0], (cx + 2).min(pw), tbl_y[4]],
+            [40, 42, 46],
+        );
+    }
+    let form_img = ImageBuffer::new(pw, ph, PixelFormat::Rgb8, form_scan.clone(), None)?;
+    let form_tbl_bbox = NormalizedBBox::new(0.08, 0.18, 0.92, 0.52)?;
+    let mk_cell_line = |txt: &str, bbox: NormalizedBBox, order: u32| -> DocIntelResult<OcrLine> {
+        let parts: Vec<&str> = txt.split_whitespace().collect();
+        let n = parts.len().max(1) as f32;
+        let span_w = (bbox.x1 - bbox.x0) / n;
+        let mut words = Vec::with_capacity(parts.len());
+        for (idx, part) in parts.iter().enumerate() {
+            let wx0 = bbox.x0 + span_w * (idx as f32);
+            let wx1 = (bbox.x0 + span_w * ((idx + 1) as f32) - 0.002).max(wx0 + 0.004);
+            words.push(OcrWord {
+                text: (*part).to_owned(),
+                bbox: NormalizedBBox::new(wx0, bbox.y0, wx1.min(bbox.x1), bbox.y1)?,
+                confidence: conf,
+                provenance: Provenance::RecoveredOcr,
+                uncertain: false,
+                handwriting_suspected: false,
+            });
+        }
+        Ok(OcrLine {
+            text: txt.to_owned(),
+            words,
+            bbox,
+            confidence: conf,
+            reading_order: order,
+            uncertain: false,
+        })
+    };
+    let raw_form_lines = vec![
+        mk_cell_line("Field", NormalizedBBox::new(0.10, 0.20, 0.30, 0.220)?, 1)?,
+        mk_cell_line(
+            "Requirement",
+            NormalizedBBox::new(0.36, 0.20, 0.62, 0.220)?,
+            2,
+        )?,
+        mk_cell_line("Status", NormalizedBBox::new(0.68, 0.20, 0.88, 0.220)?, 3)?,
+        mk_cell_line(
+            "Zero Egress",
+            NormalizedBBox::new(0.10, 0.27, 0.32, 0.290)?,
+            4,
+        )?,
+        mk_cell_line(
+            "Offline policy",
+            NormalizedBBox::new(0.36, 0.27, 0.64, 0.290)?,
+            5,
+        )?,
+        mk_cell_line("PASS", NormalizedBBox::new(0.68, 0.27, 0.84, 0.290)?, 6)?,
+        mk_cell_line(
+            "Model Sig",
+            NormalizedBBox::new(0.10, 0.36, 0.31, 0.380)?,
+            7,
+        )?,
+        mk_cell_line(
+            "Ed25519 hash",
+            NormalizedBBox::new(0.36, 0.36, 0.64, 0.380)?,
+            8,
+        )?,
+        mk_cell_line("OK", NormalizedBBox::new(0.68, 0.36, 0.84, 0.380)?, 9)?,
+        mk_cell_line(
+            "Temp Dir",
+            NormalizedBBox::new(0.10, 0.45, 0.30, 0.470)?,
+            10,
+        )?,
+        mk_cell_line(
+            "RAII cleaned",
+            NormalizedBBox::new(0.36, 0.45, 0.64, 0.470)?,
+            11,
+        )?,
+        mk_cell_line("DONE", NormalizedBBox::new(0.68, 0.45, 0.84, 0.470)?, 12)?,
+    ];
+    let (refined_form_table, _consumed) = refine_table_from_visual_stream(
+        &form_img,
+        form_tbl_bbox,
+        &raw_form_lines,
+        false,
+        0,
+        &TableConfig::default(),
+        &cancel,
+    )?
+    .ok_or_else(|| {
+        DocIntelError::invalid_input(
+            "FORM_TABLE_MISS",
+            "expected morphological grid + shaded header on bordered form",
+        )
+    })?;
+    assert_eq!(refined_form_table.rows, 4);
+    assert_eq!(refined_form_table.cols, 3);
+    assert!(refined_form_table.has_explicit_borders);
+    assert!(refined_form_table.header_fill_rgb.is_some());
+    assert!(refined_form_table
+        .cells
+        .iter()
+        .any(|c| c.row == 1 && c.col == 1 && c.text.contains("Offline policy")));
+
+    let form_blocks = vec![
+        OcrBlock {
+            block_id: "hdr".to_owned(),
+            kind: OcrBlockKind::Heading,
+            bbox: NormalizedBBox::new(0.08, 0.08, 0.72, 0.112)?,
+            confidence: conf,
+            reading_order: 0,
+            column_index: 0,
+            lines: vec![mk_line(
+                "Offline Security Form",
+                NormalizedBBox::new(0.08, 0.08, 0.72, 0.108)?,
+                0,
+            )?],
+        },
+        OcrBlock {
+            block_id: "intro".to_owned(),
+            kind: OcrBlockKind::Text,
+            bbox: NormalizedBBox::new(0.08, 0.125, 0.85, 0.145)?,
+            confidence: conf,
+            reading_order: 1,
+            column_index: 0,
+            lines: vec![mk_line(
+                "All local compliance checks pass offline.",
+                NormalizedBBox::new(0.08, 0.125, 0.85, 0.141)?,
+                1,
+            )?],
+        },
+    ];
+    let form_expected = [
+        "Offline Security Form",
+        "All local compliance checks pass offline.",
+        "Field Requirement Status",
+        "Zero Egress Offline policy PASS",
+        "Model Sig Ed25519 hash OK",
+        "Temp Dir RAII cleaned DONE",
+    ];
+    let form_report = run_single_ir_pdf_genre(
+        DocumentGenre::Form,
+        612.0,
+        792.0,
+        form_blocks,
+        vec![refined_form_table],
+        &form_expected,
+        vec![GroundTruthRegion {
+            is_figure: false,
+            is_table: true,
+            bbox: form_tbl_bbox,
+        }],
+        None,
+    )?;
+    assert!(
+        form_report.violations.is_empty(),
+        "Bordered form archetype failed QA gate: {:?}",
+        form_report.violations
+    );
 
     Ok(())
 }

@@ -767,11 +767,24 @@ fn is_valid_semantic_table(
             || lower.starts_with("fig. ")
             || lower.starts_with("diagram ")
             || lower.starts_with("chart ");
-        is_fig
-            && cap.y0 >= tbl.bbox.y1 - 0.015
-            && cap.y0 <= tbl.bbox.y1 + 0.16
-            && cap.x1 >= tbl.bbox.x0 - 0.25
-            && cap.x0 <= tbl.bbox.x1 + 0.25
+        if !is_fig
+            || cap.y0 < tbl.bbox.y1 - 0.015
+            || cap.y0 > tbl.bbox.y1 + 0.55
+            || cap.x1 < tbl.bbox.x0 - 0.25
+            || cap.x0 > tbl.bbox.x1 + 0.25
+        {
+            return false;
+        }
+        let prose_between = page_lines.iter().any(|ln| {
+            let trimmed = ln.text.trim();
+            let wc = trimmed.split_whitespace().count();
+            ln.bbox.y0 >= tbl.bbox.y1 - 0.004
+                && ln.bbox.y1 <= cap.y0 + 0.004
+                && ln.bbox.width() >= 0.45
+                && wc >= 6
+                && !trimmed.to_ascii_lowercase().starts_with("table ")
+        });
+        !prose_between
     });
     let near_tbl_cap = caption_texts.iter().any(|(txt, cap)| {
         txt.trim_start().to_ascii_lowercase().starts_with("table ")
@@ -965,13 +978,16 @@ pub fn suppress_text_blocks_inside_figures(blocks: &mut Vec<BlockIr>) -> usize {
             if is_bullet_or_list {
                 // Only absorb bullet/list artifacts when they are narrow sub-nodes strictly
                 // enclosed inside the figure rectangle (never external page-margin list items).
-                return blk_w <= fig.width() * 0.55
-                    && blk.bbox.x0 >= fig.x0 - 0.005
-                    && blk.bbox.x1 <= fig.x1 + 0.005
-                    && blk.bbox.y0 >= fig.y0 - 0.005
-                    && blk.bbox.y1 <= fig.y1 + 0.005;
+                return blk_w <= fig.width() * 0.75
+                    && blk.bbox.x0 >= fig.x0 - 0.008
+                    && blk.bbox.x1 <= fig.x1 + 0.008
+                    && blk.bbox.y0 >= fig.y0 - 0.008
+                    && blk.bbox.y1 <= fig.y1 + 0.008;
             }
-            let center_inside = cx >= fig.x0 && cx <= fig.x1 && cy >= fig.y0 && cy <= fig.y1;
+            let center_inside = cx >= fig.x0 - 0.002
+                && cx <= fig.x1 + 0.002
+                && cy >= fig.y0 - 0.002
+                && cy <= fig.y1 + 0.002;
             if center_inside {
                 return true;
             }
@@ -983,7 +999,7 @@ pub fn suppress_text_blocks_inside_figures(blocks: &mut Vec<BlockIr>) -> usize {
                 return false;
             }
             let inter_area = (ix1 - ix0) * (iy1 - iy0);
-            (inter_area / blk_area) >= 0.55
+            (inter_area / blk_area) >= 0.50
         });
         !inside_figure
     });
@@ -1110,7 +1126,9 @@ fn validate_block_kind(kind: &BlockKind) -> DocIntelResult<()> {
         BlockKind::Paragraph { .. }
         | BlockKind::ListItem { .. }
         | BlockKind::HeaderFooter { .. } => {}
-        BlockKind::Table { rows, cols, cells } => {
+        BlockKind::Table {
+            rows, cols, cells, ..
+        } => {
             if *rows == 0 || *cols == 0 {
                 return Err(DocIntelError::invalid_input(
                     "INVALID_IR_TABLE_DIMS",
@@ -1493,6 +1511,10 @@ mod tests {
                 rows: 1,
                 cols: 2,
                 has_borders: false,
+                has_explicit_borders: false,
+                header_fill_rgb: None,
+                row_y: Vec::new(),
+                col_x: Vec::new(),
                 has_header_row: false,
                 cells: vec![
                     ExtractedTableCell {
@@ -2037,6 +2059,10 @@ mod tests {
                         rows: 2,
                         cols: 3,
                         has_borders: true,
+                        has_explicit_borders: true,
+                        header_fill_rgb: None,
+                        row_y: Vec::new(),
+                        col_x: Vec::new(),
                         has_header_row: false,
                         cells: vec![
                             ExtractedTableCell {
@@ -2086,6 +2112,10 @@ mod tests {
                         rows: 2,
                         cols: 2,
                         has_borders: true,
+                        has_explicit_borders: true,
+                        header_fill_rgb: None,
+                        row_y: Vec::new(),
+                        col_x: Vec::new(),
                         has_header_row: true,
                         cells: vec![
                             ExtractedTableCell {

@@ -86,6 +86,18 @@ pub enum BlockKind {
         cols: u32,
         /// Populated cells.
         cells: Vec<TableCell>,
+        /// True when explicit border ruling lines were recovered (`24.1.1`).
+        #[serde(default)]
+        has_explicit_borders: bool,
+        /// Optional sampled median RGB background color of header row `0` (`24.1.1`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        header_fill_rgb: Option<[u8; 3]>,
+        /// Canonical normalized Y grid boundaries (`rows + 1`, `[0.0..1.0]`) (`24.1.1`).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        row_y: Vec<f32>,
+        /// Canonical normalized X grid coordinates (`cols + 1`, `[0.0..1.0]`) (`24.1.1`).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        col_x: Vec<f32>,
     },
     /// Mathematical expression or technical formula.
     Formula {

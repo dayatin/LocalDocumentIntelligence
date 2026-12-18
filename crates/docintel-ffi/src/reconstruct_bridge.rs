@@ -243,7 +243,9 @@ pub(crate) fn format_semantic_ir_to_markdown(doc: &DocumentIr) -> String {
                         let _ = writeln!(out, "{bullet} {txt}");
                     }
                 }
-                BlockKind::Table { rows, cols, cells } => {
+                BlockKind::Table {
+                    rows, cols, cells, ..
+                } => {
                     let n_rows = (*rows).max(1) as usize;
                     let n_cols = (*cols).max(1) as usize;
                     let mut grid = vec![vec![String::new(); n_cols]; n_rows];

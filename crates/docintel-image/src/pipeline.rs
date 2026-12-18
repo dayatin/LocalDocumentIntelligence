@@ -9,7 +9,10 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 
-use docintel_types::{CancelToken, DeviceTier, DocIntelError, DocIntelResult, ResourceLimits};
+use docintel_types::{
+    CancelToken, DeviceTier, DocIntelError, DocIntelResult, NormalizedBBox, PageGeometryTransform,
+    ProjectiveMatrix3x3, ResourceLimits,
+};
 use image::codecs::jpeg::JpegEncoder;
 use image::{DynamicImage, GrayImage, ImageFormat, RgbImage, RgbaImage};
 
@@ -26,8 +29,9 @@ use crate::enhance::{
     MrcLayerReport, MrcSeparationConfig, ToneRestorationConfig, ToneRestorationMode,
 };
 use crate::geometry::{
-    auto_crop_and_flatten_page, deskew_image, dewarp_book_spine, rectify_perspective,
-    AutoPageGeometryConfig, BookDewarpConfig, DeskewConfig,
+    auto_crop_and_flatten_page, cache_dewarp_inverse_for_transform, compute_deskew_norm_matrices,
+    deskew_image, dewarp_book_spine, rectify_perspective, AutoPageGeometryConfig, BookDewarpConfig,
+    DeskewConfig, EdgeCornerDewarpSurface,
 };
 use crate::illumination::{
     extract_mrc_background_field, BackgroundUniformityReport, ShadowRemovalConfig,
@@ -224,6 +228,10 @@ pub struct RestorationResult {
     pub applied_deskew_deg: f32,
     /// Whether cylindrical book-spine baseline dewarping modified the raster (`17.2.1`).
     pub applied_book_dewarp: bool,
+    /// Cached normalized geometry frame (`source -> post_deskew -> cropped/dewarped`) (`26.2.1`).
+    pub geometry_transform: PageGeometryTransform,
+    /// Fitted 2D displacement surface & exact inverse map cached alongside `geometry_transform` (`26.2.1`).
+    pub dewarp_inverse_map: Option<EdgeCornerDewarpSurface>,
     /// Quantitative MRC separation report when MRC separation executed (`17.2.1`).
     pub mrc_report: Option<MrcLayerReport>,
 }
@@ -305,10 +313,16 @@ pub fn restore_document_image(
     // Stage 3.2: Initial page boundary detection & perspective crop (deferring final margin
     // gutter crop until after 2D baseline-curve dewarping when `enable_book_dewarp` is active).
     let crop_t0 = Instant::now();
+    let mut applied_crop_bounds: Option<NormalizedBBox> = None;
+    let mut applied_perspective = false;
+    let mut crop_to_post_deskew_norm = ProjectiveMatrix3x3::identity();
+    let mut post_deskew_to_crop_norm = ProjectiveMatrix3x3::identity();
     let (cropped, detected_quad, crop_confidence) = if let Some(quad) = config.manual_quad {
         let buf = if config.rectify_manual_perspective {
+            applied_perspective = true;
             rectify_perspective(input, &quad, limits, cancel)?
         } else {
+            applied_crop_bounds = quad.bounding_box().ok();
             crop_image_by_quad(input, &quad, 0.0, cancel)?
         };
         (buf, Some(quad), 1.0_f32)
@@ -319,13 +333,17 @@ pub fn restore_document_image(
             ..AutoPageGeometryConfig::default()
         };
         let geom = auto_crop_and_flatten_page(input, &auto_cfg, limits, cancel)?;
+        applied_crop_bounds = geom.crop_bounds;
+        applied_perspective = geom.applied_perspective;
+        crop_to_post_deskew_norm = geom.crop_to_input_norm;
+        post_deskew_to_crop_norm = geom.input_to_crop_norm;
         (geom.image, geom.detected_quad, geom.crop_confidence)
     } else {
         (input.clone(), None, 0.0)
     };
     let mut crop_ms = crop_t0.elapsed().as_secs_f64() * 1000.0;
 
-    // Stage 3.3: Fine deskewing, 2D polynomial book-spine dewarping (`21.1.1`), and final crop.
+    // Stage 3.3: Fine deskewing, 2D polynomial book-spine dewarping (`21.1.1`, `26.2.1`), and final crop.
     cancel.check("pipeline_geometry")?;
     let geom_t0 = Instant::now();
     let (deskewed, detected_skew_deg, applied_deskew_deg) = if config.enable_deskew {
@@ -339,11 +357,13 @@ pub fn restore_document_image(
     } else {
         (cropped, 0.0, 0.0)
     };
-    let (dewarped_img, applied_book_dewarp) = if config.enable_book_dewarp {
+    let post_deskew_w = deskewed.width;
+    let post_deskew_h = deskewed.height;
+    let (dewarped_img, applied_book_dewarp, dewarp_inverse_map) = if config.enable_book_dewarp {
         let dw = dewarp_book_spine(&deskewed, &config.book_dewarp, limits, cancel)?;
-        (dw.image, dw.applied_dewarp)
+        (dw.image, dw.applied_dewarp, dw.inverse_map)
     } else {
-        (deskewed, false)
+        (deskewed, false, None)
     };
     let geometry_ms = geom_t0.elapsed().as_secs_f64() * 1000.0;
 
@@ -352,7 +372,20 @@ pub fn restore_document_image(
             let gutter_t0 = Instant::now();
             let trimmed =
                 match detect_dark_margin_bounds(&dewarped_img, &config.crop_detect, cancel)? {
-                    Some(gutter_box) => crop_image_to_bounds(&dewarped_img, &gutter_box, cancel)?,
+                    Some(gutter_box) => {
+                        let sub = ProjectiveMatrix3x3::from_scale_translate(
+                            f64::from((gutter_box.x1 - gutter_box.x0).max(1e-4)),
+                            f64::from((gutter_box.y1 - gutter_box.y0).max(1e-4)),
+                            f64::from(gutter_box.x0),
+                            f64::from(gutter_box.y0),
+                        );
+                        crop_to_post_deskew_norm = crop_to_post_deskew_norm.multiply(&sub);
+                        post_deskew_to_crop_norm = crop_to_post_deskew_norm
+                            .invert()
+                            .unwrap_or_else(ProjectiveMatrix3x3::identity);
+                        applied_crop_bounds = Some(gutter_box);
+                        crop_image_to_bounds(&dewarped_img, &gutter_box, cancel)?
+                    }
                     None => dewarped_img,
                 };
             crop_ms += gutter_t0.elapsed().as_secs_f64() * 1000.0;
@@ -360,6 +393,28 @@ pub fn restore_document_image(
         } else {
             dewarped_img
         };
+
+    let (post_deskew_to_source_norm, source_to_post_deskew_norm) =
+        compute_deskew_norm_matrices(post_deskew_w, post_deskew_h, applied_deskew_deg);
+    let geometry_transform = PageGeometryTransform {
+        source_width_px: input.width,
+        source_height_px: input.height,
+        post_deskew_width_px: post_deskew_w,
+        post_deskew_height_px: post_deskew_h,
+        cropped_width_px: geom_aligned.width,
+        cropped_height_px: geom_aligned.height,
+        coarse_rotation_deg: 0,
+        deskew_angle_deg: applied_deskew_deg,
+        crop_bounds: applied_crop_bounds,
+        applied_perspective,
+        crop_to_post_deskew_norm,
+        post_deskew_to_crop_norm,
+        post_deskew_to_source_norm,
+        source_to_post_deskew_norm,
+    };
+    if let Some(ref inv) = dewarp_inverse_map {
+        cache_dewarp_inverse_for_transform(&geometry_transform, inv);
+    }
 
     // Geometry-aligned baseline preserved prior to photometric enhancements.
     let mut before_aligned = geom_aligned.clone();
@@ -636,6 +691,8 @@ pub fn restore_document_image(
         detected_quad,
         applied_deskew_deg,
         applied_book_dewarp,
+        geometry_transform,
+        dewarp_inverse_map,
         mrc_report,
     })
 }
@@ -1415,6 +1472,59 @@ mod tests {
             w,
             res.image.width
         );
+        Ok(())
+    }
+
+    #[test]
+    fn stage_26_2_1_pipeline_caches_inverse_dewarp_and_flattens_outer_corner_curl(
+    ) -> DocIntelResult<()> {
+        let limits = ResourceLimits::desktop_default();
+        let cancel = CancelToken::new();
+        let (w, h) = (560_u32, 740_u32);
+        let mut rgb = vec![248_u8; (w * h * 3) as usize];
+        for line in 0..13_u32 {
+            let base_y = 48.0 + f64::from(line) * 50.0;
+            let v = 2.0 * (base_y / f64::from(h)) - 1.0;
+            let top_weight = 0.5 * (1.0 - v);
+            for x in 20..(w - 16) {
+                let u = 2.0 * (f64::from(x) / f64::from(w)) - 1.0;
+                let curl_dy = top_weight * (5.0 * u * u + 11.0 * u * u * u);
+                let cy = (base_y + curl_dy).round() as i32;
+                for dy in 0..6 {
+                    let yy = cy + dy;
+                    if yy >= 0 && (yy as u32) < h && (x / 10) % 5 != 0 {
+                        let off = ((yy as u32 * w + x) * 3) as usize;
+                        rgb[off] = 20;
+                        rgb[off + 1] = 22;
+                        rgb[off + 2] = 26;
+                    }
+                }
+            }
+        }
+        let img = ImageBuffer::new(w, h, PixelFormat::Rgb8, rgb, None)?;
+        let cfg = RestorationConfig {
+            enable_auto_crop: false,
+            ..RestorationConfig::from_preset(RestorationPreset::BalancedDocument)
+        };
+        let res = restore_document_image(&img, &cfg, &limits, &cancel)?;
+        assert!(
+            res.applied_book_dewarp,
+            "pipeline must apply corner-curl dewarp"
+        );
+        let inv = res.dewarp_inverse_map.as_ref().ok_or_else(|| {
+            DocIntelError::invalid_input("NO_INV", "expected dewarp_inverse_map on result")
+        })?;
+        let cached = crate::geometry::lookup_cached_dewarp_inverse(&res.geometry_transform)
+            .ok_or_else(|| {
+                DocIntelError::invalid_input(
+                    "CACHE_MISS",
+                    "expected cached dewarp inverse keyed by PageGeometryTransform",
+                )
+            })?;
+        assert_eq!(inv, &cached);
+        let (sx, sy) = cached.map_dewarped_to_src_norm(0.92, 0.08);
+        let (_, ry) = cached.map_src_to_dewarped_norm(sx, sy);
+        assert!((ry - 0.08).abs() * f64::from(h) < 0.25);
         Ok(())
     }
 }

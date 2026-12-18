@@ -1198,7 +1198,9 @@ fn extract_kv_from_document_ir(
                         out,
                     )?;
                 }
-                BlockKind::Table { rows, cols, cells } => {
+                BlockKind::Table {
+                    rows, cols, cells, ..
+                } => {
                     let _ = (rows, cols);
                     let mut by_row: BTreeMap<u32, Vec<&docintel_types::TableCell>> =
                         BTreeMap::new();
@@ -2352,6 +2354,10 @@ Payment Terms: Net 30";
                     kind: BlockKind::Table {
                         rows: 2,
                         cols: 2,
+                        has_explicit_borders: false,
+                        header_fill_rgb: None,
+                        row_y: Vec::new(),
+                        col_x: Vec::new(),
                         cells: vec![
                             TableCell {
                                 row: 0,

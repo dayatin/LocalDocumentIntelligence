@@ -570,6 +570,10 @@ mod tests {
                     kind: BlockKind::Table {
                         rows: 3,
                         cols: 3,
+                        has_explicit_borders: false,
+                        header_fill_rgb: None,
+                        row_y: Vec::new(),
+                        col_x: Vec::new(),
                         cells: vec![
                             TableCell {
                                 row: 0,

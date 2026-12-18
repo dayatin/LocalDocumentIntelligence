@@ -1182,6 +1182,10 @@ mod tests {
                         kind: BlockKind::Table {
                             rows: 2,
                             cols: 2,
+                            has_explicit_borders: false,
+                            header_fill_rgb: None,
+                            row_y: Vec::new(),
+                            col_x: Vec::new(),
                             cells: vec![
                                 TableCell {
                                     row: 0,
@@ -1543,6 +1547,10 @@ mod tests {
                         kind: BlockKind::Table {
                             rows: 2,
                             cols: 3,
+                            has_explicit_borders: false,
+                            header_fill_rgb: None,
+                            row_y: Vec::new(),
+                            col_x: Vec::new(),
                             cells: vec![
                                 TableCell {
                                     row: 0,

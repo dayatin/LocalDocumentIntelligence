@@ -1186,6 +1186,10 @@ mod tests {
                 cols: 2,
                 confidence: Confidence::new(0.93)?,
                 has_borders: true,
+                has_explicit_borders: true,
+                header_fill_rgb: None,
+                row_y: Vec::new(),
+                col_x: Vec::new(),
                 has_header_row: true,
                 provenance: Provenance::RecoveredOcr,
                 cells: vec![

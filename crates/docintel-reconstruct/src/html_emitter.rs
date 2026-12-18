@@ -450,7 +450,9 @@ fn emit_placement_sequence_html(
                 html.push_str("</p>\n");
                 elements = elements.saturating_add(1);
             }
-            BlockKind::Table { rows, cols, cells } => {
+            BlockKind::Table {
+                rows, cols, cells, ..
+            } => {
                 write_table_html(html, *rows, *cols, cells, indent);
                 elements = elements.saturating_add(1);
                 tables = tables.saturating_add(1);
@@ -916,6 +918,10 @@ mod tests {
                         kind: BlockKind::Table {
                             rows: 2,
                             cols: 3,
+                            has_explicit_borders: false,
+                            header_fill_rgb: None,
+                            row_y: Vec::new(),
+                            col_x: Vec::new(),
                             cells: vec![
                                 TableCell {
                                     row: 0,
