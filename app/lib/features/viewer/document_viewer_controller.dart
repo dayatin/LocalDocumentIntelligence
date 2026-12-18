@@ -3463,31 +3463,34 @@ class DocumentViewerController extends Notifier<DocumentViewerState> {
             : 'OCR completed with 0 text blocks (${res.engineId}).',
       );
       if (chars > 0) {
+        final bool keepCleanDigital =
+            preOcrMode == ViewerCanvasMode.cleanDigital;
         handleJobEvent(
           FfiJobEvent.progress(
             jobId: jobId,
             completedSteps: 1,
             totalSteps: 1,
-            stageLabel: preOcrMode == ViewerCanvasMode.enhancedScan
-                ? 'Rendering Enhanced Scan...'
-                : 'Reconstructing Clean Digital page...',
+            stageLabel: keepCleanDigital
+                ? 'Reconstructing Clean Digital page...'
+                : 'Rendering Enhanced Scan...',
           ),
         );
-        if (preOcrMode == ViewerCanvasMode.enhancedScan) {
+        if (keepCleanDigital) {
+          await _refreshCleanDigitalPageImage(
+            epoch: completedEpoch,
+            pageIndex: completedPage,
+            modelsDir: modelsDir,
+            languages: _lastReconstructLanguages,
+            activateView: true,
+          );
+        } else {
+          // Default scanned PDFs into Enhanced Scan (MRC #FFFFFF + selectable 3 Tr layer).
           await _refreshEnhancedScanPageImage(
             epoch: completedEpoch,
             pageIndex: completedPage,
             modelsDir: modelsDir,
             languages: _lastReconstructLanguages,
             dpi: dpi,
-            activateView: true,
-          );
-        } else {
-          await _refreshCleanDigitalPageImage(
-            epoch: completedEpoch,
-            pageIndex: completedPage,
-            modelsDir: modelsDir,
-            languages: _lastReconstructLanguages,
             activateView: true,
           );
         }

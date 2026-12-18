@@ -3,14 +3,15 @@
 //!
 //! Zero network dependencies permitted.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 
 use docintel_image::{
     crop_image_to_bounds, decode_image_from_bytes, encode_image_bytes, estimate_skew_angle,
     restore_diagram_figure, rotate_image_subpixel, DeskewConfig, DiagramRestorationConfig,
     ImageBuffer, ImageDecodeOptions, ImageFormatKind, PixelFormat,
 };
-use docintel_ocr::DetectedLayoutRegion;
+use docintel_ocr::table::{refine_table_from_visual_stream, TableConfig};
+use docintel_ocr::{DetectedLayoutRegion, OcrLine, OcrWord};
 use docintel_pdf::ExtractedImageObject;
 use docintel_storage::BlobStore;
 use docintel_types::ir::{BlockIr, BlockKind, DocumentIr, TableCell};
@@ -1260,6 +1261,760 @@ pub fn absorb_internal_figure_labels(blocks: &mut Vec<BlockIr>) {
 /// Normalizes every `BlockKind::Table` in `doc` so cell spans (`row_span`/`col_span`) fit cleanly
 /// inside `(rows, cols)`, no cells collide, outer block bounds never clip child text spans, and
 /// normalized proportional column widths / row heights sum cleanly to `1.0`.
+fn normalize_single_table_block(
+    page_index: PageIndex,
+    blk: &mut BlockIr,
+    config: &PreserveMediaConfig,
+) -> DocIntelResult<Option<PreservedTableDescriptor>> {
+    let BlockKind::Table {
+        rows, cols, cells, ..
+    } = &mut blk.kind
+    else {
+        return Ok(None);
+    };
+    if *rows == 0 || *cols == 0 {
+        return Err(DocIntelError::invalid_input(
+            "INVALID_IR_TABLE_DIMS",
+            "table rows and cols must be >= 1",
+        ));
+    }
+
+    let r_cnt = usize::try_from(*rows).unwrap_or(1);
+    let c_cnt = usize::try_from(*cols).unwrap_or(1);
+    let mut occupied = vec![vec![false; c_cnt]; r_cnt];
+    let mut cleaned_cells: Vec<TableCell> = Vec::with_capacity(cells.len());
+
+    cells.sort_by_key(|c| (c.row, c.col));
+    for mut cell in std::mem::take(cells) {
+        if cell.row >= *rows || cell.col >= *cols {
+            continue;
+        }
+        cell.row_span = cell.row_span.max(1).min(*rows - cell.row);
+        cell.col_span = cell.col_span.max(1).min(*cols - cell.col);
+
+        // Trim span if it would collide with an already placed merged cell.
+        let mut valid_c_span = 0u32;
+        'col_check: for dc in 0..cell.col_span {
+            for dr in 0..cell.row_span {
+                let rr = (cell.row + dr) as usize;
+                let cc = (cell.col + dc) as usize;
+                if occupied[rr][cc] {
+                    break 'col_check;
+                }
+            }
+            valid_c_span += 1;
+        }
+        if valid_c_span == 0 {
+            continue;
+        }
+        cell.col_span = valid_c_span;
+
+        for dr in 0..cell.row_span {
+            for dc in 0..cell.col_span {
+                occupied[(cell.row + dr) as usize][(cell.col + dc) as usize] = true;
+            }
+        }
+        cleaned_cells.push(cell);
+    }
+
+    // Expand table outer bbox cleanly inside [0.0, 1.0] so no child span is ever clipped.
+    let mut x0 = blk.bbox.x0;
+    let mut y0 = blk.bbox.y0;
+    let mut x1 = blk.bbox.x1;
+    let mut y1 = blk.bbox.y1;
+    let mut merged_cnt = 0usize;
+    let mut row0_non_empty = false;
+
+    let mut col_weights = vec![0.0f32; c_cnt];
+    let mut row_weights = vec![0.0f32; r_cnt];
+
+    for c in &cleaned_cells {
+        if c.row_span > 1 || c.col_span > 1 {
+            merged_cnt += 1;
+        }
+        let cell_text_len: usize = c.spans.iter().map(|s| s.text.trim().chars().count()).sum();
+        if c.row == 0 && cell_text_len > 0 {
+            row0_non_empty = true;
+        }
+
+        // Distribute spatial/character demand across spanned columns/rows.
+        let col_share = (cell_text_len.max(1) as f32) / (c.col_span as f32);
+        for dc in 0..c.col_span {
+            let idx = (c.col + dc) as usize;
+            col_weights[idx] = col_weights[idx].max(col_share);
+        }
+
+        let mut max_span_h = 0.0f32;
+        for sp in &c.spans {
+            x0 = x0.min(sp.bbox.x0);
+            y0 = y0.min(sp.bbox.y0);
+            x1 = x1.max(sp.bbox.x1);
+            y1 = y1.max(sp.bbox.y1);
+            max_span_h = max_span_h.max(sp.bbox.height());
+        }
+        let row_demand = (max_span_h * 1.4).max(0.02) / (c.row_span as f32);
+        for dr in 0..c.row_span {
+            let idx = (c.row + dr) as usize;
+            row_weights[idx] = row_weights[idx].max(row_demand);
+        }
+    }
+
+    blk.bbox = NormalizedBBox::new(
+        x0.clamp(0.0, 1.0),
+        y0.clamp(0.0, 1.0),
+        x1.clamp(0.0, 1.0),
+        y1.clamp(0.0, 1.0),
+    )?;
+
+    let col_widths_frac =
+        normalize_weights_with_floor(&col_weights, config.min_table_col_width_frac);
+    let row_heights_frac =
+        normalize_weights_with_floor(&row_weights, config.min_table_row_height_frac);
+
+    let has_header_row = *rows >= 2 && row0_non_empty;
+    let cell_count = cleaned_cells.len();
+    *cells = cleaned_cells;
+
+    Ok(Some(PreservedTableDescriptor {
+        page_index,
+        reading_order: blk.reading_order,
+        bbox: blk.bbox,
+        rows: *rows,
+        cols: *cols,
+        has_header_row,
+        col_widths_frac,
+        row_heights_frac,
+        cell_count,
+        merged_cell_count: merged_cnt,
+        provenance: blk.provenance,
+    }))
+}
+
+fn is_explicit_table_caption_text(text: &str) -> bool {
+    let trimmed = text.trim_start();
+    trimmed.to_ascii_lowercase().starts_with("table ") && trimmed.len() <= 160
+}
+
+fn is_table_caption_text_prefix(text: &str) -> bool {
+    is_explicit_table_caption_text(text) || is_figure_caption_text(text.trim_start())
+}
+
+fn map_table_axis_edges(
+    edges: &[f32],
+    ortho_mid: f32,
+    is_vertical_axis: bool,
+    gt_opt: Option<&PageGeometryTransform>,
+) -> Vec<f32> {
+    let mut mapped: Vec<f32> = edges
+        .iter()
+        .map(|&v| match gt_opt {
+            Some(gt) => {
+                let (px, py) = if is_vertical_axis {
+                    (f64::from(ortho_mid), f64::from(v))
+                } else {
+                    (f64::from(v), f64::from(ortho_mid))
+                };
+                gt.crop_to_post_deskew_norm
+                    .transform_point(px, py)
+                    .map(|(mx, my)| {
+                        let out = if is_vertical_axis { my } else { mx };
+                        (out as f32).clamp(0.0, 1.0)
+                    })
+                    .unwrap_or_else(|| v.clamp(0.0, 1.0))
+            }
+            None => v.clamp(0.0, 1.0),
+        })
+        .collect();
+    for i in 1..mapped.len() {
+        if mapped[i] <= mapped[i - 1] {
+            mapped[i] = (mapped[i - 1] + 1e-4).min(1.0);
+        }
+    }
+    mapped
+}
+
+fn push_ir_spans_as_ocr_words(
+    spans: &[docintel_types::ir::TextSpan],
+    to_crop_box: &dyn Fn(NormalizedBBox) -> NormalizedBBox,
+    out: &mut Vec<OcrWord>,
+) {
+    for sp in spans {
+        let t = sp.text.trim();
+        if t.is_empty() {
+            continue;
+        }
+        out.push(OcrWord {
+            text: t.to_string(),
+            bbox: to_crop_box(sp.bbox),
+            confidence: sp.confidence,
+            uncertain: sp.confidence.value() < 0.72,
+            handwriting_suspected: sp.is_handwritten,
+            provenance: sp.provenance,
+        });
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_neighbor_lines_for_table_roi(
+    blocks: &[BlockIr],
+    skip_blk_idx: Option<usize>,
+    search_crop_bbox: NormalizedBBox,
+    to_crop_box: &dyn Fn(NormalizedBBox) -> NormalizedBBox,
+    crop_lines: &mut Vec<OcrLine>,
+    line_origin: &mut Vec<Option<(usize, usize)>>,
+    next_order: &mut u32,
+) {
+    for (other_idx, other_blk) in blocks.iter().enumerate() {
+        if skip_blk_idx == Some(other_idx)
+            || matches!(
+                other_blk.kind,
+                BlockKind::Table { .. } | BlockKind::Figure { .. } | BlockKind::HeaderFooter { .. }
+            )
+        {
+            continue;
+        }
+        let full_txt = extract_block_text(other_blk);
+        if is_table_caption_text_prefix(&full_txt) {
+            continue;
+        }
+        let other_crop = to_crop_box(other_blk.bbox);
+        if other_crop.x1 < search_crop_bbox.x0
+            || other_crop.x0 > search_crop_bbox.x1
+            || other_crop.y1 < search_crop_bbox.y0
+            || other_crop.y0 > search_crop_bbox.y1
+        {
+            continue;
+        }
+        if other_blk.lines.is_empty() {
+            let block_spans: Vec<&docintel_types::ir::TextSpan> = match &other_blk.kind {
+                BlockKind::Paragraph { spans }
+                | BlockKind::Heading { spans, .. }
+                | BlockKind::ListItem { spans, .. } => spans.iter().collect(),
+                _ => Vec::new(),
+            };
+            if block_spans.is_empty() {
+                continue;
+            }
+            let owned_spans: Vec<docintel_types::ir::TextSpan> =
+                block_spans.into_iter().cloned().collect();
+            let mut words = Vec::with_capacity(owned_spans.len());
+            push_ir_spans_as_ocr_words(&owned_spans, to_crop_box, &mut words);
+            if !words.is_empty() {
+                crop_lines.push(OcrLine {
+                    text: full_txt,
+                    words,
+                    bbox: other_crop,
+                    confidence: other_blk.confidence,
+                    reading_order: *next_order,
+                    uncertain: false,
+                });
+                line_origin.push(Some((other_idx, usize::MAX)));
+                *next_order = next_order.saturating_add(1);
+            }
+        } else {
+            for (ln_idx, ln) in other_blk.lines.iter().enumerate() {
+                let ln_crop = to_crop_box(ln.bbox);
+                let lc_x = (ln_crop.x0 + ln_crop.x1) * 0.5;
+                let lc_y = (ln_crop.y0 + ln_crop.y1) * 0.5;
+                if lc_x < search_crop_bbox.x0
+                    || lc_x > search_crop_bbox.x1
+                    || lc_y < search_crop_bbox.y0
+                    || lc_y > search_crop_bbox.y1
+                {
+                    continue;
+                }
+                let ln_txt: String = ln
+                    .spans
+                    .iter()
+                    .map(|s| s.text.trim())
+                    .filter(|t| !t.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if ln_txt.is_empty() || is_table_caption_text_prefix(&ln_txt) {
+                    continue;
+                }
+                let mut words = Vec::with_capacity(ln.spans.len());
+                push_ir_spans_as_ocr_words(&ln.spans, to_crop_box, &mut words);
+                if words.is_empty() {
+                    continue;
+                }
+                crop_lines.push(OcrLine {
+                    text: ln_txt,
+                    words,
+                    bbox: ln_crop,
+                    confidence: ln.confidence,
+                    reading_order: *next_order,
+                    uncertain: false,
+                });
+                line_origin.push(Some((other_idx, ln_idx)));
+                *next_order = next_order.saturating_add(1);
+            }
+        }
+    }
+}
+
+fn build_refined_ir_table_block_data(
+    refined: &docintel_ocr::ExtractedTable,
+    gt_opt: Option<&PageGeometryTransform>,
+    to_ir_box: &dyn Fn(NormalizedBBox) -> NormalizedBBox,
+) -> (NormalizedBBox, BlockKind) {
+    let crop_mid_x = (refined.bbox.x0 + refined.bbox.x1) * 0.5;
+    let crop_mid_y = (refined.bbox.y0 + refined.bbox.y1) * 0.5;
+    let ir_bbox = to_ir_box(refined.bbox);
+    let ir_row_y = map_table_axis_edges(&refined.row_y, crop_mid_x, true, gt_opt);
+    let ir_col_x = map_table_axis_edges(&refined.col_x, crop_mid_y, false, gt_opt);
+    let ir_cells: Vec<TableCell> = refined
+        .cells
+        .iter()
+        .map(|c| {
+            let spans = if c.words.is_empty() && !c.text.is_empty() {
+                vec![docintel_types::ir::TextSpan {
+                    text: c.text.clone(),
+                    bbox: to_ir_box(c.bbox),
+                    confidence: c.confidence,
+                    provenance: refined.provenance,
+                    is_handwritten: false,
+                }]
+            } else {
+                c.words
+                    .iter()
+                    .map(|w| docintel_types::ir::TextSpan {
+                        text: w.text.clone(),
+                        bbox: to_ir_box(w.bbox),
+                        confidence: w.confidence,
+                        provenance: w.provenance,
+                        is_handwritten: w.handwriting_suspected,
+                    })
+                    .collect()
+            };
+            TableCell {
+                row: c.row,
+                col: c.col,
+                row_span: c.row_span.max(1),
+                col_span: c.col_span.max(1),
+                spans,
+            }
+        })
+        .collect();
+
+    (
+        ir_bbox,
+        BlockKind::Table {
+            rows: refined.rows,
+            cols: refined.cols,
+            cells: ir_cells,
+            has_explicit_borders: refined.has_explicit_borders || refined.has_borders,
+            header_fill_rgb: refined.header_fill_rgb,
+            row_y: ir_row_y,
+            col_x: ir_col_x,
+        },
+    )
+}
+
+fn refine_page_tables_with_stream_a(
+    page: &mut docintel_types::ir::PageIr,
+    raster: &ImageBuffer,
+    gt_opt: Option<&PageGeometryTransform>,
+    cancel: &CancelToken,
+) -> DocIntelResult<()> {
+    let to_crop_box = |b: NormalizedBBox| -> NormalizedBBox {
+        match gt_opt {
+            Some(gt) => {
+                PageGeometryTransform::map_bbox_with_matrix(b, &gt.post_deskew_to_crop_norm)
+                    .unwrap_or(b)
+            }
+            None => b,
+        }
+    };
+    let to_ir_box = |b: NormalizedBBox| -> NormalizedBBox {
+        match gt_opt {
+            Some(gt) => {
+                PageGeometryTransform::map_bbox_with_matrix(b, &gt.crop_to_post_deskew_norm)
+                    .unwrap_or(b)
+            }
+            None => b,
+        }
+    };
+
+    let table_indices: Vec<usize> = page
+        .blocks
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, blk)| matches!(blk.kind, BlockKind::Table { .. }).then_some(idx))
+        .collect();
+
+    let table_cfg = TableConfig::default();
+    let mut consumed_neighbor_lines: Vec<(usize, usize)> = Vec::new();
+    let mut absorbed_neighbor_whole_blocks: BTreeSet<usize> = BTreeSet::new();
+    let mut covered_table_crops: Vec<NormalizedBBox> = Vec::new();
+
+    for (tbl_ordinal, &tbl_blk_idx) in table_indices.iter().enumerate() {
+        cancel.check("normalize_tables_refine_block")?;
+        let (orig_tbl_bbox, cell_spans_snapshot) = {
+            let blk = &page.blocks[tbl_blk_idx];
+            let BlockKind::Table { cells, .. } = &blk.kind else {
+                continue;
+            };
+            let spans: Vec<(NormalizedBBox, Vec<docintel_types::ir::TextSpan>)> = cells
+                .iter()
+                .map(|c| {
+                    let mut ux0 = 1.0f32;
+                    let mut uy0 = 1.0f32;
+                    let mut ux1 = 0.0f32;
+                    let mut uy1 = 0.0f32;
+                    for sp in &c.spans {
+                        let cb = to_crop_box(sp.bbox);
+                        ux0 = ux0.min(cb.x0);
+                        uy0 = uy0.min(cb.y0);
+                        ux1 = ux1.max(cb.x1);
+                        uy1 = uy1.max(cb.y1);
+                    }
+                    let cb = if ux1 > ux0 && uy1 > uy0 {
+                        NormalizedBBox::new(ux0, uy0, ux1, uy1)
+                            .unwrap_or_else(|_| to_crop_box(blk.bbox))
+                    } else {
+                        to_crop_box(blk.bbox)
+                    };
+                    (cb, c.spans.clone())
+                })
+                .collect();
+            (to_crop_box(blk.bbox), spans)
+        };
+
+        let mut sx0 = orig_tbl_bbox.x0;
+        let mut sy0 = orig_tbl_bbox.y0;
+        let mut sx1 = orig_tbl_bbox.x1;
+        let mut sy1 = orig_tbl_bbox.y1;
+        for (cb, _) in &cell_spans_snapshot {
+            sx0 = sx0.min(cb.x0);
+            sy0 = sy0.min(cb.y0);
+            sx1 = sx1.max(cb.x1);
+            sy1 = sy1.max(cb.y1);
+        }
+        let search_crop_bbox = NormalizedBBox::new(
+            (sx0 - 0.020).clamp(0.0, 0.96),
+            (sy0 - 0.030).clamp(0.0, 0.96),
+            (sx1 + 0.020).clamp(0.04, 1.0),
+            (sy1 + 0.030).clamp(0.04, 1.0),
+        )?;
+
+        let mut crop_lines: Vec<OcrLine> = Vec::new();
+        let mut line_origin: Vec<Option<(usize, usize)>> = Vec::new();
+        let mut next_order = 0u32;
+
+        for (cb, spans) in &cell_spans_snapshot {
+            let mut ocr_words: Vec<OcrWord> = Vec::with_capacity(spans.len());
+            let mut joined = String::new();
+            let mut conf_sum = 0.0f64;
+            push_ir_spans_as_ocr_words(spans, &to_crop_box, &mut ocr_words);
+            for w in &ocr_words {
+                if !joined.is_empty() {
+                    joined.push(' ');
+                }
+                joined.push_str(&w.text);
+                conf_sum += f64::from(w.confidence.value());
+            }
+            if ocr_words.is_empty() {
+                continue;
+            }
+            let avg_conf =
+                Confidence::new((conf_sum / (ocr_words.len() as f64)).clamp(0.0, 1.0) as f32)?;
+            let unc = ocr_words.iter().any(|w| w.uncertain);
+            crop_lines.push(OcrLine {
+                text: joined,
+                words: ocr_words,
+                bbox: *cb,
+                confidence: avg_conf,
+                reading_order: next_order,
+                uncertain: unc,
+            });
+            line_origin.push(None);
+            next_order = next_order.saturating_add(1);
+        }
+
+        collect_neighbor_lines_for_table_roi(
+            &page.blocks,
+            Some(tbl_blk_idx),
+            search_crop_bbox,
+            &to_crop_box,
+            &mut crop_lines,
+            &mut line_origin,
+            &mut next_order,
+        );
+
+        let Some((refined, consumed)) = refine_table_from_visual_stream(
+            raster,
+            search_crop_bbox,
+            &crop_lines,
+            false,
+            tbl_ordinal,
+            &table_cfg,
+            cancel,
+        )?
+        else {
+            covered_table_crops.push(orig_tbl_bbox);
+            continue;
+        };
+
+        if refined.rows < 2 || refined.cols < 2 || refined.cells.is_empty() {
+            covered_table_crops.push(orig_tbl_bbox);
+            continue;
+        }
+
+        for line_idx in &consumed {
+            if let Some(Some((other_idx, ln_idx))) = line_origin.get(*line_idx) {
+                if *ln_idx == usize::MAX {
+                    absorbed_neighbor_whole_blocks.insert(*other_idx);
+                } else {
+                    consumed_neighbor_lines.push((*other_idx, *ln_idx));
+                }
+            }
+        }
+
+        let (ir_bbox, new_kind) = build_refined_ir_table_block_data(&refined, gt_opt, &to_ir_box);
+        covered_table_crops.push(refined.bbox);
+
+        if let Some(blk) = page.blocks.get_mut(tbl_blk_idx) {
+            blk.bbox = ir_bbox;
+            blk.confidence = refined.confidence;
+            blk.kind = new_kind;
+        }
+    }
+
+    // Pass 2: Recover genuine bordered/ruled tables from Stream A that borderless OCR missed
+    // completely (e.g., Page 33 `Table 1.4` split into Heading/Paragraph cells), excluding any
+    // emitted `BlockKind::Figure` or `Figure`/`Diagram`/`Chart` caption corridor.
+    let mut figure_exclusion_crops: Vec<NormalizedBBox> = page
+        .blocks
+        .iter()
+        .filter(|b| matches!(b.kind, BlockKind::Figure { .. }))
+        .map(|b| to_crop_box(b.bbox))
+        .collect();
+    for blk in &page.blocks {
+        let txt = extract_block_text(blk);
+        if is_figure_caption_text(&txt) && !is_explicit_table_caption_text(&txt) {
+            let cap_crop = to_crop_box(blk.bbox);
+            let top = (cap_crop.y0 - 0.55).max(0.0);
+            if let Ok(corr) = NormalizedBBox::new(0.0, top, 1.0, cap_crop.y1) {
+                figure_exclusion_crops.push(corr);
+            }
+        }
+    }
+
+    let mut candidate_rois: Vec<NormalizedBBox> = Vec::new();
+    for blk in &page.blocks {
+        let txt = extract_block_text(blk);
+        if !is_explicit_table_caption_text(&txt) {
+            continue;
+        }
+        let cap_crop = to_crop_box(blk.bbox);
+        let already_covered = covered_table_crops
+            .iter()
+            .any(|tc| tc.y1 <= cap_crop.y0 + 0.03 && tc.y0 >= (cap_crop.y0 - 0.60).max(0.0));
+        if already_covered {
+            continue;
+        }
+        let floor_y = page
+            .blocks
+            .iter()
+            .filter(|b| !matches!(b.kind, BlockKind::HeaderFooter { .. }))
+            .map(|b| to_crop_box(b.bbox))
+            .filter(|cb| cb.y1 <= cap_crop.y0 - 0.005)
+            .filter(|cb| cb.y0 >= (cap_crop.y0 - 0.65).max(0.0) && cb.y1 <= cap_crop.y0 + 0.01)
+            .fold(0.02f32, |acc, cb| acc.min(cb.y0));
+        if let Ok(roi) = NormalizedBBox::new(
+            0.02,
+            (floor_y - 0.025).clamp(0.01, cap_crop.y0),
+            0.98,
+            (cap_crop.y0 + 0.008).clamp(0.04, 0.99),
+        ) {
+            candidate_rois.push(roi);
+        }
+    }
+
+    if table_indices.is_empty() && candidate_rois.is_empty() {
+        let mut min_y = 1.0f32;
+        let mut max_y = 0.0f32;
+        for blk in &page.blocks {
+            if matches!(
+                blk.kind,
+                BlockKind::Figure { .. } | BlockKind::HeaderFooter { .. }
+            ) {
+                continue;
+            }
+            let cb = to_crop_box(blk.bbox);
+            let cy = (cb.y0 + cb.y1) * 0.5;
+            if figure_exclusion_crops
+                .iter()
+                .any(|fc| cy >= fc.y0 && cy <= fc.y1)
+            {
+                continue;
+            }
+            min_y = min_y.min(cb.y0);
+            max_y = max_y.max(cb.y1);
+        }
+        if max_y > min_y + 0.08 {
+            if let Ok(roi) = NormalizedBBox::new(
+                0.02,
+                (min_y - 0.025).clamp(0.01, 0.94),
+                0.98,
+                (max_y + 0.025).clamp(0.06, 0.99),
+            ) {
+                candidate_rois.push(roi);
+            }
+        }
+    }
+
+    let mut new_table_blocks: Vec<BlockIr> = Vec::new();
+    for (roi_ord, search_crop_bbox) in candidate_rois.into_iter().enumerate() {
+        cancel.check("normalize_tables_pass2_roi")?;
+        let mut crop_lines: Vec<OcrLine> = Vec::new();
+        let mut line_origin: Vec<Option<(usize, usize)>> = Vec::new();
+        let mut next_order = 0u32;
+        collect_neighbor_lines_for_table_roi(
+            &page.blocks,
+            None,
+            search_crop_bbox,
+            &to_crop_box,
+            &mut crop_lines,
+            &mut line_origin,
+            &mut next_order,
+        );
+        if crop_lines.len() < 4 {
+            continue;
+        }
+        let tbl_ordinal = table_indices.len() + roi_ord;
+        let Some((refined, consumed)) = refine_table_from_visual_stream(
+            raster,
+            search_crop_bbox,
+            &crop_lines,
+            false,
+            tbl_ordinal,
+            &table_cfg,
+            cancel,
+        )?
+        else {
+            continue;
+        };
+        if refined.rows < 2 || refined.cols < 2 || consumed.len() < 2 {
+            continue;
+        }
+        let r_cx = (refined.bbox.x0 + refined.bbox.x1) * 0.5;
+        let r_cy = (refined.bbox.y0 + refined.bbox.y1) * 0.5;
+        let inside_fig = figure_exclusion_crops
+            .iter()
+            .any(|fc| r_cx >= fc.x0 && r_cx <= fc.x1 && r_cy >= fc.y0 && r_cy <= fc.y1);
+        let overlaps_existing = covered_table_crops
+            .iter()
+            .any(|tc| tc.iou(&refined.bbox) >= 0.25);
+        if inside_fig || overlaps_existing {
+            continue;
+        }
+
+        for line_idx in &consumed {
+            if let Some(Some((other_idx, ln_idx))) = line_origin.get(*line_idx) {
+                if *ln_idx == usize::MAX {
+                    absorbed_neighbor_whole_blocks.insert(*other_idx);
+                } else {
+                    consumed_neighbor_lines.push((*other_idx, *ln_idx));
+                }
+            }
+        }
+
+        let (ir_bbox, new_kind) = build_refined_ir_table_block_data(&refined, gt_opt, &to_ir_box);
+        covered_table_crops.push(refined.bbox);
+        new_table_blocks.push(BlockIr {
+            reading_order: 0,
+            bbox: ir_bbox,
+            confidence: refined.confidence,
+            provenance: refined.provenance,
+            kind: new_kind,
+            lines: Vec::new(),
+        });
+    }
+
+    if !new_table_blocks.is_empty()
+        || !absorbed_neighbor_whole_blocks.is_empty()
+        || !consumed_neighbor_lines.is_empty()
+    {
+        let mut retained = Vec::with_capacity(page.blocks.len() + new_table_blocks.len());
+        for (idx, mut blk) in std::mem::take(&mut page.blocks).into_iter().enumerate() {
+            if absorbed_neighbor_whole_blocks.contains(&idx) {
+                continue;
+            }
+            let drop_lines: BTreeSet<usize> = consumed_neighbor_lines
+                .iter()
+                .filter_map(|&(b_i, l_i)| (b_i == idx).then_some(l_i))
+                .collect();
+            if !drop_lines.is_empty() && !blk.lines.is_empty() {
+                blk.lines = blk
+                    .lines
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(l_i, ln)| (!drop_lines.contains(&l_i)).then_some(ln))
+                    .collect();
+                if blk.lines.is_empty() {
+                    continue;
+                }
+                let remaining_spans: Vec<docintel_types::ir::TextSpan> = blk
+                    .lines
+                    .iter()
+                    .flat_map(|l| l.spans.iter().cloned())
+                    .collect();
+                if remaining_spans.is_empty() {
+                    continue;
+                }
+                match &mut blk.kind {
+                    BlockKind::Paragraph { spans }
+                    | BlockKind::Heading { spans, .. }
+                    | BlockKind::ListItem { spans, .. } => *spans = remaining_spans,
+                    _ => {}
+                }
+            }
+            retained.push(blk);
+        }
+        retained.extend(new_table_blocks);
+        page.blocks = retained;
+        sort_and_index_blocks(&mut page.blocks);
+    }
+
+    Ok(())
+}
+
+/// Refines every `BlockKind::Table` against its aligned Stream A page raster (`28.1.1`) so
+/// bordered/ruled tables recover morphological horizontal/vertical gridlines (`row_y`, `col_x`,
+/// `has_explicit_borders`, `header_fill_rgb`) before normalizing cell spans and proportional weights.
+pub fn normalize_document_tables_with_rasters(
+    doc: &mut DocumentIr,
+    page_diagram_sources: &[(PageIndex, ImageBuffer, Option<PageGeometryTransform>)],
+    config: &PreserveMediaConfig,
+    cancel: &CancelToken,
+) -> DocIntelResult<Vec<PreservedTableDescriptor>> {
+    config.validate()?;
+    cancel.check("normalize_tables_with_rasters_start")?;
+    let mut descriptors = Vec::new();
+
+    for page in &mut doc.pages {
+        cancel.check("normalize_tables_with_rasters_page")?;
+        if let Some((_, raster, gt_opt)) = page_diagram_sources
+            .iter()
+            .find(|(pidx, _, _)| *pidx == page.index)
+        {
+            refine_page_tables_with_stream_a(page, raster, gt_opt.as_ref(), cancel)?;
+        }
+        for blk in &mut page.blocks {
+            if let Some(desc) = normalize_single_table_block(page.index, blk, config)? {
+                descriptors.push(desc);
+            }
+        }
+    }
+
+    Ok(descriptors)
+}
+
+/// Normalizes every `BlockKind::Table` in `doc` so cell spans (`row_span`/`col_span`) fit cleanly
+/// inside `(rows, cols)`, no cells collide, outer block bounds never clip child text spans, and
+/// normalized proportional column widths / row heights sum cleanly to `1.0`.
 pub fn normalize_document_tables(
     doc: &mut DocumentIr,
     config: &PreserveMediaConfig,
@@ -1272,129 +2027,9 @@ pub fn normalize_document_tables(
     for page in &mut doc.pages {
         cancel.check("normalize_tables_page")?;
         for blk in &mut page.blocks {
-            let BlockKind::Table {
-                rows, cols, cells, ..
-            } = &mut blk.kind
-            else {
-                continue;
-            };
-            if *rows == 0 || *cols == 0 {
-                return Err(DocIntelError::invalid_input(
-                    "INVALID_IR_TABLE_DIMS",
-                    "table rows and cols must be >= 1",
-                ));
+            if let Some(desc) = normalize_single_table_block(page.index, blk, config)? {
+                descriptors.push(desc);
             }
-
-            let r_cnt = usize::try_from(*rows).unwrap_or(1);
-            let c_cnt = usize::try_from(*cols).unwrap_or(1);
-            let mut occupied = vec![vec![false; c_cnt]; r_cnt];
-            let mut cleaned_cells: Vec<TableCell> = Vec::with_capacity(cells.len());
-
-            cells.sort_by_key(|c| (c.row, c.col));
-            for mut cell in std::mem::take(cells) {
-                if cell.row >= *rows || cell.col >= *cols {
-                    continue;
-                }
-                cell.row_span = cell.row_span.max(1).min(*rows - cell.row);
-                cell.col_span = cell.col_span.max(1).min(*cols - cell.col);
-
-                // Trim span if it would collide with an already placed merged cell.
-                let mut valid_c_span = 0u32;
-                'col_check: for dc in 0..cell.col_span {
-                    for dr in 0..cell.row_span {
-                        let rr = (cell.row + dr) as usize;
-                        let cc = (cell.col + dc) as usize;
-                        if occupied[rr][cc] {
-                            break 'col_check;
-                        }
-                    }
-                    valid_c_span += 1;
-                }
-                if valid_c_span == 0 {
-                    continue;
-                }
-                cell.col_span = valid_c_span;
-
-                for dr in 0..cell.row_span {
-                    for dc in 0..cell.col_span {
-                        occupied[(cell.row + dr) as usize][(cell.col + dc) as usize] = true;
-                    }
-                }
-                cleaned_cells.push(cell);
-            }
-
-            // Expand table outer bbox cleanly inside [0.0, 1.0] so no child span is ever clipped.
-            let mut x0 = blk.bbox.x0;
-            let mut y0 = blk.bbox.y0;
-            let mut x1 = blk.bbox.x1;
-            let mut y1 = blk.bbox.y1;
-            let mut merged_cnt = 0usize;
-            let mut row0_non_empty = false;
-
-            let mut col_weights = vec![0.0f32; c_cnt];
-            let mut row_weights = vec![0.0f32; r_cnt];
-
-            for c in &cleaned_cells {
-                if c.row_span > 1 || c.col_span > 1 {
-                    merged_cnt += 1;
-                }
-                let cell_text_len: usize =
-                    c.spans.iter().map(|s| s.text.trim().chars().count()).sum();
-                if c.row == 0 && cell_text_len > 0 {
-                    row0_non_empty = true;
-                }
-
-                // Distribute spatial/character demand across spanned columns/rows.
-                let col_share = (cell_text_len.max(1) as f32) / (c.col_span as f32);
-                for dc in 0..c.col_span {
-                    let idx = (c.col + dc) as usize;
-                    col_weights[idx] = col_weights[idx].max(col_share);
-                }
-
-                let mut max_span_h = 0.0f32;
-                for sp in &c.spans {
-                    x0 = x0.min(sp.bbox.x0);
-                    y0 = y0.min(sp.bbox.y0);
-                    x1 = x1.max(sp.bbox.x1);
-                    y1 = y1.max(sp.bbox.y1);
-                    max_span_h = max_span_h.max(sp.bbox.height());
-                }
-                let row_demand = (max_span_h * 1.4).max(0.02) / (c.row_span as f32);
-                for dr in 0..c.row_span {
-                    let idx = (c.row + dr) as usize;
-                    row_weights[idx] = row_weights[idx].max(row_demand);
-                }
-            }
-
-            blk.bbox = NormalizedBBox::new(
-                x0.clamp(0.0, 1.0),
-                y0.clamp(0.0, 1.0),
-                x1.clamp(0.0, 1.0),
-                y1.clamp(0.0, 1.0),
-            )?;
-
-            let col_widths_frac =
-                normalize_weights_with_floor(&col_weights, config.min_table_col_width_frac);
-            let row_heights_frac =
-                normalize_weights_with_floor(&row_weights, config.min_table_row_height_frac);
-
-            let has_header_row = *rows >= 2 && row0_non_empty;
-            let cell_count = cleaned_cells.len();
-            *cells = cleaned_cells;
-
-            descriptors.push(PreservedTableDescriptor {
-                page_index: page.index,
-                reading_order: blk.reading_order,
-                bbox: blk.bbox,
-                rows: *rows,
-                cols: *cols,
-                has_header_row,
-                col_widths_frac,
-                row_heights_frac,
-                cell_count,
-                merged_cell_count: merged_cnt,
-                provenance: blk.provenance,
-            });
         }
     }
 
@@ -5843,6 +6478,220 @@ mod tests {
                 .any(|t| t.contains("Figure 1.22: Splitting model layers across devices")),
             "Figure 1.22 caption must remain intact: {texts:?}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn stage_28_1_1_normalize_document_tables_with_rasters_projects_crop_norm_and_recovers_borders(
+    ) -> DocIntelResult<()> {
+        let rw = 600u32;
+        let rh = 700u32;
+        let mut pixels = vec![252u8; (rw * rh * 3) as usize];
+        let mut fill_rect = |x0: usize, y0: usize, x1: usize, y1: usize, rgb: [u8; 3]| {
+            for y in y0.min(rh as usize)..y1.min(rh as usize) {
+                for x in x0.min(rw as usize)..x1.min(rw as usize) {
+                    let i = (y * rw as usize + x) * 3;
+                    pixels[i] = rgb[0];
+                    pixels[i + 1] = rgb[1];
+                    pixels[i + 2] = rgb[2];
+                }
+            }
+        };
+
+        // Shaded header fill + 3x2 grid in crop_norm coordinates ([80..520] x [120..420]).
+        let x_edges = [80usize, 260, 520];
+        let y_edges = [120usize, 190, 310, 420];
+        fill_rect(
+            x_edges[0],
+            y_edges[0],
+            x_edges[2],
+            y_edges[1],
+            [228, 232, 238],
+        );
+        for &ye in &y_edges {
+            fill_rect(
+                x_edges[0],
+                ye.saturating_sub(1),
+                x_edges[2],
+                ye + 2,
+                [42, 42, 42],
+            );
+        }
+        for &xe in &x_edges {
+            fill_rect(
+                xe.saturating_sub(1),
+                y_edges[0],
+                xe + 2,
+                y_edges[3],
+                [42, 42, 42],
+            );
+        }
+
+        let raster = ImageBuffer::new(rw, rh, PixelFormat::Rgb8, pixels, None)?;
+        // Shift post-deskew coordinates via crop_norm = (pd - 0.1) / 0.8 (cropped 10% margins).
+        let crop_rect_in_pd = NormalizedBBox::new(0.10, 0.10, 0.90, 0.90)?;
+        let crop_to_pd = docintel_types::geometry::ProjectiveMatrix3x3 {
+            entries: [0.8, 0.0, 0.1, 0.0, 0.8, 0.1, 0.0, 0.0, 1.0],
+        };
+        let pd_to_crop = crop_to_pd
+            .invert()
+            .unwrap_or_else(docintel_types::geometry::ProjectiveMatrix3x3::identity);
+        let gt = PageGeometryTransform {
+            source_width_px: 800,
+            source_height_px: 900,
+            post_deskew_width_px: 800,
+            post_deskew_height_px: 900,
+            cropped_width_px: rw,
+            cropped_height_px: rh,
+            coarse_rotation_deg: 0,
+            deskew_angle_deg: 0.0,
+            crop_bounds: Some(crop_rect_in_pd),
+            applied_perspective: false,
+            crop_to_post_deskew_norm: crop_to_pd,
+            post_deskew_to_crop_norm: pd_to_crop,
+            post_deskew_to_source_norm: docintel_types::geometry::ProjectiveMatrix3x3::identity(),
+            source_to_post_deskew_norm: docintel_types::geometry::ProjectiveMatrix3x3::identity(),
+        };
+        let to_pd = |cx0: f32, cy0: f32, cx1: f32, cy1: f32| -> DocIntelResult<NormalizedBBox> {
+            let cb = NormalizedBBox::new(cx0, cy0, cx1, cy1)?;
+            PageGeometryTransform::map_bbox_with_matrix(cb, &gt.crop_to_post_deskew_norm)
+        };
+
+        let make_span = |txt: &str,
+                         cx0: f32,
+                         cy0: f32,
+                         cx1: f32,
+                         cy1: f32|
+         -> DocIntelResult<docintel_types::ir::TextSpan> {
+            Ok(docintel_types::ir::TextSpan {
+                text: txt.to_string(),
+                bbox: to_pd(cx0, cy0, cx1, cy1)?,
+                confidence: Confidence::new(0.99)?,
+                provenance: Provenance::RecoveredOcr,
+                is_handwritten: false,
+            })
+        };
+
+        // Simulate un-bordered OCR table where row 1 ("Latency" / "(Inference time)") was split across 2 Y rows.
+        let mut doc = DocumentIr::new(
+            DocumentId("stage-28-1-1-tbl".to_string()),
+            DocumentMetadata::default(),
+        );
+        doc.pages.push(docintel_types::ir::PageIr {
+            index: PageIndex(0),
+            width_pt: 612.0,
+            height_pt: 792.0,
+            rotation_deg: 0,
+            blocks: vec![BlockIr {
+                reading_order: 0,
+                bbox: to_pd(0.13, 0.17, 0.87, 0.60)?,
+                confidence: Confidence::new(0.98)?,
+                provenance: Provenance::RecoveredOcr,
+                kind: BlockKind::Table {
+                    rows: 4,
+                    cols: 2,
+                    has_explicit_borders: false,
+                    header_fill_rgb: None,
+                    row_y: Vec::new(),
+                    col_x: Vec::new(),
+                    cells: vec![
+                        TableCell {
+                            row: 0,
+                            col: 0,
+                            row_span: 1,
+                            col_span: 1,
+                            spans: vec![make_span("Metric", 0.18, 0.20, 0.35, 0.24)?],
+                        },
+                        TableCell {
+                            row: 0,
+                            col: 1,
+                            row_span: 1,
+                            col_span: 1,
+                            spans: vec![make_span("Description", 0.52, 0.20, 0.72, 0.24)?],
+                        },
+                        TableCell {
+                            row: 1,
+                            col: 0,
+                            row_span: 1,
+                            col_span: 1,
+                            spans: vec![make_span("Latency", 0.18, 0.30, 0.33, 0.34)?],
+                        },
+                        TableCell {
+                            row: 1,
+                            col: 1,
+                            row_span: 1,
+                            col_span: 1,
+                            spans: vec![make_span("Time taken.", 0.48, 0.33, 0.76, 0.37)?],
+                        },
+                        TableCell {
+                            row: 2,
+                            col: 0,
+                            row_span: 1,
+                            col_span: 1,
+                            spans: vec![make_span("(Inference time)", 0.16, 0.36, 0.40, 0.40)?],
+                        },
+                        TableCell {
+                            row: 3,
+                            col: 0,
+                            row_span: 1,
+                            col_span: 1,
+                            spans: vec![make_span("CTR", 0.20, 0.49, 0.30, 0.53)?],
+                        },
+                        TableCell {
+                            row: 3,
+                            col: 1,
+                            row_span: 1,
+                            col_span: 1,
+                            spans: vec![make_span("Clicks ratio.", 0.48, 0.49, 0.75, 0.53)?],
+                        },
+                    ],
+                },
+                lines: Vec::new(),
+            }],
+        });
+
+        let cancel = CancelToken::new();
+        let sources = vec![(PageIndex(0), raster, Some(gt))];
+        let _descs = normalize_document_tables_with_rasters(
+            &mut doc,
+            &sources,
+            &PreserveMediaConfig::default(),
+            &cancel,
+        )?;
+
+        let BlockKind::Table {
+            rows,
+            cols,
+            has_explicit_borders,
+            header_fill_rgb,
+            row_y,
+            col_x,
+            cells,
+        } = &doc.pages[0].blocks[0].kind
+        else {
+            return Err(DocIntelError::invalid_input(
+                "TEST_EXPECTED_TABLE",
+                "expected table block",
+            ));
+        };
+        assert_eq!(*rows, 3);
+        assert_eq!(*cols, 2);
+        assert!(*has_explicit_borders);
+        assert!(header_fill_rgb.is_some());
+        assert_eq!(row_y.len(), 4);
+        assert_eq!(col_x.len(), 3);
+        let row1_col0: String = cells
+            .iter()
+            .find(|c| c.row == 1 && c.col == 0)
+            .map(|c| {
+                c.spans
+                    .iter()
+                    .map(|s| s.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .unwrap_or_default();
+        assert_eq!(row1_col0, "Latency (Inference time)");
         Ok(())
     }
 }

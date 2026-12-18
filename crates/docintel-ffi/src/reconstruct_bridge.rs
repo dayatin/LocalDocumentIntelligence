@@ -9,11 +9,8 @@ use std::time::Instant;
 
 use docintel_core::ai::{InferenceRuntime, OrtRuntime, OrtSessionOptions};
 use docintel_core::image::{
-    apply_document_white_balance, correct_uneven_illumination, crop_image_to_bounds,
-    dewarp_book_spine, encode_image_bytes, preprocess_dual_stream, restore_diagram_figure,
-    rotate_image_coarse, rotate_image_subpixel, BookDewarpConfig, CoarseOrientation,
+    crop_image_to_bounds, encode_image_bytes, preprocess_dual_stream, restore_diagram_figure,
     DiagramRestorationConfig, ImageBuffer, ImageFormatKind, OcrPreprocessConfig,
-    ShadowRemovalConfig, WhiteBalanceConfig,
 };
 use docintel_core::ocr::{
     build_class_map_from_labels, build_ocr_pipeline_diagnostics, remap_page_result_to_post_deskew,
@@ -27,7 +24,8 @@ use docintel_core::reconstruct::{
     detect_and_crop_page_diagrams_aligned, emit_reconstructed_docx, emit_reconstructed_html,
     emit_reconstructed_pdf, estimate_document_typography_with_rasters,
     export_diff_report_json_pretty, extract_block_plain_text, extract_document_table_sheets,
-    is_figure_caption_text, is_full_page_scan_bbox, normalize_document_tables,
+    is_figure_caption_text, is_full_page_scan_bbox,
+    media_tables::normalize_document_tables_with_rasters, normalize_document_tables,
     preserve_pdf_images_to_blobs, reconstruct_semantic_text,
     reconstruct_semantic_text_with_bold_signals, recover_page_span_bold_weights,
     solve_document_layout, validate_docx_archive, validate_original_vs_reconstructed,
@@ -51,49 +49,20 @@ use crate::ocr_bridge::{
 
 fn build_post_deskew_pre_crop_diagram_source(
     source_img: &ImageBuffer,
-    transform: &PageGeometryTransform,
     limits: &ResourceLimits,
     cancel: &CancelToken,
-) -> DocIntelResult<ImageBuffer> {
-    let coarse = match transform.coarse_rotation_deg {
-        90 => CoarseOrientation::Deg90Cw,
-        180 => CoarseOrientation::Deg180,
-        270 => CoarseOrientation::Deg270Cw,
-        _ => CoarseOrientation::Deg0,
-    };
-    let mut aligned = if coarse == CoarseOrientation::Deg0 {
-        source_img.clone()
-    } else {
-        rotate_image_coarse(source_img, coarse)?
-    };
-    if transform.deskew_angle_deg.is_finite() && transform.deskew_angle_deg.abs() >= 1e-6 {
-        aligned = rotate_image_subpixel(&aligned, -transform.deskew_angle_deg, limits, cancel)?;
-    }
-    let flat = correct_uneven_illumination(
-        &aligned,
-        &ShadowRemovalConfig {
-            target_paper_luma: 250,
-            ..ShadowRemovalConfig::default()
-        },
+) -> DocIntelResult<(ImageBuffer, PageGeometryTransform)> {
+    // Run the exact same `preprocess_dual_stream` restoration + border-crop + 8-10 strip dewarp
+    // pipeline used on cache misses (`28.1.3`), dropping Stream B immediately so cached runs
+    // preserve bit-identical Stream A rasters and exact `PageGeometryTransform` without bloating RAM.
+    let dual = preprocess_dual_stream(
+        source_img,
+        &OcrPreprocessConfig::restoration_defaults(),
+        limits,
         cancel,
-    )
-    .map(|r| r.image)
-    .unwrap_or(aligned);
-    let wb = apply_document_white_balance(
-        &flat,
-        &WhiteBalanceConfig {
-            target_paper_luma: 250,
-            ..WhiteBalanceConfig::default()
-        },
-        cancel,
-    )
-    .map(|(wb, _, _)| wb)
-    .unwrap_or(flat);
-    Ok(
-        dewarp_book_spine(&wb, &BookDewarpConfig::default(), limits, cancel)
-            .map(|d| d.image)
-            .unwrap_or(wb),
-    )
+    )?;
+    drop(dual.stream_b_ocr);
+    Ok((dual.stream_a_visual, dual.geometry_transform))
 }
 
 /// Options controlling offline reconstruction and diff validation.
@@ -141,6 +110,8 @@ pub(crate) struct ExecutedReconstruction {
     pub(crate) diff_report: ReconstructionDiffReport,
     pub(crate) json_diff_report: String,
     pub(crate) elapsed_ms: f64,
+    #[cfg(test)]
+    pub(crate) raw_bold_signals: Vec<(String, f32)>,
 }
 
 pub(crate) fn try_build_optional_ocr_engine(
@@ -527,15 +498,12 @@ pub(crate) fn run_reconstruction_pipeline(
                         drop(buf);
                         (stream_a, gt_opt)
                     }
-                    None => (
-                        build_post_deskew_pre_crop_diagram_source(
-                            &buf,
-                            &diag_transform,
-                            &limits,
-                            cancel,
-                        )?,
-                        None,
-                    ),
+                    None => {
+                        let (stream_a, gt) =
+                            build_post_deskew_pre_crop_diagram_source(&buf, &limits, cancel)?;
+                        drop(buf);
+                        (stream_a, Some(gt))
+                    }
                 };
                 page_diagram_sources.push((page_idx, diag_src, diag_gt));
                 if let Some(mut ocr_res) = resolved_ocr {
@@ -642,10 +610,11 @@ pub(crate) fn run_reconstruction_pipeline(
         };
         let (diag_src, diag_gt) = match cached_stream_a {
             Some((stream_a, gt_opt)) => (stream_a, gt_opt),
-            None => (
-                build_post_deskew_pre_crop_diagram_source(&img, &diag_transform, &limits, cancel)?,
-                None,
-            ),
+            None => {
+                let (stream_a, gt) =
+                    build_post_deskew_pre_crop_diagram_source(&img, &limits, cancel)?;
+                (stream_a, Some(gt))
+            }
         };
         page_diagram_sources.push((PageIndex(0), diag_src.clone(), diag_gt));
         orig_page_images.push((PageIndex(0), diag_src));
@@ -697,25 +666,26 @@ pub(crate) fn run_reconstruction_pipeline(
         }
     }
 
-    // Recover span-level bold weights (`> 1.25x` page median ink density) from aligned
-    // post-deskew page rasters so headings (`"Discriminative"`) and bullet lead-ins
-    // (`"Logistic regression:"`, `"Neural networks:"`) preserve true inline bold styling (`16.2.1`).
-    let aligned_bold_rasters: Vec<(PageIndex, &ImageBuffer)> = page_diagram_sources
-        .iter()
-        .filter(|(_, _, gt_opt)| {
-            gt_opt.as_ref().is_none_or(|gt| {
-                gt.cropped_width_px == gt.post_deskew_width_px
-                    && gt.cropped_height_px == gt.post_deskew_height_px
-            })
-        })
-        .map(|(pidx, img, _)| (*pidx, img))
-        .collect();
+    // Recover span-level bold weights (`> 1.38x` local band median ink density) from aligned
+    // Stream A rasters, projecting post-deskew span coordinates into cropped Stream A space via
+    // `post_deskew_to_crop_norm` so border-cropped scans never skip bold recovery (`28.1.2`).
+    let aligned_bold_rasters: Vec<(PageIndex, &ImageBuffer, Option<&PageGeometryTransform>)> =
+        page_diagram_sources
+            .iter()
+            .map(|(pidx, img, gt_opt)| (*pidx, img, gt_opt.as_ref()))
+            .collect();
     let mut raw_span_weights = Vec::new();
-    for (pidx, raster) in &aligned_bold_rasters {
+    for (pidx, raster, gt_opt) in &aligned_bold_rasters {
         if let Some(page) = raw_ir.pages.iter().find(|p| p.index == *pidx) {
-            raw_span_weights.extend(recover_page_span_bold_weights(page, raster));
+            raw_span_weights.extend(recover_page_span_bold_weights(page, raster, *gt_opt));
         }
     }
+    #[cfg(test)]
+    let raw_bold_signals: Vec<(String, f32)> = raw_span_weights
+        .iter()
+        .filter(|h| h.weight == docintel_core::reconstruct::FontWeight::Bold)
+        .map(|h| (h.text.clone(), h.ratio_to_page_median))
+        .collect();
 
     let mut sem_doc = reconstruct_semantic_text_with_bold_signals(
         &raw_ir,
@@ -772,7 +742,12 @@ pub(crate) fn run_reconstruction_pipeline(
             }
         }
     }
-    let _tables = normalize_document_tables(&mut sem_doc, &media_cfg, cancel)?;
+    let _tables = normalize_document_tables_with_rasters(
+        &mut sem_doc,
+        &page_diagram_sources,
+        &media_cfg,
+        cancel,
+    )?;
 
     // Page-level Clean Digital completeness & quality gate:
     // if an OCR'd page lost >= 65% of its visible foreground ink (critical content omission)
@@ -903,6 +878,8 @@ pub(crate) fn run_reconstruction_pipeline(
         diff_report,
         json_diff_report,
         elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
+        #[cfg(test)]
+        raw_bold_signals,
     })
 }
 
@@ -957,7 +934,17 @@ pub(crate) fn append_reconstructed_figure_and_table_overlays(
     };
 
     let media_cfg = PreserveMediaConfig::default();
-    let _ = normalize_document_tables(&mut sem_doc, &media_cfg, cancel);
+    if let Some(stream_a) = stream_a_visual {
+        let diag_sources = vec![(
+            PageIndex(page_index),
+            stream_a.clone(),
+            Some(geometry_transform.clone()),
+        )];
+        let _ =
+            normalize_document_tables_with_rasters(&mut sem_doc, &diag_sources, &media_cfg, cancel);
+    } else {
+        let _ = normalize_document_tables(&mut sem_doc, &media_cfg, cancel);
+    }
 
     if let Some(stream_a) = stream_a_visual {
         if let Ok(temp_mgr) =
@@ -2071,6 +2058,538 @@ mod tests {
             step3_hits <= 1,
             "Page 10 Clean PDF duplicated numbered step \"Data preparation\" ({step3_hits}x)"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn stage_28_1_1_page33_table_1_4_live_ffi_has_explicit_borders_and_zero_row_shift(
+    ) -> Result<(), String> {
+        let pdf_path = std::path::PathBuf::from(
+            r"C:\Users\dayan\Downloads\dokumen.pub_generative-ai-system-design-interview-1.pdf",
+        );
+        let models_path = std::path::PathBuf::from(
+            r"C:\Users\dayan\AppData\Roaming\dev.docintel\DocIntel\models",
+        );
+        if !pdf_path.is_file()
+            || !models_path
+                .join("packages")
+                .join("ppocr-v4-en-standard")
+                .is_dir()
+        {
+            return Ok(());
+        }
+
+        let models_str = models_path.to_string_lossy().to_string();
+        let tier = DeviceTier::HighSpecDesktop;
+        let page_idx = 32u32; // Page 33
+        let cancel = CancelToken::new();
+        let limits = ResourceLimits::for_tier(tier);
+        let run_cfg = ReconstructRunConfig {
+            include_provenance_comments: false,
+            embed_figures: true,
+            embed_ofl_fonts: true,
+            draw_table_rules: true,
+            emit_outlines: true,
+            render_dpi: 150,
+            uncertainty_threshold: 0.72,
+            strategy: ReconstructionStrategy::BalancedReconstruction,
+        };
+
+        let executed = run_reconstruction_pipeline(
+            &pdf_path,
+            Some(&models_str),
+            Some(&[page_idx]),
+            &["en".to_string()],
+            tier,
+            &run_cfg,
+            &cancel,
+        )
+        .map_err(|e| format!("run_reconstruction_pipeline P33 failed: {e}"))?;
+
+        let page = executed
+            .normalized_ir
+            .pages
+            .first()
+            .ok_or_else(|| "missing reconstructed page 33".to_string())?;
+        struct TableInspectMeta {
+            rows: u32,
+            cols: u32,
+            has_explicit_borders: bool,
+            header_fill_rgb: Option<[u8; 3]>,
+            cell_lines: Vec<String>,
+        }
+        let mut table_meta: Option<TableInspectMeta> = None;
+        for blk in &page.blocks {
+            if let BlockKind::Table {
+                rows,
+                cols,
+                has_explicit_borders,
+                header_fill_rgb,
+                cells,
+                ..
+            } = &blk.kind
+            {
+                let cell_lines: Vec<String> = cells
+                    .iter()
+                    .map(|c| {
+                        let t: String = c
+                            .spans
+                            .iter()
+                            .map(|s| s.text.trim())
+                            .filter(|s| !s.is_empty())
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        format!("({},{})={}", c.row, c.col, t)
+                    })
+                    .collect();
+                table_meta = Some(TableInspectMeta {
+                    rows: *rows,
+                    cols: *cols,
+                    has_explicit_borders: *has_explicit_borders,
+                    header_fill_rgb: *header_fill_rgb,
+                    cell_lines,
+                });
+                break;
+            }
+        }
+        let TableInspectMeta {
+            rows,
+            cols,
+            has_explicit_borders,
+            header_fill_rgb,
+            cell_lines,
+        } = table_meta
+            .ok_or_else(|| "Page 33 normalized_ir missing BlockKind::Table".to_string())?;
+        eprintln!(
+            "  [P33 28.1.1] table rows={rows} cols={cols} borders={has_explicit_borders} fill={header_fill_rgb:?}\n    {}",
+            cell_lines.join("\n    ")
+        );
+
+        assert!(
+            has_explicit_borders,
+            "Page 33 Table 1.4 must have has_explicit_borders == true"
+        );
+        assert_eq!(
+            cols, 2,
+            "Page 33 Table 1.4 must have cols == 2 (got {cols})"
+        );
+        assert_eq!(
+            rows, 10,
+            "Page 33 Table 1.4 must have rows == 10 (got {rows})"
+        );
+        assert!(
+            cell_lines.iter().any(|s| s.starts_with("(3,0)=")
+                && s.contains("Latency")
+                && s.contains("Inference time")),
+            "Row 3 col 0 must pair Latency + Inference time: {cell_lines:?}"
+        );
+        assert!(
+            cell_lines.iter().any(|s| s.starts_with("(3,1)=")
+                && s.contains("Time taken by the model to generate content")),
+            "Row 3 col 1 must align with row 3 col 0: {cell_lines:?}"
+        );
+
+        let engine = docintel_core::pdf::PdfiumEngine::discover().map_err(|e| e.to_string())?;
+        let handle = engine
+            .open_bytes(executed.pdf_bytes, &limits)
+            .map_err(|e| e.to_string())?;
+        let pdf_extracted = extract_page_text(&engine, &handle, PageIndex(0), &cancel)
+            .map_err(|e| e.to_string())?;
+        assert!(
+            pdf_extracted.full_text.contains("Latency")
+                && pdf_extracted
+                    .full_text
+                    .contains("Time taken by the model to generate content."),
+            "Page 33 Clean Digital PDF missing row-3 content"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn stage_28_1_2_border_cropped_page22_and_page28_recover_bold_signals() -> Result<(), String> {
+        let pdf_path = std::path::PathBuf::from(
+            r"C:\Users\dayan\Downloads\dokumen.pub_generative-ai-system-design-interview-1.pdf",
+        );
+        let models_path = std::path::PathBuf::from(
+            r"C:\Users\dayan\AppData\Roaming\dev.docintel\DocIntel\models",
+        );
+        if !pdf_path.is_file()
+            || !models_path
+                .join("packages")
+                .join("ppocr-v4-en-standard")
+                .is_dir()
+        {
+            return Ok(());
+        }
+
+        let models_str = models_path.to_string_lossy().to_string();
+        let tier = DeviceTier::HighSpecDesktop;
+        let cancel = CancelToken::new();
+        let run_cfg = ReconstructRunConfig {
+            include_provenance_comments: false,
+            embed_figures: true,
+            embed_ofl_fonts: true,
+            draw_table_rules: true,
+            emit_outlines: true,
+            render_dpi: 150,
+            uncertainty_threshold: 0.72,
+            strategy: ReconstructionStrategy::BalancedReconstruction,
+        };
+
+        let exec_p22 = run_reconstruction_pipeline(
+            &pdf_path,
+            Some(&models_str),
+            Some(&[21]), // Page 22
+            &["en".to_string()],
+            tier,
+            &run_cfg,
+            &cancel,
+        )
+        .map_err(|e| format!("run_reconstruction_pipeline P22 failed: {e}"))?;
+        eprintln!(
+            "  [28.1.2 P22] bold_signals({}): {:?}",
+            exec_p22.raw_bold_signals.len(),
+            exec_p22.raw_bold_signals
+        );
+        assert!(
+            !exec_p22.raw_bold_signals.is_empty(),
+            "Page 22 must recover non-empty bold-weight signals"
+        );
+
+        assert!(
+            exec_p22
+                .html_text
+                .contains("<strong>Multi-Head Attention</strong>")
+                || exec_p22.html_text.contains("<h2")
+                    && exec_p22.html_text.contains("Multi-Head Attention"),
+            "Page 22 Multi-Head Attention heading missing: {}",
+            exec_p22.html_text
+        );
+        assert!(
+            exec_p22.html_text.contains("<strong>Multi-Head")
+                || exec_p22
+                    .html_text
+                    .contains("<strong>Multi-Head Attention</strong>"),
+            "Page 22 Multi-Head Attention must retain Bold styling via Stream A transform: {}",
+            exec_p22.html_text
+        );
+        assert!(
+            !exec_p22.html_text.contains("<strong>subspaces")
+                && !exec_p22
+                    .html_text
+                    .contains("capture richer dependencies.</strong>"),
+            "Page 22 bottom paragraph must stay regular weight without shadow false bold: {}",
+            exec_p22.html_text
+        );
+
+        let exec_p28 = run_reconstruction_pipeline(
+            &pdf_path,
+            Some(&models_str),
+            Some(&[27]), // Page 28
+            &["en".to_string()],
+            tier,
+            &run_cfg,
+            &cancel,
+        )
+        .map_err(|e| format!("run_reconstruction_pipeline P28 failed: {e}"))?;
+        eprintln!(
+            "  [28.1.2 P28] bold_signals({}): {:?}",
+            exec_p28.raw_bold_signals.len(),
+            exec_p28.raw_bold_signals
+        );
+        assert!(
+            !exec_p28.raw_bold_signals.is_empty(),
+            "Page 28 must recover non-empty bold-weight signals"
+        );
+
+        assert!(
+            exec_p28.html_text.contains("<strong>Model")
+                || exec_p28
+                    .html_text
+                    .contains("<strong>Model parallelism</strong>"),
+            "Page 28 Model parallelism heading must retain Bold styling: {}",
+            exec_p28.html_text
+        );
+        assert!(
+            exec_p28.html_text.contains("<strong>Tensor parallelism")
+                || exec_p28.html_text.contains("<strong>Tensor"),
+            "Page 28 Tensor parallelism lead-in must recover Bold weight: {}",
+            exec_p28.html_text
+        );
+        assert!(
+            !exec_p28
+                .html_text
+                .contains("<li><strong>Pipeline parallelism (inter-layer)</strong>"),
+            "Page 28 first bullet must remain regular list item: {}",
+            exec_p28.html_text
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn stage_28_1_3_cached_and_uncached_page28_and_page33_produce_identical_pdfs(
+    ) -> Result<(), String> {
+        let pdf_path = std::path::PathBuf::from(
+            r"C:\Users\dayan\Downloads\dokumen.pub_generative-ai-system-design-interview-1.pdf",
+        );
+        let models_path = std::path::PathBuf::from(
+            r"C:\Users\dayan\AppData\Roaming\dev.docintel\DocIntel\models",
+        );
+        if !pdf_path.is_file()
+            || !models_path
+                .join("packages")
+                .join("ppocr-v4-en-standard")
+                .is_dir()
+        {
+            return Ok(());
+        }
+
+        let models_str = models_path.to_string_lossy().to_string();
+        let tier = DeviceTier::HighSpecDesktop;
+        let cancel = CancelToken::new();
+        let limits = ResourceLimits::for_tier(tier);
+        let run_cfg = ReconstructRunConfig {
+            include_provenance_comments: false,
+            embed_figures: true,
+            embed_ofl_fonts: true,
+            draw_table_rules: true,
+            emit_outlines: true,
+            render_dpi: 150,
+            uncertainty_threshold: 0.72,
+            strategy: ReconstructionStrategy::BalancedReconstruction,
+        };
+        let engine = docintel_core::pdf::PdfiumEngine::discover().map_err(|e| e.to_string())?;
+        let pdf_bytes = read_pdf_file_bounded(&pdf_path, &limits).map_err(|e| e.to_string())?;
+        let handle = engine
+            .open_bytes(pdf_bytes, &limits)
+            .map_err(|e| e.to_string())?;
+
+        for page_idx in [27u32, 32u32] {
+            // Verify direct Stream A parity between uncached `preprocess_dual_stream` and
+            // cache-hit `build_post_deskew_pre_crop_diagram_source`.
+            let (source_buf, _, _) =
+                render_pdf_page_for_ocr(&engine, &handle, page_idx, 150, &limits, &cancel)
+                    .map_err(|e| e.to_string())?;
+            let uncached_dual = preprocess_dual_stream(
+                &source_buf,
+                &OcrPreprocessConfig::restoration_defaults(),
+                &limits,
+                &cancel,
+            )
+            .map_err(|e| e.to_string())?;
+            let (rebuilt_stream_a, rebuilt_gt) =
+                build_post_deskew_pre_crop_diagram_source(&source_buf, &limits, &cancel)
+                    .map_err(|e| e.to_string())?;
+            assert_eq!(rebuilt_stream_a.width, uncached_dual.stream_a_visual.width);
+            assert_eq!(
+                rebuilt_stream_a.height,
+                uncached_dual.stream_a_visual.height
+            );
+            assert_eq!(rebuilt_gt, uncached_dual.geometry_transform);
+            let stream_a_metrics = docintel_core::image::compute_quality_metrics(
+                &uncached_dual.stream_a_visual,
+                &rebuilt_stream_a,
+            )
+            .map_err(|e| e.to_string())?;
+            assert!(
+                stream_a_metrics.ssim >= 0.999,
+                "Page {} Stream A SSIM {} < 0.999",
+                page_idx + 1,
+                stream_a_metrics.ssim
+            );
+
+            // Clear page cache, run uncached, then run cached (`get_cached_page_artifacts` hit).
+            let _cache_guard = crate::ocr_bridge::test_cache_guard::LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            crate::ocr_bridge::clear_cached_page_ocr_for_tests();
+            let uncached = run_reconstruction_pipeline(
+                &pdf_path,
+                Some(&models_str),
+                Some(&[page_idx]),
+                &["en".to_string()],
+                tier,
+                &run_cfg,
+                &cancel,
+            )
+            .map_err(|e| format!("uncached P{} failed: {e}", page_idx + 1))?;
+            let (hits_after_uncached, _) = crate::ocr_bridge::cached_page_ocr_stats();
+
+            let cached = run_reconstruction_pipeline(
+                &pdf_path,
+                Some(&models_str),
+                Some(&[page_idx]),
+                &["en".to_string()],
+                tier,
+                &run_cfg,
+                &cancel,
+            )
+            .map_err(|e| format!("cached P{} failed: {e}", page_idx + 1))?;
+            let (hits_after_cached, _) = crate::ocr_bridge::cached_page_ocr_stats();
+            assert!(
+                hits_after_cached > hits_after_uncached,
+                "Page {} second run must hit PAGE_OCR_SESSION_CACHE ({hits_after_cached} vs {hits_after_uncached})",
+                page_idx + 1
+            );
+            assert_eq!(cached.table_count, uncached.table_count);
+            assert_eq!(cached.markdown_text, uncached.markdown_text);
+
+            let h_unc = engine
+                .open_bytes(uncached.pdf_bytes, &limits)
+                .map_err(|e| e.to_string())?;
+            let h_cac = engine
+                .open_bytes(cached.pdf_bytes, &limits)
+                .map_err(|e| e.to_string())?;
+            let r_unc = engine
+                .render_page(
+                    &h_unc,
+                    &docintel_core::pdf::RenderRequest {
+                        page_index: PageIndex(0),
+                        dpi: 150,
+                        max_width_px: None,
+                        max_height_px: None,
+                    },
+                    &cancel,
+                )
+                .map_err(|e| e.to_string())?;
+            let r_cac = engine
+                .render_page(
+                    &h_cac,
+                    &docintel_core::pdf::RenderRequest {
+                        page_index: PageIndex(0),
+                        dpi: 150,
+                        max_width_px: None,
+                        max_height_px: None,
+                    },
+                    &cancel,
+                )
+                .map_err(|e| e.to_string())?;
+            let img_unc = ImageBuffer::new(
+                r_unc.width,
+                r_unc.height,
+                PixelFormat::Rgba8,
+                r_unc.pixels_rgba,
+                None,
+            )
+            .map_err(|e| e.to_string())?;
+            let img_cac = ImageBuffer::new(
+                r_cac.width,
+                r_cac.height,
+                PixelFormat::Rgba8,
+                r_cac.pixels_rgba,
+                None,
+            )
+            .map_err(|e| e.to_string())?;
+            let pdf_metrics = docintel_core::image::compute_quality_metrics(&img_unc, &img_cac)
+                .map_err(|e| e.to_string())?;
+            eprintln!(
+                "  [28.1.3 P{}] stream_a_ssim={:.6} pdf_ssim={:.6} tables={}",
+                page_idx + 1,
+                stream_a_metrics.ssim,
+                pdf_metrics.ssim,
+                cached.table_count
+            );
+            assert!(
+                pdf_metrics.ssim >= 0.999,
+                "Page {} cached vs uncached rendered PDF SSIM {} < 0.999",
+                page_idx + 1,
+                pdf_metrics.ssim
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn stage_28_2_1_page28_and_page33_enhanced_scan_clean_white_corners() -> Result<(), String> {
+        let pdf_path = std::path::PathBuf::from(
+            r"C:\Users\dayan\Downloads\dokumen.pub_generative-ai-system-design-interview-1.pdf",
+        );
+        if !pdf_path.is_file() {
+            return Ok(());
+        }
+        let tier = DeviceTier::HighSpecDesktop;
+        let cancel = CancelToken::new();
+        let limits = ResourceLimits::for_tier(tier);
+        let engine = docintel_core::pdf::PdfiumEngine::discover().map_err(|e| e.to_string())?;
+        let pdf_bytes = read_pdf_file_bounded(&pdf_path, &limits).map_err(|e| e.to_string())?;
+        let handle = engine
+            .open_bytes(pdf_bytes, &limits)
+            .map_err(|e| e.to_string())?;
+
+        for page_idx in [27u32, 32u32] {
+            let (source_buf, _, _) =
+                render_pdf_page_for_ocr(&engine, &handle, page_idx, 150, &limits, &cancel)
+                    .map_err(|e| e.to_string())?;
+            let dual = preprocess_dual_stream(
+                &source_buf,
+                &OcrPreprocessConfig::restoration_defaults(),
+                &limits,
+                &cancel,
+            )
+            .map_err(|e| e.to_string())?;
+            let (mrc_image, _, _) =
+                docintel_core::pdf_ocr::apply_mrc_to_aligned_page(&dual.stream_a_visual, &cancel)
+                    .map_err(|e| e.to_string())?;
+
+            let w = mrc_image.width as usize;
+            let h = mrc_image.height as usize;
+            let ch = mrc_image.format.channels();
+            let cw = ((w as f32) * 0.025).round().max(12.0) as usize;
+            let c_h = ((h as f32) * 0.025).round().max(12.0) as usize;
+            let corners = [
+                ("TL", 0..cw, 0..c_h),
+                ("TR", (w - cw)..w, 0..c_h),
+                ("BL", 0..cw, (h - c_h)..h),
+                ("BR", (w - cw)..w, (h - c_h)..h),
+            ];
+            let mut failed_msgs: Vec<String> = Vec::new();
+            for (name, xr, yr) in corners {
+                let mut total = 0usize;
+                let mut white_cnt = 0usize;
+                let mut dark_cnt = 0usize;
+                let mut min_luma = 255u8;
+                let mut min_rgb = [255u8; 3];
+                for y in yr.clone() {
+                    for x in xr.clone() {
+                        let off = (y * w + x) * ch;
+                        let r = mrc_image.data[off];
+                        let g = if ch >= 3 { mrc_image.data[off + 1] } else { r };
+                        let b = if ch >= 3 { mrc_image.data[off + 2] } else { r };
+                        let luma = ((u32::from(r) * 77 + u32::from(g) * 150 + u32::from(b) * 29)
+                            >> 8) as u8;
+                        total += 1;
+                        min_luma = min_luma.min(luma);
+                        if r.min(g).min(b) < min_rgb[0].min(min_rgb[1]).min(min_rgb[2]) {
+                            min_rgb = [r, g, b];
+                        }
+                        if r >= 250 && g >= 250 && b >= 250 {
+                            white_cnt += 1;
+                        }
+                        if luma < 225 {
+                            dark_cnt += 1;
+                        }
+                    }
+                }
+                let white_frac = white_cnt as f32 / total.max(1) as f32;
+                eprintln!(
+                    "  [28.2.1 P{} {name}] size={w}x{h} white={:.1}% dark_wedges={dark_cnt} min_luma={min_luma} min_rgb={min_rgb:?}",
+                    page_idx + 1,
+                    white_frac * 100.0
+                );
+                if dark_cnt > 0 || white_frac < 0.99 {
+                    failed_msgs.push(format!(
+                        "P{} {name}: white={:.3} dark={dark_cnt} min_luma={min_luma} min_rgb={min_rgb:?}",
+                        page_idx + 1,
+                        white_frac
+                    ));
+                }
+            }
+            assert!(
+                failed_msgs.is_empty(),
+                "Corner wedge assertion failures: {}",
+                failed_msgs.join("; ")
+            );
+        }
         Ok(())
     }
 }

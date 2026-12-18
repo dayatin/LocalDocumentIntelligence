@@ -631,113 +631,157 @@ pub fn detect_table_grid_morphological_in_bbox(
 
     // Local orthogonal-contrast masks tolerate uneven book shadows and gray table shading while
     // picking up thin anti-aliased gray ruling lines (~20 luma darker than neighboring paper).
-    let mut h_ink = vec![false; table_w * table_h];
-    let mut v_ink = vec![false; table_w * table_h];
-    for ry in 0..table_h {
-        let ya = ry.saturating_sub(4);
-        let yb = (ry + 4).min(table_h - 1);
+    let run_morph_pass = |h_contrast_min: u8,
+                          v_contrast_min: u8,
+                          paper_margin: u8,
+                          band_half: usize,
+                          min_seg_frac: f32,
+                          sloped_coalesce: bool,
+                          max_thick_h: u32,
+                          max_thick_v: u32|
+     -> DocIntelResult<Option<DetectedTableGrid>> {
+        let mut h_ink = vec![false; table_w * table_h];
+        let mut v_ink = vec![false; table_w * table_h];
+        for ry in 0..table_h {
+            let ya = ry.saturating_sub(4);
+            let yb = (ry + 4).min(table_h - 1);
+            for rx in 0..table_w {
+                let idx = ry * table_w + rx;
+                let px = roi_luma[idx];
+                if px >= paper_luma.saturating_sub(paper_margin) {
+                    continue;
+                }
+                let bg_v = roi_luma[ya * table_w + rx].max(roi_luma[yb * table_w + rx]);
+                if bg_v.saturating_sub(px) >= h_contrast_min || px <= global_rule_thresh {
+                    h_ink[idx] = true;
+                }
+                let xa = rx.saturating_sub(4);
+                let xb = (rx + 4).min(table_w - 1);
+                let bg_h = roi_luma[ry * table_w + xa].max(roi_luma[ry * table_w + xb]);
+                if bg_h.saturating_sub(px) >= v_contrast_min || px <= global_rule_thresh {
+                    v_ink[idx] = true;
+                }
+            }
+        }
+
+        // 1D Horizontal & Vertical Morphological Opening (`w = 0.08 * table_w`, `h = 0.06 * table_h`).
+        let k_h = ((table_w as f32) * 0.08)
+            .round()
+            .clamp(8.0, (table_w / 2) as f32) as usize;
+        let h_opened = morph_open_horizontal_with_band(&h_ink, table_w, table_h, k_h, band_half);
+
+        let k_v = ((table_h as f32) * 0.06)
+            .round()
+            .clamp(8.0, (table_h / 2) as f32) as usize;
+        let v_opened = morph_open_vertical_with_band(&v_ink, table_w, table_h, k_v, band_half);
+
+        cancel.check("table_morph_grid_segments")?;
+
+        let min_hlen = ((table_w as f32) * 0.28).round().max(k_h as f32) as usize;
+        let min_vlen = ((table_h as f32) * 0.22).round().max(k_v as f32) as usize;
+        let seg_min_h = ((min_hlen as f32) * min_seg_frac).round().max(k_h as f32) as usize;
+        let seg_min_v = ((min_vlen as f32) * min_seg_frac).round().max(k_v as f32) as usize;
+
+        let mut h_segments: Vec<(u32, u32, u32)> = Vec::new();
+        for ry in 0..table_h {
+            let mut s_opt: Option<usize> = None;
+            for rx in 0..=table_w {
+                let active = rx < table_w && h_opened[ry * table_w + rx];
+                if active && s_opt.is_none() {
+                    s_opt = Some(rx);
+                } else if !active {
+                    if let Some(s) = s_opt.take() {
+                        if rx - s >= seg_min_h {
+                            h_segments.push((
+                                (roi_y0 + ry) as u32,
+                                (roi_x0 + s) as u32,
+                                (roi_x0 + rx) as u32,
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut v_segments: Vec<(u32, u32, u32)> = Vec::new();
         for rx in 0..table_w {
-            let idx = ry * table_w + rx;
-            let px = roi_luma[idx];
-            if px >= paper_luma.saturating_sub(12) {
-                continue;
-            }
-            let bg_v = roi_luma[ya * table_w + rx].max(roi_luma[yb * table_w + rx]);
-            if bg_v.saturating_sub(px) >= 18 || px <= global_rule_thresh {
-                h_ink[idx] = true;
-            }
-            let xa = rx.saturating_sub(4);
-            let xb = (rx + 4).min(table_w - 1);
-            let bg_h = roi_luma[ry * table_w + xa].max(roi_luma[ry * table_w + xb]);
-            if bg_h.saturating_sub(px) >= 18 || px <= global_rule_thresh {
-                v_ink[idx] = true;
-            }
-        }
-    }
-
-    // 1D Horizontal Morphological Opening (`w = 0.08 * table_w`).
-    let k_h = ((table_w as f32) * 0.08)
-        .round()
-        .clamp(8.0, (table_w / 2) as f32) as usize;
-    let h_opened = morph_open_horizontal_with_band(&h_ink, table_w, table_h, k_h);
-
-    // 1D Vertical Morphological Opening (`h = 0.06 * table_h`).
-    let k_v = ((table_h as f32) * 0.06)
-        .round()
-        .clamp(8.0, (table_h / 2) as f32) as usize;
-    let v_opened = morph_open_vertical_with_band(&v_ink, table_w, table_h, k_v);
-
-    cancel.check("table_morph_grid_segments")?;
-
-    let min_hlen = ((table_w as f32) * 0.28).round().max(k_h as f32) as usize;
-    let min_vlen = ((table_h as f32) * 0.22).round().max(k_v as f32) as usize;
-
-    let mut h_segments: Vec<(u32, u32, u32)> = Vec::new();
-    for ry in 0..table_h {
-        let mut s_opt: Option<usize> = None;
-        for rx in 0..=table_w {
-            let active = rx < table_w && h_opened[ry * table_w + rx];
-            if active && s_opt.is_none() {
-                s_opt = Some(rx);
-            } else if !active {
-                if let Some(s) = s_opt.take() {
-                    if rx - s >= min_hlen {
-                        h_segments.push((
-                            (roi_y0 + ry) as u32,
-                            (roi_x0 + s) as u32,
-                            (roi_x0 + rx) as u32,
-                        ));
+            let mut s_opt: Option<usize> = None;
+            for ry in 0..=table_h {
+                let active = ry < table_h && v_opened[ry * table_w + rx];
+                if active && s_opt.is_none() {
+                    s_opt = Some(ry);
+                } else if !active {
+                    if let Some(s) = s_opt.take() {
+                        if ry - s >= seg_min_v {
+                            v_segments.push((
+                                (roi_x0 + rx) as u32,
+                                (roi_y0 + s) as u32,
+                                (roi_y0 + ry) as u32,
+                            ));
+                        }
                     }
                 }
             }
         }
-    }
 
-    let mut v_segments: Vec<(u32, u32, u32)> = Vec::new();
-    for rx in 0..table_w {
-        let mut s_opt: Option<usize> = None;
-        for ry in 0..=table_h {
-            let active = ry < table_h && v_opened[ry * table_w + rx];
-            if active && s_opt.is_none() {
-                s_opt = Some(ry);
-            } else if !active {
-                if let Some(s) = s_opt.take() {
-                    if ry - s >= min_vlen {
-                        v_segments.push((
-                            (roi_x0 + rx) as u32,
-                            (roi_y0 + s) as u32,
-                            (roi_y0 + ry) as u32,
-                        ));
-                    }
-                }
-            }
+        let h_gap = (table_w / 20).max(8);
+        let v_gap = (table_h / 20).max(8);
+        let axis_tol = if sloped_coalesce { 2 } else { 4 };
+        let mut h_bands = merge_collinear_segments_inner(
+            &h_segments,
+            axis_tol,
+            h_gap,
+            max_thick_h,
+            sloped_coalesce,
+        );
+        if sloped_coalesce {
+            h_bands.retain(|r| r.span_end.saturating_sub(r.span_start) as usize >= seg_min_h);
+            coalesce_sloped_rule_runs(&mut h_bands, 22, (table_w / 8).max(32));
         }
-    }
+        h_bands.retain(|r| r.span_end.saturating_sub(r.span_start) as usize >= min_hlen);
+        let mut v_bands = merge_collinear_segments_inner(
+            &v_segments,
+            axis_tol,
+            v_gap,
+            max_thick_v,
+            sloped_coalesce,
+        );
+        if sloped_coalesce {
+            v_bands.retain(|r| r.span_end.saturating_sub(r.span_start) as usize >= seg_min_v);
+            coalesce_sloped_rule_runs(&mut v_bands, 10, (table_h / 8).max(32));
+        }
+        v_bands.retain(|r| r.span_end.saturating_sub(r.span_start) as usize >= min_vlen);
+        if h_bands.len() < 3 || v_bands.len() < 3 {
+            return Ok(None);
+        }
 
-    let h_bands = merge_collinear_segments(
-        &h_segments,
-        4,
-        (table_w / 25).max(8),
-        config.max_rule_thickness_px.max(8),
-    );
-    let v_bands = merge_collinear_segments(
-        &v_segments,
-        4,
-        (table_h / 25).max(8),
-        config.max_rule_thickness_px.max(8),
-    );
-    if h_bands.len() < 3 || v_bands.len() < 3 {
-        return Ok(None);
-    }
+        let mut grids = assemble_ruled_grids(
+            &h_bands,
+            &v_bands,
+            stream_a_visual.width,
+            stream_a_visual.height,
+            1,
+        )?;
+        Ok(grids.pop())
+    };
 
-    let mut grids = assemble_ruled_grids(
-        &h_bands,
-        &v_bands,
-        stream_a_visual.width,
-        stream_a_visual.height,
-        1,
-    )?;
-    let Some(mut grid) = grids.pop() else {
+    // Pass 1: sharp unrotated ruling-line extraction.
+    // Pass 2: faint/gently-tilted scan-border fallback using local-stroke-density merge + sloped coalescing.
+    let base_thick = config.max_rule_thickness_px.max(8);
+    let grid_opt = match run_morph_pass(18, 18, 12, 1, 1.0, false, base_thick, base_thick)? {
+        Some(g) => Some(g),
+        None => run_morph_pass(
+            16,
+            14,
+            12,
+            1,
+            0.45,
+            true,
+            base_thick,
+            config.max_rule_thickness_px.max(12),
+        )?,
+    };
+    let Some(mut grid) = grid_opt else {
         return Ok(None);
     };
     if grid.row_edges.len() >= 2 && grid.col_edges.len() >= 2 {
@@ -775,14 +819,20 @@ pub fn refine_table_from_visual_stream(
     Ok(Some((table, consumed)))
 }
 
-fn morph_open_horizontal_with_band(ink: &[bool], w: usize, h: usize, kernel_w: usize) -> Vec<bool> {
+fn morph_open_horizontal_with_band(
+    ink: &[bool],
+    w: usize,
+    h: usize,
+    kernel_w: usize,
+    band_half: usize,
+) -> Vec<bool> {
     if kernel_w == 0 || w < kernel_w || h == 0 {
         return vec![false; w * h];
     }
     let mut band = vec![false; w * h];
     for ry in 0..h {
-        let r0 = ry.saturating_sub(1);
-        let r1 = (ry + 1).min(h - 1);
+        let r0 = ry.saturating_sub(band_half);
+        let r1 = (ry + band_half).min(h - 1);
         for rx in 0..w {
             band[ry * w + rx] = (r0..=r1).any(|yy| ink[yy * w + rx]);
         }
@@ -813,15 +863,21 @@ fn morph_open_horizontal_with_band(ink: &[bool], w: usize, h: usize, kernel_w: u
     opened
 }
 
-fn morph_open_vertical_with_band(ink: &[bool], w: usize, h: usize, kernel_h: usize) -> Vec<bool> {
+fn morph_open_vertical_with_band(
+    ink: &[bool],
+    w: usize,
+    h: usize,
+    kernel_h: usize,
+    band_half: usize,
+) -> Vec<bool> {
     if kernel_h == 0 || h < kernel_h || w == 0 {
         return vec![false; w * h];
     }
     let mut band = vec![false; w * h];
     for ry in 0..h {
         for rx in 0..w {
-            let c0 = rx.saturating_sub(1);
-            let c1 = (rx + 1).min(w - 1);
+            let c0 = rx.saturating_sub(band_half);
+            let c1 = (rx + band_half).min(w - 1);
             band[ry * w + rx] = (c0..=c1).any(|xx| ink[ry * w + xx]);
         }
     }
@@ -850,11 +906,54 @@ fn morph_open_vertical_with_band(ink: &[bool], w: usize, h: usize, kernel_h: usi
     opened
 }
 
-fn merge_collinear_segments(
+fn coalesce_sloped_rule_runs(runs: &mut Vec<RuleRun>, max_axis_delta: u32, max_span_gap: usize) {
+    if runs.len() < 2 {
+        return;
+    }
+    runs.sort_by_key(|r| (r.band_start, r.span_start));
+    let mut merged: Vec<RuleRun> = Vec::with_capacity(runs.len());
+    for cand in runs.drain(..) {
+        if let Some(prev) = merged.iter_mut().rev().find(|p| {
+            let p_mid = (p.band_start + p.band_end) / 2;
+            let c_mid = (cand.band_start + cand.band_end) / 2;
+            if c_mid.abs_diff(p_mid) > max_axis_delta {
+                return false;
+            }
+            let gap_ok = (cand.span_start as usize) <= (p.span_end as usize + max_span_gap)
+                && (p.span_start as usize) <= (cand.span_end as usize + max_span_gap);
+            if !gap_ok {
+                return false;
+            }
+            let p_len = p.span_end.saturating_sub(p.span_start);
+            let c_len = cand.span_end.saturating_sub(cand.span_start);
+            let overlap = p
+                .span_end
+                .min(cand.span_end)
+                .saturating_sub(p.span_start.max(cand.span_start));
+            let max_single = p_len.max(c_len);
+            let union_len = p
+                .span_end
+                .max(cand.span_end)
+                .saturating_sub(p.span_start.min(cand.span_start));
+            overlap * 2 <= p_len.min(c_len) && union_len >= max_single + 24
+        }) {
+            prev.band_start = prev.band_start.min(cand.band_start);
+            prev.band_end = prev.band_end.max(cand.band_end);
+            prev.span_start = prev.span_start.min(cand.span_start);
+            prev.span_end = prev.span_end.max(cand.span_end);
+        } else {
+            merged.push(cand);
+        }
+    }
+    *runs = merged;
+}
+
+fn merge_collinear_segments_inner(
     segments: &[(u32, u32, u32)],
     axis_tol_px: u32,
     span_gap_px: usize,
     max_thick: u32,
+    allow_sloped_drift: bool,
 ) -> Vec<RuleRun> {
     if segments.is_empty() {
         return Vec::new();
@@ -862,10 +961,11 @@ fn merge_collinear_segments(
     let mut sorted = segments.to_vec();
     sorted.sort_by_key(|&(axis, s, _)| (axis, s));
 
-    let mut out: Vec<RuleRun> = Vec::new();
+    let mut out: Vec<(RuleRun, u64)> = Vec::new();
     for (axis, span_s, span_e) in sorted {
+        let seg_len = u64::from(span_e.saturating_sub(span_s));
         let mut merged = false;
-        for existing in out.iter_mut().rev() {
+        for (existing, area_px) in out.iter_mut().rev() {
             if axis > existing.band_end + axis_tol_px {
                 break;
             }
@@ -875,8 +975,16 @@ fn merge_collinear_segments(
                 existing.band_end = existing.band_end.max(axis);
                 existing.span_start = existing.span_start.min(span_s);
                 existing.span_end = existing.span_end.max(span_e);
+                *area_px += seg_len;
                 let thick = existing.band_end.saturating_sub(existing.band_start) + 1;
-                if thick > max_thick {
+                if allow_sloped_drift {
+                    let union_len =
+                        u64::from(existing.span_end.saturating_sub(existing.span_start).max(1));
+                    let mean_thick = (*area_px).div_ceil(union_len);
+                    if mean_thick > u64::from(max_thick) || thick > max_thick.saturating_mul(3) {
+                        existing.too_thick = true;
+                    }
+                } else if thick > max_thick {
                     existing.too_thick = true;
                 }
                 merged = true;
@@ -884,16 +992,22 @@ fn merge_collinear_segments(
             }
         }
         if !merged {
-            out.push(RuleRun {
-                band_start: axis,
-                band_end: axis,
-                span_start: span_s,
-                span_end: span_e,
-                too_thick: false,
-            });
+            out.push((
+                RuleRun {
+                    band_start: axis,
+                    band_end: axis,
+                    span_start: span_s,
+                    span_end: span_e,
+                    too_thick: false,
+                },
+                seg_len,
+            ));
         }
     }
-    out.into_iter().filter(|r| !r.too_thick).collect()
+    out.into_iter()
+        .filter(|(r, _)| !r.too_thick)
+        .map(|(r, _)| r)
+        .collect()
 }
 
 fn collect_runs(

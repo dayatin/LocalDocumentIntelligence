@@ -953,6 +953,278 @@ pub fn clean_photocopy_cut_bars(
     Ok(cleaned_bands)
 }
 
+/// Runs border-seeded 4-connected flood fill from outer `3%` edge pixels with luma `< L_paper - 20`
+/// after illumination normalization & white balance (`28.2.1`), painting any border-connected dark
+/// component `#FFFFFF` when its bounding box stays within the outer `12%` corner/edge margin
+/// without entering interior ink (`[0.12..0.88]`).
+pub fn clean_outer_corner_wedges(
+    image: &mut ImageBuffer,
+    cancel: &CancelToken,
+) -> DocIntelResult<usize> {
+    cancel.check("outer_corner_wedge_start")?;
+    let w = image.width as usize;
+    let h = image.height as usize;
+    let ch = image.format.channels();
+    if w < 32 || h < 32 || ch == 0 || image.data.len() < w * h * ch {
+        return Ok(0);
+    }
+
+    let pixel_luma = |data: &[u8], x: usize, y: usize| -> u8 {
+        let p = (y * w + x) * ch;
+        if ch >= 3 {
+            ((u32::from(data[p]) * 77 + u32::from(data[p + 1]) * 150 + u32::from(data[p + 2]) * 29)
+                >> 8) as u8
+        } else {
+            data[p]
+        }
+    };
+    let pixel_shadow_score = |data: &[u8], x: usize, y: usize| -> u8 {
+        let p = (y * w + x) * ch;
+        if ch >= 3 {
+            let luma = ((u32::from(data[p]) * 77
+                + u32::from(data[p + 1]) * 150
+                + u32::from(data[p + 2]) * 29)
+                >> 8) as u8;
+            luma.min(data[p].min(data[p + 1]).min(data[p + 2]))
+        } else {
+            data[p]
+        }
+    };
+
+    let int_x0 = ((w as f32) * 0.12).floor() as usize;
+    let int_x1 = ((w as f32) * 0.88).ceil() as usize;
+    let int_y0 = ((h as f32) * 0.12).floor() as usize;
+    let int_y1 = ((h as f32) * 0.88).ceil() as usize;
+    if int_x1 <= int_x0 || int_y1 <= int_y0 {
+        return Ok(0);
+    }
+
+    // Estimate `L_paper` from the interior `[0.12..0.88]` 75th percentile luma.
+    let mut interior_samples =
+        Vec::with_capacity(((int_y1 - int_y0) / 4 + 1) * ((int_x1 - int_x0) / 4 + 1));
+    for y in (int_y0..int_y1).step_by(4) {
+        for x in (int_x0..int_x1).step_by(4) {
+            interior_samples.push(pixel_luma(&image.data, x, y));
+        }
+    }
+    if interior_samples.is_empty() {
+        return Ok(0);
+    }
+    interior_samples.sort_unstable();
+    let paper_luma = interior_samples[(interior_samples.len() * 3) / 4];
+    if paper_luma < 140 {
+        return Ok(0);
+    }
+    let dark_thresh = paper_luma.saturating_sub(22);
+    let fringe_thresh = paper_luma.saturating_sub(10);
+
+    let strip_x = (((w as f32) * 0.03).ceil() as usize).clamp(1, int_x0.max(1));
+    let strip_y = (((h as f32) * 0.03).ceil() as usize).clamp(1, int_y0.max(1));
+    let rim_tol = (w.min(h) / 80).clamp(3, 16);
+
+    let total_px = w * h;
+    let mut visited = vec![0u8; total_px.div_ceil(8)];
+    let is_visited = |bits: &[u8], idx: usize| -> bool { (bits[idx >> 3] >> (idx & 7)) & 1 != 0 };
+    let mark_visited = |bits: &mut [u8], idx: usize| {
+        bits[idx >> 3] |= 1u8 << (idx & 7);
+    };
+
+    // Protect both the body interior (`[0.12..0.88]`) and running header/footer bands
+    // (`x in [0.15..0.85]`, `y in [0.05..0.94]`) so corner/edge shadow wedges never erase
+    // headers or footers.
+    let hf_x0 = (w * 15) / 100;
+    let hf_x1 = (w * 85) / 100;
+    let hf_y0 = (h * 5) / 100;
+    let hf_y1 = (h * 94) / 100;
+    let in_interior = |x: usize, y: usize| -> bool {
+        (x >= int_x0 && x < int_x1 && y >= int_y0 && y < int_y1)
+            || (x >= hf_x0 && x < hf_x1 && y >= hf_y0 && y < hf_y1)
+    };
+
+    let mut queue: VecDeque<usize> = VecDeque::new();
+    let mut comp_pixels: Vec<usize> = Vec::new();
+    let mut painted_pixels = 0usize;
+    let mut bfs_iters = 0usize;
+
+    // Seed strictly from outer 3% strips: top, bottom, left, right.
+    let try_seed = |sx: usize,
+                    sy: usize,
+                    data: &mut [u8],
+                    visited: &mut [u8],
+                    queue: &mut VecDeque<usize>,
+                    comp_pixels: &mut Vec<usize>,
+                    painted_pixels: &mut usize,
+                    bfs_iters: &mut usize|
+     -> DocIntelResult<()> {
+        let s_idx = sy * w + sx;
+        if is_visited(visited, s_idx) || pixel_shadow_score(data, sx, sy) >= dark_thresh {
+            return Ok(());
+        }
+        mark_visited(visited, s_idx);
+        queue.clear();
+        comp_pixels.clear();
+        queue.push_back(s_idx);
+
+        let mut touches_interior = false;
+        let mut min_x = sx;
+        let mut max_x = sx;
+        let mut min_y = sy;
+        let mut max_y = sy;
+
+        while let Some(cur) = queue.pop_front() {
+            *bfs_iters += 1;
+            if (*bfs_iters & 4095) == 0 {
+                cancel.check("outer_corner_wedge_bfs")?;
+            }
+            let cx = cur % w;
+            let cy = cur / w;
+            if in_interior(cx, cy) {
+                touches_interior = true;
+            }
+            min_x = min_x.min(cx);
+            max_x = max_x.max(cx);
+            min_y = min_y.min(cy);
+            max_y = max_y.max(cy);
+            comp_pixels.push(cur);
+
+            if cx > 0 {
+                let n = cur - 1;
+                if !is_visited(visited, n) && pixel_shadow_score(data, cx - 1, cy) < dark_thresh {
+                    mark_visited(visited, n);
+                    queue.push_back(n);
+                }
+            }
+            if cx + 1 < w {
+                let n = cur + 1;
+                if !is_visited(visited, n) && pixel_shadow_score(data, cx + 1, cy) < dark_thresh {
+                    mark_visited(visited, n);
+                    queue.push_back(n);
+                }
+            }
+            if cy > 0 {
+                let n = cur - w;
+                if !is_visited(visited, n) && pixel_shadow_score(data, cx, cy - 1) < dark_thresh {
+                    mark_visited(visited, n);
+                    queue.push_back(n);
+                }
+            }
+            if cy + 1 < h {
+                let n = cur + w;
+                if !is_visited(visited, n) && pixel_shadow_score(data, cx, cy + 1) < dark_thresh {
+                    mark_visited(visited, n);
+                    queue.push_back(n);
+                }
+            }
+        }
+
+        if touches_interior || comp_pixels.is_empty() {
+            return Ok(());
+        }
+        let touches_rim = min_x <= rim_tol
+            || max_x + rim_tol + 1 >= w
+            || min_y <= rim_tol
+            || max_y + rim_tol + 1 >= h;
+        let in_corner_zone =
+            (max_x < int_x0 || min_x >= int_x1) && (max_y < int_y0 || min_y >= int_y1);
+        if !touches_rim && !(in_corner_zone && comp_pixels.len() >= 16) {
+            return Ok(());
+        }
+
+        for &idx in comp_pixels.iter() {
+            let off = idx * ch;
+            if ch >= 3 {
+                data[off] = 255;
+                data[off + 1] = 255;
+                data[off + 2] = 255;
+            } else {
+                data[off] = 255;
+            }
+        }
+        *painted_pixels += comp_pixels.len();
+
+        // Clean immediate 1px anti-aliased halo outside `[0.12..0.88]` so cut wedges leave `#FFFFFF`.
+        for &idx in comp_pixels.iter() {
+            let cx = idx % w;
+            let cy = idx / w;
+            for (nx, ny) in [
+                (cx.saturating_sub(1), cy),
+                ((cx + 1).min(w - 1), cy),
+                (cx, cy.saturating_sub(1)),
+                (cx, (cy + 1).min(h - 1)),
+            ] {
+                if !in_interior(nx, ny) && pixel_shadow_score(data, nx, ny) < fringe_thresh {
+                    let noff = (ny * w + nx) * ch;
+                    if ch >= 3 {
+                        data[noff] = 255;
+                        data[noff + 1] = 255;
+                        data[noff + 2] = 255;
+                    } else {
+                        data[noff] = 255;
+                    }
+                }
+            }
+        }
+        Ok(())
+    };
+
+    for y in 0..strip_y {
+        for x in 0..w {
+            try_seed(
+                x,
+                y,
+                &mut image.data,
+                &mut visited,
+                &mut queue,
+                &mut comp_pixels,
+                &mut painted_pixels,
+                &mut bfs_iters,
+            )?;
+        }
+    }
+    for y in h.saturating_sub(strip_y)..h {
+        for x in 0..w {
+            try_seed(
+                x,
+                y,
+                &mut image.data,
+                &mut visited,
+                &mut queue,
+                &mut comp_pixels,
+                &mut painted_pixels,
+                &mut bfs_iters,
+            )?;
+        }
+    }
+    for y in strip_y..h.saturating_sub(strip_y) {
+        for x in 0..strip_x {
+            try_seed(
+                x,
+                y,
+                &mut image.data,
+                &mut visited,
+                &mut queue,
+                &mut comp_pixels,
+                &mut painted_pixels,
+                &mut bfs_iters,
+            )?;
+        }
+        for x in w.saturating_sub(strip_x)..w {
+            try_seed(
+                x,
+                y,
+                &mut image.data,
+                &mut visited,
+                &mut queue,
+                &mut comp_pixels,
+                &mut painted_pixels,
+                &mut bfs_iters,
+            )?;
+        }
+    }
+
+    Ok(painted_pixels)
+}
+
 pub(crate) fn downsample_luma_area(
     gray: &[u8],
     width: u32,
@@ -1803,6 +2075,87 @@ mod tests {
         assert!(
             footer_ink < 35,
             "footer text inside bottom 3% clipped: {footer_ink}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn stage_28_2_1_outer_corner_wedges_flood_fill_clean_white_and_preserve_interior(
+    ) -> DocIntelResult<()> {
+        let cancel = CancelToken::new();
+        let (w, h) = (500_usize, 700_usize);
+        let mut rgb = vec![250_u8; w * h * 3];
+
+        // 1. Top-left triangular dark scanner wedge extending up to ~7% (inside 12% margin).
+        for y in 0..46 {
+            for x in 0..(46 - y) {
+                let off = (y * w + x) * 3;
+                rgb[off] = 65;
+                rgb[off + 1] = 75;
+                rgb[off + 2] = 90;
+            }
+        }
+        // 2. Bottom-right dark desk/table wedge (x >= 320, y >= 672 -> within bottom 12% margin).
+        for y in 672..h {
+            for x in 320..w {
+                let off = (y * w + x) * 3;
+                rgb[off] = 110;
+                rgb[off + 1] = 88;
+                rgb[off + 2] = 70;
+            }
+        }
+        // 3. Centered interior text inside `[0.12..0.88]` plus a rim-connected line reaching x=200.
+        for y in 180..200 {
+            for x in 120..360 {
+                let off = (y * w + x) * 3;
+                rgb[off] = 20;
+                rgb[off + 1] = 20;
+                rgb[off + 2] = 20;
+            }
+        }
+        for y in 2..=120 {
+            for x in 90..95 {
+                let off = (y * w + x) * 3;
+                rgb[off] = 22;
+                rgb[off + 1] = 22;
+                rgb[off + 2] = 22;
+            }
+        }
+        // Centered small footer separated from bottom rim by > 16px (at y=676..682? keep y=665..673 outside rim_tol).
+        for y in 660..668 {
+            for x in 240..260 {
+                let off = (y * w + x) * 3;
+                rgb[off] = 18;
+                rgb[off + 1] = 18;
+                rgb[off + 2] = 18;
+            }
+        }
+
+        let mut img = ImageBuffer::new(w as u32, h as u32, PixelFormat::Rgb8, rgb, None)?;
+        let cleaned = clean_outer_corner_wedges(&mut img, &cancel)?;
+        assert!(cleaned > 2000, "expected corner wedges painted: {cleaned}");
+
+        // Top-left & bottom-right corners must be pure #FFFFFF.
+        for (px, py) in [(4usize, 4usize), (15, 10), (495, 695), (340, 685)] {
+            let off = (py * w + px) * 3;
+            assert_eq!(
+                &img.data[off..off + 3],
+                &[255, 255, 255],
+                "corner ({px},{py}) must be pure #FFFFFF"
+            );
+        }
+        // Interior text & rim-touching interior stroke `[0.12..0.88]` remain preserved.
+        let inner_off = (190 * w + 180) * 3;
+        assert!(img.data[inner_off] < 35, "interior ink was erased");
+        let bridge_off = (50 * w + 92) * 3;
+        assert!(
+            img.data[bridge_off] < 35,
+            "border-connected interior ink reaching [0.12..0.88] must be preserved"
+        );
+        let footer_off = (664 * w + 250) * 3;
+        assert!(
+            img.data[footer_off] < 35,
+            "centered non-rim footer ink must be preserved"
         );
         Ok(())
     }

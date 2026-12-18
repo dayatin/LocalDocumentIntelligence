@@ -58,8 +58,8 @@ pub use power::{
     LOW_BATTERY_THRESHOLD_PCT, SERIOUS_THERMAL_COOLDOWN_MS,
 };
 pub use profile::{
-    profile_to_companion_exports, profile_to_ep_pref, profile_to_ocr_options,
-    profile_to_ocr_preprocess_config, profile_to_raster_compression,
+    profile_synthesis_mode_for_profile, profile_to_companion_exports, profile_to_ep_pref,
+    profile_to_ocr_options, profile_to_ocr_preprocess_config, profile_to_raster_compression,
     profile_to_reconstruct_configs, profile_to_synthesis_mode, ReconstructProfileConfigs,
 };
 pub use scheduler::{

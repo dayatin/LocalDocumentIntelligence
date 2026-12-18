@@ -43,6 +43,22 @@ pub const fn profile_to_synthesis_mode(mode: ProfileOutputMode) -> PdfSynthesisM
     }
 }
 
+/// Maps a [`ProcessingProfile`] preset and output mode to the default [`PdfSynthesisMode`].
+///
+/// Scanned presets (`CleanDigitalBook`) default PDF synthesis to [`PdfSynthesisMode::EnhancedScanMrc`]
+/// (`#FFFFFF` restoration + invisible `3 Tr` searchable OCR layer), while preserving Clean Digital
+/// reconstruction for companion `.docx`/Markdown exports and explicit overrides.
+#[must_use]
+pub const fn profile_synthesis_mode_for_profile(profile: &ProcessingProfile) -> PdfSynthesisMode {
+    match profile.output_mode {
+        ProfileOutputMode::PreserveOriginalScan => PdfSynthesisMode::PreserveOriginalScan,
+        ProfileOutputMode::CleanDigitalReconstructed => match profile.preset {
+            ProcessingPresetKind::CleanDigitalBook => PdfSynthesisMode::EnhancedScanMrc,
+            _ => PdfSynthesisMode::CleanDigitalReconstructed,
+        },
+    }
+}
+
 /// Translates [`ProcessingProfile`] compression setting into [`RasterImageCompression`].
 #[must_use]
 pub const fn profile_to_raster_compression(
@@ -196,7 +212,7 @@ impl PdfOcrRequest {
     /// and companion export settings on this PDF OCR request.
     #[must_use]
     pub fn with_processing_profile(mut self, profile: &ProcessingProfile) -> Self {
-        self.synthesis_mode = profile_to_synthesis_mode(profile.output_mode);
+        self.synthesis_mode = profile_synthesis_mode_for_profile(profile);
         self.render_dpi = profile.render_dpi.clamp(72, 600);
         self.force_ocr_all_pages = profile.force_ocr_all_pages;
         self.worker_threads = u8::try_from(profile.worker_threads.min(16)).unwrap_or(16);
@@ -217,7 +233,7 @@ impl ImageOcrRequest {
         } else {
             ImageOutputMode::IndividualPdfs
         };
-        self.synthesis_mode = profile_to_synthesis_mode(profile.output_mode);
+        self.synthesis_mode = profile_synthesis_mode_for_profile(profile);
         self.compression = profile_to_raster_compression(profile.compression);
         self.dpi = f32::from(profile.render_dpi.clamp(72, 600));
         self.worker_threads = u8::try_from(profile.worker_threads.min(16)).unwrap_or(16);
@@ -233,7 +249,7 @@ impl BatchOcrConfig {
     #[must_use]
     pub fn from_processing_profile(output_dir: PathBuf, profile: &ProcessingProfile) -> Self {
         let mut cfg = Self::new(output_dir);
-        cfg.synthesis_mode = profile_to_synthesis_mode(profile.output_mode);
+        cfg.synthesis_mode = profile_synthesis_mode_for_profile(profile);
         cfg.ocr_options = profile_to_ocr_options(profile);
         cfg.preprocess = profile_to_ocr_preprocess_config(profile);
         cfg.render_dpi = profile.render_dpi.clamp(72, 600);
@@ -267,6 +283,7 @@ mod tests {
         let book_default = ProcessingProfile::clean_digital_book();
         let pdf_book = PdfOcrRequest::new(PathBuf::from("book.pdf"), PathBuf::from("out"))
             .with_processing_profile(&book_default);
+        assert_eq!(pdf_book.synthesis_mode, PdfSynthesisMode::EnhancedScanMrc);
         assert!(pdf_book.preprocess.as_ref().is_some_and(|p| {
             p.dewarp_book_spine && p.deblur && p.suppress_bleed_through && p.whiten_background
         }));

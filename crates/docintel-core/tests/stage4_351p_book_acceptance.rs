@@ -503,10 +503,9 @@ fn stage4_351_page_scanned_book_e2e_streams_clean_white_digital_pdf_within_tier_
         PdfOcrRequest::new(book_pdf.clone(), out_dir.clone()).with_processing_profile(&profile);
     req.mode = PdfOcrMode::FullDocument;
     req.max_render_side_px = Some(220);
-    assert_eq!(
-        req.synthesis_mode,
-        PdfSynthesisMode::CleanDigitalReconstructed
-    );
+    assert_eq!(req.synthesis_mode, PdfSynthesisMode::EnhancedScanMrc);
+    // Exercise Clean Digital reconstruction path explicitly on 351-page book acceptance.
+    req.synthesis_mode = PdfSynthesisMode::CleanDigitalReconstructed;
 
     let mut db = LocalDatabase::open_in_memory()?;
     let blobs = BlobStore::open(tmp.path().join("blobs"))?;

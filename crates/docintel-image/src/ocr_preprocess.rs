@@ -9,7 +9,7 @@ use docintel_types::{
     ProjectiveMatrix3x3, ResourceLimits,
 };
 
-use crate::crop::PageDetectConfig;
+use crate::crop::{clean_outer_corner_wedges, PageDetectConfig};
 use crate::denoise::{
     denoise_document_image, suppress_bleed_through, BleedSuppressionConfig, DenoiseConfig,
 };
@@ -856,8 +856,15 @@ pub fn preprocess_dual_stream(
 
     // Fork Stream A (`stream_a_visual`): geometry-aligned, shadow-flattened, dewarped RGB8
     // preserving faint diagrams, charts, tables, signatures, and color photographs intact (`10.2.1`).
-    // Reuse `stream_a_visual` directly for color-tile protection without an extra buffer copy.
-    let stream_a_visual = current.clone();
+    // Clean outer corner wedges strictly on `stream_a_visual` (`28.2.1`) so Stream B OCR tone
+    // restoration continues to preserve thin glyphs (`P(Y|X)`).
+    let mut stream_a_visual = current.clone();
+    if config.normalize_background || config.remove_shadows {
+        let cleaned = clean_outer_corner_wedges(&mut stream_a_visual, cancel)?;
+        if cleaned > 0 {
+            stages_executed.push("outer_corner_wedge_clean");
+        }
+    }
     stages_executed.push("dual_stream_a_visual");
     let color_mask = if config.preserve_color_regions {
         Some(detect_color_photo_mask(&stream_a_visual, 24))
@@ -1477,6 +1484,62 @@ mod tests {
         assert!(
             ink_luma_b <= 40,
             "Stream B ink not sharp dark: {ink_luma_b}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn stage_28_2_1_stream_a_cleans_outer_corner_wedges() -> DocIntelResult<()> {
+        let limits = ResourceLimits::desktop_default();
+        let cancel = CancelToken::new();
+        let (w, h) = (480_u32, 640_u32);
+        let mut rgb = vec![248_u8; (w * h * 3) as usize];
+        // Top-left scanner corner wedge and bottom-left wedge.
+        for y in 0..38_u32 {
+            for x in 0..(38 - y) {
+                let off = ((y * w + x) * 3) as usize;
+                rgb[off] = 60;
+                rgb[off + 1] = 75;
+                rgb[off + 2] = 95;
+            }
+        }
+        for y in (h - 32)..h {
+            for x in 0..(32 - (h - 1 - y)) {
+                let off = ((y * w + x) * 3) as usize;
+                rgb[off] = 75;
+                rgb[off + 1] = 70;
+                rgb[off + 2] = 65;
+            }
+        }
+        // Interior body line.
+        for y in 200..216_u32 {
+            for x in 90..390_u32 {
+                if (x / 6) % 3 != 0 {
+                    let off = ((y * w + x) * 3) as usize;
+                    rgb[off] = 24;
+                    rgb[off + 1] = 24;
+                    rgb[off + 2] = 24;
+                }
+            }
+        }
+        let img = ImageBuffer::new(w, h, PixelFormat::Rgb8, rgb, None)?;
+        let dual = preprocess_dual_stream(
+            &img,
+            &OcrPreprocessConfig::restoration_defaults(),
+            &limits,
+            &cancel,
+        )?;
+        let sw = dual.stream_a_visual.width as usize;
+        let sh = dual.stream_a_visual.height as usize;
+        let tl_off = (3 * sw + 3) * 3;
+        let bl_off = ((sh - 4) * sw + 3) * 3;
+        assert_eq!(
+            &dual.stream_a_visual.data[tl_off..tl_off + 3],
+            &[255, 255, 255]
+        );
+        assert_eq!(
+            &dual.stream_a_visual.data[bl_off..bl_off + 3],
+            &[255, 255, 255]
         );
         Ok(())
     }

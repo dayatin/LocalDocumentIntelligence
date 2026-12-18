@@ -1840,6 +1840,29 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(backend.ocrPageCallCount, 1);
+    // Scanned PDFs default into Enhanced Scan (MRC #FFFFFF + selectable 3 Tr layer).
+    expect(
+      find.byKey(const Key('viewer-enhanced-scan-page-image')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const Key('viewer-enhanced-3tr-text-layer')),
+      findsOneWidget,
+    );
+    expect(find.text('EnhancedWordAlpha'), findsOneWidget);
+    expect(find.text('EnhancedWordBeta'), findsOneWidget);
+    expect(
+      find.byKey(const Key('viewer-clean-digital-page-image')),
+      findsNothing,
+    );
+    expect(
+      find.byKey(const Key('inspector-scanned-pending-ocr-banner')),
+      findsNothing,
+    );
+
+    // Toggling to Clean Digital renders Clean #FFFFFF Digital View; Original Scan hides it; Clean Digital restores it.
+    await tester.tap(find.byKey(const Key('viewer-canvas-mode-clean')));
+    await tester.pumpAndSettle();
     expect(
       find.byKey(const Key('viewer-clean-digital-page-image')),
       findsOneWidget,
@@ -1849,12 +1872,7 @@ void main() {
       find.byKey(const Key('inspector-clean-digital-ready-banner')),
       findsOneWidget,
     );
-    expect(
-      find.byKey(const Key('inspector-scanned-pending-ocr-banner')),
-      findsNothing,
-    );
 
-    // Switching back to Original Scan hides clean digital image, then Clean Digital restores it.
     await tester.tap(find.byKey(const Key('viewer-canvas-mode-original')));
     await tester.pumpAndSettle();
     expect(

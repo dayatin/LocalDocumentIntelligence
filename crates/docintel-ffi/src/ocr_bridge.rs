@@ -40,12 +40,14 @@ static MODELS_CATALOG_FINGERPRINTS: LazyLock<Mutex<HashMap<String, u64>>> =
 static ATOMIC_SEQ: AtomicU64 = AtomicU64::new(1);
 
 const MAX_CACHED_OCR_PAGES: usize = 32;
+pub(crate) const OCR_PAGE_CACHE_SCHEMA_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct PageOcrCacheKey {
     canon_path: PathBuf,
     page_index: u32,
     languages: Vec<String>,
+    schema_version: u32,
 }
 
 /// Cached OCR outputs across source and unified post-deskew spaces plus diagnostics (`10.1.1`).
@@ -88,6 +90,7 @@ fn make_ocr_cache_key(path: &Path, page_index: u32, langs: &[String]) -> PageOcr
         canon_path,
         page_index,
         languages,
+        schema_version: OCR_PAGE_CACHE_SCHEMA_VERSION,
     }
 }
 
@@ -143,7 +146,10 @@ pub(crate) fn get_latest_cached_page_artifacts(
     let canon_path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     if let Ok(guard) = PAGE_OCR_SESSION_CACHE.lock() {
         for key in guard.order.iter().rev() {
-            if key.canon_path == canon_path && key.page_index == page_index {
+            if key.canon_path == canon_path
+                && key.page_index == page_index
+                && key.schema_version == OCR_PAGE_CACHE_SCHEMA_VERSION
+            {
                 if let Some(found) = guard.entries.get(key) {
                     return Some(found.clone());
                 }
@@ -1356,6 +1362,11 @@ pub(crate) fn summarize_page_structure_counts(
 }
 
 #[cfg(test)]
+pub(crate) mod test_cache_guard {
+    pub(crate) static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use docintel_core::ocr::{OcrBlock, OcrBlockKind, OcrLine, OcrWord};
@@ -1363,6 +1374,9 @@ mod tests {
 
     #[test]
     fn page_ocr_session_cache_reuses_and_invalidates_without_duplicate_ocr() -> DocIntelResult<()> {
+        let _cache_guard = test_cache_guard::LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         clear_cached_page_ocr_for_tests();
         let tmp_dir =
             std::env::temp_dir().join(format!("docintel_ffi_ocr_cache_{}", std::process::id()));
@@ -1593,6 +1607,90 @@ mod tests {
         assert_eq!(figs, 1);
         assert_eq!(paras, 2);
         assert!(lines >= 2);
+        Ok(())
+    }
+
+    #[test]
+    fn stage_28_1_3_ocr_page_cache_schema_version_invalidates_stale_entries() -> DocIntelResult<()>
+    {
+        let _cache_guard = test_cache_guard::LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        const { assert!(OCR_PAGE_CACHE_SCHEMA_VERSION >= 2) };
+        let tmp_dir =
+            std::env::temp_dir().join(format!("docintel_ffi_cache_v2_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        fs::create_dir_all(&tmp_dir).map_err(|e| DocIntelError::IoFailure {
+            code: format!("TMP_CREATE_{:?}", e.kind()),
+        })?;
+        let sample_png = tmp_dir.join("stale_scan.png");
+        invalidate_cached_ocr_for_path(&sample_png);
+        let img = ImageBuffer::new(64, 64, PixelFormat::Rgb8, vec![240u8; 64 * 64 * 3], None)?;
+        let encoded = docintel_core::image::encode_image_bytes(
+            &img,
+            docintel_core::image::ImageFormatKind::Png,
+            85,
+        )?;
+        fs::write(&sample_png, encoded).map_err(|e| DocIntelError::IoFailure {
+            code: format!("TMP_WRITE_{:?}", e.kind()),
+        })?;
+
+        let conf = Confidence::new(0.9)?;
+        let empty_ocr = PageOcrResult {
+            page_index: PageIndex(0),
+            engine_id: "paddle_ort_v1".to_string(),
+            languages_applied: vec!["en".to_string()],
+            full_text: "stale".to_string(),
+            blocks: Vec::new(),
+            mean_confidence: conf,
+            uncertain_word_count: 0,
+            handwritten_word_count: 0,
+            tables: Vec::new(),
+            formulas: Vec::new(),
+            uncertainty_report: Default::default(),
+            provenance: Provenance::RecoveredOcr,
+            elapsed_ms: 1.0,
+        };
+        let stale_diag = docintel_core::ocr::build_ocr_pipeline_diagnostics(
+            &empty_ocr,
+            &[],
+            None,
+            None,
+            &[],
+            "post_deskew_pre_crop_norm",
+            None,
+        );
+        let stale_artifacts = CachedOcrArtifacts {
+            source_ocr: empty_ocr.clone(),
+            post_deskew_ocr: empty_ocr,
+            geometry_transform: PageGeometryTransform::identity(64, 64),
+            diagnostics: stale_diag,
+        };
+
+        // Insert a simulated pre-v2.4.1 schema_version=1 key directly into session cache.
+        let mut stale_key = make_ocr_cache_key(&sample_png, 0, &["en".to_string()]);
+        stale_key.schema_version = 1;
+        if let Ok(mut guard) = PAGE_OCR_SESSION_CACHE.lock() {
+            guard.order.push_back(stale_key.clone());
+            guard.entries.insert(stale_key, stale_artifacts.clone());
+        }
+
+        assert!(
+            get_cached_page_artifacts(&sample_png, 0, &["en".to_string()]).is_none(),
+            "stale pre-v2.4.1 schema_version=1 cache entry must be auto-invalidated"
+        );
+        assert!(
+            get_latest_cached_page_artifacts(&sample_png, 0).is_none(),
+            "get_latest_cached_page_artifacts must ignore stale pre-v2.4.1 entries"
+        );
+
+        put_cached_page_artifacts(&sample_png, 0, &["en".to_string()], stale_artifacts);
+        assert!(
+            get_cached_page_artifacts(&sample_png, 0, &["en".to_string()]).is_some(),
+            "current schema_version entry must hit cache cleanly"
+        );
+        invalidate_cached_ocr_for_path(&sample_png);
+        let _ = fs::remove_dir_all(&tmp_dir);
         Ok(())
     }
 }

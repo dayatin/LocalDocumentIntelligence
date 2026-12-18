@@ -14,6 +14,7 @@ use crate::text_blocks::{
 };
 use docintel_image::{ImageBuffer, PixelFormat};
 use docintel_pdf::ExtractedPageText;
+use docintel_types::geometry::PageGeometryTransform;
 use docintel_types::ir::{BlockIr, BlockKind, DocumentIr, PageIr, TextSpan};
 use docintel_types::{
     CancelToken, Confidence, DocIntelError, DocIntelResult, NormalizedBBox, PageIndex, Provenance,
@@ -1468,6 +1469,7 @@ fn word_boxes_for_span(sp: &TextSpan) -> Vec<(String, NormalizedBBox)> {
 pub fn recover_page_span_bold_weights(
     page: &PageIr,
     page_image: &ImageBuffer,
+    gt_opt: Option<&PageGeometryTransform>,
 ) -> Vec<SpanWeightHint> {
     struct RawSample {
         reading_order: u32,
@@ -1480,6 +1482,7 @@ pub fn recover_page_span_bold_weights(
         local_bg_luma: f32,
         is_shadow_compensated: bool,
         is_body_cluster: bool,
+        is_heading: bool,
         is_paragraph: bool,
     }
 
@@ -1489,15 +1492,13 @@ pub fn recover_page_span_bold_weights(
 
     for blk in &page.blocks {
         let is_paragraph = matches!(blk.kind, BlockKind::Paragraph { .. });
+        let is_heading = matches!(blk.kind, BlockKind::Heading { .. });
         let is_body_cluster = matches!(
             blk.kind,
             BlockKind::Paragraph { .. } | BlockKind::ListItem { .. }
         );
-        let is_text = is_body_cluster
-            || matches!(
-                blk.kind,
-                BlockKind::Heading { .. } | BlockKind::HeaderFooter { .. }
-            );
+        let is_text =
+            is_body_cluster || is_heading || matches!(blk.kind, BlockKind::HeaderFooter { .. });
         if !is_text {
             continue;
         }
@@ -1521,14 +1522,22 @@ pub fn recover_page_span_bold_weights(
         for (word_index, (word_txt, wb)) in block_words.into_iter().enumerate() {
             let non_ws_chars = word_txt.chars().filter(|c| !c.is_whitespace()).count();
             if non_ws_chars >= 2 {
+                let sample_wb = match gt_opt {
+                    Some(gt) => PageGeometryTransform::map_bbox_with_matrix(
+                        wb,
+                        &gt.post_deskew_to_crop_norm,
+                    )
+                    .unwrap_or(wb),
+                    None => wb,
+                };
                 if let Some((density, local_bg_luma, is_shadow)) =
-                    measure_span_foreground_ink_density(page_image, &wb)
+                    measure_span_foreground_ink_density(page_image, &sample_wb)
                 {
                     if is_body_cluster {
                         body_densities.push(density);
                     }
                     all_densities.push(density);
-                    let cy = (wb.y0 + wb.y1) * 0.5;
+                    let cy = (sample_wb.y0 + sample_wb.y1) * 0.5;
                     samples.push(RawSample {
                         reading_order: blk.reading_order,
                         word_index,
@@ -1540,6 +1549,7 @@ pub fn recover_page_span_bold_weights(
                         local_bg_luma,
                         is_shadow_compensated: is_shadow,
                         is_body_cluster,
+                        is_heading,
                         is_paragraph,
                     });
                 }
@@ -1609,10 +1619,13 @@ pub fn recover_page_span_bold_weights(
         .map(|s| {
             let local_band_med = resolve_local_band_median(s.cy);
             let ratio = s.ink_density / local_band_med;
-            // Compare against local `band_median_ink` (`ratio >= 1.38`; keep stricter `1.48x`
-            // for mid-paragraph prose >= 10 words without a `"Term:"` lead-in).
+            // Compare against local `band_median_ink`: keep stricter `1.48x` for mid-paragraph prose
+            // (`>= 10` words without a `"Term:"` lead-in) and `1.38x` for unattributed short/footer
+            // blocks, while recovering real `Heading` and `"Term:"` lead-in bold spans at `>= 1.25x`.
             let trig = if s.is_body_cluster && s.block_word_count >= 10 && !s.has_leadin_colon {
                 ratio >= 1.48
+            } else if s.is_heading || (s.is_body_cluster && s.has_leadin_colon) {
+                ratio >= 1.25
             } else {
                 ratio >= 1.38
             };
@@ -1688,7 +1701,7 @@ pub fn recover_page_span_bold_weights(
 pub fn estimate_document_typography_with_rasters(
     doc: &DocumentIr,
     native_pages: &[ExtractedPageText],
-    page_rasters: &[(PageIndex, &ImageBuffer)],
+    page_rasters: &[(PageIndex, &ImageBuffer, Option<&PageGeometryTransform>)],
     catalog: &OflFallbackCatalog,
     cancel: &CancelToken,
 ) -> DocIntelResult<DocumentTypographyMap> {
@@ -1697,14 +1710,16 @@ pub fn estimate_document_typography_with_rasters(
         return Ok(map);
     }
 
-    let raster_by_page: HashMap<u32, &ImageBuffer> =
-        page_rasters.iter().map(|(pi, img)| (pi.0, *img)).collect();
+    let raster_by_page: HashMap<u32, (&ImageBuffer, Option<&PageGeometryTransform>)> = page_rasters
+        .iter()
+        .map(|(pi, img, gt_opt)| (pi.0, (*img, *gt_opt)))
+        .collect();
 
     for page in &doc.pages {
-        let Some(&img) = raster_by_page.get(&page.index.0) else {
+        let Some(&(img, gt_opt)) = raster_by_page.get(&page.index.0) else {
             continue;
         };
-        let hints = recover_page_span_bold_weights(page, img);
+        let hints = recover_page_span_bold_weights(page, img, gt_opt);
         let mut bold_by_block: HashMap<u32, Vec<usize>> = HashMap::new();
         for h in hints {
             if h.weight == FontWeight::Bold {
@@ -4376,7 +4391,7 @@ mod tests {
         };
 
         let img_buf = ImageBuffer::new(img_w, img_h, PixelFormat::Rgb8, rgb, None)?;
-        let weights = recover_page_span_bold_weights(&doc.pages[0], &img_buf);
+        let weights = recover_page_span_bold_weights(&doc.pages[0], &img_buf, None);
         // Verify span-level recovery classified bold lead-in words vs regular tail + shadowed body!
         let nn_words: Vec<_> = weights
             .iter()
@@ -4407,7 +4422,7 @@ mod tests {
         let typo_map = estimate_document_typography_with_rasters(
             &doc,
             &[],
-            &[(page_idx, &img_buf)],
+            &[(page_idx, &img_buf, None)],
             &catalog,
             &cancel,
         )?;
@@ -4863,7 +4878,7 @@ mod tests {
         };
 
         let img = ImageBuffer::new(img_w, img_h, PixelFormat::Rgb8, rgb, None)?;
-        let hints = recover_page_span_bold_weights(&doc.pages[0], &img);
+        let hints = recover_page_span_bold_weights(&doc.pages[0], &img, None);
         assert!(
             hints
                 .iter()
@@ -4884,7 +4899,7 @@ mod tests {
         let typo_map = estimate_document_typography_with_rasters(
             &doc,
             &[],
-            &[(page_idx, &img)],
+            &[(page_idx, &img, None)],
             &catalog,
             &cancel,
         )?;
@@ -4906,6 +4921,175 @@ mod tests {
             "final paragraph must render all runs in regular weight: {:?}",
             bot_pres.runs
         );
+        Ok(())
+    }
+
+    #[test]
+    fn stage_28_1_2_projected_bold_recovery_handles_border_cropped_raster() -> DocIntelResult<()> {
+        use docintel_types::geometry::ProjectiveMatrix3x3;
+
+        let cancel = CancelToken::new();
+        let catalog = OflFallbackCatalog::with_builtin_ofl_fallbacks()?;
+        let conf = Confidence::new(0.95)?;
+        let crop_w = 600u32;
+        let crop_h = 800u32;
+        let mut rgb = vec![250u8; (crop_w * crop_h * 3) as usize];
+
+        let paint_crop_ink = |rgb_buf: &mut [u8], norm_b: &NormalizedBBox, thickness: usize| {
+            let x0 = ((norm_b.x0 * crop_w as f32).round() as usize).min(crop_w as usize - 1);
+            let x1 = ((norm_b.x1 * crop_w as f32).round() as usize).clamp(x0 + 1, crop_w as usize);
+            let y0 = ((norm_b.y0 * crop_h as f32).round() as usize).min(crop_h as usize - 1);
+            let y1 = ((norm_b.y1 * crop_h as f32).round() as usize).clamp(y0 + 1, crop_h as usize);
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let stripe = (x % 6) < thickness;
+                    if stripe {
+                        let idx = (y * crop_w as usize + x) * 3;
+                        rgb_buf[idx] = 24;
+                        rgb_buf[idx + 1] = 24;
+                        rgb_buf[idx + 2] = 24;
+                    }
+                }
+            }
+        };
+
+        // Simulate a 10% border crop on all 4 edges (`post_deskew` spans in [0.10..0.90] map into
+        // the smaller `crop` raster).
+        let crop_bounds = NormalizedBBox::new(0.10, 0.10, 0.90, 0.90)?;
+        let crop_to_post = ProjectiveMatrix3x3::from_scale_translate(0.80, 0.80, 0.10, 0.10);
+        let post_to_crop = crop_to_post
+            .invert()
+            .unwrap_or_else(ProjectiveMatrix3x3::identity);
+        let gt = PageGeometryTransform {
+            source_width_px: 750,
+            source_height_px: 1000,
+            post_deskew_width_px: 750,
+            post_deskew_height_px: 1000,
+            cropped_width_px: crop_w,
+            cropped_height_px: crop_h,
+            coarse_rotation_deg: 0,
+            deskew_angle_deg: 0.0,
+            crop_bounds: Some(crop_bounds),
+            applied_perspective: false,
+            crop_to_post_deskew_norm: crop_to_post,
+            post_deskew_to_crop_norm: post_to_crop,
+            post_deskew_to_source_norm: ProjectiveMatrix3x3::identity(),
+            source_to_post_deskew_norm: ProjectiveMatrix3x3::identity(),
+        };
+
+        let hd_crop = NormalizedBBox::new(0.12, 0.15, 0.52, 0.19)?;
+        let body_crop = NormalizedBBox::new(0.12, 0.24, 0.84, 0.28)?;
+        paint_crop_ink(&mut rgb, &hd_crop, 4);
+        paint_crop_ink(&mut rgb, &body_crop, 1);
+
+        let map_post = |b: NormalizedBBox| {
+            PageGeometryTransform::map_bbox_with_matrix(b, &gt.crop_to_post_deskew_norm)
+                .unwrap_or(b)
+        };
+        let hd_span = TextSpan {
+            text: "Multi-Head Attention".to_string(),
+            bbox: map_post(hd_crop),
+            confidence: conf,
+            provenance: Provenance::RecoveredOcr,
+            is_handwritten: false,
+        };
+        let body_span = TextSpan {
+            text: "The results of the different heads are linearly transformed output matrix."
+                .to_string(),
+            bbox: map_post(body_crop),
+            confidence: conf,
+            provenance: Provenance::RecoveredOcr,
+            is_handwritten: false,
+        };
+
+        let page_idx = PageIndex(0);
+        let doc = DocumentIr {
+            schema_version: docintel_types::ir::CURRENT_IR_SCHEMA_VERSION,
+            doc_id: DocumentId("typo-28-1-2-cropped".to_string()),
+            metadata: DocumentMetadata::default(),
+            pages: vec![PageIr {
+                index: page_idx,
+                width_pt: 595.0,
+                height_pt: 842.0,
+                rotation_deg: 0,
+                blocks: vec![
+                    BlockIr {
+                        reading_order: 0,
+                        bbox: hd_span.bbox,
+                        confidence: conf,
+                        provenance: Provenance::RecoveredOcr,
+                        kind: BlockKind::Heading {
+                            level: 2,
+                            spans: vec![hd_span.clone()],
+                        },
+                        lines: vec![docintel_types::ir::TextLine::new(
+                            hd_span.bbox,
+                            0,
+                            conf,
+                            vec![hd_span],
+                        )],
+                    },
+                    BlockIr {
+                        reading_order: 1,
+                        bbox: body_span.bbox,
+                        confidence: conf,
+                        provenance: Provenance::RecoveredOcr,
+                        kind: BlockKind::Paragraph {
+                            spans: vec![body_span.clone()],
+                        },
+                        lines: vec![docintel_types::ir::TextLine::new(
+                            body_span.bbox,
+                            1,
+                            conf,
+                            vec![body_span],
+                        )],
+                    },
+                ],
+            }],
+        };
+
+        let img = ImageBuffer::new(crop_w, crop_h, PixelFormat::Rgb8, rgb, None)?;
+        let hints = recover_page_span_bold_weights(&doc.pages[0], &img, Some(&gt));
+        assert!(
+            !hints.is_empty(),
+            "projected hints must not be empty on border-cropped scan"
+        );
+        assert!(
+            hints
+                .iter()
+                .filter(|h| h.block_reading_order == 0)
+                .all(|h| h.weight == FontWeight::Bold),
+            "projected heading must recover Bold: {hints:?}"
+        );
+        assert!(
+            hints
+                .iter()
+                .filter(|h| h.block_reading_order == 1)
+                .all(|h| h.weight == FontWeight::Regular),
+            "projected regular body must stay Regular: {hints:?}"
+        );
+
+        let typo_map = estimate_document_typography_with_rasters(
+            &doc,
+            &[],
+            &[(page_idx, &img, Some(&gt))],
+            &catalog,
+            &cancel,
+        )?;
+        let hd_pres = resolve_block_ir_presentation(
+            &doc.pages[0].blocks[0],
+            Some(&typo_map.blocks[0]),
+            0.10,
+            typo_map.body_font_size_pt,
+        );
+        let body_pres = resolve_block_ir_presentation(
+            &doc.pages[0].blocks[1],
+            Some(&typo_map.blocks[1]),
+            0.10,
+            typo_map.body_font_size_pt,
+        );
+        assert!(hd_pres.runs.iter().all(|r| r.is_bold));
+        assert!(body_pres.runs.iter().all(|r| !r.is_bold));
         Ok(())
     }
 }

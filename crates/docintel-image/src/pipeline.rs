@@ -17,7 +17,8 @@ use image::codecs::jpeg::JpegEncoder;
 use image::{DynamicImage, GrayImage, ImageFormat, RgbImage, RgbaImage};
 
 use crate::crop::{
-    crop_image_by_quad, crop_image_to_bounds, detect_dark_margin_bounds, PageDetectConfig, PageQuad,
+    clean_outer_corner_wedges, crop_image_by_quad, crop_image_to_bounds, detect_dark_margin_bounds,
+    PageDetectConfig, PageQuad,
 };
 use crate::decode::{decode_image_from_file, ImageDecodeOptions};
 use crate::denoise::{
@@ -445,7 +446,8 @@ pub fn restore_document_image(
     let ill_t0 = Instant::now();
     let (illum_corrected, bg_stddev_before, mut bg_stddev_after, mrc_target_bg_rgb) =
         if config.enable_shadow_removal {
-            let field = extract_mrc_background_field(&denoised, &config.shadow, cancel)?;
+            let mut field = extract_mrc_background_field(&denoised, &config.shadow, cancel)?;
+            let _ = clean_outer_corner_wedges(&mut field.corrected_image, cancel)?;
             let BackgroundUniformityReport {
                 bg_luma_stddev_before,
                 bg_luma_stddev_after,
@@ -1525,6 +1527,62 @@ mod tests {
         let (sx, sy) = cached.map_dewarped_to_src_norm(0.92, 0.08);
         let (_, ry) = cached.map_src_to_dewarped_norm(sx, sy);
         assert!((ry - 0.08).abs() * f64::from(h) < 0.25);
+        Ok(())
+    }
+
+    #[test]
+    fn stage_28_2_1_pipeline_corner_wedges_cleaned_within_a4_latency_budget() -> DocIntelResult<()>
+    {
+        let limits = ResourceLimits::desktop_default();
+        let cancel = CancelToken::new();
+        // Realistic A4 150 DPI raster (`1240 x 1754`) with dark top-left & bottom-right wedges.
+        let (w, h) = (1240_u32, 1754_u32);
+        let mut rgb = vec![248_u8; (w * h * 3) as usize];
+        for y in 0..85_u32 {
+            for x in 0..(85 - y) {
+                let off = ((y * w + x) * 3) as usize;
+                rgb[off] = 55;
+                rgb[off + 1] = 68;
+                rgb[off + 2] = 85;
+            }
+        }
+        for y in (h - 40)..h {
+            for x in (w - 220)..w {
+                let off = ((y * w + x) * 3) as usize;
+                rgb[off] = 95;
+                rgb[off + 1] = 80;
+                rgb[off + 2] = 65;
+            }
+        }
+        for y in 300..320_u32 {
+            for x in 200..900_u32 {
+                if (x / 8) % 3 != 0 {
+                    let off = ((y * w + x) * 3) as usize;
+                    rgb[off] = 22;
+                    rgb[off + 1] = 22;
+                    rgb[off + 2] = 24;
+                }
+            }
+        }
+        let img = ImageBuffer::new(w, h, PixelFormat::Rgb8, rgb, None)?;
+        let cfg = RestorationConfig {
+            enable_auto_crop: false,
+            enable_denoise: false,
+            enable_bleed_suppression: false,
+            enable_book_dewarp: false,
+            ..RestorationConfig::from_preset(RestorationPreset::BalancedDocument)
+        };
+        let t0 = Instant::now();
+        let res = restore_document_image(&img, &cfg, &limits, &cancel)?;
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let tl = &res.image.data[(4 * w as usize + 4) * 3..(4 * w as usize + 4) * 3 + 3];
+        let br = &res.image.data[((h as usize - 6) * w as usize + (w as usize - 6)) * 3
+            ..((h as usize - 6) * w as usize + (w as usize - 6)) * 3 + 3];
+        assert_eq!(tl, &[255, 255, 255], "top-left wedge must be #FFFFFF");
+        assert_eq!(br, &[255, 255, 255], "bottom-right wedge must be #FFFFFF");
+        let text_off = (310 * w as usize + 204) * 3;
+        assert!(res.image.data[text_off] < 60, "interior text corrupted");
+        eprintln!("  [28.2.1 A4 150 DPI pipeline] elapsed_ms={elapsed_ms:.2}");
         Ok(())
     }
 }

@@ -329,6 +329,8 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
         ref.read(processingProfilesProvider).workingProfile;
     final bool effectivePreserveScan = preserveOriginalScan ??
         (activeProfile.outputMode == FfiProfileOutputMode.preserveOriginalScan);
+    final bool defaultsToEnhancedMrc = !effectivePreserveScan &&
+        activeProfile.preset == FfiProcessingPresetKind.cleanDigitalBook;
     final String rawBase = viewState.displayName.replaceAll(
       RegExp(r'\.(pdf|png|jpe?g|tiff?|bmp|webp)$', caseSensitive: false),
       '',
@@ -336,7 +338,9 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
     final String stem = rawBase.trim().isEmpty ? 'document' : rawBase.trim();
     final String variantSuffix = effectivePreserveScan
         ? 'searchable.pdf'
-        : 'clean_digital.pdf';
+        : (defaultsToEnhancedMrc
+            ? 'enhanced_searchable.pdf'
+            : 'clean_digital.pdf');
     final String suffix = (pageIndices != null && pageIndices.isNotEmpty)
         ? '_selected_${pageIndices.length}p_$variantSuffix'
         : '_$variantSuffix';
@@ -372,7 +376,9 @@ class _DocumentViewerScreenState extends ConsumerState<DocumentViewerScreen> {
         content: Text(
           effectivePreserveScan
               ? 'Exported Searchable Overlay PDF (${res.ocrPagesApplied}/${res.pageCount} OCR pages)'
-              : 'Exported Clean Digital PDF (${res.ocrPagesApplied}/${res.pageCount} OCR pages)',
+              : (defaultsToEnhancedMrc
+                  ? 'Exported Enhanced #FFFFFF 3 Tr PDF (${res.ocrPagesApplied}/${res.pageCount} OCR pages)'
+                  : 'Exported Clean Digital PDF (${res.ocrPagesApplied}/${res.pageCount} OCR pages)'),
         ),
       ),
     );

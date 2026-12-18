@@ -387,10 +387,9 @@ fn visual_roundtrip_gate_verifies_ttf_glyphs_diagrams_tables_html_docx_xlsx_and_
     let mut req =
         PdfOcrRequest::new(src_pdf, dir.path().join("out")).with_processing_profile(&profile);
     req.mode = PdfOcrMode::FullDocument;
-    assert_eq!(
-        req.synthesis_mode,
-        PdfSynthesisMode::CleanDigitalReconstructed
-    );
+    assert_eq!(req.synthesis_mode, PdfSynthesisMode::EnhancedScanMrc);
+    // Explicitly exercise Clean Digital PDF visual roundtrip alongside default Enhanced Scan.
+    req.synthesis_mode = PdfSynthesisMode::CleanDigitalReconstructed;
 
     let db = LocalDatabase::open_in_memory()?;
     let art = run_pdf_ocr_service(
@@ -1032,6 +1031,9 @@ fn repro_real_book_scan_ppocrv4_page1_page2() -> DocIntelResult<()> {
     let mut req = PdfOcrRequest::new(scan_pdf_path, dir.path().join("repro_out"))
         .with_processing_profile(&profile);
     req.mode = PdfOcrMode::FullDocument;
+    assert_eq!(req.synthesis_mode, PdfSynthesisMode::EnhancedScanMrc);
+    // Explicitly exercise Clean Digital figure/IR emission in this test alongside default Enhanced Scan.
+    req.synthesis_mode = PdfSynthesisMode::CleanDigitalReconstructed;
     let db = LocalDatabase::open_in_memory()?;
     let art = run_pdf_ocr_service(&req, &ocr, Some(&db), &limits, &cancel, |_| {})?;
     let recon_handle = pdf_engine.open(&art.searchable_pdf_path, &limits)?;
